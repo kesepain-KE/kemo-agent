@@ -1073,10 +1073,11 @@ describe('AppShell navigation', () => {
     const entries = readIndex()
     expect(entries).toHaveLength(24)
     expect(entries).toEqual(expected.map((message) => `第${message.integration_number}轮${message.content}`))
-    expect(screen.getByRole('progressbar', { name: '当前轮次位置' })).toHaveAttribute('aria-valuemax', '24')
+    expect(screen.getByText('24 轮对话')).toBeInTheDocument()
     expect(scroll.querySelector('[data-user-message-id="history_card_s1_1_user"]')).toBeNull()
     expect(requestedBefore.filter(Boolean)).toEqual(['45'])
-    fireEvent.click(openList()[0])
+    // 定位要触发条目内的按钮，li 本身没有点击行为
+    fireEvent.click(within(screen.getByRole('list')).getAllByRole('button')[0])
     await waitFor(() => expect(scroll.querySelector('[data-user-message-id="history_card_s1_1_user"]')).not.toBeNull())
     await waitFor(() => expect(scrollTo).toHaveBeenLastCalledWith({ top: 424, behavior: 'smooth' }))
     expect(readIndex()).toEqual(entries)
@@ -1124,13 +1125,13 @@ describe('AppShell navigation', () => {
     expect(screen.queryByText(/消息定位失败/)).not.toBeInTheDocument()
     const trigger = screen.getByRole('button', { name: /用户消息历史/ })
     fireEvent.click(trigger)
-    fireEvent.click(within(screen.getByRole('list')).getAllByRole('listitem')[0])
+    fireEvent.click(within(screen.getByRole('list')).getAllByRole('button')[0])
     expect(await screen.findByText(/消息定位失败.*navigation offline/)).toBeInTheDocument()
     expect(earlierRequests).toBe(2)
     expect(screen.getByRole('status')).not.toHaveTextContent('正在定位消息')
     fail = false
     fireEvent.click(trigger)
-    fireEvent.click(within(screen.getByRole('list')).getAllByRole('listitem')[0])
+    fireEvent.click(within(screen.getByRole('list')).getAllByRole('button')[0])
     await waitFor(() => expect(earlierRequests).toBe(3))
     expect(screen.getByRole('status')).toHaveTextContent('正在定位消息')
     await act(async () => { app.navigate('/chat?user=kesepain&session=s2') })
@@ -2440,7 +2441,10 @@ describe('AppShell navigation', () => {
     })
     expect(screen.getAllByText(prompt)).toHaveLength(2)
     expect(screen.getAllByText('失败尝试正文')).toHaveLength(1)
-    expect(screen.getByRole('progressbar', { name: '当前轮次位置' })).toHaveAttribute('aria-valuemax', '2')
+    // 轮次计数改成面板里的文字，原来的 progressbar 已随进度条移除
+    fireEvent.pointerEnter(screen.getByRole('button', { name: '用户消息历史' }))
+    expect(screen.getByText('2 轮对话')).toBeInTheDocument()
+    fireEvent.pointerLeave(screen.getByRole('button', { name: '用户消息历史' }))
     expect(screen.getByRole('button', { name: '停止生成' })).toBeInTheDocument()
 
     closed = true

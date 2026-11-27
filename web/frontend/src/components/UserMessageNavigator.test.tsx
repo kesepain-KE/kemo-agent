@@ -1,5 +1,5 @@
 import { createRef } from 'react'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { compactUserMessagePreview, UserMessageNavigator, type UserMessageMarker } from './UserMessageNavigator'
 
@@ -14,86 +14,158 @@ const manyMarkers: UserMessageMarker[] = Array.from({ length: 200 }, (_, index) 
   integration_number: index + 1,
 }))
 
+const renderNavigator = (props: Partial<Parameters<typeof UserMessageNavigator>[0]> = {}) => render(
+  <UserMessageNavigator
+    markers={markers}
+    scrollContainerRef={createRef<HTMLDivElement>()}
+    onNavigate={vi.fn()}
+    {...props}
+  />,
+)
+
+// 列表项本身是 li，按钮在内部；点击要用按钮。
+const itemButtons = () => within(screen.getByRole('list')).getAllByRole('button')
+
 describe('UserMessageNavigator', () => {
-  it('触发器展示当前轮次，展开后是搜索加用户消息列表的面板', () => {
-    const onNavigate = vi.fn()
-    const scrollRef = createRef<HTMLDivElement>()
-    render(
-      <div>
-        <div ref={scrollRef}>
-          <article data-user-message-id="message-1" />
-          <article data-user-message-id="message-2" />
-        </div>
-        <UserMessageNavigator
-          markers={markers}
-          scrollContainerRef={scrollRef}
-          integrationCount={10}
-          onNavigate={onNavigate}
-        />
-      </div>,
-    )
-
-    const trigger = screen.getByRole('button', { name: '用户消息历史：共 10 轮' })
-    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  it('静默时只留一个热区，不渲染面板也不占正文空间', () => {
+    renderNavigator()
+    const hotspot = screen.getByRole('button', { name: '用户消息历史' })
+    expect(hotspot).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByRole('searchbox')).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    // 原来的上下进度条已移除，不再暴露 progressbar
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+  })
 
-    fireEvent.click(trigger)
-    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  it('指针移入即闪现面板，移出后消失', () => {
+    vi.useFakeTimers()
+    try {
+      renderNavigator()
+      const hotspot = screen.getByRole('button', { name: '用户消息历史' })
+
+      fireEvent.pointerEnter(hotspot)
+      expect(screen.getByRole('dialog', { name: '用户消息历史' })).toBeInTheDocument()
+      expect(hotspot).toHaveAttribute('aria-expanded', 'true')
+
+      fireEvent.pointerLeave(hotspot)
+      expect(screen.getByRole('dialog', { name: '用户消息历史' })).toBeInTheDocument()
+      act(() => { vi.advanceTimersByTime(200) })
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('从热区移到面板内部不会关闭，离开面板才消失', () => {
+    vi.useFakeTimers()
+    try {
+      renderNavigator()
+      const hotspot = screen.getByRole('button', { name: '用户消息历史' })
+      fireEvent.pointerEnter(hotspot)
+      const panel = screen.getByRole('dialog', { name: '用户消息历史' })
+
+      fireEvent.pointerLeave(hotspot)
+      fireEvent.pointerEnter(panel)
+      act(() => { vi.advanceTimersByTime(200) })
+      expect(screen.getByRole('dialog', { name: '用户消息历史' })).toBeInTheDocument()
+
+      fireEvent.pointerLeave(panel)
+      act(() => { vi.advanceTimersByTime(200) })
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('触屏不进入悬停开关逻辑，只能靠在面板上按压维持', () => {
+    vi.useFakeTimers()
+    try {
+      renderNavigator()
+      const hotspot = screen.getByRole('button', { name: '用户消息历史' })
+
+      // jsdom 没有 PointerEvent，fireEvent 传参不会挂上 pointerType；
+      // 这里显式构造带 pointerType 的事件，才真正走触屏分支。
+      const withPointerType = <T extends Event>(event: T, pointerType: string): T => {
+        Object.defineProperty(event, 'pointerType', { value: pointerType })
+        return event
+      }
+      fireEvent(hotspot, withPointerType(createEvent.pointerOver(hotspot), 'touch'))
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+      // 触屏通过点击打开，且抬手产生的离开不会关闭面板
+      fireEvent.click(hotspot)
+      expect(screen.getByRole('dialog', { name: '用户消息历史' })).toBeInTheDocument()
+      fireEvent(hotspot, withPointerType(createEvent.pointerOut(hotspot), 'touch'))
+      act(() => { vi.advanceTimersByTime(200) })
+      expect(screen.getByRole('dialog', { name: '用户消息历史' })).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('面板含搜索框与用户消息列表，卡片单行截断并保留完整原文', () => {
+    renderNavigator({ integrationCount: 10 })
+    fireEvent.pointerEnter(screen.getByRole('button', { name: '用户消息历史' }))
+
     expect(screen.getByRole('searchbox', { name: '搜索本对话的用户消息' })).toBeInTheDocument()
     expect(screen.getByText('10 轮对话')).toBeInTheDocument()
     expect(screen.getByText('仅本对话的用户消息')).toBeInTheDocument()
 
-    const list = within(screen.getByRole('list'))
-    const items = list.getAllByRole('listitem')
+    const items = within(screen.getByRole('list')).getAllByRole('listitem')
     expect(items).toHaveLength(3)
-    expect(items[0]).toHaveTextContent('第 4 轮')
-    expect(items[0]).toHaveTextContent('第一条 请检查运行状态。')
-    // 完整原文保留在 title，列表里只显示截断后的单行。
-    expect(items[0]).toHaveAttribute('title', '# 第一条\n\n请检查运行状态。')
+    const first = within(items[0]).getByRole('button')
+    expect(first).toHaveTextContent('第 4 轮')
+    expect(first).toHaveTextContent('第一条 请检查运行状态。')
+    expect(first).toHaveAttribute('title', '# 第一条\n\n请检查运行状态。')
   })
 
   it('搜索只过滤本对话的用户消息，无匹配时给出空态', () => {
-    render(
-      <UserMessageNavigator markers={markers} scrollContainerRef={createRef<HTMLDivElement>()} onNavigate={vi.fn()} />,
-    )
-    fireEvent.click(screen.getByRole('button', { name: /用户消息历史/ }))
+    renderNavigator()
+    fireEvent.pointerEnter(screen.getByRole('button', { name: '用户消息历史' }))
     const search = screen.getByRole('searchbox', { name: '搜索本对话的用户消息' })
 
     fireEvent.change(search, { target: { value: '第二条' } })
     expect(screen.getByText('匹配 1 条')).toBeInTheDocument()
-    expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(1)
+    expect(itemButtons()).toHaveLength(1)
 
     fireEvent.change(search, { target: { value: '完全不存在的词' } })
     expect(screen.getByText('匹配 0 条')).toBeInTheDocument()
     expect(screen.getByText('没有匹配的用户消息')).toBeInTheDocument()
 
-    // 清空后恢复完整列表
     fireEvent.change(search, { target: { value: '' } })
     expect(screen.getByText('6 轮对话')).toBeInTheDocument()
-    expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(3)
+    expect(itemButtons()).toHaveLength(3)
   })
 
-  it('点击列表项定位并关闭面板，清空搜索条件', () => {
-    const onNavigate = vi.fn()
-    render(
-      <UserMessageNavigator markers={markers} scrollContainerRef={createRef<HTMLDivElement>()} onNavigate={onNavigate} />,
-    )
-    const trigger = screen.getByRole('button', { name: /用户消息历史/ })
-    fireEvent.click(trigger)
+  it('搜索结果变空后面板仍然打开，不因高度变化被判为离开', () => {
+    renderNavigator()
+    fireEvent.pointerEnter(screen.getByRole('button', { name: '用户消息历史' }))
     const search = screen.getByRole('searchbox', { name: '搜索本对话的用户消息' })
-    fireEvent.change(search, { target: { value: '第二条' } })
-    fireEvent.click(within(screen.getByRole('list')).getByRole('listitem'))
+    fireEvent.change(search, { target: { value: '完全不存在的词' } })
+    // 面板高度固定，搜索框与结果区位置不变；这里验证它没有被关掉
+    expect(screen.getByRole('dialog', { name: '用户消息历史' })).toBeInTheDocument()
+    expect(screen.getByRole('searchbox', { name: '搜索本对话的用户消息' })).toHaveValue('完全不存在的词')
+  })
+
+  it('点击列表项定位并关闭面板，搜索条件被清空', () => {
+    const onNavigate = vi.fn()
+    renderNavigator({ onNavigate })
+    const hotspot = screen.getByRole('button', { name: '用户消息历史' })
+    fireEvent.pointerEnter(hotspot)
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索本对话的用户消息' }), {
+      target: { value: '第二条' },
+    })
+    fireEvent.click(itemButtons()[0])
 
     expect(onNavigate).toHaveBeenCalledExactlyOnceWith('message-2')
-    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    expect(hotspot).toHaveAttribute('aria-expanded', 'false')
 
-    // 重新打开时搜索条件已被清空
-    fireEvent.click(trigger)
+    fireEvent.pointerEnter(hotspot)
     expect(screen.getByRole('searchbox', { name: '搜索本对话的用户消息' })).toHaveValue('')
-    expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(3)
+    expect(itemButtons()).toHaveLength(3)
   })
 
-  it('长列表首屏只渲染一页，剩余条目通过继续显示或滚动加载', () => {
+  it('长列表首屏只渲染一页，滚动到底部或点击继续显示再补一页', () => {
     render(
       <UserMessageNavigator
         markers={manyMarkers}
@@ -101,40 +173,31 @@ describe('UserMessageNavigator', () => {
         onNavigate={vi.fn()}
       />,
     )
-    fireEvent.click(screen.getByRole('button', { name: /用户消息历史/ }))
-    const list = within(screen.getByRole('list'))
-    expect(list.getAllByRole('listitem')).toHaveLength(60)
-    expect(list.queryByText('消息 62', { exact: false })).not.toBeInTheDocument()
+    fireEvent.pointerEnter(screen.getByRole('button', { name: '用户消息历史' }))
+    expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(60)
 
-    const more = screen.getByRole('button', { name: /继续显示（还有 140 条）/ })
-    fireEvent.click(more)
-    expect(list.getAllByRole('listitem')).toHaveLength(120)
+    fireEvent.click(screen.getByRole('button', { name: /继续显示（还有 140 条）/ }))
+    expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(120)
 
-    // 列表滚动到底部时自动补一页
-    const scrollable = screen.getByRole('list')
+    const scrollable = screen.getByRole('list').parentElement as HTMLElement
     Object.defineProperty(scrollable, 'scrollTop', { value: 9999, configurable: true })
     Object.defineProperty(scrollable, 'clientHeight', { value: 400, configurable: true })
     Object.defineProperty(scrollable, 'scrollHeight', { value: 10000, configurable: true })
     fireEvent.scroll(scrollable)
-    expect(list.getAllByRole('listitem')).toHaveLength(180)
+    expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(180)
   })
 
-  it('Escape 与点击外部都能关闭面板', () => {
-    render(
-      <UserMessageNavigator markers={markers} scrollContainerRef={createRef<HTMLDivElement>()} onNavigate={vi.fn()} />,
-    )
-    const trigger = screen.getByRole('button', { name: /用户消息历史/ })
-
-    fireEvent.click(trigger)
-    fireEvent.keyDown(screen.getByRole('dialog', { name: '用户消息历史' }), { key: 'Escape' })
-    expect(trigger).toHaveAttribute('aria-expanded', 'false')
-
-    fireEvent.click(trigger)
-    fireEvent.pointerDown(document.body)
-    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  it('焦点不在面板内时按 Escape 也能关闭', () => {
+    renderNavigator()
+    const hotspot = screen.getByRole('button', { name: '用户消息历史' })
+    fireEvent.pointerEnter(hotspot)
+    expect(screen.getByRole('dialog', { name: '用户消息历史' })).toBeInTheDocument()
+    // 焦点留在文档层，靠 document 上的监听兜住
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(hotspot).toHaveAttribute('aria-expanded', 'false')
   })
 
-  it('空会话隐藏，首条用户发言出现后即可展开并定位', () => {
+  it('空会话隐藏，首条用户发言出现后热区才出现并可定位', () => {
     const onNavigate = vi.fn()
     const scrollRef = createRef<HTMLDivElement>()
     const { container, rerender } = render(
@@ -145,13 +208,26 @@ describe('UserMessageNavigator', () => {
     rerender(
       <UserMessageNavigator markers={markers.slice(0, 1)} scrollContainerRef={scrollRef} onNavigate={onNavigate} />,
     )
-    fireEvent.click(screen.getByRole('button', { name: '用户消息历史：共 4 轮' }))
-    fireEvent.click(within(screen.getByRole('list')).getByRole('listitem'))
+    fireEvent.pointerEnter(screen.getByRole('button', { name: '用户消息历史' }))
+    fireEvent.click(itemButtons()[0])
     expect(onNavigate).toHaveBeenCalledExactlyOnceWith('message-1')
     expect(compactUserMessagePreview('**标题**\n\n[链接](https://example.com) 后续内容', 8)).toBe('标题 链接 后续…')
   })
 
-  it('滚动时更新触发器上的当前轮次进度', async () => {
+  it('列表项承担 listitem 语义，内部保留原生按钮', () => {
+    renderNavigator()
+    fireEvent.pointerEnter(screen.getByRole('button', { name: '用户消息历史' }))
+    const list = screen.getByRole('list')
+    expect(list.tagName).toBe('UL')
+    const items = within(list).getAllByRole('listitem')
+    for (const item of items) {
+      expect(item.tagName).toBe('LI')
+      // 按钮仍可被键盘聚焦，语义没被 role 覆盖
+      expect(within(item).getByRole('button')).toBeInTheDocument()
+    }
+  })
+
+  it('滚动时高亮跟随视口中心的用户发言', async () => {
     const scrollRef = createRef<HTMLDivElement>()
     const { container } = render(
       <div>
@@ -160,35 +236,30 @@ describe('UserMessageNavigator', () => {
           <article data-user-message-id="message-2" />
         </div>
         <UserMessageNavigator
-          markers={markers}
+          markers={markers.slice(0, 2)}
           scrollContainerRef={scrollRef}
-          integrationCount={6}
+          integrationCount={5}
           onNavigate={vi.fn()}
         />
       </div>,
     )
     const scrollable = container.querySelector('.scroll-host') as HTMLElement
     Object.defineProperty(scrollable, 'clientHeight', { value: 100, configurable: true })
-    Object.defineProperty(scrollable, 'scrollTop', { value: 0, configurable: true })
-    Object.defineProperty(scrollable, 'scrollHeight', { value: 400, configurable: true })
     const rect = (top: number) => ({ top, height: 40, bottom: top + 40 }) as DOMRect
     const first = container.querySelector('[data-user-message-id="message-1"]') as HTMLElement
     const second = container.querySelector('[data-user-message-id="message-2"]') as HTMLElement
-    first.getBoundingClientRect = () => rect(0)
-    second.getBoundingClientRect = () => rect(200)
     scrollable.getBoundingClientRect = () => rect(0)
+    first.getBoundingClientRect = () => rect(30)
+    second.getBoundingClientRect = () => rect(300)
 
-    fireEvent.scroll(scrollable)
-    await waitFor(() => expect(
-      screen.getByRole('progressbar', { name: '当前轮次位置' }),
-    ).toHaveAttribute('aria-valuenow', '4'))
+    fireEvent.pointerEnter(screen.getByRole('button', { name: '用户消息历史' }))
+    // 首次挂载即算一次，第一条最靠近视口中心
+    await waitFor(() => expect(itemButtons()[0]).toHaveAttribute('aria-current', 'true'))
 
-    // 视口中心移到第二条附近时，当前轮次跟随更新
-    first.getBoundingClientRect = () => rect(-160)
+    // 视口中心移到第二条附近后，高亮切换
+    first.getBoundingClientRect = () => rect(-200)
     second.getBoundingClientRect = () => rect(40)
     fireEvent.scroll(scrollable)
-    await waitFor(() => expect(
-      screen.getByRole('progressbar', { name: '当前轮次位置' }),
-    ).toHaveAttribute('aria-valuenow', '5'))
+    await waitFor(() => expect(itemButtons()[1]).toHaveAttribute('aria-current', 'true'))
   })
 })

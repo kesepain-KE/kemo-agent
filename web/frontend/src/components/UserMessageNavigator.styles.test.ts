@@ -6,26 +6,68 @@ const css = readFileSync(resolve(process.cwd(), 'src/components/UserMessageNavig
 const component = readFileSync(resolve(process.cwd(), 'src/components/UserMessageNavigator.tsx'), 'utf8')
 
 describe('用户消息历史面板布局合同', () => {
-  it('组件直接导入样式，面板脱离正文布局且关闭时不阻挡消息操作', () => {
+  it('组件直接导入样式，容器不拦指针，只有热区与面板可交互', () => {
     expect(component).toContain("import styles from './UserMessageNavigator.module.css'")
     const rule = css.match(/\.navigator\s*\{([^}]*)\}/)?.[1] ?? ''
     expect(rule).toContain('position: absolute')
     expect(rule).toContain('pointer-events: none')
-    // 只有可交互的触发器和面板恢复指针事件
-    expect(css.match(/\.trigger\s*\{([^}]*)\}/)?.[1]).toContain('pointer-events: auto')
+    expect(css.match(/\.hotspot\s*\{([^}]*)\}/)?.[1]).toContain('pointer-events: auto')
     expect(css.match(/\.panel\s*\{([^}]*)\}/)?.[1]).toContain('pointer-events: auto')
+  })
+
+  it('不再有上下进度条与轮次轨道', () => {
+    expect(css).not.toMatch(/\.progress\s*\{/)
+    expect(css).not.toMatch(/\.thumb\s*\{/)
+    expect(css).not.toMatch(/--round-progress/)
+    expect(component).not.toContain('role="progressbar"')
+  })
+
+  it('悬停即闪现：热区与面板各自绑定进入/离开，触屏走独立分支', () => {
+    expect(component).toContain('onPointerEnter={handlePointerEnter}')
+    expect(component).toContain('onPointerLeave={handlePointerLeave}')
+    const hotspotBlock = component.slice(component.indexOf('user-message-hotspot'), component.indexOf('role="dialog"'))
+    expect(hotspotBlock).toContain('onPointerEnter')
+    expect(hotspotBlock).toContain('onPointerLeave')
+    expect(component).toContain('CLOSE_DELAY_MS')
+    // 触屏没有可靠的离开语义，不能依赖 hover
+    expect(component).toContain("event.pointerType === 'touch'")
+  })
+
+  it('面板顶边固定且高度固定，搜索框不随命中数位移', () => {
+    const panel = css.match(/\.panel\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(panel).toContain('top: 10%')
+    expect(panel).toContain('height: min(520px, 72vh)')
+    // 垂直居中会让高度变化推动搜索框，必须不存在
+    expect(panel).not.toContain('translateY')
+    expect(panel).not.toContain('top: 50%')
+    // 搜索行与汇总行不参与伸缩，结果区独占剩余空间
+    expect(css.match(/\.searchRow\s*\{([^}]*)\}/)?.[1]).toContain('flex: none')
+    expect(css.match(/\.summary\s*\{([^}]*)\}/)?.[1]).toContain('flex: none')
+    expect(css.match(/\.list\s*\{([^}]*)\}/)?.[1]).toContain('flex: 1')
   })
 
   it('面板是圆角容器，搜索在顶部、列表在下，列表独立滚动', () => {
     const panel = css.match(/\.panel\s*\{([^}]*)\}/)?.[1] ?? ''
     expect(panel).toContain('border-radius: var(--r-xl)')
     expect(panel).toContain('flex-direction: column')
-    expect(panel).toContain('max-height')
-    // 列表承担滚动，面板本身不滚
     const list = css.match(/\.list\s*\{([^}]*)\}/)?.[1] ?? ''
     expect(list).toContain('overflow-y: auto')
     expect(list).toContain('min-height: 0')
     expect(panel).not.toContain('overflow-y')
+  })
+
+  it('内部卡片四周留白，边框不与容器边框贴死', () => {
+    const item = css.match(/\.item\s*\{([^}]*)\}/)?.[1] ?? ''
+    const list = css.match(/\.list\s*\{([^}]*)\}/)?.[1] ?? ''
+    const panel = css.match(/\.panel\s*\{([^}]*)\}/)?.[1] ?? ''
+    // 卡片内边距收小
+    expect(item).toMatch(/padding:\s*6px 8px/)
+    expect(item).toContain('border-radius: var(--r-md)')
+    // 面板内边距 + 列表内边距叠加后，卡片左/右/下都有留白
+    expect(panel).toMatch(/padding:\s*10px/)
+    expect(list).toMatch(/padding:\s*2px 6px 2px 3px/)
+    // 卡片之间也有间距，不漏气
+    expect(css.match(/\.listItems\s*\{([^}]*)\}/)?.[1]).toContain('gap: 6px')
   })
 
   it('列表项单行截断，完整原文通过 title 保留', () => {
@@ -36,10 +78,12 @@ describe('用户消息历史面板布局合同', () => {
     expect(component).toContain('title={marker.content}')
   })
 
-  it('搜索框带占位提示与图标，聚焦不改变布局', () => {
-    expect(component).toContain('placeholder="搜索本对话的用户消息"')
-    expect(css.match(/\.search:focus\s*\{([^}]*)\}/)?.[1]).toContain('outline: none')
-    expect(css.match(/\.searchIcon\s*\{([^}]*)\}/)?.[1]).toContain('pointer-events: none')
+  it('列表项语义由 li 承担，按钮保留原生角色', () => {
+    expect(component).toContain('<ul className={styles.listItems} role="list">')
+    expect(component).toContain('<li key={marker.id} className={styles.listItem} role="listitem">')
+    // listitem 不再挂在 button 上，否则按钮角色被覆盖
+    expect(component).not.toMatch(/<button[^>]*role="listitem"/)
+    expect(css.match(/\.listItems\s*\{([^}]*)\}/)?.[1]).toContain('list-style: none')
   })
 
   it('状态文字只对辅助技术可见，视觉令牌全部来自当前主题', () => {
