@@ -6,7 +6,6 @@ import {
   useRef,
   useState,
   type ChangeEvent,
-  type CSSProperties,
   type KeyboardEvent,
   type RefObject,
 } from 'react'
@@ -26,11 +25,9 @@ interface UserMessageNavigatorProps {
   onNavigate: (id: string) => void
 }
 
-type RoundProgressStyle = CSSProperties & {
-  '--round-progress': string
-}
-
 const PAGE_SIZE = 60
+// 指针离开后留一点余量，避免跨越相邻元素时反复开关。
+const CLOSE_DELAY_MS = 140
 
 export function compactUserMessagePreview(content: string, limit = 96) {
   const compact = content
@@ -50,10 +47,6 @@ function markerElements(container: HTMLElement) {
   return Array.from(container.querySelectorAll<HTMLElement>('[data-user-message-id]'))
 }
 
-function clamp(value: number, minimum: number, maximum: number) {
-  return Math.min(Math.max(value, minimum), maximum)
-}
-
 export function UserMessageNavigator({
   markers,
   scrollContainerRef,
@@ -61,21 +54,20 @@ export function UserMessageNavigator({
   navigating = false,
   onNavigate,
 }: UserMessageNavigatorProps) {
-  const markerIds = markers.map((marker) => marker.id).join('\u0001')
+  const markerKey = markers.map((marker) => marker.id).join('\u0001')
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
-  const [viewportActiveId, setViewportActiveId] = useState(markers.at(-1)?.id ?? '')
+  const [activeId, setActiveId] = useState('')
   const panelRef = useRef<HTMLDivElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
-  const searchRef = useRef<HTMLInputElement | null>(null)
   const panelId = useId()
+  const closeTimerRef = useRef<number | null>(null)
   const frameRef = useRef<number | null>(null)
   const markersRef = useRef(markers)
   markersRef.current = markers
 
-  // Only this conversation's user messages are searched: markers already
-  // contain exactly the user turns of the active session.
+  // 搜索范围是本对话的用户发言：标记本身只来自当前会话。
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase()
     if (!needle) return markers
@@ -87,106 +79,124 @@ export function UserMessageNavigator({
     markers.reduce((count, marker) => Math.max(count, marker.integration_number), 0),
   )
 
-  const activeId = markers.some((marker) => marker.id === viewportActiveId)
-    ? viewportActiveId
-    : markers.at(-1)?.id ?? ''
-  const activeRound = markers.find((marker) => marker.id === activeId)?.integration_number ?? totalRounds
-  const roundProgress = totalRounds <= 1 ? 1 : clamp((activeRound - 1) / (totalRounds - 1), 0, 1)
-  const progressStyle: RoundProgressStyle = { '--round-progress': `${roundProgress * 100}%` }
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current === null) return
+    window.clearTimeout(closeTimerRef.current)
+    closeTimerRef.current = null
+  }, [])
 
   const close = useCallback(() => {
+    clearCloseTimer()
     setOpen(false)
     setQuery('')
     setVisibleCount(PAGE_SIZE)
-  }, [])
+  }, [clearCloseTimer])
 
   const openPanel = useCallback(() => {
-    setOpen((current) => (current ? current : true))
-  }, [])
+    clearCloseTimer()
+    setOpen(true)
+  }, [clearCloseTimer])
+
+  // 悬停即出现；触屏没有可靠的离开语义，交给点击与外部点击处理。
+  const handlePointerEnter = useCallback((event: React.PointerEvent) => {
+    if (event.pointerType === 'touch') return
+    openPanel()
+  }, [openPanel])
+
+  const handlePointerLeave = useCallback((event: React.PointerEvent) => {
+    if (event.pointerType === 'touch') return
+    clearCloseTimer()
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null
+      setOpen(false)
+      setQuery('')
+      setVisibleCount(PAGE_SIZE)
+    }, CLOSE_DELAY_MS)
+  }, [clearCloseTimer])
 
   const activate = useCallback((marker: UserMessageMarker) => {
-    setViewportActiveId(marker.id)
+    setActiveId(marker.id)
     onNavigate(marker.id)
-    setOpen(false)
-    setQuery('')
-    setVisibleCount(PAGE_SIZE)
-  }, [onNavigate])
+    close()
+  }, [close, onNavigate])
 
-  // Reset paging whenever the filter changes so a new search starts at the top.
-  useEffect(() => {
+  const onSearchChange = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+    const value = event.target.value
+    // 页数与回顶和搜索一起提交，避免先渲染「新结果 + 旧页数」。
+    setQuery(value)
     setVisibleCount(PAGE_SIZE)
     if (listRef.current) listRef.current.scrollTop = 0
-  }, [query])
+  }, [])
 
-  useEffect(() => {
-    if (open) searchRef.current?.focus()
-  }, [open])
+  useEffect(() => () => clearCloseTimer(), [clearCloseTimer])
 
+  // 面板打开时，焦点可能仍在外面；Escape 需要在文档层兜住。
   useEffect(() => {
     if (!open) return
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') close()
+    }
     const closeOnOutside = (event: PointerEvent) => {
       if (panelRef.current?.contains(event.target as Node)) return
       close()
     }
+    document.addEventListener('keydown', onKeyDown)
     document.addEventListener('pointerdown', closeOnOutside)
-    return () => document.removeEventListener('pointerdown', closeOnOutside)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('pointerdown', closeOnOutside)
+    }
   }, [close, open])
 
+  // 高亮跟随阅读位置：滚动时取最靠近视口中心的那条用户发言。
   useEffect(() => {
     const container = scrollContainerRef.current
     if (!container || markersRef.current.length === 0) return
     const knownIds = new Set(markersRef.current.map((marker) => marker.id))
 
-    const updateActiveMarker = () => {
-      const viewportCenter = container.getBoundingClientRect().top + container.clientHeight / 2
+    const updateActive = () => {
+      const center = container.getBoundingClientRect().top + container.clientHeight / 2
       let closestId = markersRef.current[0]?.id ?? ''
       let closestDistance = Number.POSITIVE_INFINITY
       for (const element of markerElements(container)) {
         const id = element.dataset.userMessageId || ''
         if (!knownIds.has(id)) continue
         const rect = element.getBoundingClientRect()
-        const distance = Math.abs(rect.top + rect.height / 2 - viewportCenter)
+        const distance = Math.abs(rect.top + rect.height / 2 - center)
         if (distance < closestDistance) {
           closestDistance = distance
           closestId = id
         }
       }
-      setViewportActiveId((current) => (current === closestId ? current : closestId))
+      setActiveId((current) => (current === closestId ? current : closestId))
     }
-    const scheduleUpdate = () => {
+    const schedule = () => {
       if (frameRef.current !== null) return
       const requestFrame = window.requestAnimationFrame
         ?? ((callback: FrameRequestCallback) => window.setTimeout(() => callback(Date.now()), 16))
       frameRef.current = requestFrame(() => {
         frameRef.current = null
-        updateActiveMarker()
+        updateActive()
       })
     }
 
-    scheduleUpdate()
-    container.addEventListener('scroll', scheduleUpdate, { passive: true })
-    window.addEventListener('resize', scheduleUpdate)
+    schedule()
+    container.addEventListener('scroll', schedule, { passive: true })
+    window.addEventListener('resize', schedule)
     return () => {
-      container.removeEventListener('scroll', scheduleUpdate)
-      window.removeEventListener('resize', scheduleUpdate)
+      container.removeEventListener('scroll', schedule)
+      window.removeEventListener('resize', schedule)
       if (frameRef.current !== null) {
         if (window.cancelAnimationFrame) window.cancelAnimationFrame(frameRef.current)
         else window.clearTimeout(frameRef.current)
       }
       frameRef.current = null
     }
-  }, [markerIds, scrollContainerRef])
+  }, [markerKey, scrollContainerRef])
 
   useEffect(() => {
-    const currentMarkers = markersRef.current
-    if (!currentMarkers.some((marker) => marker.id === viewportActiveId)) {
-      setViewportActiveId(currentMarkers.at(-1)?.id ?? '')
-    }
-  }, [markerIds, viewportActiveId])
-
-  const onSearchChange = useCallback((event: ChangeEvent<HTMLInputElement>) => {
-    setQuery(event.target.value)
-  }, [])
+    if (!markers.some((marker) => marker.id === activeId)) setActiveId('')
+  }, [activeId, markerKey, markers])
 
   const onListScroll = useCallback(() => {
     const list = listRef.current
@@ -196,10 +206,9 @@ export function UserMessageNavigator({
   }, [filtered.length])
 
   const onPanelKeyDown = useCallback((event: KeyboardEvent<HTMLElement>) => {
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      close()
-    }
+    if (event.key !== 'Escape') return
+    event.preventDefault()
+    close()
   }, [close])
 
   if (markers.length === 0) return null
@@ -214,33 +223,29 @@ export function UserMessageNavigator({
       onKeyDown={onPanelKeyDown}
     >
       <button
-        className={`user-message-trigger ${styles.trigger}`}
+        className={`user-message-hotspot ${styles.hotspot}`}
         type="button"
+        aria-label="用户消息历史"
         aria-expanded={open}
         aria-controls={panelId}
-        aria-label={`用户消息历史：共 ${totalRounds} 轮`}
         title="用户消息历史"
-        onClick={() => (open ? close() : openPanel())}
-      >
-        <span
-          className={`user-message-progress ${styles.progress}${navigating ? ` loading ${styles.loading}` : ''}`}
-          role="progressbar"
-          aria-label="当前轮次位置"
-          aria-valuemin={1}
-          aria-valuemax={Math.max(1, totalRounds)}
-          aria-valuenow={Math.max(1, activeRound)}
-          style={progressStyle}
-        >
-          <span className={`user-message-progress-thumb ${styles.thumb}`} />
-        </span>
-        <span className={styles.triggerLabel} aria-hidden="true">{activeRound}</span>
-      </button>
+        onPointerEnter={handlePointerEnter}
+        onPointerLeave={handlePointerLeave}
+        onFocus={openPanel}
+        onClick={openPanel}
+      />
 
       {open ? (
-        <div id={panelId} className={`user-message-panel ${styles.panel}`} role="dialog" aria-label="用户消息历史">
+        <div
+          id={panelId}
+          className={`user-message-panel ${styles.panel}`}
+          role="dialog"
+          aria-label="用户消息历史"
+          onPointerEnter={handlePointerEnter}
+          onPointerLeave={handlePointerLeave}
+        >
           <div className={styles.searchRow}>
             <input
-              ref={searchRef}
               className={`user-message-search ${styles.search}`}
               type="search"
               value={query}
@@ -264,30 +269,33 @@ export function UserMessageNavigator({
           <div
             ref={listRef}
             className={`user-message-list ${styles.list}`}
-            role="list"
             onScroll={onListScroll}
           >
             {shown.length === 0 ? (
               <p className={styles.empty}>没有匹配的用户消息</p>
-            ) : shown.map((marker) => {
-              const current = marker.id === activeId
-              return (
-                <button
-                  key={marker.id}
-                  className={`user-message-item ${styles.item}${current ? ` active ${styles.itemActive}` : ''}`}
-                  type="button"
-                  role="listitem"
-                  aria-current={current ? 'true' : undefined}
-                  title={marker.content}
-                  onClick={() => activate(marker)}
-                >
-                  <span className={styles.itemRound}>第 {marker.integration_number} 轮</span>
-                  <span className={`user-message-item-text ${styles.itemText}`}>
-                    {compactUserMessagePreview(marker.content, 120)}
-                  </span>
-                </button>
-              )
-            })}
+            ) : (
+              <ul className={styles.listItems} role="list">
+                {shown.map((marker) => {
+                  const current = marker.id === activeId
+                  return (
+                    <li key={marker.id} className={styles.listItem} role="listitem">
+                      <button
+                        className={`user-message-item ${styles.item}${current ? ` active ${styles.itemActive}` : ''}`}
+                        type="button"
+                        aria-current={current ? 'true' : undefined}
+                        title={marker.content}
+                        onClick={() => activate(marker)}
+                      >
+                        <span className={styles.itemRound}>第 {marker.integration_number} 轮</span>
+                        <span className={`user-message-item-text ${styles.itemText}`}>
+                          {compactUserMessagePreview(marker.content, 120)}
+                        </span>
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
             {visibleCount < filtered.length ? (
               <button
                 className={`user-message-more ${styles.more}`}
@@ -302,7 +310,7 @@ export function UserMessageNavigator({
       ) : null}
 
       <span className={`user-message-progress-status ${styles.status}`} role="status" aria-live="polite">
-        {navigating ? '正在定位消息。' : ''}当前第 {Math.max(1, activeRound)} 轮，共 {Math.max(1, totalRounds)} 轮
+        {navigating ? '正在定位消息。' : ''}本对话共 {Math.max(1, totalRounds)} 轮
       </span>
     </div>
   )
