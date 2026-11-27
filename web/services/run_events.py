@@ -60,7 +60,9 @@ class RunEventJournal:
                 last = self.snapshot_events[-1] if self.snapshot_events else None
                 if (last and event.type in {"text_delta", "reasoning_delta"}
                         and all(last.get(key) == value.get(key)
-                                for key in ("type", "item_id", "response_id", "content_index"))):
+                                for key in ("type", "item_id", "response_id", "content_index", "request_id"))
+                        and (event.type != "reasoning_delta"
+                             or last.get("protocol_event_type") == value.get("protocol_event_type"))):
                     self.snapshot_size += (
                         _event_bytes(event.content) - 2
                         + _event_bytes(value.get("metadata", {})) - _event_bytes(last.get("metadata", {}))

@@ -89,7 +89,47 @@ export function buildHistoryItems(
           integrationNumber: round, content: message.content, attachments: message.attachments })
       }
     } else if (message?.role === 'assistant') {
-      if (message.reasoning) {
+      // Prefer structured reasoning items when the backend projected them.
+      // Identity decides ownership here just like the live reducer; the flat
+      // `reasoning` string stays as the fallback for older records.
+      const items = message.reasoning_items?.length ? message.reasoning_items : undefined
+      if (items) {
+        for (const entry of items) {
+          const content = entry.content || ''
+          if (!content) continue
+          const itemId = entry.item_id || ''
+          const responseId = entry.response_id || ''
+          let position = -1
+          if (itemId && responseId) {
+            for (let index = result.length - 1; index >= 0; index -= 1) {
+              const candidate = result[index]
+              if (candidate.kind !== 'reasoning') continue
+              if (candidate.providerItemId !== itemId) continue
+              if (candidate.providerResponseId !== responseId) continue
+              position = index
+              break
+            }
+          } else {
+            const candidate = result[activeReasoningPosition]
+            if (candidate?.kind === 'reasoning' && !candidate.providerItemId && !candidate.providerResponseId) {
+              position = activeReasoningPosition
+            }
+          }
+          if (position >= 0) {
+            const existing = result[position]
+            if (existing.kind !== 'reasoning') continue
+            result[position] = { ...existing, content: existing.content + content }
+          } else {
+            activeReasoningPosition = result.length
+            result.push({
+              id: `history_reasoning_${card.card_id}_${result.length}`, kind: 'reasoning',
+              content, streaming: false,
+              providerItemId: itemId || undefined, providerResponseId: responseId || undefined,
+              providerRequestId: entry.request_id || undefined,
+            })
+          }
+        }
+      } else if (message.reasoning) {
         const activeReasoning = result[activeReasoningPosition]
         if (activeReasoning?.kind === 'reasoning') {
           result[activeReasoningPosition] = {

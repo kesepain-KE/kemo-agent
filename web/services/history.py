@@ -181,6 +181,38 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
             else:
                 message["reasoning"] = str(payload.get("reasoning") or "")
                 trace["reasoning"] += str(payload.get("reasoning") or "")
+                # Read-only projection: expose the reasoning item identity that
+                # already exists in RAW so history groups cards the same way the
+                # live reducer does. Never rewrite SQLite, never leak provider_state.
+                reasoning_items: list[dict[str, str]] = []
+                card_response_id = payload.get("response_id")
+                card_request_id = payload.get("request_id")
+                for output in payload.get("provider_output") or []:
+                    if not isinstance(output, dict) or output.get("type") != "reasoning":
+                        continue
+                    parts = output.get("content") or output.get("summary") or ""
+                    if isinstance(parts, list):
+                        text = "".join(
+                            str(block.get("text") or "") for block in parts if isinstance(block, dict))
+                    else:
+                        text = str(parts)
+                    if not text:
+                        continue
+                    item: dict[str, str] = {"content": text}
+                    item_id = output.get("id")
+                    if isinstance(item_id, str) and item_id:
+                        item["item_id"] = item_id
+                    # response_id / request_id live on the card payload, not on
+                    # the projected reasoning item.
+                    if isinstance(card_response_id, str) and card_response_id:
+                        item["response_id"] = card_response_id
+                    if isinstance(card_request_id, str) and card_request_id:
+                        item["request_id"] = card_request_id
+                    reasoning_items.append(item)
+                if reasoning_items:
+                    message["reasoning_items"] = reasoning_items
+                if payload.get("retry_snapshot"):
+                    message["retry_snapshot"] = True
                 for output in payload.get("provider_output") or []:
                     if isinstance(output, dict):
                         for block in output.get("content") or []:
