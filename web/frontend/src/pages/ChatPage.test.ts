@@ -648,7 +648,7 @@ describe('reduceRunEvent', () => {
     expect(items[4]).toMatchObject({ kind: 'message', content: '最终正文', streaming: false, level: 'final' })
   })
 
-  it('临时正文结束前一思考组，后续工具共享新的思考组', () => {
+  it('无 item 身份时，临时正文结束前一思考组，后续工具共享新的思考组', () => {
     let items: ChatItem[] = []
     items = reduceRunEvent(items, { type: 'reasoning_delta', content: '第一段思考' })
     items = reduceRunEvent(items, { type: 'tool_call_start', tool_call_id: 'c1', tool_name: 'file' })
@@ -675,6 +675,73 @@ describe('reduceRunEvent', () => {
       kind: 'reasoning', content: '第二段思考', streaming: false,
     })
     expect(items[6]).toMatchObject({ kind: 'message', content: '最终正文', streaming: false, level: 'final' })
+  })
+
+  it('同一 reasoning item 跨阶段正文原位续写，不同 item 另开卡片', () => {
+    // Real captured sequence: one response emits reasoning, a commentary block,
+    // then MORE of the same reasoning item; the next response (after tools)
+    // emits a different item. The first must stay one card, the second must not
+    // inherit its tail.
+    const r1 = { request_id: 'req_1', response_id: 'resp_1', item_id: 'rs_1' }
+    const r2 = { request_id: 'req_2', response_id: 'resp_2', item_id: 'rs_2' }
+    let items: ChatItem[] = []
+    items = reduceRunEvent(items, { type: 'reasoning_delta', content: '先看当前工作区状态和远程', ...r1 })
+    items = reduceRunEvent(items, { type: 'text_delta', content: '先确认现场状态，再往下查。' })
+    items = reduceRunEvent(items, { type: 'reasoning_delta', content: '状态，然后读关键代码。', ...r1 })
+    items = reduceRunEvent(items, { type: 'tool_call_start', tool_call_id: 'c1', tool_name: 'shell' })
+    items = reduceRunEvent(items, { type: 'tool_call_result', tool_call_id: 'c1', tool_name: 'shell', result: { ok: true } })
+    items = reduceRunEvent(items, { type: 'reasoning_delta', content: '状态干净。现在开始查那个竞态。', ...r2 })
+
+    const reasoning = items.filter((item) => item.kind === 'reasoning')
+    expect(reasoning).toHaveLength(2)
+    // Same item: one card, complete text, original id preserved.
+    expect(reasoning[0]).toMatchObject({
+      kind: 'reasoning', content: '先看当前工作区状态和远程状态，然后读关键代码。',
+      providerItemId: 'rs_1', providerResponseId: 'resp_1',
+    })
+    // Different item: own card, no tail from the first.
+    expect(reasoning[1]).toMatchObject({
+      kind: 'reasoning', content: '状态干净。现在开始查那个竞态。',
+      providerItemId: 'rs_2', providerResponseId: 'resp_2',
+    })
+    expect(reasoning[0].kind === 'reasoning' && reasoning[0].content).not.toContain('状态干净')
+  })
+
+  it('同响应内不同 item 各开卡片，同 item 不同响应也不合并', () => {
+    let items: ChatItem[] = []
+    items = reduceRunEvent(items, {
+      type: 'reasoning_delta', content: '甲', request_id: 'req_1', response_id: 'resp_1', item_id: 'rs_a',
+    })
+    items = reduceRunEvent(items, {
+      type: 'reasoning_delta', content: '乙', request_id: 'req_1', response_id: 'resp_1', item_id: 'rs_b',
+    })
+    items = reduceRunEvent(items, {
+      type: 'reasoning_delta', content: '丙', request_id: 'req_2', response_id: 'resp_2', item_id: 'rs_a',
+    })
+    expect(items.map((item) => item.kind === 'reasoning' && item.content)).toEqual(['甲', '乙', '丙'])
+  })
+
+  it('重试后即使用相同 identity 也不合并', () => {
+    const identity = { request_id: 'req_1', response_id: 'resp_1', item_id: 'rs_1' }
+    let items: ChatItem[] = []
+    items = reduceRunEvent(items, { type: 'reasoning_delta', content: '第一次尝试', ...identity })
+    items = resetProviderResponseForRetry(items, {
+      type: 'error', metadata: {
+        partial_response: true, failed_attempt: 1, next_attempt: 2, failed_request_id: 'req_1',
+      },
+    })
+    items = reduceRunEvent(items, { type: 'reasoning_delta', content: '第二次尝试', ...identity })
+    const reasoning = items.filter((item) => item.kind === 'reasoning' && item.content)
+    expect(reasoning.map((item) => item.kind === 'reasoning' && item.content))
+      .toEqual(['第一次尝试', '第二次尝试'])
+  })
+
+  it('空 reasoning_delta 不建卡也不改动已有项', () => {
+    let items: ChatItem[] = []
+    items = reduceRunEvent(items, { type: 'reasoning_delta', content: '已有思考' })
+    const before = items
+    items = reduceRunEvent(items, { type: 'reasoning_delta', metadata: { phase: 'subagent', status: 'running' } })
+    expect(items).toBe(before)
   })
 
   it('按 tool_call_id 配对开始和结果', () => {
