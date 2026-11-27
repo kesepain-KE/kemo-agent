@@ -1063,34 +1063,23 @@ describe('AppShell navigation', () => {
       if (this === scroll) return { top: 100, bottom: 700, height: 600 } as DOMRect
       return originalBounds.call(this)
     })
-    const rail = screen.getByRole('button', { name: /轮次位置/ })
-    fireEvent.click(rail)
-    const wheel = within(screen.getByRole('group', { name: '对话轮次卡片' }))
-    const expectedCards = full.messages.filter((message) => message.role === 'user')
-      .map((message) => `第 ${message.integration_number} 轮：${message.content}`)
-    const readIndex = () => {
-      fireEvent.keyDown(rail, { key: 'Home' })
-      const labels: Array<string | null> = []
-      for (let i = 0; i <= expectedCards.length; i += 1) {
-        const label = wheel.getByRole('button', { current: true }).getAttribute('aria-label')
-        if (labels.at(-1) === label) break
-        labels.push(label)
-        fireEvent.keyDown(rail, { key: 'ArrowDown' })
-      }
-      return labels
+    const trigger = screen.getByRole('button', { name: /用户消息历史/ })
+    const openList = () => {
+      if (trigger.getAttribute('aria-expanded') !== 'true') fireEvent.click(trigger)
+      return within(screen.getByRole('list')).getAllByRole('listitem')
     }
-    const cards = readIndex()
-    expect(cards).toHaveLength(24)
-    expect(cards).toEqual(expectedCards)
-    expect(screen.getByRole('progressbar', { name: '当前预选轮次' })).toHaveAttribute('aria-valuemax', '24')
+    const expected = full.messages.filter((message) => message.role === 'user')
+    const readIndex = () => openList().map((item) => item.textContent?.replace(/\s+/g, '') ?? '')
+    const entries = readIndex()
+    expect(entries).toHaveLength(24)
+    expect(entries).toEqual(expected.map((message) => `第${message.integration_number}轮${message.content}`))
+    expect(screen.getByRole('progressbar', { name: '当前轮次位置' })).toHaveAttribute('aria-valuemax', '24')
     expect(scroll.querySelector('[data-user-message-id="history_card_s1_1_user"]')).toBeNull()
-    fireEvent.keyDown(rail, { key: 'Home' })
-    expect(screen.getByRole('button', { name: '第 1 轮：导航问题1' })).toHaveAttribute('aria-current', 'true')
     expect(requestedBefore.filter(Boolean)).toEqual(['45'])
-    fireEvent.keyDown(rail, { key: 'Enter' })
+    fireEvent.click(openList()[0])
     await waitFor(() => expect(scroll.querySelector('[data-user-message-id="history_card_s1_1_user"]')).not.toBeNull())
     await waitFor(() => expect(scrollTo).toHaveBeenLastCalledWith({ top: 424, behavior: 'smooth' }))
-    expect(readIndex()).toEqual(cards)
+    expect(readIndex()).toEqual(entries)
     expect(requestedBefore.filter(Boolean)).toEqual(['45', '23'])
     expect(screen.getByRole('status')).not.toHaveTextContent('正在定位消息')
   })
@@ -1133,15 +1122,15 @@ describe('AppShell navigation', () => {
       ['history', 'kesepain', 's1', 'page', 3],
     )?.status).toBe('error'))
     expect(screen.queryByText(/消息定位失败/)).not.toBeInTheDocument()
-    const rail = screen.getByRole('button', { name: /轮次位置/ })
-    fireEvent.click(rail)
-    fireEvent.keyDown(rail, { key: 'Home' })
-    fireEvent.keyDown(rail, { key: 'Enter' })
+    const trigger = screen.getByRole('button', { name: /用户消息历史/ })
+    fireEvent.click(trigger)
+    fireEvent.click(within(screen.getByRole('list')).getAllByRole('listitem')[0])
     expect(await screen.findByText(/消息定位失败.*navigation offline/)).toBeInTheDocument()
     expect(earlierRequests).toBe(2)
     expect(screen.getByRole('status')).not.toHaveTextContent('正在定位消息')
     fail = false
-    fireEvent.keyDown(rail, { key: 'Enter' })
+    fireEvent.click(trigger)
+    fireEvent.click(within(screen.getByRole('list')).getAllByRole('listitem')[0])
     await waitFor(() => expect(earlierRequests).toBe(3))
     expect(screen.getByRole('status')).toHaveTextContent('正在定位消息')
     await act(async () => { app.navigate('/chat?user=kesepain&session=s2') })
@@ -2451,7 +2440,7 @@ describe('AppShell navigation', () => {
     })
     expect(screen.getAllByText(prompt)).toHaveLength(2)
     expect(screen.getAllByText('失败尝试正文')).toHaveLength(1)
-    expect(screen.getByRole('progressbar', { name: '当前预选轮次' })).toHaveAttribute('aria-valuemax', '2')
+    expect(screen.getByRole('progressbar', { name: '当前轮次位置' })).toHaveAttribute('aria-valuemax', '2')
     expect(screen.getByRole('button', { name: '停止生成' })).toBeInTheDocument()
 
     closed = true
