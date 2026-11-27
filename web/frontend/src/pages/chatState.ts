@@ -269,6 +269,16 @@ function insertCurrentRoundItem(
   return [...items.slice(0, insertionIndex), item, ...items.slice(insertionIndex)]
 }
 
+function reasoningIdentity(event: RunEvent): { itemId: string; responseId: string; requestId?: string } | undefined {
+  // Ownership needs both IDs. A lone item_id is not unique across responses,
+  // and a lone response_id is not unique across items in the same response.
+  const itemId = String(event.item_id || '')
+  const responseId = String(event.response_id || '')
+  if (!itemId || !responseId) return undefined
+  const requestId = String(event.request_id || '') || undefined
+  return { itemId, responseId, requestId }
+}
+
 export function reduceRunEvent(items: ChatItem[], event: RunEvent): ChatItem[] {
   const integrationId = typeof event.metadata?.integration_id === 'string'
     ? event.metadata.integration_id : undefined
@@ -345,15 +355,47 @@ export function reduceRunEvent(items: ChatItem[], event: RunEvent): ChatItem[] {
     }]
   }
   if (event.type === 'reasoning_delta') {
+    // Empty deltas carry no content: never create a card and never disturb
+    // existing ones. Subagent phase markers use this shape upstream.
+    if (!event.content) return items
     if (event.content) {
       items = items.map((item, index) => index >= currentRoundStartIndex(items)
         && item.kind === 'message'
         && item.role === 'assistant'
         && item.streaming ? { ...item, streaming: false } : item)
     }
+    const identity = reasoningIdentity(event)
+    if (identity) {
+      // Identity decides ownership, streaming only decides display. A provider
+      // may emit reasoning, then a commentary block, then more of the SAME
+      // reasoning item; that must continue the original card even though the
+      // block paused it. A different item must never merge, even when the
+      // previous card is still streaming.
+      const owner = findLastCurrentRoundItemIndex(
+        items,
+        (item) => item.kind === 'reasoning'
+          && item.providerItemId === identity.itemId
+          && item.providerResponseId === identity.responseId
+          && !(identity.requestId && item.providerRequestId && item.providerRequestId !== identity.requestId),
+      )
+      if (owner >= 0) {
+        return items.map((item, position) => position === owner && item.kind === 'reasoning'
+          ? { ...item, content: item.content + event.content, streaming: true } : item)
+      }
+      return [...items.map((item, index) => index >= currentRoundStartIndex(items)
+        && item.kind === 'reasoning' && item.streaming ? { ...item, streaming: false } : item),
+        {
+          id: eventId('reasoning'), kind: 'reasoning', content: event.content, streaming: true,
+          providerItemId: identity.itemId, providerResponseId: identity.responseId,
+          providerRequestId: identity.requestId,
+        }]
+    }
+    // No identity on the event: fall back to the anonymous streaming rule so
+    // older backends keep their grouping behaviour.
     const index = findLastCurrentRoundItemIndex(
       items,
-      (item) => item.kind === 'reasoning' && Boolean(item.streaming),
+      (item) => item.kind === 'reasoning' && Boolean(item.streaming)
+        && !item.providerItemId && !item.providerResponseId,
     )
     if (index >= 0) {
       return items.map((item, position) => position === index && item.kind === 'reasoning' ? { ...item, content: item.content + (event.content || '') } : item)

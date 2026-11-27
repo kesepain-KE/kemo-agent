@@ -172,10 +172,19 @@ export interface HistoryMessage {
   level?: 'initial' | 'guidance' | 'interim' | 'final'
   guidance_id?: string
   reasoning?: string
+  reasoning_items?: HistoryReasoningItem[]
+  retry_snapshot?: boolean
   role: 'user' | 'assistant' | 'system' | 'tool' | string
   content: string
   attachments?: InputAttachment[]
   metadata?: Record<string, unknown>
+}
+
+export interface HistoryReasoningItem {
+  item_id?: string
+  response_id?: string
+  request_id?: string
+  content?: string
 }
 
 export interface InputAttachment {
@@ -1027,7 +1036,7 @@ export type ChatItem =
   | { id: string; kind: 'context_compression'; runId: string; status: 'started' | 'ready' | 'failed'; trigger: string; historyTokensBefore: number; historyTokensAfter: number; absorbedCards: number; content: string }
   | { id: string; kind: 'retry_boundary'; attempt: number; phase: 'snapshot' | 'active' }
   | { id: string; kind: 'media'; artifact: MediaArtifact }
-  | { id: string; kind: 'reasoning'; content: string; streaming?: boolean }
+  | { id: string; kind: 'reasoning'; content: string; streaming?: boolean; providerItemId?: string; providerResponseId?: string; providerRequestId?: string }
   | {
       id: string
       kind: 'tool'
