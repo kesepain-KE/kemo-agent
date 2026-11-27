@@ -1,115 +1,49 @@
-/* 与组件直接绑定，避免入口替换后遗失样式；所有视觉令牌来自当前 reference 主题。 */
+/* 用户消息历史面板：触发器 + 圆角面板（搜索 + 列表），视觉令牌来自当前主题。 */
+
 .navigator {
   position: absolute;
   z-index: 110;
   top: 50%;
   right: 12px;
-  width: min(490px, calc(100% - 24px));
-  height: min(420px, calc(100% - 32px));
   transform: translateY(-50%);
-  pointer-events: none;
-  container-type: size;
-}
-
-.wheel {
-  position: absolute;
-  inset: 0 44px 0 0;
-  visibility: hidden;
-  opacity: 0;
-  transform: translateX(10px);
-  transition: opacity var(--dur) var(--ease), transform var(--dur-slow) var(--ease-out), visibility var(--dur);
-  pointer-events: none;
-}
-.navigator[data-open="true"] .wheel { visibility: visible; opacity: 1; transform: none; pointer-events: auto; }
-
-.glow {
-  position: absolute;
-  inset: 12% 0;
-  border-radius: var(--r-full);
-  background: radial-gradient(ellipse at 72% 50%, var(--accent-soft-strong), transparent 70%);
-  filter: blur(12px);
-  pointer-events: none;
-}
-
-.card {
-  position: absolute;
-  left: var(--wheel-x);
-  top: var(--wheel-y);
-  width: min(166px, 48%);
-  min-height: 44px;
-  padding: 10px 12px;
   display: flex;
-  flex-direction: column;
   align-items: flex-start;
   gap: 8px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--r-lg);
-  background: color-mix(in srgb, var(--bg-raised) 94%, transparent);
-  color: var(--text-tertiary);
-  box-shadow: var(--shadow-md);
-  text-align: left;
-  transform: translate(-50%, -50%) scale(var(--wheel-scale));
-  transition: left var(--dur-slow) var(--ease-out), top var(--dur-slow) var(--ease-out),
-    transform var(--dur-slow) var(--ease-out), opacity var(--dur), width var(--dur),
-    border-color var(--dur), box-shadow var(--dur);
   pointer-events: none;
 }
-.navigator[data-open="true"] .card { pointer-events: auto; }
-.card:hover { border-color: var(--border-strong); color: var(--text-secondary); }
-.card:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-.card strong {
-  display: -webkit-box;
-  width: 100%;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  font-size: var(--t-xs);
-  line-height: 1.5;
-  font-weight: 500;
-}
 
-.card.active {
-  width: min(288px, 88%);
-  min-height: 120px;
-  max-height: calc(100% - 12px);
-  overflow: hidden;
-  padding: 16px 18px;
-  gap: 10px;
-  border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--border));
-  border-radius: var(--r-xl);
-  background: var(--bg-raised);
-  color: var(--text-primary);
-  backdrop-filter: blur(12px);
-  box-shadow: var(--shadow-lg), 0 0 0 4px var(--accent-soft);
-}
-.card.active strong { font-size: var(--t-md); font-weight: 600; line-height: 1.6; -webkit-line-clamp: 3; }
-.cardMeta { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
-.cardMeta small { color: var(--accent-text); font-size: var(--t-xs); font-weight: 650; }
-.cardMeta em { color: var(--text-faint); font-size: var(--t-2xs); font-style: normal; }
-.cardHint { display: flex; justify-content: space-between; width: 100%; padding-top: 8px; border-top: 1px solid var(--border-subtle); color: var(--text-tertiary); font-size: var(--t-2xs); }
-.cardHint > span { color: var(--accent); }
-
-.rail {
-  position: absolute;
-  top: 50%;
-  right: 0;
+/* 触发器：保留原有细长轨道的视觉与轮次位置指示。 */
+.trigger {
+  position: relative;
   width: 32px;
-  height: min(128px, calc(100% - 12px));
+  height: min(128px, 40vh);
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 0;
   border: 1px solid transparent;
   border-radius: var(--r-full);
-  transform: translateY(-50%);
-  pointer-events: auto;
-  cursor: pointer;
   background: color-mix(in srgb, var(--bg-app) 75%, transparent);
   backdrop-filter: blur(8px);
-  transition: border-color var(--dur), background var(--dur);
+  cursor: pointer;
+  pointer-events: auto;
+  transition: border-color var(--dur), background var(--dur), box-shadow var(--dur);
 }
-.rail:hover, .navigator[data-open="true"] .rail { border-color: var(--border-subtle); background: var(--bg-raised); box-shadow: var(--shadow-sm); }
-.rail:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.trigger:hover,
+.navigator[data-open='true'] .trigger {
+  border-color: var(--border-subtle);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-sm);
+}
+.trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.triggerLabel {
+  position: absolute;
+  bottom: 2px;
+  color: var(--text-tertiary);
+  font-size: 9px;
+  font-family: var(--font-mono);
+}
+
 .progress {
   position: relative;
   display: block;
@@ -131,25 +65,160 @@
   box-shadow: 0 0 0 4px var(--accent-soft);
   transition: top var(--dur-slow) var(--ease-out);
 }
-.railLabel { position: absolute; bottom: 2px; color: var(--text-tertiary); font-size: 9px; font-family: var(--font-mono); }
 .loading .thumb { animation: pulse .9s ease-in-out infinite alternate; }
-.status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; pointer-events: none; }
 
-@container (max-height: 240px) {
-  .card:not(.active) { visibility: hidden; pointer-events: none !important; }
-  .card.active { min-height: 0; padding: 10px 12px; gap: 6px; }
-  .card.active strong { -webkit-line-clamp: 2; font-size: var(--t-sm); }
-  .cardHint { display: none; }
+/* 面板：圆角容器，搜索在上，列表在下。 */
+.panel {
+  width: min(360px, calc(100vw - 88px));
+  max-height: min(560px, calc(100vh - 140px));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-xl);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-lg);
+  backdrop-filter: blur(12px);
+  pointer-events: auto;
+  animation: panelIn var(--dur) var(--ease-out);
 }
+
+.searchRow { position: relative; display: flex; align-items: center; }
+.search {
+  width: 100%;
+  padding: 9px 34px 9px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--bg-app) 60%, transparent);
+  color: var(--text-primary);
+  font-size: var(--t-sm);
+  line-height: 1.4;
+  transition: border-color var(--dur), background var(--dur);
+}
+.search::placeholder { color: var(--text-faint); }
+.search:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: var(--bg-raised);
+}
+.searchIcon {
+  position: absolute;
+  right: 10px;
+  width: 16px;
+  height: 16px;
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+.summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+}
+.summaryCount { color: var(--text-secondary); font-size: var(--t-xs); font-weight: 650; }
+.summaryHint { color: var(--text-faint); font-size: var(--t-2xs); }
+
+.list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 2px;
+}
+
+.item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--bg-app) 45%, transparent);
+  color: var(--text-tertiary);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--dur), background var(--dur), color var(--dur);
+}
+.item:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-raised);
+  color: var(--text-secondary);
+}
+.item:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.itemActive {
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--border));
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.itemRound {
+  color: var(--accent-text);
+  font-size: var(--t-2xs);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.itemText {
+  /* 截断：单行省略，完整内容走 title 提示。 */
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--t-xs);
+  line-height: 1.5;
+}
+
+.empty {
+  margin: 0;
+  padding: 18px 4px;
+  color: var(--text-faint);
+  font-size: var(--t-xs);
+  text-align: center;
+}
+
+.more {
+  margin-top: 2px;
+  padding: 8px;
+  border: 1px dashed var(--border-subtle);
+  border-radius: var(--r-lg);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: var(--t-2xs);
+  cursor: pointer;
+  transition: border-color var(--dur), color var(--dur);
+}
+.more:hover { border-color: var(--border-strong); color: var(--text-secondary); }
+
+.status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
 @media (max-width: 600px) {
-  .navigator { right: 8px; width: calc(100% - 16px); }
-  .wheel { right: 38px; }
-  .card.active { padding: 13px 14px; }
-  .card.active strong { font-size: var(--t-sm); }
-  .rail { width: 28px; }
+  .navigator { right: 8px; }
+  .panel { width: min(300px, calc(100vw - 72px)); padding: 10px; }
+  .item { padding: 8px 9px; }
 }
+
 @media (prefers-reduced-motion: reduce) {
-  .wheel, .card, .thumb { transition: none; }
+  .panel, .thumb { animation: none; transition: none; }
   .loading .thumb { animation: none; }
 }
+
 @keyframes pulse { from { opacity: .45; } to { opacity: 1; } }
+@keyframes panelIn { from { opacity: 0; transform: translateX(6px); } to { opacity: 1; transform: none; } }

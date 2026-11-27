@@ -2,8 +2,10 @@ import {
   useCallback,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
+  type ChangeEvent,
   type CSSProperties,
   type KeyboardEvent,
   type RefObject,
@@ -24,19 +26,11 @@ interface UserMessageNavigatorProps {
   onNavigate: (id: string) => void
 }
 
-type WheelCardStyle = CSSProperties & {
-  '--wheel-x': string
-  '--wheel-y': string
-  '--wheel-scale': number
-}
-
 type RoundProgressStyle = CSSProperties & {
   '--round-progress': string
 }
 
-const CLOSE_DELAY_MS = 180
-const WHEEL_THROTTLE_MS = 75
-const WINDOW_RADIUS = 10
+const PAGE_SIZE = 60
 
 export function compactUserMessagePreview(content: string, limit = 96) {
   const compact = content
@@ -60,37 +54,6 @@ function clamp(value: number, minimum: number, maximum: number) {
   return Math.min(Math.max(value, minimum), maximum)
 }
 
-function wheelAngle(index: number, count: number, activeIndex: number) {
-  if (count <= 1 || index === activeIndex) return 180
-  if (index < activeIndex) {
-    return 90 + (index / Math.max(1, activeIndex)) * 90
-  }
-  return 180 + ((index - activeIndex) / Math.max(1, count - activeIndex - 1)) * 90
-}
-
-function wheelPosition(index: number, count: number, activeIndex: number) {
-  const angle = wheelAngle(index, count, activeIndex)
-  const radians = (angle * Math.PI) / 180
-  return {
-    angle,
-    // 使用百分比弧线，让预览卡片随聊天区域缩放，不再依赖旧版固定 540px 画布。
-    x: 78 + 32 * Math.cos(radians),
-    y: 50 - 37 * Math.sin(radians),
-  }
-}
-
-function wheelCardStyle(index: number, count: number, activeIndex: number): WheelCardStyle {
-  const position = wheelPosition(index, count, activeIndex)
-  const distance = Math.abs(activeIndex - index)
-  return {
-    '--wheel-x': `${position.x}%`,
-    '--wheel-y': `${position.y}%`,
-    '--wheel-scale': index === activeIndex ? 1 : Math.max(.78, .94 - distance * .025),
-    opacity: index === activeIndex ? 1 : Math.max(.2, .72 - distance * .07),
-    zIndex: index === activeIndex ? 100 : Math.max(1, 50 - distance),
-  }
-}
-
 export function UserMessageNavigator({
   markers,
   scrollContainerRef,
@@ -99,138 +62,75 @@ export function UserMessageNavigator({
   onNavigate,
 }: UserMessageNavigatorProps) {
   const markerIds = markers.map((marker) => marker.id).join('\u0001')
-  const [viewportActiveId, setViewportActiveId] = useState(markers.at(-1)?.id ?? '')
-  const [previewId, setPreviewId] = useState('')
   const [open, setOpen] = useState(false)
-  const navigatorRef = useRef<HTMLElement | null>(null)
-  const railRef = useRef<HTMLDivElement | null>(null)
-  const wheelId = useId()
+  const [query, setQuery] = useState('')
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
+  const [viewportActiveId, setViewportActiveId] = useState(markers.at(-1)?.id ?? '')
+  const panelRef = useRef<HTMLDivElement | null>(null)
+  const listRef = useRef<HTMLDivElement | null>(null)
+  const searchRef = useRef<HTMLInputElement | null>(null)
+  const panelId = useId()
   const frameRef = useRef<number | null>(null)
-  const closeTimerRef = useRef<number | null>(null)
-  const lastWheelTimeRef = useRef(Number.NEGATIVE_INFINITY)
   const markersRef = useRef(markers)
-  const previewCache = useRef(new Map<string, string>())
   markersRef.current = markers
 
-  const activeId = markers.some((marker) => marker.id === previewId)
-    ? previewId
-    : markers.some((marker) => marker.id === viewportActiveId)
-      ? viewportActiveId
-      : markers.at(-1)?.id ?? ''
-  const activeIndex = Math.max(0, markers.findIndex((marker) => marker.id === activeId))
-  const selectedRound = markers[activeIndex]?.integration_number ?? markers.at(-1)?.integration_number ?? 1
-  const globalRoundCount = markers.reduce(
-    (count, marker) => Math.max(count, marker.integration_number),
-    Math.max(integrationCount, selectedRound),
-  )
-  const roundProgress = globalRoundCount <= 1
-    ? 1
-    : clamp((selectedRound - 1) / (globalRoundCount - 1), 0, 1)
-  const progressStyle: RoundProgressStyle = {
-    '--round-progress': `${roundProgress * 100}%`,
-  }
+  // Only this conversation's user messages are searched: markers already
+  // contain exactly the user turns of the active session.
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    if (!needle) return markers
+    return markers.filter((marker) => marker.content.toLowerCase().includes(needle))
+  }, [markers, query])
 
-  const clearCloseTimer = useCallback(() => {
-    if (closeTimerRef.current === null) return
-    window.clearTimeout(closeTimerRef.current)
-    closeTimerRef.current = null
+  const totalRounds = Math.max(
+    integrationCount,
+    markers.reduce((count, marker) => Math.max(count, marker.integration_number), 0),
+  )
+
+  const activeId = markers.some((marker) => marker.id === viewportActiveId)
+    ? viewportActiveId
+    : markers.at(-1)?.id ?? ''
+  const activeRound = markers.find((marker) => marker.id === activeId)?.integration_number ?? totalRounds
+  const roundProgress = totalRounds <= 1 ? 1 : clamp((activeRound - 1) / (totalRounds - 1), 0, 1)
+  const progressStyle: RoundProgressStyle = { '--round-progress': `${roundProgress * 100}%` }
+
+  const close = useCallback(() => {
+    setOpen(false)
+    setQuery('')
+    setVisibleCount(PAGE_SIZE)
   }, [])
 
-  const openWheel = useCallback(() => {
-    clearCloseTimer()
-    setOpen(true)
-  }, [clearCloseTimer])
-
-  const scheduleClose = useCallback(() => {
-    clearCloseTimer()
-    closeTimerRef.current = window.setTimeout(() => {
-      setOpen(false)
-      setPreviewId('')
-    }, CLOSE_DELAY_MS)
-  }, [clearCloseTimer])
-
-  const previewAt = useCallback((index: number) => {
-    const marker = markers[clamp(index, 0, Math.max(0, markers.length - 1))]
-    if (!marker) return
-    clearCloseTimer()
-    setPreviewId(marker.id)
-    setOpen(true)
-  }, [clearCloseTimer, markers])
-
-  const movePreview = useCallback((direction: -1 | 1) => {
-    const currentMarkers = markersRef.current
-    const currentIndex = currentMarkers.findIndex((marker) => marker.id === activeId)
-    const marker = currentMarkers[clamp(currentIndex + direction, 0, Math.max(0, currentMarkers.length - 1))]
-    if (!marker) return
-    clearCloseTimer()
-    setPreviewId(marker.id)
-    setOpen(true)
-  }, [activeId, clearCloseTimer])
+  const openPanel = useCallback(() => {
+    setOpen((current) => (current ? current : true))
+  }, [])
 
   const activate = useCallback((marker: UserMessageMarker) => {
     setViewportActiveId(marker.id)
-    setPreviewId(marker.id)
     onNavigate(marker.id)
+    setOpen(false)
+    setQuery('')
+    setVisibleCount(PAGE_SIZE)
   }, [onNavigate])
 
-  const handleWheel = useCallback((event: WheelEvent) => {
-    event.preventDefault()
-    const now = performance.now()
-    if (now - lastWheelTimeRef.current < WHEEL_THROTTLE_MS) return
-    lastWheelTimeRef.current = now
-    if (event.deltaY > 0) movePreview(1)
-    else if (event.deltaY < 0) movePreview(-1)
-  }, [movePreview])
+  // Reset paging whenever the filter changes so a new search starts at the top.
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE)
+    if (listRef.current) listRef.current.scrollTop = 0
+  }, [query])
 
   useEffect(() => {
-    const navigator = navigatorRef.current
-    if (!navigator) return
-    navigator.addEventListener('wheel', handleWheel, { passive: false })
-    return () => navigator.removeEventListener('wheel', handleWheel)
-  }, [handleWheel])
-
-  const handleKeyDown = useCallback((event: KeyboardEvent<HTMLElement>) => {
-    if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
-      event.preventDefault()
-      movePreview(-1)
-    } else if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
-      event.preventDefault()
-      movePreview(1)
-    } else if (event.key === 'Home' || event.key === 'End') {
-      event.preventDefault()
-      const marker = event.key === 'Home' ? markersRef.current[0] : markersRef.current.at(-1)
-      if (marker) {
-        clearCloseTimer()
-        setPreviewId(marker.id)
-        setOpen(true)
-      }
-    } else if (event.key === 'Enter' || event.key === ' ') {
-      // 卡片使用自身的原生按钮激活；轨道键盘操作才从预选轮次定位。
-      if (event.target !== railRef.current) return
-      event.preventDefault()
-      const marker = markersRef.current.find((item) => item.id === activeId)
-      if (open && marker) activate(marker)
-      else openWheel()
-    } else if (event.key === 'Escape') {
-      event.preventDefault()
-      clearCloseTimer()
-      railRef.current?.focus()
-      setOpen(false)
-      setPreviewId('')
-    }
-  }, [activate, activeId, clearCloseTimer, movePreview, open, openWheel])
+    if (open) searchRef.current?.focus()
+  }, [open])
 
   useEffect(() => {
     if (!open) return
     const closeOnOutside = (event: PointerEvent) => {
-      if (navigatorRef.current?.contains(event.target as Node)) return
-      clearCloseTimer()
-      setOpen(false)
-      setPreviewId('')
+      if (panelRef.current?.contains(event.target as Node)) return
+      close()
     }
     document.addEventListener('pointerdown', closeOnOutside)
     return () => document.removeEventListener('pointerdown', closeOnOutside)
-  }, [clearCloseTimer, open])
+  }, [close, open])
 
   useEffect(() => {
     const container = scrollContainerRef.current
@@ -251,11 +151,12 @@ export function UserMessageNavigator({
           closestId = id
         }
       }
-      setViewportActiveId((current) => current === closestId ? current : closestId)
+      setViewportActiveId((current) => (current === closestId ? current : closestId))
     }
     const scheduleUpdate = () => {
       if (frameRef.current !== null) return
-      const requestFrame = window.requestAnimationFrame ?? ((callback: FrameRequestCallback) => window.setTimeout(() => callback(Date.now()), 16))
+      const requestFrame = window.requestAnimationFrame
+        ?? ((callback: FrameRequestCallback) => window.setTimeout(() => callback(Date.now()), 16))
       frameRef.current = requestFrame(() => {
         frameRef.current = null
         updateActiveMarker()
@@ -281,100 +182,128 @@ export function UserMessageNavigator({
     if (!currentMarkers.some((marker) => marker.id === viewportActiveId)) {
       setViewportActiveId(currentMarkers.at(-1)?.id ?? '')
     }
-    if (!currentMarkers.some((marker) => marker.id === previewId)) setPreviewId('')
-  }, [markerIds, previewId, viewportActiveId])
+  }, [markerIds, viewportActiveId])
 
-  useEffect(() => () => clearCloseTimer(), [clearCloseTimer])
+  const onSearchChange = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+    setQuery(event.target.value)
+  }, [])
+
+  const onListScroll = useCallback(() => {
+    const list = listRef.current
+    if (!list) return
+    if (list.scrollTop + list.clientHeight < list.scrollHeight - 48) return
+    setVisibleCount((current) => (current >= filtered.length ? current : current + PAGE_SIZE))
+  }, [filtered.length])
+
+  const onPanelKeyDown = useCallback((event: KeyboardEvent<HTMLElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      close()
+    }
+  }, [close])
 
   if (markers.length === 0) return null
 
-  const windowStart = Math.max(0, activeIndex - WINDOW_RADIUS)
-  const windowEnd = Math.min(markers.length, activeIndex + WINDOW_RADIUS + 1)
+  const shown = filtered.slice(0, visibleCount)
 
   return (
-    <nav
-      ref={navigatorRef}
+    <div
+      ref={panelRef}
       className={`user-message-navigator ${styles.navigator}`}
-      aria-label="用户消息导航"
       data-open={open}
-      onPointerEnter={(event) => { if (event.pointerType !== 'touch') openWheel() }}
-      onPointerLeave={(event) => { if (event.pointerType !== 'touch') scheduleClose() }}
-      onFocus={openWheel}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) scheduleClose()
-      }}
+      onKeyDown={onPanelKeyDown}
     >
-      <div id={wheelId} className={`user-message-wheel ${styles.wheel}`} aria-hidden={!open} aria-label="对话轮次卡片" role="group">
-        <span className={styles.glow} aria-hidden="true" />
-        {open ? (
-          <>
-            {markers.slice(windowStart, windowEnd).map((marker, offset) => {
-              const index = windowStart + offset
-              let preview = previewCache.current.get(marker.id)
-              if (preview === undefined) {
-                preview = compactUserMessagePreview(marker.content)
-                previewCache.current.set(marker.id, preview)
-              }
-              const active = index === activeIndex
-              const angle = wheelPosition(index, markers.length, activeIndex).angle
-              return (
-                <button
-                  key={marker.id}
-                  className={`user-message-wheel-card ${styles.card}${active ? ` active ${styles.active}` : ''}`}
-                  style={wheelCardStyle(index, markers.length, activeIndex)}
-                  type="button"
-                  data-wheel-angle={Math.round(angle)}
-                  aria-current={active ? 'true' : undefined}
-                  aria-label={`第 ${marker.integration_number} 轮：${preview}`}
-                  onPointerEnter={() => previewAt(index)}
-                  onFocus={() => previewAt(index)}
-                  onPointerDown={(event) => {
-                    if (typeof event.button !== 'number' || event.button === 0) activate(marker)
-                  }}
-                  onClick={(event) => {
-                    if (event.detail === 0) activate(marker)
-                  }}
-                  onKeyDown={handleKeyDown}
-                >
-                  {active ? <span className={styles.cardMeta}><small>第 {marker.integration_number} 轮</small><em>{globalRoundCount} 轮对话</em></span> : null}
-                  <strong>{active ? `“${preview}”` : preview}</strong>
-                  {active ? <span className={styles.cardHint}>点击定位这一轮 <span aria-hidden="true">↗</span></span> : null}
-                </button>
-              )
-            })}
-          </>
-        ) : null}
-      </div>
-
-      <div
-        ref={railRef}
-        className={`user-message-rail ${styles.rail}`}
-        role="button"
-        aria-label={`轮次位置：当前预选第 ${selectedRound} 轮，共 ${globalRoundCount} 轮`}
+      <button
+        className={`user-message-trigger ${styles.trigger}`}
+        type="button"
         aria-expanded={open}
-        aria-controls={wheelId}
-        title="滚轮选轮 · 点击卡片定位"
-        onClick={openWheel}
-        onFocus={openWheel}
-        onKeyDown={handleKeyDown}
-        tabIndex={0}
+        aria-controls={panelId}
+        aria-label={`用户消息历史：共 ${totalRounds} 轮`}
+        title="用户消息历史"
+        onClick={() => (open ? close() : openPanel())}
       >
         <span
           className={`user-message-progress ${styles.progress}${navigating ? ` loading ${styles.loading}` : ''}`}
           role="progressbar"
-          aria-label="当前预选轮次"
+          aria-label="当前轮次位置"
           aria-valuemin={1}
-          aria-valuemax={globalRoundCount}
-          aria-valuenow={selectedRound}
+          aria-valuemax={Math.max(1, totalRounds)}
+          aria-valuenow={Math.max(1, activeRound)}
           style={progressStyle}
         >
           <span className={`user-message-progress-thumb ${styles.thumb}`} />
         </span>
-        <span className={styles.railLabel} aria-hidden="true">{selectedRound}</span>
-      </div>
+        <span className={styles.triggerLabel} aria-hidden="true">{activeRound}</span>
+      </button>
+
+      {open ? (
+        <div id={panelId} className={`user-message-panel ${styles.panel}`} role="dialog" aria-label="用户消息历史">
+          <div className={styles.searchRow}>
+            <input
+              ref={searchRef}
+              className={`user-message-search ${styles.search}`}
+              type="search"
+              value={query}
+              onChange={onSearchChange}
+              placeholder="搜索本对话的用户消息"
+              aria-label="搜索本对话的用户消息"
+            />
+            <svg className={styles.searchIcon} viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" strokeWidth="2" />
+              <path d="M16.5 16.5 21 21" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+            </svg>
+          </div>
+
+          <div className={styles.summary}>
+            <span className={styles.summaryCount}>
+              {query.trim() ? `匹配 ${filtered.length} 条` : `${totalRounds} 轮对话`}
+            </span>
+            <span className={styles.summaryHint}>仅本对话的用户消息</span>
+          </div>
+
+          <div
+            ref={listRef}
+            className={`user-message-list ${styles.list}`}
+            role="list"
+            onScroll={onListScroll}
+          >
+            {shown.length === 0 ? (
+              <p className={styles.empty}>没有匹配的用户消息</p>
+            ) : shown.map((marker) => {
+              const current = marker.id === activeId
+              return (
+                <button
+                  key={marker.id}
+                  className={`user-message-item ${styles.item}${current ? ` active ${styles.itemActive}` : ''}`}
+                  type="button"
+                  role="listitem"
+                  aria-current={current ? 'true' : undefined}
+                  title={marker.content}
+                  onClick={() => activate(marker)}
+                >
+                  <span className={styles.itemRound}>第 {marker.integration_number} 轮</span>
+                  <span className={`user-message-item-text ${styles.itemText}`}>
+                    {compactUserMessagePreview(marker.content, 120)}
+                  </span>
+                </button>
+              )
+            })}
+            {visibleCount < filtered.length ? (
+              <button
+                className={`user-message-more ${styles.more}`}
+                type="button"
+                onClick={() => setVisibleCount((current) => current + PAGE_SIZE)}
+              >
+                继续显示（还有 {filtered.length - visibleCount} 条）
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
       <span className={`user-message-progress-status ${styles.status}`} role="status" aria-live="polite">
-        {navigating ? '正在定位消息。' : ''}当前预选第 {selectedRound} 轮，共 {globalRoundCount} 轮
+        {navigating ? '正在定位消息。' : ''}当前第 {Math.max(1, activeRound)} 轮，共 {Math.max(1, totalRounds)} 轮
       </span>
-    </nav>
+    </div>
   )
 }
