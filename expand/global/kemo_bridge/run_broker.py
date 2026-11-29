@@ -16,7 +16,7 @@ import time
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, AsyncIterator, Iterator
+from typing import Any, AsyncGenerator, AsyncIterator, Iterator
 
 import httpx
 
@@ -529,7 +529,7 @@ class RunBroker:
         after: int = 0,
         *,
         session_id: str = "",
-    ) -> AsyncIterator[StoredEvent | None]:
+    ) -> AsyncGenerator[StoredEvent | None, None]:
         try:
             canonical_run_id = self.store.canonical_id(username, run_id)
         except (KeyError, PermissionError):

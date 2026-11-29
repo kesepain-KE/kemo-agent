@@ -17,7 +17,8 @@ const errors = {
   external_user_in_use: '请先在对外凭据中删除仍绑定到其他用户的实例。',
   external_key_not_copyable: '旧密钥无法复制，请先刷新。',
   workspace_credentials_unavailable: '出站凭据存储不可用，请核对本地文件。',
-  invalid_outbound_credential: '请检查对端地址、登记 UUID、密钥和本机用户名；用户名不能重复。',
+  invalid_outbound_credential: '请检查对端地址、对端 UUID、密钥和本机用户名。',
+  outbound_identity_conflict: '这个配对的身份不能更改。请在对端重新登记后导入新凭据。',
 }
 const events = {
   message_received: '信息回传', device_action_ack: '信息回传',
@@ -148,8 +149,8 @@ export function mountAdmin(kemo) {
     node.addEventListener('click', () => void run(callback))
     parent.append(node)
   }
-  async function copyKey(operation, peer_id, params = {}) {
-    const { clipboard_text: secret } = await api(operation, { peer_id, ...params })
+  async function copyKey(operation, peer_id, params = { peer_id }) {
+    const { clipboard_text: secret } = await api(operation, params)
     if (await copy(secret)) {
       text('#message', '已复制密钥')
     } else {
@@ -247,6 +248,7 @@ export function mountAdmin(kemo) {
     const id = form.elements.peer_id
     const key = form.elements.secret
     form.elements.label.value = peer.label || ''
+    form.elements.trace_allowed.checked = Boolean(peer.trace_allowed)
     id.value = peer.peer_id || ''
     id.readOnly = Boolean(peer.peer_id)
     key.placeholder = peer.peer_id ? '•••• ' + peer.secret_hint : '保存时分配'
@@ -265,7 +267,8 @@ export function mountAdmin(kemo) {
     }))
     copy.addEventListener('click', () => void run(() => copyKey('copy_external_key', peer.peer_id)))
     listen(form, async () => {
-      const payload = { peer_id: field(form, 'peer_id'), label: field(form, 'label') || null }
+      const payload = { peer_id: field(form, 'peer_id'), label: field(form, 'label') || null,
+        trace_allowed: form.elements.trace_allowed.checked }
       const saved = await api(peer.peer_id ? 'edit_peer' : 'create_external', payload)
       form.replaceWith(externalCard({ ...saved, can_copy: Boolean(saved.secret || peer.can_copy || !copy.disabled) }))
       text('#message', '已保存')
@@ -281,19 +284,38 @@ export function mountAdmin(kemo) {
     return form
   }
 
+  function editOutbound(item = {}) {
+    const form = $('#outbound-credential-form')
+    form.reset()
+    for (const name of ['target_id', 'url', 'instance_uuid', 'label']) {
+      form.elements[name].value = item[name] ?? ''
+    }
+    form.elements.instance_uuid.readOnly = Boolean(item.instance_uuid)
+    form.elements.secret.required = !item.target_id
+    form.elements.secret.placeholder = item.target_id ? '留空保留原密钥' : ''
+    form.elements.allowed_users.placeholder = item.target_id ? '留空保留原授权' : '逗号分隔；留空仅 kesepain'
+    $('#cancel-outbound-edit').hidden = !item.target_id
+    if (item.target_id) {
+      $('#outbound-editor').open = true
+      form.elements.url.focus()
+    }
+  }
+
   async function loadOutbound() {
     const data = await api('snapshot', { view: 'outbound' })
     $('#add-instance').disabled = !data.exposed_user
     $('#external-user-needed').hidden = Boolean(data.exposed_user)
     $('#external-cards').replaceChildren(...data.peers.map(externalCard))
     updateEmpty()
-    if (data.legacy_error) text('#message', errors[data.legacy_error] ?? data.legacy_error)
-    $('#legacy-credentials').hidden = !data.legacy_items.length
-    rows('#legacy-rows', data.legacy_items, (row, item) => {
+    if (data.outbound_error) text('#message', errors[data.outbound_error] ?? data.outbound_error)
+    $('#outbound-credentials').hidden = !data.outbound_items.length
+    rows('#outbound-rows', data.outbound_items, (row, item) => {
       cell(row, item.label)
       cell(row, item.url)
-      cell(row, item.peer_id)
-      button(cell(row, ''), '复制密钥', () => copyKey('copy_legacy_key', item.peer_id, { url: item.url }))
+      cell(row, item.instance_uuid ?? '未核验')
+      const controls = cell(row, '')
+      button(controls, '编辑', () => editOutbound(item))
+      button(controls, '复制密钥', () => copyKey('copy_outbound_key', item.instance_uuid, { target_id: item.target_id }))
     }, 4)
   }
 
@@ -347,14 +369,16 @@ export function mountAdmin(kemo) {
     card.elements.label.focus()
   })
   $('#external-user-needed').addEventListener('click', () => selectView('bindings'))
+  $('#cancel-outbound-edit').addEventListener('click', () => editOutbound())
 
   listen($('#outbound-credential-form'), async form => {
-    const data = Object.fromEntries(['url', 'peer_id', 'label', 'secret'].map(name => [name, field(form, name)]))
+    const data = Object.fromEntries(['url', 'instance_uuid', 'label', 'secret'].map(name => [name, field(form, name)]))
+    if (field(form, 'target_id')) data.target_id = field(form, 'target_id')
     const users = field(form, 'allowed_users')
     if (users) data.allowed_users = users.split(',').map(user => user.trim())
     form.elements.secret.value = ''
     await api('import_outbound_credential', data)
-    form.reset()
+    editOutbound()
     await loadOutbound()
     text('#message', '出站凭据已保存')
   })

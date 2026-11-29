@@ -5,10 +5,10 @@ from typing import cast
 from uuid import UUID
 
 import start_expand
-from admin_console import legacy_credentials, legacy_items, outbound_snapshot, save_public_url, snapshot
+from admin_console import outbound_snapshot, save_public_url, snapshot
 from artifact_store import ArtifactStore
 from bridge_config import BASE_DIR, USERS_DIR
-from outbound_credentials import VAULT_NAME, import_credential
+from outbound_credentials import VAULT_NAME, copy_outbound_key, import_credential, list_outbound
 from peer_store import BridgeError, PeerStore
 
 
@@ -20,16 +20,14 @@ def _uuid(value: object) -> str:
 
 
 def dispatch(operation: str, data: dict) -> dict:
+    vault = BASE_DIR / VAULT_NAME
+    if operation == "list_outbound_credentials":
+        return {"items": list_outbound(vault)}
+    if operation == "copy_outbound_key":
+        return {"clipboard_text": copy_outbound_key(vault, data.get("target_id"))}
     if operation == "import_outbound_credential":
-        return import_credential(BASE_DIR / VAULT_NAME, data)
-    if operation == "list_legacy_credentials":
-        return {"items": legacy_items()}
-    if operation == "copy_legacy_key":
-        peer_id = _uuid(data.get("peer_id"))
-        for row in legacy_credentials():
-            if (row["url"], row["peer_id"]) == (data.get("url"), peer_id):
-                return {"clipboard_text": row["secret"]}
-        raise BridgeError(404, "outbound_credential_not_found")
+        peers = PeerStore(BASE_DIR / "_bridge_peers.sqlite3", USERS_DIR)
+        return import_credential(vault, data, local_uuid=peers.local_identity()["instance_uuid"])
     if operation == "save_public_url":
         save_public_url(data.get("public_url"))
         return {"ok": True}
@@ -49,7 +47,8 @@ def dispatch(operation: str, data: dict) -> dict:
     if operation == "create_external":
         if data.keys() & {"channel", "bound_user"}:
             raise BridgeError(403, "peer_identity_immutable")
-        return peers.create_external(_uuid(data.get("peer_id")), label=data.get("label"))
+        return peers.create_external(_uuid(data.get("peer_id")), label=data.get("label"),
+                                     trace_allowed=data.get("trace_allowed", False))
     if operation == "edit_peer":
         return peers.update(_uuid(data.get("peer_id")), {k: v for k, v in data.items() if k != "peer_id"})
     if operation == "rotate_peer":

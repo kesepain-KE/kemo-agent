@@ -1,3 +1,4 @@
+import hashlib
 import json
 import subprocess
 import sys
@@ -106,10 +107,11 @@ def test_old_credentials_stay_separate_and_readable_in_workspace(bridge):
     vault = module.BASE_DIR / "_workspace_credentials.yaml"
     vault.write_text(yaml.safe_dump({"access_key": "unused-admin-key", "outbound": [row]}), encoding="utf-8")
     previous = vault.read_bytes()
-    visible = [{k: v for k, v in row.items() if k != "secret"}]
-    assert console("list_legacy_credentials")["items"] == visible
-    assert console("snapshot", view="outbound")["legacy_items"] == visible
-    assert console("copy_legacy_key", url=row["url"], peer_id=peer_id)["clipboard_text"] == row["secret"]
+    target = hashlib.sha256(f"{row['url']}\n{peer_id}".encode()).hexdigest()[:32]
+    visible = [{"url": row["url"], "label": row["label"], "target_id": target}]
+    assert console("list_outbound_credentials")["items"] == visible
+    assert console("snapshot", view="outbound")["outbound_items"] == visible
+    assert console("copy_outbound_key", target_id=target)["clipboard_text"] == row["secret"]
     assert client.get("/peer/v1/version", headers=peer_headers(row)).status_code == 401
     assert console("snapshot")["external_count"] == 0 and vault.read_bytes() == previous
 
@@ -133,7 +135,7 @@ def test_outbound_snapshot_does_not_probe_daemon_or_hide_cards_if_old_vault_is_i
     assert view["exposed_user"] == "alice"
     assert [row["peer_id"] for row in view["peers"]] == [peer["peer_id"]]
     assert view["peers"][0]["can_copy"] and peer["secret"] not in json.dumps(view)
-    assert view["legacy_items"] == [] and view["legacy_error"] == "workspace_credentials_unavailable"
+    assert view["outbound_items"] == [] and view["outbound_error"] == "workspace_credentials_unavailable"
 
 
 def test_read_only_workspace_child_does_not_load_http_framework(bridge):
@@ -145,7 +147,7 @@ from workspace_actions import execute
 
 context = {"source": "module_ui", "workspace_instance": True}
 for data in ({"operation": "snapshot"}, {"operation": "snapshot", "data": {"view": "outbound"}},
-             {"operation": "logs"}, {"operation": "list_legacy_credentials"}):
+             {"operation": "logs"}, {"operation": "list_outbound_credentials"}):
     assert execute("bridge_admin", data, context=context).get("ok") is not False
 assert execute("panel_status", {}, context={"source": "module_panel_status"})["bridge_state"]
 assert "fastapi" not in sys.modules and "pydantic" not in sys.modules

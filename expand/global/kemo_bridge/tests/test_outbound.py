@@ -3,15 +3,16 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
+import socket
 import sqlite3
 import stat
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs
 from uuid import uuid4
 
 import httpx
@@ -34,10 +35,28 @@ def credential(**changes):
 
 
 def install(**changes):
+    """Seed an existing outbound vault without registering a new pair."""
+    from bridge_config import BASE_DIR
+    from outbound_credentials import VAULT_NAME, _target
+
     row = credential(**changes)
-    result = admin("import_outbound_credential", row)
-    assert result["ok"] and row["secret"] not in json.dumps(result)
-    return result["target_id"]
+    path = BASE_DIR / VAULT_NAME
+    vault = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
+    rows = vault.setdefault("outbound", [])
+    target = _target(row)
+    for i, old in enumerate(rows):
+        if _target(old).target_id == target.target_id:
+            rows[i] = row
+            break
+    else:
+        rows.append(row)
+    path.write_text(yaml.safe_dump(vault, allow_unicode=True), encoding="utf-8")
+    return target.target_id
+
+
+def pairing(**changes):
+    return {"url": "http://remote.example.test", "instance_uuid": str(uuid4()),
+            "label": "远端", "secret": "remote-issued-key", **changes}
 
 
 def call(command, *, user="kesepain", **args):
@@ -47,24 +66,26 @@ def call(command, *, user="kesepain", **args):
 
 
 def mock_http(monkeypatch, handler, *, version=None, before_write=None):
-    client = httpx.Client
+    import bridge_client
+
+    client = httpx.AsyncClient
     instance_uuid = str(uuid4())
 
-    def route(request):
+    async def route(request):
         if request.url.path == "/peer/v1/version":
             return version(request) if version else httpx.Response(200, json={"instance_uuid": instance_uuid})
         if trace := request.extensions.get("trace"):
             if before_write is not None:
                 before_write()
             # MockTransport has no socket; enter the same pre-write hook before recording delivery.
-            trace("http11.send_request_headers.started", {})
+            await trace("http11.send_request_headers.started", {})
         return handler(request)
 
     def create(**kwargs):
         assert kwargs["follow_redirects"] is False and kwargs["trust_env"] is False
         return client(transport=httpx.MockTransport(route), **kwargs)
 
-    monkeypatch.setattr(httpx, "Client", create)
+    monkeypatch.setattr(bridge_client, "AsyncClient", create)
 
 
 def sse(run_id, payload):
@@ -86,7 +107,7 @@ def test_outbound_import_is_workspace_only_atomic_private_and_preserves_legacy_r
     old = credential(label="旧凭据", secret="legacy-peer-key")
     path.write_text(yaml.safe_dump({"access_key": "retained", "outbound": [old]}), encoding="utf-8")
     before = path.read_bytes()
-    row = credential(url="https://next.example.test/prefix/", allowed_users=["alice", "bob"])
+    row = pairing(url="https://next.example.test/prefix/", allowed_users=["alice", "bob"])
     assert not call("import_outbound_credential", **row)["ok"]
     assert not execute("bridge_admin", {"operation": "import_outbound_credential", "data": row},
                        context={"source": "module_ui"})["ok"]
@@ -111,11 +132,15 @@ def test_outbound_import_is_workspace_only_atomic_private_and_preserves_legacy_r
         return chmod(file, mode)
 
     monkeypatch.setattr(outbound_credentials.os, "chmod", record_mode)
-    target = install(**row)
+    imported = admin("import_outbound_credential", row)
+    assert imported["ok"] and row["secret"] not in json.dumps(imported)
     assert replacements == [path] and modes == [0o600]
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    assert data == {"access_key": "retained", "outbound": [old, {**row, "url": row["url"].rstrip("/")}]}
-    assert install(**{**row, "secret": "rotated-key"}) == target
+    local_uuid = module.PEERS.local_identity()["instance_uuid"]
+    assert data == {"access_key": "retained", "outbound": [
+        old, {**row, "url": row["url"].rstrip("/"), "peer_id": local_uuid},
+    ]}
+    assert admin("import_outbound_credential", {**row, "secret": "rotated-key"})["target_id"] == imported["target_id"]
     assert len(yaml.safe_load(path.read_text(encoding="utf-8"))["outbound"]) == 2
 
 
@@ -126,7 +151,7 @@ def test_one_invalid_rule_makes_the_whole_vault_unavailable(bridge, bad):
     valid = credential()
     path.write_text(yaml.safe_dump({"outbound": [valid, credential(allowed_users=bad)]}), encoding="utf-8")
     assert call("peer_list") == {"ok": False, "error": "workspace_credentials_unavailable"}
-    assert admin("list_legacy_credentials", {})["error"] == "workspace_credentials_unavailable"
+    assert admin("list_outbound_credentials", {})["error"] == "workspace_credentials_unavailable"
 
 
 def test_peer_acl_uses_context_and_lists_only_public_fields(bridge):
@@ -139,7 +164,7 @@ def test_peer_acl_uses_context_and_lists_only_public_fields(bridge):
     assert call("peer_list", user="alice")["targets"] == [
         {"target_id": shared, "label": "远端", "url": "https://other.example.test:8443"},
     ]
-    for command in ("peer_status", "peer_chat_submit", "peer_chat_query", "peer_chat"):
+    for command in ("peer_status", "peer_chat_submit", "peer_chat_query", "peer_chat_wait", "peer_chat"):
         hidden = call(command, user="alice", target_id=target, allowed_users=["alice"], user_name="kesepain")
         assert hidden == call(command, user="alice", target_id="never-configured")
         assert hidden == {"ok": False, "error": "target_not_found"}
@@ -147,8 +172,67 @@ def test_peer_acl_uses_context_and_lists_only_public_fields(bridge):
 
 @pytest.mark.parametrize("url", ["ftp://example.test", "http://user:password@example.test", "http://example.test/?"])
 def test_invalid_outbound_url_is_rejected_without_echo(bridge, url):
-    result = admin("import_outbound_credential", credential(url=url))
+    result = admin("import_outbound_credential", pairing(url=url))
     assert result == {"ok": False, "error": "invalid_outbound_credential", "status_code": 400}
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["new-pair", "upgrade-old-pair"])
+def test_pair_verifies_remote_uuid_and_keeps_original_run_after_address_change(bridge, monkeypatch, legacy):
+    module, _ = bridge
+    local = module.PEERS.local_identity()["instance_uuid"]
+    row = pairing(allowed_users=["alice"])
+    remote = row["instance_uuid"]
+    other = str(uuid4())
+    identities = {"remote.example.test": remote, "new.example.test": other}
+    visits, posts, reads = [], [], []
+
+    def version(request):
+        assert request.headers["X-Kemo-Peer-Id"] == local
+        assert request.headers["Authorization"] == "Bearer " + row["secret"]
+        visits.append(request.url.host)
+        return httpx.Response(200, json={"instance_uuid": identities[request.url.host]})
+
+    def chat(request):
+        assert request.headers["X-Kemo-Peer-Id"] == local
+        if request.method == "POST":
+            posts.append(json.loads(request.content)["run_id"])
+            return sse("original", 'data: {"type":"accepted"}\n\n')
+        reads.append(request.url.host)
+        return sse("original", 'id: 1\ndata: {"type":"done","status":"completed"}\n\n')
+
+    mock_http(monkeypatch, chat, version=version)
+    assert not admin("import_outbound_credential", {**row, "peer_id": other})["ok"]
+    target = (install(peer_id=local, allowed_users=["alice"]) if legacy else
+              admin("import_outbound_credential", row)["target_id"])
+    if legacy:
+        path = ledger_path(module)
+        path.parent.mkdir()
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("""CREATE TABLE remote_targets (
+                target_id TEXT PRIMARY KEY, instance_uuid TEXT NOT NULL,
+                peer_id TEXT NOT NULL, checked_at INTEGER NOT NULL
+            )""")
+            db.execute("INSERT INTO remote_targets VALUES (?,?,?,?)", (target, remote, local, 0))
+    args = {"target_id": target, "user": "alice"}
+    assert call("peer_chat_submit", **args, run_id="original", session_id="s", prompt="run once")["state"] == "running"
+    move = {"target_id": target, "url": "https://new.example.test", "instance_uuid": remote, "label": "新地址"}
+    edit = admin("import_outbound_credential", move)
+    assert edit["ok"] and edit["target_id"] == target
+    assert call("peer_list", user="bob")["targets"] == []
+    assert call("peer_chat_query", **args, run_id="original")["error"] == "remote_identity_changed"
+    assert not reads
+    identities["new.example.test"] = remote
+    assert call("peer_chat_query", **args, run_id="original")["state"] == "completed"
+    assert visits == ["remote.example.test", "new.example.test", "new.example.test"]
+    assert reads == ["new.example.test"] and posts == ["original"]
+
+    # A replacement at the same address must not receive a new prompt from a cached verification.
+    identities["new.example.test"] = other
+    rejected = call("peer_chat_submit", **args, run_id="wrong", session_id="s", prompt="not for another instance")
+    assert rejected == {"ok": False, "error": "remote_identity_changed", "run_id": "wrong"}
+    assert posts == ["original"]
+    module.PEERS.replace_instance_uuid()
+    assert call("peer_chat_query", **args, run_id="original")["error"] == "outbound_local_identity_changed"
 
 
 def test_status_calls_targets_in_parallel_and_never_follows_redirects(bridge, monkeypatch):
@@ -251,7 +335,6 @@ def test_integrates_real_peer_projection_paging_and_conversation_isolation(bridg
         }
         assert call("peer_chat_submit", **{**cmd, "run_id": "other-run", "user": "bob"})["error"] == "session_scope_conflict"
         assert call("peer_chat_query", target_id=target, user="bob", run_id="first-round")["error"] == "run_not_found"
-        assert call("peer_chat_query", target_id=target, user="alice", run_id="first-round")["text"] == ""
         released.set()
 
         deadline = time.monotonic() + 4
@@ -289,25 +372,194 @@ def test_integrates_real_peer_projection_paging_and_conversation_isolation(bridg
     assert b"private prompt" not in db.read_bytes() and peer["secret"].encode() not in db.read_bytes()
 
 
-def test_interrupted_stream_retains_partial_text_without_raw_frames(bridge, monkeypatch):
+def test_peer_trace_is_opt_in_redacted_and_bounded_without_changing_the_journal(bridge, monkeypatch):
+    from agent_routes import _chat_keys
+    from bridge_config import PEER_FRAME_BYTES, PEER_TRACE_HEADER, peer_sse
+
+    module, listener = bridge
+    monkeypatch.setattr(module.EVENTS, "start", lambda: None)
+    peer = module.PEERS.create("agent", "alice")
+    target = install(peer_id=peer["peer_id"], secret=peer["secret"])
+    path, windows_path = "/home/user/secret.txt", r"C:\Users\Jane Doe\secret.txt"
+    token = "sk-abcdefghijklmnopqrstuvwxyz"
+    other = "abcdefghijklmnopqrstuvwxyz"
+    marker = "must-not-leave-the-journal"
+    sample = '测\n"\\😀'
+    events = [
+        {"type": "reasoning_delta", "content": f"读取 /root/local.txt；Bearer {other}", "metadata": {"private": marker}},
+        {"type": "tool_call_start", "tool_name": "file", "tool_call_id": "call_1", "arguments": {
+            "path": path, "windowsPath": windows_path,
+            "nested": [f'打开 "{windows_path}"', f"token={token}", {"password": other}],
+            "content": "正文" * 1100, "new_text": "新" * 2001, "old_text": "旧" * 2001,
+        }},
+        {"type": "text_delta", "content": "正文保持原样"},
+        {"type": "tool_call_result", "tool_name": "file", "tool_call_id": "call_1",
+         "result": f"ghp_{other} password='{other}' secret={other} {path} " + sample * 110_000},
+        {"type": "done", "status": "completed"},
+    ]
+    wire = []
+
+    async def upstream(*args, **kwargs):
+        return httpx.Response(200, content=b"".join(peer_sse(event) for event in events))
+
+    def forward(request):
+        reply = listener.request(request.method, request.url.raw_path.decode(), headers=request.headers,
+                                 content=request.content)
+        if request.url.path == "/peer/v1/chat":
+            wire.append((request, reply.content))
+        return httpx.Response(reply.status_code, headers=reply.headers, content=reply.content)
+
+    monkeypatch.setattr(module.UPSTREAM, "open_stream", upstream)
+    mock_http(monkeypatch, forward, version=forward)
+    args = {"target_id": target, "run_id": "trace-run", "session_id": "trace", "prompt": "查询"}
+    with listener:
+        assert call("peer_chat_submit", **args, include_trace="true") == {
+            "ok": False, "error": "invalid_include_trace",
+        }
+        ack = call("peer_chat_submit", **args, include_trace=True)
+        assert ack["state"] == "running" and "trace" not in ack
+        assert ack["next_action"] == {"command": "peer_chat_query", "params": {
+            "target_id": target, "run_id": "trace-run", "after_event": 0, "include_trace": True,
+        }}
+        query = ack["next_action"]
+        plain = call(query["command"], target_id=target, run_id="trace-run")
+        assert plain == {"ok": True, "state": "completed", "text": "正文保持原样", "frames": 2,
+                         "after_event": 5, "run_id": "trace-run"}
+        assert call(query["command"], **query["params"]) == plain
+        assert admin("edit_peer", {"peer_id": peer["peer_id"], "trace_allowed": True})["trace_allowed"] is True
+        first = call(query["command"], **query["params"])
+        assert first["state"] == "running" and first["after_event"] == 3
+        result = call("peer_chat", **args, include_trace=True)
+        identity = module.PEERS.authenticate(peer_headers(peer)["Authorization"], peer["peer_id"],
+                                             endpoint="/peer/v1/chat")
+        _, run_id = _chat_keys(identity, "trace", "trace-run")
+        journal = module.RUNS.store.events_after(peer["peer_id"], run_id, 0)
+
+    assert (result["state"], result["text"], result["frames"], result["after_event"]) == (
+        "completed", plain["text"], 2, 5,
+    )
+    reasoning, tool, reply = result["trace"]
+    assert [(entry["type"], entry["seq"]) for entry in result["trace"]] == [
+        ("reasoning", 1), ("tool_call", 2), ("tool_result", 4),
+    ]
+    assert first["trace"] == [reasoning, tool]
+    assert "<path>" in reasoning["content"] and "<redacted>" in reasoning["content"]
+    assert tool["tool_name"] == "file" and tool["tool_call_id"] == reply["tool_call_id"] == "call_1"
+    filtered = tool["arguments"]
+    assert filtered["path"] == filtered["windowsPath"] == "<path>"
+    assert filtered["nested"] == ["打开 <path>", "<redacted>", {"password": "<redacted>"}]
+    assert all(len(filtered[field]) == 2000 for field in ("content", "new_text", "old_text"))
+    assert tool["truncated"] is reply["truncated"] is True
+    assert sample in reply["result"] and len(reply["result"]) < len(events[3]["result"])
+    assert [request.headers.get(PEER_TRACE_HEADER) for request, _ in wire[:4]] == ["1", None, "1", "1"]
+    assert wire[0][1] == peer_sse({"type": "accepted"})
+    assert "include_trace" not in json.loads(wire[0][0].content)
+    data = b"".join(body for _, body in wire)
+    for secret in (path, windows_path.replace("\\", "\\\\"), token, other, "/root/local.txt", marker):
+        assert secret.encode() not in data
+    assert all(len(frame) + 2 <= PEER_FRAME_BYTES for frame in data.split(b"\n\n"))
+    assert [json.loads(event.data) for event in journal] == events
+
+
+def test_peer_trace_falls_back_to_legacy_text_and_page_frames(bridge, monkeypatch):
+    from bridge_config import PEER_TRACE_HEADER
+
     target = install()
+    seen = []
+
+    def legacy(request):
+        seen.append(request.headers[PEER_TRACE_HEADER])
+        if request.method == "POST":
+            return sse("legacy", 'id: 1\ndata: {"type":"text_delta","content":"旧对端"}\n\n')
+        if request.url.params["after_event"] == "0":
+            return sse("legacy", 'id: 1\ndata: {"type":"text_delta","content":"旧对端"}\n\n'
+                                 'data: {"type":"page","after_event":1}\n\n')
+        return sse("legacy", 'id: 2\ndata: {"type":"done","status":"completed"}\n\n')
+
+    mock_http(monkeypatch, legacy)
+    result = call("peer_chat", target_id=target, run_id="legacy", session_id="s", prompt="hello", include_trace=True)
+    assert (result["state"], result["text"], result["frames"], result["after_event"]) == (
+        "completed", "旧对端", 2, 2,
+    )
+    assert "trace" not in result and seen == ["1", "1", "1"]
+
+
+def test_interrupted_subscription_keeps_its_cursor_and_never_resubmits(bridge, monkeypatch):
+    target = install()
+    posts = []
+    cursors = []
 
     def truncated(request):
         if request.method == "POST":
+            posts.append(request)
             return sse("partial", 'data: {"type":"accepted"}\n\n')
+        cursor = int(request.url.params["after_event"])
+        cursors.append(cursor)
+        if cursor == 1:
+            return sse("partial", 'id: 2\ndata: {"type":"text_delta","content":" end"}\n\n'
+                                  'id: 3\ndata: {"type":"done","status":"completed"}\n\n')
         return sse("partial", 'id: 1\ndata: {"type":"text_delta","content":"partial text"}\n\n'
                               'id: 2\ndata: {"type":"done","status":"completed"}')
 
     mock_http(monkeypatch, truncated)
-    result = call("peer_chat", target_id=target, run_id="partial", session_id="s", prompt="hello")
-    waited = result.pop("waited_seconds")
-    assert 0 <= waited < 10
-    assert result.pop("budget_remaining_seconds") == pytest.approx(60 - waited, abs=0.001)
-    assert result.pop("next_action") is None
-    assert result == {
-        "ok": True, "state": "failed", "frames": 1, "text": "partial text", "run_id": "partial", "after_event": 1,
-        "failure": {"code": "upstream_stream_incomplete", "transient": True, "phase": "stream"},
-    }
+    args = dict(target_id=target, run_id="partial", session_id="s", prompt="hello")
+    assert call("peer_chat_submit", **args)["state"] == "running"
+    partial = call("peer_chat_query", target_id=target, run_id="partial")
+    assert partial["state"] == "running" and "failure" not in partial
+    assert partial["text"] == "partial text" and partial["after_event"] == 1
+    assert partial["delivery_error"] == {"code": "upstream_stream_incomplete", "transient": True, "phase": "stream"}
+    assert partial["next_action"]["params"]["after_event"] == 1
+
+    result = call("peer_chat", **args, max_wait_seconds=5)
+    assert (result["state"], result["text"], result["after_event"]) == ("completed", "partial text end", 3)
+    assert "delivery_error" not in result and result["next_action"] is None
+    assert len(posts) == 1 and cursors == [0, 0, 1]
+
+
+def test_committed_answer_is_separate_from_preview_and_replayable_at_end(bridge, monkeypatch):
+    from bridge_config import PEER_RESULT_PATH, peer_sse
+
+    module, listener = bridge
+    monkeypatch.setattr(module.EVENTS, "start", lambda: None)
+    peer = module.PEERS.create("agent", "alice")
+    other = module.PEERS.create("agent", "alice")
+    target = install(peer_id=peer["peer_id"], secret=peer["secret"])
+    fail_delivery = False
+
+    async def upstream(method, path, *, json_body, sse):
+        has_final = json_body["prompt"] == "answer"
+        return httpx.Response(200, content=b"".join(peer_sse(event) for event in (
+            {"type": "text_delta", "content": "先查资料。"},
+            {"type": "text_delta", "content": "临时预览"},
+            {"type": "done", "metadata": {"status": "completed", "committed": True,
+                                          "text": "完整结论。", "final_item_ids": ["output"] if has_final else []}},
+        )))
+
+    def forward(request):
+        if fail_delivery and request.url.path == PEER_RESULT_PATH:
+            return httpx.Response(502)
+        reply = listener.request(request.method, request.url.raw_path.decode(), headers=request.headers,
+                                 content=request.content)
+        return httpx.Response(reply.status_code, headers=reply.headers, content=reply.content)
+
+    monkeypatch.setattr(module.UPSTREAM, "open_stream", upstream)
+    mock_http(monkeypatch, forward, version=forward)
+    with listener:
+        answer = call("peer_chat", target_id=target, run_id="answer", session_id="s", prompt="answer")
+        assert answer["state"] == "completed"
+        assert answer["text"] == "先查资料。临时预览"
+        assert answer["final_text"] == "完整结论。"
+        fail_delivery = True
+        unavailable = call("peer_chat_query", target_id=target, run_id="answer", after_event=answer["after_event"])
+        assert unavailable["state"] == "completed" and "final_text" not in unavailable
+        assert unavailable["delivery_error"]["code"] == "upstream_http_error"
+        fail_delivery = False
+        replay = call("peer_chat_query", **unavailable["next_action"]["params"])
+        assert replay["text"] == "" and replay["final_text"] == answer["final_text"]
+        assert listener.get(PEER_RESULT_PATH, params={"session_id": "s"},
+                            headers={**peer_headers(other), "X-Kemo-Run-Id": "answer"}).status_code == 404
+        missing = call("peer_chat", target_id=target, run_id="no-final", session_id="s", prompt="no final")
+        assert missing["state"] == "completed" and "final_text" not in missing
 
 
 @pytest.mark.parametrize("lost", ["timeout", "empty-sse"])
@@ -340,7 +592,9 @@ def test_lost_ack_keeps_idempotent_receipt_and_queries_same_external_run(bridge,
     # Reloading the module simulates loss of memory between isolated invocations.
     import importlib
 
+    client = bridge_client.AsyncClient
     importlib.reload(bridge_client)
+    monkeypatch.setattr(bridge_client, "AsyncClient", client)
     assert call("peer_chat_submit", **args) == unknown
     assert call("peer_chat_submit", **{**args, "prompt": "new prompt"})["error"] == "run_prompt_conflict"
     pending = call("peer_chat", **args)
@@ -689,11 +943,46 @@ def test_oversized_legacy_journal_event_is_explicit_and_does_not_advance_cursor(
     }
 
 
-def test_repeated_chat_polling_audits_auth_in_windows_and_text_once_per_run(bridge, monkeypatch):
+def test_peer_replay_catches_terminal_written_while_sending_previous_frame(bridge):
     from agent_routes import _chat_keys
+    from bridge_config import PEER_CHAT_PATH, PEER_RUN_HEADER
+
+    module, _ = bridge
+    peer = module.PEERS.create("agent", "alice")
+    headers = peer_headers(peer)
+    peer_id = peer["peer_id"]
+    identity = module.PEERS.authenticate(headers["Authorization"], peer_id, endpoint=PEER_CHAT_PATH)
+    session_id, run_id = _chat_keys(identity, "catch-up", "r")
+    store = module.RUNS.store
+    store.create(peer_id, {"run_id": run_id, "session_id": session_id})
+    store.append(peer_id, run_id, '{"type":"text_delta","content":"previous"}')
+
+    async def app(scope, receive, send):
+        async def on_send(message):
+            if message["type"] == "http.response.body" and b'"content": "previous"' in message["body"]:
+                store.append(peer_id, run_id, '{"type":"done"}')
+                await module.RUNS._notify(run_id)
+            await send(message)
+
+        await module.app(scope, receive, on_send)
+
+    async def query():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://bridge.test") as client:
+            return await asyncio.wait_for(client.get(
+                PEER_CHAT_PATH, params={"session_id": "catch-up"}, headers={**headers, PEER_RUN_HEADER: "r"},
+            ), timeout=3)
+
+    reply = asyncio.run(query())
+    assert reply.status_code == 200
+    assert 'id: 2\ndata: {"type": "done", "status": "completed"}' in reply.text
+
+
+def test_repeated_chat_polling_audits_auth_in_windows_and_text_once_per_run(bridge, monkeypatch):
+    import agent_routes
 
     module, listener = bridge
     monkeypatch.setattr(module.EVENTS, "start", lambda: None)
+    monkeypatch.setattr(agent_routes, "_PAGE_EVENTS", 1)
     peer = module.PEERS.create("agent", "alice")
     headers = peer_headers(peer)
     released = threading.Event()
@@ -716,21 +1005,22 @@ def test_repeated_chat_polling_audits_auth_in_windows_and_text_once_per_run(brid
     monkeypatch.setattr(module.UPSTREAM, "open_stream", upstream)
     with listener:
         try:
-            receipt = listener.post("/peer/v1/chat", headers={**headers, "X-Kemo-Chat-Ack": "1"},
-                                    json={"run_id": "slow", "session_id": "polling", "prompt": "no audit text"})
-            assert '"accepted"' in receipt.text
-            for _ in range(8):
-                assert '"after_event": 0' in poll()
+            for _ in range(2):
+                receipt = listener.post("/peer/v1/chat", headers={**headers, "X-Kemo-Chat-Ack": "1"},
+                                        json={"run_id": "slow", "session_id": "polling", "prompt": "no audit text"})
+                assert '"accepted"' in receipt.text
             assert counts() == (1, 1, 0)
             identity = module.PEERS.authenticate(headers["Authorization"], peer["peer_id"], endpoint="/peer/v1/chat")
-            _, run_id = _chat_keys(identity, "polling", "slow")
+            _, run_id = agent_routes._chat_keys(identity, "polling", "slow")
             for i in range(1, 5):
                 module.RUNS.store.append(peer["peer_id"], run_id, json.dumps({"type": "text_delta", "content": str(i)}))
-                assert f'"content": "{i}"' in poll(i - 1)
+                for _ in range(2):
+                    assert f'"content": "{i}"' in poll(i - 1)
             assert counts() == (1, 1, 1)
             with module.PEERS.connection(write=True) as db:
                 db.execute("UPDATE peer_audit SET created_at='2020-01-01T00:00:00+00:00' WHERE action='auth_ok'")
-            assert '"after_event": 4' in poll(4)
+            released.set()
+            assert '"status": "completed"' in poll(4)
             assert counts() == (2, 1, 1)
         finally:
             released.set()
@@ -771,7 +1061,7 @@ def test_audit_retention_deletes_expired_rows_in_batches_but_keeps_live_run_audi
     assert [row["action"] for row in peers.audit_events(peer_id=user)] == ["auth_ok", "peer_create"]
 
 
-def test_peer_chat_wait_hint_300_returns_after_one_short_action(bridge, monkeypatch):
+def test_peer_chat_total_wait_uses_effective_budget(bridge, monkeypatch):
     target = install()
     run_id = "wait-hint"
 
@@ -781,17 +1071,20 @@ def test_peer_chat_wait_hint_300_returns_after_one_short_action(bridge, monkeypa
         return sse(run_id, 'data: {"type":"page","after_event":0}\n\n')
 
     mock_http(monkeypatch, running)
-    started = time.monotonic()
-    result = call("peer_chat", target_id=target, session_id="wait", run_id=run_id,
-                  prompt="still running", max_wait_seconds=300)
-    elapsed = time.monotonic() - started
+    args = dict(target_id=target, session_id="wait", run_id=run_id, prompt="still running")
+    result = call("peer_chat", **args, max_wait_seconds=0.6)
     assert result["state"] == "running"
-    assert 7 <= elapsed < 10
-    assert result["waited_seconds"] == pytest.approx(elapsed, abs=0.05)
-    assert result["budget_remaining_seconds"] == pytest.approx(300 - result["waited_seconds"], abs=0.001)
+    assert 0.59 <= result["waited_seconds"] < 1.5
+    assert result["budget_remaining_seconds"] == 0
     assert result["next_action"] == {"command": "peer_chat_query", "params": {
         "target_id": target, "run_id": run_id, "after_event": 0,
     }}
+
+    mock_http(monkeypatch, lambda request: running(request) if request.method == "POST" else
+              sse(run_id, 'id: 1\ndata: {"type":"done","status":"completed"}\n\n'))
+    result = call("peer_chat", **args, max_wait_seconds=900)
+    assert result["state"] == "completed"
+    assert result["budget_remaining_seconds"] == pytest.approx(600 - result["waited_seconds"], abs=0.001)
 
 
 def test_retention_prunes_only_expired_peer_terminals_and_preserves_session_owner(bridge, monkeypatch):
@@ -836,8 +1129,8 @@ def test_retention_prunes_only_expired_peer_terminals_and_preserves_session_owne
     assert submit("unknown")["state"] == "unknown"
     assert query("expired")["state"] == "completed"
     assert query("recent")["state"] == "failed"
-    assert query("revoked")["failure"]["code"] == "upstream_auth_rejected"
-    assert query("truncated")["failure"]["code"] == "upstream_stream_incomplete"
+    assert query("revoked")["error"] == "upstream_auth_rejected"
+    assert query("truncated")["delivery_error"]["code"] == "upstream_stream_incomplete"
 
     path = module.BASE_DIR.parents[2] / "runtime" / "kemo_bridge_outbound.sqlite3"
     old = int(time.time()) - _TERMINAL_RETENTION_SECONDS - 1
@@ -865,90 +1158,174 @@ def test_retention_prunes_only_expired_peer_terminals_and_preserves_session_owne
     assert submit("new-bob", user="bob", session_id="expired")["error"] == "session_scope_conflict"
 
 
-def test_panel_reads_under_real_host_lock_while_remote_chat_is_still_running(bridge, monkeypatch):
-    from run.extensions import expand_runtime
-    from web.services.module_panels import module_panel_response
+@pytest.mark.parametrize("finish, budget", [(14, 20), (18, 13)], ids=["terminal", "resume"])
+def test_panel_and_peer_chat_wait_across_real_subscriptions(bridge, monkeypatch, finish, budget):
+    import uvicorn
 
+    from bridge_config import PEER_CHAT_PATH, peer_sse
+    from plugins.expand_call.tool import run as expand_call
+    from provider.schema import ChatResponse, ToolCall
+    from run.engine import iter_request_events
+    from tests.media_input_support import PROJECT, MediaProvider, make_root
+    from web.app import create_app
+    from web.auth import WebAuthConfig
+    from web.service import WebRunService
+    from web.services import module_panels
+
+    resume = finish > budget
+    if os.environ.get("KEMO_BRIDGE_LONG_WAIT_TESTS") == "1":
+        finish, budget = (200 if resume else 60), 120
     module, _ = bridge
-    monkeypatch.setattr(expand_runtime, "load_config", lambda *args: {"expand": {"global_whitelist": ["kemo_bridge"]}})
-    polling = threading.Event()
+    root = module.BASE_DIR.parents[2]
+    config, _ = make_root(root)
+    config["expand"] = {"global_whitelist": ["kemo_bridge"]}
+    (root / "config/global_config.yaml").write_text(json.dumps(config), "utf-8")
+    shutil.copytree(PROJECT / "plugins/expand_call", root / "plugins/expand_call")
+    config_path = module.BASE_DIR / "config.json"
+    config = json.loads(config_path.read_text("utf-8"))
+    config["port"] = 0  # Do not probe the real Bridge port from the panel status action.
+    config_path.write_text(json.dumps(config), "utf-8")
+    web = create_app(service=WebRunService(root), auth_config=WebAuthConfig())
+    # This test compares panel access against a 12s subscription, not process
+    # startup against the production panel's separate 0.5s deadline.
+    monkeypatch.setattr(module_panels, "_STATUS_WAIT_SECONDS", 2.0)
+    monkeypatch.setattr(module.EVENTS, "start", lambda: None)
+    subscribed = threading.Event()
     remote_done = threading.Event()
-    request_times = []
+    cursors = []
+    subscriptions = []
     posts = []
+    parts = ["开头。", "中段。", "倒数。", "结尾。"]
 
-    class Peer(BaseHTTPRequestHandler):
-        def log_message(self, format, *args):
-            pass
+    class ReplyStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            started = time.monotonic()
+            for offset, part in zip((0, 9, finish - 2, finish), parts):
+                await asyncio.sleep(max(0, started + offset - time.monotonic()))
+                yield peer_sse({"type": "text_delta", "content": part})
+            remote_done.set()
+            yield peer_sse({"type": "done", "metadata": {"status": "completed", "committed": True,
+                                                        "final_item_ids": ["end"], "text": parts[-1]}})
 
-        def reply(self, run_id, data):
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.send_header("X-Kemo-Run-Id", run_id)
-            body = data.encode()
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+    async def upstream(method, path, *, json_body, sse):
+        posts.append(json_body)
+        return httpx.Response(200, stream=ReplyStream())
 
-        def do_POST(self):
-            posts.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-            self.reply(posts[-1]["run_id"], 'data: {"type":"accepted"}\n\n')
+    async def app(scope, receive, send):
+        if scope["type"] != "http" or scope["method"] != "GET" or scope["path"] != PEER_CHAT_PATH:
+            app = web if scope["type"] == "http" and scope["path"].startswith("/api/") else module.app
+            await app(scope, receive, send)
+            return
+        start = time.monotonic()
+        params = parse_qs(scope["query_string"].decode())
+        cursors.append((params["session_id"][0], int(params["after_event"][0])))
+        subscribed.set()
+        try:
+            await module.app(scope, receive, send)
+        finally:
+            subscriptions.append(time.monotonic() - start)
 
-        def do_GET(self):
-            if self.path == "/peer/v1/version":
-                body = json.dumps({"instance_uuid": remote_uuid}).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                return
-            assert self.headers["X-Kemo-Run-Id"] == "slow-run"
-            assert parse_qs(urlsplit(self.path).query)["session_id"] == ["original"]
-            request_times.append(time.monotonic())
-            if not polling.is_set():
-                polling.set()
-                # No headers, not just a slow SSE body. The action must abandon this read.
-                remote_done.wait(20)
-                return
-            if remote_done.is_set():
-                self.reply("slow-run", 'id: 1\ndata: {"type":"text_delta","content":"finished"}\n\n'
-                                       'id: 2\ndata: {"type":"done","status":"completed"}\n\n')
-            else:
-                self.reply("slow-run", 'data: {"type":"page","after_event":0}\n\n')
+    monkeypatch.setattr(module.UPSTREAM, "open_stream", upstream)
+    peer = module.PEERS.create("agent", "alice")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        _, port = sock.getsockname()
+        server = uvicorn.Server(uvicorn.Config(app, ws="none", log_level="error", timeout_graceful_shutdown=1))
+        worker = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        worker.start()
 
-    remote_uuid = str(uuid4())
-    with ThreadingHTTPServer(("127.0.0.1", 0), Peer) as peer:
-        server = threading.Thread(target=peer.serve_forever, daemon=True)
-        server.start()
-        target = install(url=f"http://127.0.0.1:{peer.server_port}", allowed_users=["alice"])
-
-        def invoke(command, **params):
-            return expand_runtime.invoke_expand(
-                root=module.BASE_DIR.parents[2], user="alice", scope="global", module="kemo_bridge",
-                command=command, params={"target_id": target, "run_id": "slow-run", **params}, timeout=22,
+        def invoke(command, timeout, **params):
+            return expand_call(
+                "global", "kemo_bridge", command, params, timeout, context={"root": root, "user": "alice"},
             )["result"]
 
-        def read_panel():
-            return module_panel_response(module.BASE_DIR, "expand")
+        def from_agent(timeout, **params):
+            provider = MediaProvider([
+                ChatResponse(text="", tool_calls=[ToolCall("remote-task", "expand_call", {
+                    "scope": "global", "module": "kemo_bridge", "command": "peer_chat",
+                    "timeout": timeout, "params": params,
+                })]),
+                ChatResponse(text="收到对端正式答复。"),
+            ])
+            events = list(iter_request_events({
+                "user": "alice", "source": "cli", "session_id": "outbound", "prompt": "让对端完成任务",
+            }, root=root, provider_factory=lambda _: provider))
+            results = [event for event in events if event.type == "tool_call_result" and event.tool_name == "expand_call"]
+            assert [event.metadata["status"] for event in results] == ["running", "completed"]
+            assert events[-1].metadata["text"] == "收到对端正式答复。"
+            assert len(provider.requests) == 2
+            follow_up = provider.requests[1].model_dump_json()
+            assert "final_text" in follow_up and parts[-1] in follow_up
+            return results[-1].result["result"]["result"]
 
         try:
-            with ThreadPoolExecutor(max_workers=2) as threads:
-                submitted = threads.submit(invoke, "peer_chat", session_id="original", prompt="long task",
-                                           max_wait_seconds=300)
-                assert polling.wait(8), "real control subprocess did not reach the first query"
-                assert not submitted.done()
-                panel = threads.submit(read_panel)
-                assert panel.result(timeout=15)["panel_error"] == ""
-                assert not remote_done.is_set()
-                pending = submitted.result(timeout=1)
-                assert (pending["state"], pending["run_id"], pending["after_event"]) == ("running", "slow-run", 0)
-                assert request_times[1] - request_times[0] < 6
-                assert time.monotonic() - request_times[0] < 10
-                remote_done.set()
-            complete = invoke("peer_chat_query", after_event=pending["after_event"])
-            assert (complete["state"], complete["text"], complete["frames"]) == ("completed", "finished", 2)
+            deadline = time.monotonic() + 5
+            while not server.started and worker.is_alive() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert server.started
+            url = f"http://127.0.0.1:{port}"
+            target = install(url=url, allowed_users=["alice"], peer_id=peer["peer_id"], secret=peer["secret"])
+            with ThreadPoolExecutor(max_workers=1) as threads, httpx.Client(base_url=url, timeout=3, trust_env=False) as client:
+                idle = client.get("/api/users/alice/module-workspaces/expand/global/kemo_bridge/panel")
+                idle.raise_for_status()
+                assert idle.json()["panel"]["containers"][0]["data"]["bridge_state"] == "待配置"
+                args = {"target_id": target, "run_id": "slow-run", "session_id": "original", "prompt": "long task"}
+                submitted = (threads.submit(invoke, "peer_chat", budget + 10, **args, max_wait_seconds=budget)
+                             if resume else threads.submit(from_agent, budget + 10, **args))
+                assert subscribed.wait(8), "real control subprocess did not subscribe"
+                for prefix in ("expand", "module-workspaces/expand"):
+                    started = time.monotonic()
+                    response = client.get(f"/api/users/alice/{prefix}/global/kemo_bridge/panel")
+                    elapsed = time.monotonic() - started
+                    response.raise_for_status()
+                    panel = response.json()
+                    assert panel["panel_error"] == "" and panel["config_revision"]
+                    status = panel["panel"]["containers"][0]
+                    if prefix.startswith("module-workspaces"):
+                        assert status["data_error"] == "" and status["data"]["bridge_state"] == "待配置"
+                    else:
+                        assert elapsed < 1
+                    assert not submitted.done() and not remote_done.is_set()
+                    print(f"panel {prefix} during {budget}s peer_chat: HTTP {response.status_code}, {elapsed * 1000:.2f} ms", flush=True)
+                result = submitted.result(timeout=budget + 5)
+            if resume:
+                assert result["waited_seconds"] == pytest.approx(budget, abs=1.5)
+            else:
+                # The host measures both subprocesses as well as the remote wait.
+                assert finish <= result["waited_seconds"] < budget + 5
+            text = result["text"]
+            print(f"peer run {finish}s: state={result['state']}, waited={result['waited_seconds']}s, "
+                  f"cursor={result['after_event']}, next_action={result['next_action']}", flush=True)
+            if resume:
+                assert (result["state"], text, result["after_event"]) == ("running", "".join(parts[:2]), 2)
+                assert result["budget_remaining_seconds"] == 0 and not remote_done.is_set()
+                assert result["next_action"] == {"command": "peer_chat_query", "params": {
+                    "target_id": target, "run_id": "slow-run", "after_event": 2,
+                }}
+                started = time.monotonic()
+                follow = result["next_action"]
+                params = dict(follow["params"])
+                while result["state"] == "running":
+                    assert time.monotonic() - started < finish - budget + 15
+                    result = invoke(follow["command"], 20, **params)
+                    params["after_event"] = result["after_event"]
+                    text += result["text"]
+                print(f"resume: state={result['state']}, elapsed={time.monotonic() - started:.3f}s, "
+                      f"cursor={result['after_event']}, text={text}", flush=True)
+            else:
+                assert result["next_action"] is None
+            assert (result["state"], text, result["after_event"]) == ("completed", "".join(parts), 5)
+            assert result["final_text"] == parts[-1]
+            assert all(session == "original" for session, _ in cursors)
+            assert cursors[0][1] == 0 and 2 <= cursors[1][1] < 5 and len(subscriptions) == len(cursors)
+            assert max(subscriptions) < 15
+            if not resume:
+                assert max(subscriptions) >= 11
+            else:
+                assert subscriptions[0] < budget
+            print(f"SSE subscriptions: {len(cursors)}, longest={max(subscriptions):.3f}s", flush=True)
             assert len(posts) == 1
         finally:
-            remote_done.set()
-            peer.shutdown()
-            server.join(timeout=2)
+            server.should_exit = True
+            worker.join(timeout=5)
+            assert not worker.is_alive()

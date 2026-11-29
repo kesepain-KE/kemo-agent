@@ -6,7 +6,7 @@ import json
 from artifact_store import ArtifactStore
 from bridge_config import BASE_DIR, normalize_public_url
 from initialize_config import _atomic_json
-from outbound_credentials import VAULT_NAME, read_rows
+from outbound_credentials import VAULT_NAME, list_outbound
 from panel_control import status_payload
 from peer_store import BridgeError, PeerStore
 
@@ -55,22 +55,13 @@ def save_public_url(value: object) -> None:
     _atomic_json(path, config, sensitive=True)
 
 
-def legacy_credentials() -> list[dict]:
-    """Keep old credentials issued by other instances separate from our peer keys."""
-    return read_rows(BASE_DIR / VAULT_NAME)
-
-
-def legacy_items() -> list[dict]:
-    return [{key: row[key] for key in ("url", "peer_id", "label")} for row in legacy_credentials()]
-
-
 def outbound_snapshot(peers: PeerStore) -> dict:
     result = {
         "exposed_user": peers.local_identity()["exposed_user"],
         "peers": [row for row in peers.list(with_copy_state=True) if row["channel"] == "agent" and not row["revoked_at"]],
     }
     try:
-        result["legacy_items"] = legacy_items()
+        result["outbound_items"] = list_outbound(BASE_DIR / VAULT_NAME)
     except BridgeError as error:
-        result.update(legacy_items=[], legacy_error=error.code)
+        result.update(outbound_items=[], outbound_error=error.code)
     return result

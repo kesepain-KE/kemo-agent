@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import start_expand
-from admin_routes import dispatch
 from panel_control import status_payload
 from peer_store import BridgeError
 
@@ -19,6 +18,8 @@ def execute(command: str, params: dict, *, context: dict | None = None) -> dict:
                 raise BridgeError(409, result.get("message") or result.get("error") or "bridge_action_failed")
             return result if command == "initialize" else {"ok": True}
         if source == "module_ui" and context.get("workspace_instance") is True and command == "bridge_admin":
+            from admin_routes import dispatch
+
             return dispatch(params["operation"], params.get("data", {}))
         raise BridgeError(403, "bridge_workspace_action_forbidden")
     except BridgeError as error:

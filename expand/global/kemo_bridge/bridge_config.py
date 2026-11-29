@@ -10,13 +10,20 @@ SERVICE_NAME = "kemo-bridge"
 VERSION = "2.1.0"
 INTERNAL_HEADER = "X-Kemo-Internal"
 PEER_CHAT_PATH = "/peer/v1/chat"
+PEER_RESULT_PATH = PEER_CHAT_PATH + "/result"
 PEER_RUN_HEADER = "X-Kemo-Run-Id"
 PEER_ACK_HEADER = "X-Kemo-Chat-Ack"
+PEER_TRACE_HEADER = "X-Kemo-Trace"
 PEER_RUN_PATTERN = r"^[A-Za-z0-9_-]+$"
 MAX_EVENT_ID = 2**63 - 1
 PEER_PAGE_BYTES = 1024 * 1024
 PEER_FRAME_BYTES = PEER_PAGE_BYTES - 512  # Leave room for the page cursor and terminal summary.
 PEER_RETENTION_DAYS = 30
+PEER_TRACE_FIELDS = {
+    "reasoning": ("content",),
+    "tool_call": ("arguments", "tool_name", "tool_call_id"),
+    "tool_result": ("result", "tool_name", "tool_call_id"),
+}
 
 
 def peer_sse(value: dict, *, event_id: int | None = None) -> bytes:

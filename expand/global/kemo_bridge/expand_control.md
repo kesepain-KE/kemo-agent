@@ -1,6 +1,6 @@
 ## 注入层
 
-Kemo Bridge 2.1.0 连接手机工作台与外部 kemo-agent。采集数据只有对端数量、最近活动和近 24 小时异常，不能据此获得管理权限。已获授权的调用方可用 `peer_list` 查看出站目标，用 `peer_chat_submit` 提交、`peer_chat_query` 续查。
+Kemo Bridge 2.1.0 连接手机工作台与外部 kemo-agent。采集数据只有对端数量、最近活动和近 24 小时异常，不能据此获得管理权限。已获授权的调用方可用 `peer_list` 查看出站目标，`peer_chat` 等待正式答复，或分开提交和续查。
 
 ## 操作层
 
@@ -33,17 +33,23 @@ X-Kemo-Peer-Id: <peer-uuid>
 固定能力：`chat`、`status`、`artifact_download`、`artifact_upload`。不提供配置、历史列表、定时任务、任务计划、知识、技能、拓展或设备操作 API。
 
 1. `GET /peer/v1/status` 返回 `{"online":true,"busy":false,"version":"2.1.0"}`。busy 只反映该 peer 当前的桥接对话，不透露本地主人的其他会话。
-2. `POST /peer/v1/chat` JSON：`{"session_id":"对端会话号","run_id":"本轮唯一编号","prompt":"请简要回复"}`。`run_id` 可省略；显式值限字母、数字、下划线和连字符。桥接按 peer 隔离这些标识。响应为 SSE；读取 `text_delta.content`，以 `{"type":"done","status":"completed"}` 或其他终态结束。只投影回复正文与终态，不返回推理、工具卡片和上游元数据。短时掉线可用同一 session/run ID 重新请求并去重 SSE ID；新编号会提交新一轮。
+2. `POST /peer/v1/chat` JSON：`{"session_id":"对端会话号","run_id":"本轮唯一编号","prompt":"请简要回复"}`。`run_id` 可省略；显式值限字母、数字、下划线和连字符。桥接按 peer 隔离这些标识。默认 SSE 只投影 `text_delta.content` 和 `done` 终态；可在 GET 续查时显式请求脱敏过程摘要。新编号会提交新一轮。
 3. 收到本机提供的 `grant_id` 后，`POST /peer/v1/artifacts/{grant_id}` 协商元数据；用**同一组身份头** GET 返回的 `download_url`。未配置公开地址时相对当前 URL 使用。支持 `Range: bytes=0-65535`；206 返回实际区间、416 表示不可满足。不要用 `asset_id` 代替 grant。
 4. `POST /peer/v1/upload` 使用 multipart：`file` 必填，`filename`、`display_name` 可选。不传目录，文件只写入绑定用户的 `file_upload/`。返回 `file_id`、项目相对 `path`、`size_bytes`。上传不会自动进入对话，也不自动产生下载授权。
 
-对话失败时，终态帧例如 `{"type":"done","status":"failed","code":"upstream_auth_missing","transient":false,"phase":"auth"}`。只有 `failed`、`cancelled`、`interrupted` 附加这三个字段；成功仍是 `{"type":"done","status":"completed"}`。取消时 `code` 为 `null`、`transient` 为 `false`；上游报告中断或流提前结束时用 `upstream_stream_incomplete`。
+对话失败时，终态帧例如 `{"type":"done","status":"failed","code":"upstream_auth_missing","transient":false,"phase":"auth"}`。只有 `failed`、`cancelled`、`interrupted` 附加这三个字段。成功为 `{"type":"done","status":"completed"}`，宿主已提交独立最终正文时另带 `result_available:true`。取消时 `code` 为 `null`、`transient` 为 `false`；接收端与其宿主连接中断时使用 `upstream_stream_incomplete`。
 
 - `code`：`upstream_auth_missing`、`upstream_auth_rejected`、`upstream_unreachable`、`upstream_timeout`、`upstream_http_error`、`upstream_invalid_payload`、`upstream_stream_incomplete` 或 `bridge_internal`。
 - `transient`：布尔值，表示故障是否可能是暂时的，不表示可以用新的运行编号自动重发。
 - `phase`：`auth`、`connect`、`request`、`stream` 或 `bridge`。不返回上游原始错误内容或本机取证信息。
 
-出站客户端在上述 POST 加 `X-Kemo-Chat-Ack: 1`，只接收首帧 `{"type":"accepted"}`，对话脱离 HTTP 连接继续执行。然后用 `GET /peer/v1/chat?session_id=<原始会话>&after_event=<游标>` 加 `X-Kemo-Run-Id: <原始运行编号>` 读取已保存的 SSE。单页最多处理 128 条事件，含控制帧最多 1 MiB（实际 UTF-8 SSE 字节数）；客户端最多接受 4 MiB。超长正文在新写入时拆为可分别续查的正文帧，原文不截断。若老日志有单帧大到放不进一页，返回 HTTP 413 `peer_event_too_large`，不跳过该帧。没有新增正文时也立即返回。非终态页以 `{"type":"page","after_event":...}` 收尾；游标已读到终点时，该帧可携带 `terminal`。只查原 run，不会创建新 run；不存在或已过期返回 404。常规 POST 不加 ACK 头仍持续推送正文与终态，成功终态帧不变。
+出站客户端在上述 POST 加 `X-Kemo-Chat-Ack: 1`，只接收首帧 `{"type":"accepted"}`，对话脱离 HTTP 连接继续执行。然后用 `GET /peer/v1/chat?session_id=<原始会话>&after_event=<游标>` 加 `X-Kemo-Run-Id: <原始运行编号>`，从游标之后回放并持续接收新增 SSE；空闲时约每 15 秒发送 `: kemo-keep-alive` 注释。达到分页边界时以 `{"type":"page","after_event":...}` 交付续查游标，未达到边界则等运行终态。游标已读到终点时，`page` 帧可携带 `terminal`。
+
+SSE 中的正文是运行预览，可能包含后来被修正的片段。收到 `result_available:true` 后，用同一组身份头和运行编号调用 `GET /peer/v1/chat/result?session_id=<原始会话>`，取得 `{"final_text":"…"}`。结果不依赖当前 SSE 游标；没有已提交的最终正文时返回 404，不从预览拼凑。路由只读，不会派发任务。
+
+单页最多处理 128 条 journal 事件，含控制帧最多 1 MiB（实际 UTF-8 SSE 字节数）；客户端最多接受 4 MiB。超长正文在新写入时拆为可分别续查的正文帧，原文不截断。若老日志有单帧大到放不进一页，返回 HTTP 413 `peer_event_too_large`，不跳过该帧。GET 只查原 run，不会创建新 run；不存在或已过期返回 404。常规 POST 不加 ACK 头仍持续推送正文与终态。
+
+GET 携带 `X-Kemo-Trace: 1` 且接收方已在该实例卡片启用「允许该实例查看脱敏执行过程」时，才会返回 `reasoning`、`tool_call` 和 `tool_result`。旧绑定也默认不允许。摘要不传上游元数据；会替换常见绝对路径和疑似凭据，工具载荷中的 `content`、`new_text`、`old_text` 裁到 2000 字符。单帧超限则按 UTF-8 SSE 字节预算保留前缀；截断以 `truncated:true` 标记。脱敏不能保证无敏感内容，只向可信对端启用。
 
 最小接入示例（示例变量应从本机操作员安全获取；不要把真实值写入文档或日志）：
 
@@ -69,29 +75,34 @@ curl -fsSN "$BRIDGE_URL/peer/v1/chat" \
 
 ## 本机出站命令
 
-本机 A 调 B：在 A 的工作台「对外凭据 → 导入出站凭据」保存 B 的桥接 HTTP(S) 基址（不含 `/peer/v1`）、**A 在 B 登记的** `peer_id`、备注和 **B 签给 A** 的密钥。A 发 `Authorization: Bearer <outbound.secret>` 和 `X-Kemo-Peer-Id: <outbound.peer_id>`；A 签给 B 的密钥不能用于这一方向。工作台原子写入私有的 `_workspace_credentials.yaml`；缺省 `allowed_users` 仅授权 `kesepain`，显式空列表不授权任何人。用户名区分大小写，不允许空值、重复值；每条最多 64 个，每个最多 128 个字符。已有规则不合法时整份文件不可用，不悄悄跳过。再次导入同地址与登记 UUID 会覆盖这一条，包括授权名单。
+本机 A 调 B：先在 B 登记 **A 的本机 UUID** 并签发密钥。A 在「对外凭据 → 导入出站凭据」填 **B 的桥接 HTTP(S) 基址、B 的 UUID、B 签给 A 的密钥**，无须输入 A 的 UUID。A 自动把自己的 UUID 放入 `X-Kemo-Peer-Id`，把 B 签给它的密钥放入 `Authorization: Bearer …`；反向调用独立配对。新配对换地址不改 `target_id`。旧出站记录继续可读，从原记录点「编辑」补 B 的 UUID，保留原 `target_id` 和运行编号；要求原来登记的来访 UUID 就是当前 A 的 UUID。
+
+出站凭据原子写入私有的 `_workspace_credentials.yaml`。新配对缺省仅授权 `kesepain`，显式空列表不授权任何人。编辑时留空密钥或不传 `allowed_users` 分别保留原值；更换本机 UUID 后，新式配对需重新登记。已有规则不合法时整份文件报错，不悄悄跳过。
 
 以下均经 `expand_call(scope="global", module="kemo_bridge", command=..., params=...)`。地址只由工作台配置，模型不能改写地址、导入密钥或追随 HTTP 重定向。未获准目标与不存在的目标同样返回 `target_not_found`。
 
 | 命令 | 参数与结果 |
 | --- | --- |
-| `peer_list` | 无参数；`targets` 只含 `target_id`、`label`、`url`，没有密钥和密钥提示。选择目标用 `target_id`，不用协议头里的 UUID。 |
+| `peer_list` | 无参数；返回 `target_id`、`label`、`url` 和新式配对的 `instance_uuid`，不返回密钥。调用目标用 `target_id`。 |
 | `peer_status` | 可选 `target_id`；查指定目标或并行查所有获准目标。批量结果按目标分列，每项独立超时或失败。 |
-| `peer_chat_submit` | `target_id, session_id, prompt, run_id?`；短触发，只等第一个事件。建议在调用前生成并保存 `run_id`。发送前用尽预算返回 `budget_exhausted_before_sent` 和原编号，可以用同一请求重提；请求可能已发但未收到回执则返回 `state:"unknown"`，只用同一编号续查，不重发。可能已发的同号同请求返回原提交回执；不同 prompt 返回 `run_prompt_conflict`。 |
-| `peer_chat_query` | `target_id, run_id, after_event?`（首次为 0）；可选 `session_id` 用于核对。只给本次增量正文；下次传最近一次成功返回的 `after_event`。账本确认尚未发出时返回 `run_not_submitted`，不访问对端；可能已发时，对端 404 不能证明未提交。 |
-| `peer_chat` | **本命令单次最多实际等待约 8 秒。** `max_wait_seconds` 表示调用方希望等待多久（秒，默认 60，允许 (0, 300]），不延长单次持锁时间。提交后循环短查询，聚合本次调用收到的正文。 |
+| `peer_chat_submit` | `target_id, session_id, prompt, run_id?, include_trace?`；短触发，只等第一个事件。建议在调用前生成并保存 `run_id`。发送前用尽预算返回 `budget_exhausted_before_sent` 和原编号，可以用同一请求重提；请求可能已发但未收到回执则返回 `state:"unknown"`，只用同一编号续查，不重发。可能已发的同号同请求返回原提交回执；不同 prompt 返回 `run_prompt_conflict`。 |
+| `peer_chat_query` | `target_id, run_id, after_event?, include_trace?`（游标首次为 0）；可选 `session_id` 用于核对。单次最多等 12 秒，只返回本次增量；下次传最近一次成功返回的 `after_event`。账本确认尚未发出时返回 `run_not_submitted`，不访问对端；可能已发时，对端 404 不能证明未提交。 |
+| `peer_chat_wait` | 根据 `target_id, run_id, after_event?, include_trace?, max_wait_seconds?` 持续续查已提交的任务，不重新派单。 |
+| `peer_chat` | 提交并等待，将结果交回原工具调用。宿主仅用模块执行锁保护提交，等待阶段不占锁。默认在外层 `expand_call` 有效超时内等待，`max_wait_seconds` 可进一步缩短；提交和等待共用一个预算。直接运行拓展入口时仍默认 120 秒、最多 600 秒。 |
 
-`peer_chat` 的 `ok:true` 回执还包含 `waited_seconds`（本次实际耗时，秒）、`budget_remaining_seconds`（请求预算减去实际耗时，不低于 0）。剩余预算由调用方自行跟踪，不会在本次 action 里继续等待，也不是每次续查的时限。未结束（`running`）或接单未知（`unknown`）时，`next_action` 提供 `peer_chat_query` 和原 `target_id`、`run_id`、`after_event`，不要换号重提；其余状态的 `next_action` 为 `null`。
+`include_trace` 是布尔值，默认 `false`。设为 `true` 时发送 `X-Kemo-Trace: 1`；提交仍只收 ACK，尚需续查的回执会在 `next_action.params` 保留 `include_trace:true`。手工构造续查参数时要显式传 `true` 才会继续收到过程摘要，该设置不记入账本。
 
-对话结果以 `ok:true` 返回 `state`、`text`、`frames` 和续查句柄，不返回 SSE 原始帧。`frames` 计数本次可见的正文与终态帧，不计接单和分页控制帧；HTTP 401 转为一条合成的失败终态。`failed/cancelled/interrupted` 附 `failure:{code,transient,phase}`。配置或网络等动作错误以 `ok:false` 返回，由宿主作为操作异常处理。
+`peer_chat` 和 `peer_chat_wait` 的 `ok:true` 回执包含 `waited_seconds` 和 `budget_remaining_seconds`。分页、连接超时或临时断流时，从已读游标继续订阅。等到终态或预算耗尽后返回；尚未结束、接单未知或最终正文暂未取到时，`next_action` 带原任务的查询参数。宿主停止等待不等于对端停止执行；宿主重启后需要显式续查，不再提交新任务。
+
+对话回执中，`text` 是本次收到的正文预览，`final_text` 才是已提交的最终正文，`frames` 只计正文与终态。只有收到过程摘要才返回 `trace`，以类型和 SSE ID `seq` 标识。远端失败、取消或中断有 `failure:{code,transient,phase}`；提交前鉴权拒绝也返回失败回执。接单后的读流故障用 `delivery_error`，保留已读游标，不冒充对端执行失败。配置错误等以 `ok:false` 返回。
 
 若 `peer_chat` 已接单但中途查询返回动作错误，不交付本次暂存的正文；错误中的 `run_id` 和 `after_event` 指向最后已交付的位置（首次通常为 0），按它续查可重新读到暂存正文。宿主错误说明也会带上这两个值。
 
-同方向多轮始终传相同的**原始** `session_id`，每轮换一个新的 `run_id`；不要回填对端内部 `kb_...` 号。会话归属以「远端 `instance_uuid`、来访 `peer_id`、原始 `session_id`」为键。同一远端和来访身份的不同地址共享归属，不能由另一个本机用户复用会话。客户端通过已认证的 `GET /peer/v1/version` 确认 UUID，按目标缓存 **24 小时**。取不到有效身份时拒绝（`remote_identity_unavailable`）；已登记目标返回不同 UUID 时拒绝（`remote_identity_changed`），不重绑旧归属。旧账本若有无法确认目标的同名会话，保守保留旧归属。启用出站前，先将接收端更新到支持版本身份与只读 GET 续查的版本；客户端不会用 POST 替代查询。
+同方向多轮传相同的**原始** `session_id`，每轮换新 `run_id`；续查保持同一编号。会话归属以「对端实例 UUID、来访 UUID、原始会话号」为键，不能由另一名本机用户复用。新式配对发新任务前核对已认证的 `GET /peer/v1/version`；续查可复用同地址的 **24 小时**核验记录，换地址必须重查。身份不一致返回 `remote_identity_changed`，不转交任务或重绑原会话。旧账本有未知归属时保守保留；没有最终正文接口的旧对端仍可续查其正文预览。
 
 本地账本从首次收到对端明确终态起保留回执 **30 天**；以后在新提交时按批次清理。未确认终态的记录（包括 `reserved`、`sent_unknown`、已接单尚未结束、本地断流或鉴权失败）不按年龄清理，清理也不解除会话归属。这个窗口只保证本地去重，不延长对端的回放保留期；过期后也不要复用旧 `run_id` 重提。
 
-接收端成功认证审计对同一 peer 每分钟最多记一次，鉴权和撤销检查仍逐请求进行。空页不记 `message_sent`；有正文时每个 run 只记一次。`peer_audit` 在 daemon 内分批清理超过 **30 天** 的旧记录，不清理未终态 run 关联的记录。
+接收端成功认证审计对同一 peer 每分钟最多记一次，鉴权和撤销检查仍逐请求进行。每个 run 只记一次 `message_received`；送出非空正文时才记 `message_sent`，也只记一次。`peer_audit` 在 daemon 内分批清理超过 **30 天** 的旧记录，不清理未终态 run 关联的记录。
 
 ## 本机登记产物与运行控制
 

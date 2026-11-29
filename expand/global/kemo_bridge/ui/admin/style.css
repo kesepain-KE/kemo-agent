@@ -19,7 +19,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .identity-card { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
 code { overflow-wrap: anywhere; }
 .binding-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
-.phone-list, .grants-panel, #legacy-credentials { margin-top: 14px; }
+.phone-list, .grants-panel, #outbound-credentials { margin-top: 14px; }
 .phone { padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--line); }
 .phone-header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .phone code { display: block; margin: 4px 0 8px; color: var(--muted); }
@@ -35,6 +35,7 @@ summary { cursor: pointer; font-weight: 650; }
 .icon-button { display: grid; width: 35px; height: 36px; place-items: center; padding: 0; }
 .rotate-button { border-radius: 50%; font-size: 21px; line-height: 1; }
 .card-actions { flex-wrap: nowrap; gap: 6px; }
+.trace-optin { grid-column: 1 / -1; display: flex; align-items: center; }
 .empty { padding: 14px 0; }
 .table { overflow-x: auto; margin-top: 12px; }
 table { width: 100%; border-collapse: collapse; }

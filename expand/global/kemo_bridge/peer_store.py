@@ -19,7 +19,8 @@ from capabilities import capabilities_for
 from payload_tools import redact
 
 _USER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
-_SCHEMA = """
+_TRACE_COLUMN = "INTEGER NOT NULL DEFAULT 0 CHECK(trace_allowed IN (0,1) AND (trace_allowed=0 OR channel='agent'))"
+_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS peers (
     peer_id TEXT PRIMARY KEY NOT NULL CHECK(length(peer_id) = 36 AND peer_id = lower(peer_id)),
     channel TEXT NOT NULL CHECK(channel IN ('device', 'agent')),
@@ -30,7 +31,8 @@ CREATE TABLE IF NOT EXISTS peers (
     enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
     created_at TEXT NOT NULL,
     last_seen_at TEXT,
-    revoked_at TEXT
+    revoked_at TEXT,
+    trace_allowed {_TRACE_COLUMN}
 );
 CREATE TRIGGER IF NOT EXISTS immutable_peer_identity
 BEFORE UPDATE OF peer_id, channel, bound_user ON peers
@@ -135,6 +137,8 @@ def _label(value: object) -> str | None:
 def _public(row: sqlite3.Row) -> dict[str, Any]:
     result = {key: row[key] for key in _PUBLIC_COLUMNS}
     result["enabled"] = bool(result["enabled"] and not result["revoked_at"])
+    if result["channel"] == "agent":
+        result["trace_allowed"] = bool(row["trace_allowed"])
     return result
 
 
@@ -144,10 +148,12 @@ class PeerStore:
         self.users_root = users_root
         with self.connection() as db:
             db.executescript(_SCHEMA)
-            if not any(col["name"] == "run_id" for col in db.execute("PRAGMA table_info(peer_audit)")):
-                db.execute("BEGIN IMMEDIATE")
-                if not any(col["name"] == "run_id" for col in db.execute("PRAGMA table_info(peer_audit)")):
-                    db.execute("ALTER TABLE peer_audit ADD COLUMN run_id TEXT")
+            for table, column, shape in (("peer_audit", "run_id", "TEXT"), ("peers", "trace_allowed", _TRACE_COLUMN)):
+                if not any(col["name"] == column for col in db.execute(f"PRAGMA table_info({table})")):
+                    with db:
+                        db.execute("BEGIN IMMEDIATE")
+                        if not any(col["name"] == column for col in db.execute(f"PRAGMA table_info({table})")):
+                            db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {shape}")
         if os.name != "nt":
             self.path.chmod(0o600)
 
@@ -258,7 +264,9 @@ class PeerStore:
         with self.connection(write=True) as db:
             return self._create(db, str(uuid.uuid4()), channel, bound_user, label)
 
-    def create_external(self, peer_id: str, *, label: str | None = None) -> dict[str, Any]:
+    def create_external(self, peer_id: str, *, label: str | None = None, trace_allowed: bool = False) -> dict[str, Any]:
+        if type(trace_allowed) is not bool:
+            raise BridgeError(400, "invalid_trace_permission")
         self.local_identity()
         with self.connection(write=True) as db:
             identity = db.execute("SELECT * FROM bridge_identity WHERE id=1").fetchone()
@@ -268,18 +276,19 @@ class PeerStore:
             if peer_id == identity["instance_uuid"]:
                 raise BridgeError(400, "self_binding")
             self.user_directory(user)
-            peer = self._create(db, peer_id, "agent", user, label)
+            peer = self._create(db, peer_id, "agent", user, label, trace_allowed=trace_allowed)
             db.execute("INSERT INTO agent_peer_keys(peer_id,secret) VALUES(?,?)", (peer_id, peer["secret"]))
             return peer
 
-    def _create(self, db, peer_id: str, channel: str, user: str, label: str | None) -> dict[str, Any]:
+    def _create(self, db, peer_id: str, channel: str, user: str, label: str | None, *,
+                trace_allowed: bool = False) -> dict[str, Any]:
         if db.execute("SELECT 1 FROM peers WHERE peer_id=?", (peer_id,)).fetchone():
             raise BridgeError(409, "peer_id_reserved")
         secret = _secret(channel)
         db.execute(
-            "INSERT INTO peers(peer_id,channel,bound_user,secret_hash,secret_hint,label,created_at)"
-            " VALUES(?,?,?,?,?,?,?)",
-            (peer_id, channel, user, _digest(secret), secret[-4:], _label(label), now()),
+            "INSERT INTO peers(peer_id,channel,bound_user,secret_hash,secret_hint,label,created_at,trace_allowed)"
+            " VALUES(?,?,?,?,?,?,?,?)",
+            (peer_id, channel, user, _digest(secret), secret[-4:], _label(label), now(), int(trace_allowed)),
         )
         self.audit_row(db, "peer_create", peer_id=peer_id, channel=channel)
         return {**_public(self.row(db, peer_id)), "secret": secret}
@@ -319,19 +328,25 @@ class PeerStore:
     def update(self, peer_id: str, changes: dict[str, Any]) -> dict[str, Any]:
         if changes.keys() & {"peer_id", "channel", "bound_user"}:
             raise BridgeError(403, "peer_identity_immutable")
-        if changes.keys() - {"label", "enabled"}:
+        if changes.keys() - {"label", "enabled", "trace_allowed"}:
             raise BridgeError(400, "invalid_peer_changes")
         if "enabled" in changes and type(changes["enabled"]) is not bool:
             raise BridgeError(400, "invalid_peer_enabled")
+        if "trace_allowed" in changes and type(changes["trace_allowed"]) is not bool:
+            raise BridgeError(400, "invalid_trace_permission")
         with self.connection(write=True) as db:
             row = self.row(db, peer_id)
             if row["revoked_at"]:
                 raise BridgeError(403, "peer_revoked")
+            if "trace_allowed" in changes and row["channel"] != "agent":
+                raise BridgeError(403, "trace_permission_forbidden")
             label = _label(changes["label"]) if "label" in changes else row["label"]
             enabled = int(changes.get("enabled", row["enabled"]))
-            db.execute("UPDATE peers SET label=?, enabled=? WHERE peer_id=?", (label, enabled, peer_id))
+            trace_allowed = int(changes.get("trace_allowed", row["trace_allowed"]))
+            db.execute("UPDATE peers SET label=?, enabled=?, trace_allowed=? WHERE peer_id=?",
+                       (label, enabled, trace_allowed, peer_id))
             self.audit_row(db, "peer_update", peer_id=peer_id, channel=row["channel"],
-                           detail={"enabled": bool(enabled)})
+                           detail={"enabled": bool(enabled), "trace_allowed": bool(trace_allowed)})
             return _public(self.row(db, peer_id))
 
     def rotate(self, peer_id: str) -> dict[str, Any]:
@@ -400,11 +415,15 @@ class PeerStore:
         raise error
 
     def is_current(self, peer: PeerIdentity) -> bool:
+        return self.current_trace_permission(peer) is not None
+
+    def current_trace_permission(self, peer: PeerIdentity) -> bool | None:
         with self.connection() as db:
-            return db.execute(
-                "SELECT 1 FROM peers WHERE peer_id=? AND secret_hash=? AND enabled=1 AND revoked_at IS NULL",
+            row = db.execute(
+                "SELECT trace_allowed FROM peers WHERE peer_id=? AND secret_hash=? AND enabled=1 AND revoked_at IS NULL",
                 (peer.peer_id, peer.proof),
-            ).fetchone() is not None
+            ).fetchone()
+            return bool(row["trace_allowed"]) if row is not None else None
 
     def audit_events(self, *, peer_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
         with self.connection() as db:

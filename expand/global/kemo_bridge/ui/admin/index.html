@@ -56,21 +56,22 @@
     </div>
     <div id="external-cards"></div>
     <p class="empty" id="no-externals">暂无外部实例</p>
-    <details class="card">
+    <details id="outbound-editor" class="card">
       <summary>导入出站凭据</summary>
-      <p>这里填对端签给本机的密钥和本机在对端登记的 UUID，不使用上方本机签发的密钥。</p>
       <form id="outbound-credential-form" method="post" autocomplete="off">
+        <input name="target_id" type="hidden">
         <label>对端桥接基址<input name="url" type="url" placeholder="https://bridge.example.org" maxlength="2048" required></label>
-        <label>本机在对端登记的 UUID<input name="peer_id" maxlength="36" required></label>
+        <label>对端 UUID<input name="instance_uuid" maxlength="36" required></label>
         <label>备注<input name="label" maxlength="128"></label>
         <label>对端签给本机的密钥<input name="secret" type="password" maxlength="512" required></label>
         <label>获准使用的本机用户<input name="allowed_users" placeholder="逗号分隔；留空仅 kesepain"></label>
         <button type="button" data-submit class="primary">保存出站凭据</button>
+        <button type="button" id="cancel-outbound-edit" hidden>取消编辑</button>
       </form>
     </details>
-    <details id="legacy-credentials" class="card" hidden>
+    <details id="outbound-credentials" class="card" hidden>
       <summary>已收存的出站凭据</summary>
-      <div class="table"><table aria-label="已收存的出站凭据"><thead><tr><th>备注</th><th>地址</th><th>UUID</th><th>操作</th></tr></thead><tbody id="legacy-rows"></tbody></table></div>
+      <div class="table"><table aria-label="已收存的出站凭据"><thead><tr><th>备注</th><th>地址</th><th>对端 UUID</th><th>操作</th></tr></thead><tbody id="outbound-rows"></tbody></table></div>
     </details>
   </div>
   <div data-panel="logs" hidden>
@@ -98,6 +99,7 @@
       </div>
     </div>
     <div class="controls card-actions"><button type="button" class="primary" data-submit>保存</button><button type="button" class="danger" data-delete>删除</button></div>
+    <label class="trace-optin"><input name="trace_allowed" type="checkbox">允许该实例查看脱敏执行过程</label>
   </form>
 </template>
 <dialog id="credential" aria-labelledby="credential-title">
