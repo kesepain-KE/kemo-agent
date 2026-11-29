@@ -6,6 +6,7 @@ import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 
 import pytest
 
@@ -278,7 +279,12 @@ def timed_out_task(workspace):
     return root, config, provider, scheduler, coordinator, ownership, task_id
 
 
-def test_resume_concurrent_claim_only_one_queue_entry(workspace):
+def test_resume_concurrent_claim_only_one_queue_entry(workspace, monkeypatch):
+    from run.agents import model_loop
+
+    # Expire the running tool, not the card commits before it starts. The
+    # persisted side effect is the evidence that concurrent resume did not replay it.
+    timeout_from_entry(monkeypatch, model_loop, "execute_tool")
     root, config, provider, scheduler, coordinator, ownership, task_id = timed_out_task(workspace)
     requests_before_resume = len(provider.requests)
     gate, entered = threading.Event(), threading.Event()
@@ -698,11 +704,16 @@ def test_main_model_receives_timeout_conclusion_resumes_same_task_and_finishes(w
         # facts after their running receipt. Each accepted snapshot is distinct.
         assert 4 <= len(main.requests) <= 6
         assert len({r.metadata["snapshot_id"] for r in main.requests}) == len(main.requests)
+        raw_calls = {c.raw_payload["execution_id"]: c for c in parent_raw if c.raw_kind == "tool_call"}
         for request in main.requests[1:]:
+            calls = {i.call_id: i for i in request.input if isinstance(i, ToolCallItem)}
             tool_results = [i for i in request.input if isinstance(i, ToolResultItem)]
             for result in tool_results:
                 payload = require_type(result.content[0], JsonContent).data
-                assert set(payload["original_call"]) == {"name", "arguments"}
+                paired = calls[result.call_id]
+                raw = raw_calls[payload["execution_id"]].raw_payload
+                assert (paired.name, paired.arguments) == (raw["name"], raw["arguments"])
+                assert payload["original_call"] == {"name": paired.name, "arguments_omitted": True}
                 encoded = json.dumps(payload["result"])
                 assert '"tool_calls":' not in encoded and '"tool_records":' not in encoded
         assert (root / "effects.txt").read_text().splitlines() == ["first"]
@@ -771,6 +782,30 @@ def test_checkpoint_hardlinks_and_unsafe_task_ids_are_rejected(workspace):
         store.write({"version": 1})
     with pytest.raises(ValueError, match="链接"):
         store.load(source="web", session_id="scope")
+
+
+def test_checkpoint_write_cleans_temporary_after_second_check_failure(workspace):
+    root, _ = workspace
+    store = CheckpointStore(root, "alice", "agent-task-" + "b" * 32)
+    payload = {"version": 1, "available": True}
+    store.write(payload)
+    with patch.object(store, "checked", side_effect=[None, ValueError("续跑快照不能是链接")]):
+        with pytest.raises(ValueError, match="链接"):
+            store.write({**payload, "available": False})
+    assert not list(store.directory.glob("*.tmp"))
+    assert json.loads(store.path.read_text("utf-8")) == payload
+
+
+def test_checkpoint_write_cleans_temporary_after_replace_failure(workspace):
+    root, _ = workspace
+    store = CheckpointStore(root, "alice", "agent-task-" + "b" * 32)
+    payload = {"version": 1, "available": True}
+    store.write(payload)
+    with patch("os.replace", side_effect=PermissionError("checkpoint is busy")):
+        with pytest.raises(PermissionError, match="checkpoint is busy"):
+            store.write({**payload, "available": False})
+    assert not list(store.directory.glob("*.tmp"))
+    assert json.loads(store.path.read_text("utf-8")) == payload
 
 
 def test_resumable_business_timeout_stays_stopped_even_if_inflight_request_returns_complete(workspace):

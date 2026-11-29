@@ -1,5 +1,5 @@
 from tests.type_assertions import require_type
-from provider.protocol.models import TextContent
+from provider.protocol.models import JsonContent, TextContent
 from provider.protocol.enums import ResponseStatus
 from dataclasses import replace
 import json
@@ -167,11 +167,19 @@ def test_adjacent_intact_tool_pair_is_native_but_detached_result_is_data(store):
     }, tool_call_id="callid_a")
     intact = protocol_items((call, result))
     assert [type(item) for item in intact] == [ToolCallItem, ToolResultItem]
+    receipt = require_type(require_type(intact[1], ToolResultItem).content[0], JsonContent).data
+    assert receipt["original_call"] == {"name": "shell", "arguments_omitted": True}
+    assert result.raw_payload["original_call"] == original_call
+    historical = protocol_items((call, result), historical_tools=True)
+    text = require_type(require_type(historical[1], MessageItem).content[0], TextContent).text
+    assert json.loads(text.split("\n", 1)[1])["data"] == receipt
     KemoRequest.create(model="test", input=intact)
     detached = protocol_items((result,))
     assert len(detached) == 1 and isinstance(detached[0], MessageItem)
     assert "original_call" in require_type(detached[0].content[0], TextContent).text
     assert "exec_a" in require_type(detached[0].content[0], TextContent).text
+    text = require_type(detached[0].content[0], TextContent).text
+    assert json.loads(text.split("\n", 1)[1])["original_call"] == original_call
     KemoRequest.create(model="test", input=detached)
     assert not any(isinstance(item, ToolCallItem) for item in detached)
 
@@ -352,6 +360,8 @@ def test_summary_prefix_can_end_between_a_completed_tool_call_and_its_result(sto
 @pytest.mark.parametrize("fail_second", [False, True])
 def test_summary_fragments_preserve_tool_data_and_only_commit_after_all_fragments(store, fail_second):
     original = {"name": "file", "arguments": {"path": "project.txt", "query": "needle " * 700}}
+    store.append("web", "s1", "i", "agent_text",
+                 {"text": "analysis of the working directory " * 200}, level="interim")
     store.append("web", "s1", "i", "tool_call", original, tool_call_id="callid_file")
     payload = {
         "original_call": original, "execution": {"status": "completed", "execution_live": False},
@@ -391,7 +401,7 @@ def test_summary_fragments_preserve_tool_data_and_only_commit_after_all_fragment
     else:
         result = compact(store, "web", "s1", summarize=summarize)
         assert result.snapshot.view_epoch == before.view_epoch + 1
-        assert result.absorbed_count == 2 and result.after_tokens < result.before_tokens
+        assert result.absorbed_count == 3 and result.after_tokens < result.before_tokens
     assert len(requests) == 2
     assert [event["data"] for event in events] == [original, payload]
     assert events[0]["call_id"] == events[1]["call_id"]

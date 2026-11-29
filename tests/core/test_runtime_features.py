@@ -43,9 +43,11 @@ from provider.protocol.models import (
     ProviderState,
     ReasoningItem,
     ToolCallItem,
+    ToolCapabilities,
     UnifiedError,
 )
 from provider.protocol.streaming import ProviderStreamEvent
+from provider.protocol.validation import validate_request_against_capabilities
 from provider.schema import ChatResponse, ProviderError, ToolCall, Usage
 from run.agents import AgentRunResult
 from run.extensions import describe_uploaded_asset
@@ -1966,6 +1968,41 @@ def run(*, context):
         self.assertEqual(starts[0].tool_call_id, "callid_live")
         history = require_present(session_history(root, "alice", "cli", "incremental-tool"))
         self.assertEqual(history.tools[0]["status"], "completed")
+
+    def test_stream_tool_requests_follow_model_parallel_capability(self) -> None:
+        class DeclaredProvider(ScriptedProvider):
+            def capabilities(self, model: str) -> ModelCapabilities:
+                return ModelCapabilities(
+                    protocol_version="2.0", model=model, provider_id="mock", provider_model=model,
+                    streaming=True, tools=ToolCapabilities(function_calling=True, parallel_calls=parallel is True),
+                )
+
+            def stream(self, request):
+                validate_request_against_capabilities(request, self.capabilities(request.model))
+                return super().stream(request)
+
+        for parallel in (False, True, None):
+            with self.subTest(parallel=parallel):
+                _, root = self.make_root(stream=True)
+                self.write_tool(root / "plugins", "lookup", "plugin")
+                provider_type = ScriptedProvider if parallel is None else DeclaredProvider
+                provider = provider_type(streams=[
+                    [RunEvent(type="tool_call_start", tool_call_id="callid_lookup", tool_name="lookup",
+                              arguments={"value": "x"}), RunEvent(type="done")],
+                    [RunEvent(type="text_delta", content="done"), RunEvent(type="done")],
+                ])
+                with patch.dict(os.environ, {"KEMO_API_KEY": f"parallel-capability-{root.name}"}, clear=False):
+                    events = list(iter_request_events(
+                        {"user": "alice", "source": "web", "session_id": "parallel-capability", "prompt": "go"},
+                        root=root, provider_factory=lambda _: provider,
+                    ))
+
+                self.assertEqual(events[-1].type, "done", events[-1].to_dict())
+                self.assertEqual([req.extra["parallel_tool_calls"] for req in provider.requests], [parallel is not False] * 2)
+                for req in provider.requests:
+                    self.assertEqual([tool["function"]["name"] for tool in require_present(req.tools)], ["lookup"])
+                self.assertTrue(any(msg["role"] == "tool" for msg in provider.requests[1].messages))
+                self.assertTrue(any(event.type == "text_delta" and event.content == "done" for event in events))
 
     def test_stream_without_done_yields_error_and_commits_failed_round(self) -> None:
         _, root = self.make_root(stream=True)

@@ -7,7 +7,7 @@ import shutil
 import stat
 import threading
 import zipfile
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as WaitTimeout
 from pathlib import Path
 
 import httpx
@@ -20,6 +20,7 @@ from web.app import create_app
 from web.auth import WebAuthConfig
 from web.errors import ConflictError, InvalidRequestError, WebServiceError
 from web.service import WebRunService
+from web.services import module_panels
 from web.services.module_import import install_import, preview_import
 from web.services.module_panels import module_panel_response, save_module_panel_values
 from web.services.module_ui_instances import invoke_bridge, open_instance, static_asset
@@ -554,6 +555,65 @@ def test_concurrent_panel_writes_compare_revision_under_lock(service: ModuleWork
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(save, ["one", "two"]))
     assert results.count("conflict") == 1
+
+
+def test_concurrent_panel_writes_serialize_without_losing_updates(service: ModuleWorkspaceService, monkeypatch):
+    target = make_module(service.root)
+    writing, release, second_started = threading.Event(), threading.Event(), threading.Event()
+    atomic_write = module_panels.atomic_write
+
+    def pause_first(path, data):
+        if not writing.is_set():
+            writing.set()
+            assert release.wait(3)
+        atomic_write(path, data)
+
+    def save_second():
+        second_started.set()
+        return save_module_panel_values(target, "expand", {"secret": "new-secret"})
+
+    monkeypatch.setattr(module_panels, "atomic_write", pause_first)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(save_module_panel_values, target, "expand", {"name": "first"})
+        try:
+            assert writing.wait(3)
+            second = pool.submit(save_second)
+            assert second_started.wait(3)
+            with pytest.raises(WaitTimeout):
+                second.result(timeout=0.1)
+        finally:
+            release.set()
+        before, after = first.result(timeout=3), second.result(timeout=3)
+
+    stored = json.loads((target / "module/panel.values.json").read_text("utf-8"))
+    assert stored == {"name": "first", "secret": "new-secret"}
+    assert before["config_revision"] != after["config_revision"]
+    assert after["config_revision"] == module_panel_response(target, "expand")["config_revision"]
+
+
+def test_panel_config_values_and_revision_use_same_snapshot(service: ModuleWorkspaceService, monkeypatch):
+    target = make_module(service.root)
+    before = module_panel_response(target, "expand")
+    values = target / "module/panel.values.json"
+    read_bytes = Path.read_bytes
+    replaced = False
+
+    def replace_after_read(path):
+        nonlocal replaced
+        data = read_bytes(path)
+        if path == values and not replaced:
+            replaced = True
+            module_panels.atomic_write(path, b'{"name":"after","secret":"private-config"}')
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", replace_after_read)
+    snapshot = module_panel_response(target, "expand")
+    assert replaced
+    assert snapshot["panel"]["containers"][1]["current_values"] == {"name": "before"}
+    assert snapshot["config_revision"] == before["config_revision"]
+    with pytest.raises(ConflictError):
+        save_module_panel_values(target, "expand", {"name": "stale"}, expected_revision=snapshot["config_revision"])
+    assert module_panel_response(target, "expand")["panel"]["containers"][1]["current_values"] == {"name": "after"}
 
 
 def archive_module(target: Path) -> bytes:

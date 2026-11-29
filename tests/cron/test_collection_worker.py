@@ -1,6 +1,7 @@
 """Collection must have its own execution process and scheduling leadership."""
 from __future__ import annotations
 
+import errno
 import json
 import os
 import subprocess
@@ -39,6 +40,19 @@ def test_collector_has_an_independent_cross_process_lease(tmp_path):
         host.release()
         worker.release()
         contender.release()
+
+
+def test_collector_write_cleans_temporary_after_replace_failure(tmp_path):
+    from cron.collector import _write
+
+    path = tmp_path / "runtime" / "collector-status.json"
+    _write(path, {"state": "starting"})
+    with patch("os.replace", side_effect=PermissionError(errno.EACCES, "status is busy")) as replace:
+        with pytest.raises(PermissionError, match="status is busy"):
+            _write(path, {"state": "running"})
+    assert not list(path.parent.glob(".*.tmp"))
+    assert replace.call_count > 1
+    assert json.loads(path.read_text("utf-8")) == {"state": "starting"}
 
 
 def test_cli_background_scheduler_also_separates_collection(tmp_path, monkeypatch):

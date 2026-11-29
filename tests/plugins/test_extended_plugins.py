@@ -336,7 +336,7 @@ class FilePluginTests(unittest.TestCase):
             self.assertTrue(edited["changed"])
             self.assertEqual(target.read_text("utf-8"), "gamma\ndelta\n")
 
-            with self.assertRaisesRegex(ValueError, "write 返回的 lines/sha256"):
+            with self.assertRaisesRegex(ValueError, "read_range.*write 返回的 sha256 作为 expected_hash"):
                 run_file(
                     "edit",
                     target.name,

@@ -176,7 +176,9 @@ def test_blocked_tool_receipt_keeps_native_linkage_and_raw_argument_diagnostics(
     assert items[1].is_error is True
     assert cards[1].raw_payload["original_call"]["arguments_raw"] == call.arguments_raw
     assert isinstance(items[1].content[0], JsonContent)
-    assert items[1].content[0].data == cards[1].raw_payload
+    assert items[1].content[0].data == {
+        **cards[1].raw_payload, "original_call": {"name": "shell", "arguments_omitted": True},
+    }
     assert protocol_items(store.snapshot("web", "s1").cards) == items
 
 
