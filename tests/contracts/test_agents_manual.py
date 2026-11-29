@@ -95,7 +95,7 @@ def test_personal_manual_is_light_and_engineering_reference_is_separate() -> Non
     [
         ("tools.timeout=240", "tools.timeout=241", "claim tool-budget", True),
         ("不要盲目重试", "可以直接重试", "required safety", True),
-        ("### 用户指定执行路径", "### 信任与资料", "duplicate h3", False),
+        ("### 用户指定执行路径", "### Web 正文内联组件", "duplicate h3", False),
         ("knowledge/global/web/inline-widgets.md", "knowledge/global/missing.md", "source path missing", False),
         ("users/<name>/file_upload/", "users/<name>/upload/", "runtime path not classified", True),
         ("`web_search`", "搜索工具", "coverage plugin", True),

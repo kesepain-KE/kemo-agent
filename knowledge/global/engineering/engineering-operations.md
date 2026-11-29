@@ -218,7 +218,7 @@ Kemo 网关状态是独立只读连接，未激活不得猜测地址、扫描端
 <!-- rule:tool-result -->
 [机制] 主整合工具回执完整写入 CardStream RAW；主整合 VIEW 与子代理内联结果统一预算为 100,000 JSON 字符（`run/tools/result_limits.py` 的 `MAX_TOOL_RESULT_CHARS`）。前台 Shell 移交成功后，原调用只写移交回执，命令终态另存到同一个后台作业。
 移交回执携带 `job_id`，不伪造退出码；原执行持有者继续接收结果并清理。通过 `shell(status)` 查询实际终态和有界输出，不向原调用补发结果卡。未提交移交时仍走原结果路径。
-主整合结果始终携带 original_call、tool_call_id、execution_id 和执行状态，原调用被摘要吸收也能独立理解，快照不是新的执行指令。超限时保存完整结果文件，模型只接收部分预览、省略标记与路径；过长重复参数仅省略 VIEW，RAW 不变。旧对话在下一请求前更新 VIEW 并重新计量；子代理请求边界也覆盖包装和续跑结果。主整合导出失败仍保留 RAW 并明示错误，无 RAW 归档的调用缺有效上下文或落文件失败才报 ToolResultTooLargeError。已执行不等于业务成功，原 ok=false 或缺显式 ok=true 不能提升为成功；收到 execution_completed 先核对结果，不要盲目重试。
+主整合结果 RAW 保留原调用、调用 ID、执行 ID 和状态。已配对的模型回执不重发参数；独立结果在预算内补回原调用，成功的 file.write 只给模型路径、字节数、哈希等短回执。超限时保存完整结果文件，模型收到部分预览、省略标记与路径。旧对话在下一请求前更新 VIEW 并重新计量；子代理请求边界也覆盖包装和续跑结果。主整合导出失败仍保留 RAW 并明示错误，无 RAW 归档的调用缺有效上下文或落文件失败才报 ToolResultTooLargeError。已执行不等于业务成功，原 ok=false 或缺显式 ok=true 不能提升为成功；收到 execution_completed 先核对结果，不要盲目重试。
 <!-- /rule -->
 
 ### 超时与真实结束

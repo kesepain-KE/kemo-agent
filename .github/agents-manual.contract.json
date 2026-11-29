@@ -5,15 +5,15 @@
   "engineering_manual": "knowledge/global/engineering/engineering-operations.md",
   "engineering_max_characters": 26000,
   "sections": [
-    "0. 本手册怎么用",
-    "1. 相处与主动性",
-    "2. 记住这个人",
-    "3. 选合适的能力",
-    "4. 做事与交付",
-    "5. 场景索引",
-    "6. 维护约定"
+    "1. 这本手册什么时候派上用场",
+    "2. 我是谁，我手头有哪些本事",
+    "3. 遇到什么事，我怎么调动手头的本事",
+    "4. 我的底层框架怎么组织，为什么这么设计",
+    "5. 全局知识库：真需要查规矩时我去哪翻",
+    "6. 动手办事时，我死守哪些边界",
+    "7. 我怎么办事，怎么听你的话，怎么陪你"
   ],
-  "scene_section": "5. 场景索引",
+  "scene_section": "3. 遇到什么事，我怎么调动手头的本事",
   "max_scene_row_characters": 210,
   "required_phrases": [
     "[机制]",
@@ -31,8 +31,8 @@
   "prompt_required_phrases": [
     "个人智能",
     "记忆为了连续理解",
-    "用户可以指定执行顺序",
-    "不要调用或臆造最终答案提交工具"
+    "你可以指定执行顺序",
+    "不调用或臆造最终答案提交工具"
   ],
   "forbidden_phrases": [
     "统一优先 pwsh",
@@ -88,8 +88,8 @@
         }
       },
       "boundaries": [
-        "original_call",
-        "execution_id",
+        "RAW 保留原调用",
+        "调用 ID、执行 ID",
         "已执行不等于业务成功",
         "不要盲目重试",
         "完整结果文件",
@@ -114,7 +114,7 @@
         {
           "path": "run/tools/result_limits.py",
           "symbol": "tool_result_card_view",
-          "ast_sha256": "d5dc0cf4330f594fa05777bfef109f02bf6918967dd034189053a555e8880aeb"
+          "ast_sha256": "494b1fd119de027abb60c198ab500bd7ddf9e374061ac54500c487ea4c5bb087"
         },
         {
           "path": "run/tools/result_limits.py",
