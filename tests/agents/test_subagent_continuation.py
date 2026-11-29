@@ -801,7 +801,7 @@ def test_checkpoint_write_cleans_temporary_after_replace_failure(workspace):
     store = CheckpointStore(root, "alice", "agent-task-" + "b" * 32)
     payload = {"version": 1, "available": True}
     store.write(payload)
-    with patch("os.replace", side_effect=PermissionError("checkpoint is busy")):
+    with patch("pathlib.Path.replace", side_effect=PermissionError("checkpoint is busy")):
         with pytest.raises(PermissionError, match="checkpoint is busy"):
             store.write({**payload, "available": False})
     assert not list(store.directory.glob("*.tmp"))
