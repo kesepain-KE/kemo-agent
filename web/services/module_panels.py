@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import Future, TimeoutError as WaitTimeout
 from pathlib import Path, PurePosixPath
 import re
+from threading import Lock, Thread
 from typing import Any, Callable, Literal
 
 from web.errors import InvalidRequestError
@@ -22,6 +24,9 @@ _MAX_CONTAINERS = 24
 _MAX_FIELDS = 64
 _MAX_CONTROLS = 24
 _MAX_TEXT = 20_000
+_STATUS_WAIT_SECONDS = 0.5
+_STATUS_GUARD = Lock()
+_STATUS_IN_FLIGHT: set[Path] = set()
 _KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
 _COMMAND_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,127}$")
 _INPUT_TYPES = {"string", "number", "boolean", "enum", "text"}
@@ -69,15 +74,20 @@ def _safe_panel_path(module_root: Path, value: Any, field: str) -> tuple[str, Pa
     return pure.as_posix(), candidate
 
 
-def _read_json_object(path: Path, *, maximum: int, missing: dict[str, Any] | None = None) -> dict[str, Any]:
+def _read_panel_bytes(path: Path) -> bytes | None:
     if not path.exists():
-        return dict(missing or {})
+        return None
     if not path.is_file() or path.is_symlink() or getattr(path, "is_junction", lambda: False)():
         raise InvalidRequestError(f"面板文件不是安全的普通文件：{path.name}")
     try:
-        data = path.read_bytes()
+        return path.read_bytes()
     except OSError as exc:
         raise InvalidRequestError(f"面板文件读取失败：{path.name}") from exc
+
+
+def _decode_panel_json(path: Path, data: bytes | None, *, maximum: int) -> dict[str, Any]:
+    if data is None:
+        return {}
     if len(data) > maximum:
         raise InvalidRequestError(f"面板文件超过 {maximum // 1024} KB：{path.name}")
     try:
@@ -87,6 +97,13 @@ def _read_json_object(path: Path, *, maximum: int, missing: dict[str, Any] | Non
     if not isinstance(value, dict):
         raise InvalidRequestError(f"面板 JSON 顶层必须是对象：{path.name}")
     return value
+
+
+def _read_json_object(path: Path, *, maximum: int, missing: dict[str, Any] | None = None) -> dict[str, Any]:
+    data = _read_panel_bytes(path)
+    if data is None:
+        return dict(missing or {})
+    return _decode_panel_json(path, data, maximum=maximum)
 
 
 def _normalize_options(value: Any, field: str) -> list[dict[str, str]]:
@@ -328,10 +345,11 @@ def load_module_panel(module_root: Path, panel_kind: PanelKind) -> tuple[dict[st
         return None, str(exc)
 
 
-def _public_config_values(container: dict[str, Any], module_root: Path) -> tuple[dict[str, Any], dict[str, bool], str]:
-    _, path = _safe_panel_path(module_root, container["values"], "config.values")
+def _public_config_values(
+    container: dict[str, Any], path: Path, data: bytes | None,
+) -> tuple[dict[str, Any], dict[str, bool], str]:
     try:
-        stored = _read_json_object(path, maximum=_VALUES_MAX_BYTES, missing={})
+        stored = _decode_panel_json(path, data, maximum=_VALUES_MAX_BYTES)
     except InvalidRequestError as exc:
         return {}, {}, str(exc)
     values: dict[str, Any] = {}
@@ -362,19 +380,44 @@ def _field_default(field: dict[str, Any]) -> Any:
     return ""
 
 
+def _live_panel_status(module_root: Path, read_status: Callable[[str], Any], command: str) -> Any:
+    root = module_root.resolve()
+    result: Future[Any] = Future()
+
+    def read() -> None:
+        try:
+            result.set_result(read_status(command))
+        except Exception as exc:
+            result.set_exception(exc)
+        finally:
+            with _STATUS_GUARD:
+                _STATUS_IN_FLIGHT.remove(root)
+
+    # The UI action may still be waiting for the module lock after this GET
+    # returns. Do not queue another status action on every panel refresh.
+    with _STATUS_GUARD:
+        if root in _STATUS_IN_FLIGHT:
+            raise WaitTimeout
+        Thread(target=read, daemon=True).start()
+        _STATUS_IN_FLIGHT.add(root)
+    return result.result(timeout=_STATUS_WAIT_SECONDS)
+
+
 def module_panel_response(
     module_root: Path, panel_kind: PanelKind, *, read_status: Callable[[str], Any] | None = None,
 ) -> dict[str, Any]:
-    with module_execution_lock(module_root, timeout=15):
-        result = _module_panel_response(module_root, panel_kind)
+    # Rendering is read-only. _atomic_json and atomic_write replace files atomically,
+    # so readers see whole old or new files. The execution lock serializes update
+    # and control entry points, not this snapshot read.
+    result = _module_panel_response(module_root, panel_kind)
     panel = result["panel"]
     if read_status and panel and panel.get("status_action"):
         try:
-            status = read_status(panel["status_action"])
+            status = _live_panel_status(module_root, read_status, panel["status_action"])
             if not isinstance(status, dict):
                 raise InvalidRequestError("状态动作未返回对象")
             error = ""
-        except (ValueError, OSError, RuntimeError):
+        except (ValueError, OSError, RuntimeError, WaitTimeout):
             # Do not present a cached "online" result as the live status.
             status, error = {}, "实时状态读取失败，请刷新或检查拓展"
         for container in panel["containers"]:
@@ -396,31 +439,41 @@ def _module_panel_response(module_root: Path, panel_kind: PanelKind) -> dict[str
     if panel is None:
         return {"panel": None, "panel_error": panel_error, "config_revision": ""}
     rendered = {**panel, "containers": []}
+    # Hash the same config bytes used to render values, even if a save replaces
+    # one of the files while this response is being assembled.
+    config_files: dict[Path, bytes | None] = {}
     for container in panel["containers"]:
         current = dict(container)
         if container["kind"] == "status":
             _, path = _safe_panel_path(module_root, container["source"], "status.source")
             try:
-                stored = _read_json_object(path, maximum=_VALUES_MAX_BYTES, missing={})
+                stored = _read_json_object(path, maximum=_VALUES_MAX_BYTES)
                 _set_panel_status(current, stored)
             except InvalidRequestError as exc:
                 _set_panel_status(current, {}, str(exc))
         elif container["kind"] == "config":
-            values, secret_set, data_error = _public_config_values(container, module_root)
+            _, path = _safe_panel_path(module_root, container["values"], "config.values")
+            if path not in config_files:
+                config_files[path] = _read_panel_bytes(path)
+            values, secret_set, data_error = _public_config_values(container, path, config_files[path])
             current["current_values"] = values
             current["secret_set"] = secret_set
             current["data_error"] = data_error
         rendered["containers"].append(current)
-    return {"panel": rendered, "panel_error": "", "config_revision": panel_config_revision(module_root, panel)}
+    return {"panel": rendered, "panel_error": "",
+            "config_revision": panel_config_revision(module_root, panel, config_files=config_files)}
 
 
-def panel_config_revision(module_root: Path, panel: dict[str, Any]) -> str:
+def panel_config_revision(
+    module_root: Path, panel: dict[str, Any], *, config_files: dict[Path, bytes | None] | None = None,
+) -> str:
     digest = hashlib.sha256(json.dumps(panel, sort_keys=True, ensure_ascii=False).encode())
     for container in panel["containers"]:
         if container["kind"] == "config":
             _, path = _safe_panel_path(module_root, container["values"], "config.values")
             digest.update(container["values"].encode())
-            digest.update(path.read_bytes() if path.exists() else b"")
+            data = config_files[path] if config_files is not None else (path.read_bytes() if path.exists() else None)
+            digest.update(data or b"")
     return digest.hexdigest()
 
 

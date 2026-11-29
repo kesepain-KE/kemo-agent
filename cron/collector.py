@@ -12,7 +12,7 @@ import time
 from typing import Any
 import uuid
 
-from run.infra import detached_subprocess_kwargs, process_identity_matches, process_snapshot
+from run.infra import detached_subprocess_kwargs, process_identity_matches, process_snapshot, replace_with_retry
 from run.scheduler import SystemCronLease
 
 
@@ -34,8 +34,11 @@ def _read(path: Path) -> dict[str, Any]:
 def _write(path: Path, value: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False), "utf-8")
-    temporary.replace(path)
+    try:
+        temporary.write_text(json.dumps(value, ensure_ascii=False), "utf-8")
+        replace_with_retry(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def collector_status(root: Path) -> dict[str, Any]:
