@@ -82,8 +82,8 @@ export function buildUserMessageMarkers(
   indexedMessages: NonNullable<HistoryResponse['user_messages']> = [],
 ): UserMessageMarker[] {
   const markers = new Map<number, UserMessageMarker>()
-  const indexedItems: ChatItem[] = indexedMessages.map((message) => ({
-    id: `history_${message.card_id}_user`, kind: 'message', role: 'user',
+  const indexedItems = indexedMessages.map((message) => ({
+    id: `history_${message.card_id}_user`, kind: 'message' as const, role: 'user' as const,
     integrationNumber: message.integration_number,
     content: message.content, attachments: message.attachments,
   }))

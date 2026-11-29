@@ -40,7 +40,7 @@ import {
 } from './chatPresentation'
 import { HISTORY_PAGE_SIZE } from './chatRunSupport'
 import { FollowUpQueue } from './FollowUpQueue'
-import { stripBackendJudgmentAsides } from './assistantOutput'
+import { groupAssistantOutput, stripBackendJudgmentAsides } from './assistantOutput'
 import { CONVERSATION_COMMAND_EVENT, type ConversationCommandAction } from '../components/appShellConfig'
 
 const MarkdownMessage = lazy(async () => ({
@@ -179,12 +179,22 @@ export const AssistantTurn = memo(function AssistantTurn({
   handleWidgetAction,
 }: AssistantTurnProps) {
   useLanguage()
-  const [processOpen, setProcessOpen] = useState(false)
-  const processId = useId()
-  const { assistantMessages, finalAssistantMessage, usageItems, planItems, finalizedGuidance } = useMemo(
+  const { assistantMessages, finalAssistantMessage, usageItems } = useMemo(
     () => partitionAssistantTurnItems(block.items),
     [block.items],
   )
+  const sections = useMemo(
+    () => groupAssistantOutput(block.items, finalAssistantMessage),
+    [block.items, finalAssistantMessage],
+  )
+  const processId = useId()
+  const [openFinalId, setOpenFinalId] = useState<string>()
+  const finalId = finalAssistantMessage?.id
+  const processOpen = finalId !== undefined && openFinalId === finalId
+  const processSections = finalId === undefined ? '' : sections.flatMap((section, index) =>
+    section.kind === 'process' ? [`${processId}-${index}`] : [],
+  ).join(' ')
+  const processLabel = processOpen ? tr('折叠处理过程') : tr('展开处理过程')
   // Widget fallback parsing is only needed when copying. Do not reparse every
   // completed response (or the growing live response) on each streamed delta.
   const hasAssistantText = assistantMessages.some((item) => Boolean(item.content))
@@ -199,15 +209,6 @@ export const AssistantTurn = memo(function AssistantTurn({
     () => block.items.some((item) => item.kind === 'task_plan'),
     [block.items],
   )
-  const processItems = finalAssistantMessage
-    ? block.items.filter((item) => item.id !== finalAssistantMessage.id && item.kind !== 'usage')
-    : []
-  const hasProcessContent = processItems.some((item) => {
-    if (item.kind === 'message') return item.role === 'assistant' && Boolean(item.content || item.streaming)
-    if (item.kind === 'reasoning') return Boolean(item.content || item.streaming)
-    return item.kind === 'tool' || item.kind === 'media' || item.kind === 'error'
-      || item.kind === 'retry_boundary' || item.kind === 'guidance_handoff'
-  }) || planItems.length > 0 || finalizedGuidance.length > 0
   const footer = (usageItems.length > 0 || assistantMessages.length > 0) && (
     <div className="assistant-turn-footer">
       {usageItems.length > 0 && <div className="assistant-turn-usage">{usageItems.map((item) => <UsageCard key={item.id} item={item} />)}</div>}
@@ -230,7 +231,7 @@ export const AssistantTurn = memo(function AssistantTurn({
       )}
     </div>
   )
-  const renderProcessItem = (item: ChatItem) => {
+  const renderItem = (item: ChatItem) => {
     if (item.kind === 'task_plan' && item.presentation !== 'reference') {
       const plan = resolvePlan(item.plan)
       return <TaskPlanRecord key={item.id} plan={plan} docked={plan.plan_id === dockedPlanId} onOpen={revealPlan} />
@@ -251,68 +252,27 @@ export const AssistantTurn = memo(function AssistantTurn({
   }
   return (
     <article className="msg is-assistant">
-      {finalAssistantMessage && hasProcessContent ? (
+      {processSections ? (
         <button
           type="button"
           className="msg-avatar is-assistant assistant-process-toggle"
-          aria-label={processOpen ? tr('折叠处理过程') : tr('展开处理过程')}
-          title={processOpen ? tr('折叠处理过程') : tr('展开处理过程')}
+          aria-label={processLabel}
+          title={processLabel}
           aria-expanded={processOpen}
-          aria-controls={processId}
-          onClick={() => setProcessOpen((open) => !open)}
+          aria-controls={processSections}
+          onClick={() => setOpenFinalId(processOpen ? undefined : finalId)}
         >
           {processOpen ? <ChevronUp size={19} aria-hidden="true" /> : <KemoLogo />}
         </button>
-      ) : (
-        <span className="msg-avatar is-assistant" title="kemo-agent"><KemoLogo /></span>
-      )}
+      ) : <span className="msg-avatar is-assistant" title="kemo-agent"><KemoLogo /></span>}
       <div className="msg-body">
-        {finalAssistantMessage ? (
-          <>
-            {hasProcessContent && (
-              <div
-                id={processId}
-                className="assistant-processing"
-                role="region"
-                aria-label={tr('处理过程')}
-                hidden={!processOpen}
-              >
-                <div className="assistant-processing-body">
-                  {processItems.map(renderProcessItem)}
-                </div>
-              </div>
-            )}
-            <div className="assistant-turn-final">
-              <AssistantTurnItem
-                item={finalAssistantMessage}
-                user={user}
-                sessionId={sessionId}
-                hasPlanBubble={hasPlanBubble}
-                handleWidgetAction={handleWidgetAction}
-              />
-              {footer}
-            </div>
-          </>
-        ) : (
-          <>
-            {block.items.map((item) => (
-              <AssistantTurnItem
-                key={item.id}
-                item={item}
-                user={user}
-                sessionId={sessionId}
-                hasPlanBubble={hasPlanBubble}
-                handleWidgetAction={handleWidgetAction}
-              />
-            ))}
-            {footer}
-            {planItems.map((item) => {
-              const plan = resolvePlan(item.plan)
-              return <TaskPlanRecord key={item.id} plan={plan} docked={plan.plan_id === dockedPlanId} onOpen={revealPlan} />
-            })}
-            {finalizedGuidance.length > 0 && <div className="assistant-guidance-list">{finalizedGuidance.map((item) => <GuidanceMessage key={item.id} user={user} item={item} placement="completed" />)}</div>}
-          </>
-        )}
+        {sections.map((section, index) => section.kind === 'standalone'
+          ? renderItem(section.item)
+          : <div key={section.items[0].id} id={`${processId}-${index}`} className="assistant-processing"
+              hidden={finalId !== undefined && !processOpen}>
+              {section.items.map(renderItem)}
+            </div>)}
+        {footer}
       </div>
     </article>
   )
@@ -328,6 +288,7 @@ interface ChatPageViewProps {
   tokenCacheRate?: number
   outputTokens?: number
   userMessageMarkers: UserMessageMarker[]
+  jumpToUserMessage: (marker: UserMessageMarker) => void
   pendingUploads: PendingUploadedFile[]
   capabilityItems: CapabilityReferenceItem[]
 }

@@ -27,14 +27,21 @@ const renderNavigator = (props: Partial<Parameters<typeof UserMessageNavigator>[
 const itemButtons = () => within(screen.getByRole('list')).getAllByRole('button')
 
 describe('UserMessageNavigator', () => {
-  it('静默时只留一个热区，不渲染面板也不占正文空间', () => {
-    renderNavigator()
+  it('面板收起时胶囊仍显示轨道、指示头和当前轮次', () => {
+    renderNavigator({ integrationCount: 10 })
     const hotspot = screen.getByRole('button', { name: '用户消息历史' })
     expect(hotspot).toHaveAttribute('aria-expanded', 'false')
+    const progress = within(hotspot).getByRole('progressbar', { name: '当前轮次位置' })
+    const label = within(hotspot).getByText('6')
+    expect(progress).toHaveAttribute('aria-valuemin', '1')
+    expect(progress).toHaveAttribute('aria-valuemax', '10')
+    expect(progress).toHaveAttribute('aria-valuenow', '6')
+    expect(progress.querySelector('.user-message-progress-thumb')).toBeInTheDocument()
+    expect(progress.nextElementSibling).toBe(label)
+    expect(label).toBeVisible()
+    expect(screen.getByRole('status')).toHaveTextContent('当前第 6 轮，共 10 轮')
     expect(screen.queryByRole('searchbox')).not.toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    // 原来的上下进度条已移除，不再暴露 progressbar
-    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
   })
 
   it('指针移入即闪现面板，移出后消失', () => {
@@ -77,7 +84,7 @@ describe('UserMessageNavigator', () => {
     }
   })
 
-  it('触屏不进入悬停开关逻辑，只能靠在面板上按压维持', () => {
+  it('触屏不走悬停，点击胶囊打开、点击外部关闭', () => {
     vi.useFakeTimers()
     try {
       renderNavigator()
@@ -98,6 +105,9 @@ describe('UserMessageNavigator', () => {
       fireEvent(hotspot, withPointerType(createEvent.pointerOut(hotspot), 'touch'))
       act(() => { vi.advanceTimersByTime(200) })
       expect(screen.getByRole('dialog', { name: '用户消息历史' })).toBeInTheDocument()
+
+      fireEvent.pointerDown(document.body)
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     } finally {
       vi.useRealTimers()
     }
@@ -157,7 +167,7 @@ describe('UserMessageNavigator', () => {
     })
     fireEvent.click(itemButtons()[0])
 
-    expect(onNavigate).toHaveBeenCalledExactlyOnceWith('message-2')
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith(markers[1])
     expect(hotspot).toHaveAttribute('aria-expanded', 'false')
 
     fireEvent.pointerEnter(hotspot)
@@ -165,14 +175,15 @@ describe('UserMessageNavigator', () => {
     expect(itemButtons()).toHaveLength(3)
   })
 
-  it('长列表首屏只渲染一页，滚动到底部或点击继续显示再补一页', () => {
+  it('当前轮次在首屏时只渲染一页，滚动到底部或点击继续显示再补一页', async () => {
+    const scrollRef = createRef<HTMLDivElement>()
     render(
-      <UserMessageNavigator
-        markers={manyMarkers}
-        scrollContainerRef={createRef<HTMLDivElement>()}
-        onNavigate={vi.fn()}
-      />,
+      <>
+        <div ref={scrollRef}><article data-user-message-id="message-1" /></div>
+        <UserMessageNavigator markers={manyMarkers} scrollContainerRef={scrollRef} onNavigate={vi.fn()} />
+      </>,
     )
+    await waitFor(() => expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '1'))
     fireEvent.pointerEnter(screen.getByRole('button', { name: '用户消息历史' }))
     expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(60)
 
@@ -185,6 +196,38 @@ describe('UserMessageNavigator', () => {
     Object.defineProperty(scrollable, 'scrollHeight', { value: 10000, configurable: true })
     fireEvent.scroll(scrollable)
     expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(180)
+  })
+
+  it('展开时定位到第 200 轮，保持正序且不覆盖手动滚动', () => {
+    const scrollRef = createRef<HTMLDivElement>()
+    const onNavigate = vi.fn()
+    const view = (navigating: boolean) => (
+      <UserMessageNavigator markers={manyMarkers} scrollContainerRef={scrollRef}
+        onNavigate={onNavigate} navigating={navigating} />
+    )
+    const originalBounds = HTMLElement.prototype.getBoundingClientRect
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.title === '消息 200'
+        ? { top: 800, height: 40 } as DOMRect
+        : originalBounds.call(this)
+    })
+    try {
+      const { rerender } = render(view(false))
+      fireEvent.pointerEnter(screen.getByRole('button', { name: '用户消息历史' }))
+      const list = screen.getByRole('list').parentElement!
+      const buttons = itemButtons()
+      expect(buttons[0]).toHaveTextContent('第 1 轮')
+      expect(buttons.at(-1)).toHaveTextContent('第 200 轮')
+      expect(buttons.at(-1)).toHaveAttribute('aria-current', 'true')
+      expect(list.scrollTop).toBeGreaterThan(0)
+
+      list.scrollTop = 100
+      fireEvent.scroll(list)
+      rerender(view(true))
+      expect(list.scrollTop).toBe(100)
+    } finally {
+      bounds.mockRestore()
+    }
   })
 
   it('焦点不在面板内时按 Escape 也能关闭', () => {
@@ -210,7 +253,7 @@ describe('UserMessageNavigator', () => {
     )
     fireEvent.pointerEnter(screen.getByRole('button', { name: '用户消息历史' }))
     fireEvent.click(itemButtons()[0])
-    expect(onNavigate).toHaveBeenCalledExactlyOnceWith('message-1')
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith(markers[0])
     expect(compactUserMessagePreview('**标题**\n\n[链接](https://example.com) 后续内容', 8)).toBe('标题 链接 后续…')
   })
 
@@ -227,7 +270,7 @@ describe('UserMessageNavigator', () => {
     }
   })
 
-  it('滚动时高亮跟随视口中心的用户发言', async () => {
+  it('滚动时胶囊指示头、数字和高亮跟随视口中心的用户发言', async () => {
     const scrollRef = createRef<HTMLDivElement>()
     const { container } = render(
       <div>
@@ -252,14 +295,26 @@ describe('UserMessageNavigator', () => {
     first.getBoundingClientRect = () => rect(30)
     second.getBoundingClientRect = () => rect(300)
 
-    fireEvent.pointerEnter(screen.getByRole('button', { name: '用户消息历史' }))
+    const hotspot = screen.getByRole('button', { name: '用户消息历史' })
+    const progress = within(hotspot).getByRole('progressbar', { name: '当前轮次位置' })
     // 首次挂载即算一次，第一条最靠近视口中心
-    await waitFor(() => expect(itemButtons()[0]).toHaveAttribute('aria-current', 'true'))
+    await waitFor(() => expect(within(hotspot).getByText('4')).toBeVisible())
+    expect(progress.style.getPropertyValue('--round-progress')).toBe('75%')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    fireEvent.pointerEnter(hotspot)
+    const [firstButton, secondButton] = itemButtons()
+    expect(firstButton).toHaveAttribute('aria-current', 'true')
+    const list = screen.getByRole('list').parentElement!
+    secondButton.getBoundingClientRect = () => rect(380)
 
     // 视口中心移到第二条附近后，高亮切换
     first.getBoundingClientRect = () => rect(-200)
     second.getBoundingClientRect = () => rect(40)
     fireEvent.scroll(scrollable)
-    await waitFor(() => expect(itemButtons()[1]).toHaveAttribute('aria-current', 'true'))
+    await waitFor(() => expect(secondButton).toHaveAttribute('aria-current', 'true'))
+    expect(list.scrollTop).toBeGreaterThan(0)
+    expect(scrollable.scrollTop).toBe(0)
+    expect(within(hotspot).getByText('5')).toBeVisible()
+    expect(progress.style.getPropertyValue('--round-progress')).toBe('100%')
   })
 })

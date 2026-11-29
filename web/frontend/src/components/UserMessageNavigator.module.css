@@ -1,47 +1,85 @@
-/* 用户消息历史：右侧细热区，悬停闪现面板，移出即消失。视觉令牌来自当前主题。 */
+/* 用户消息历史：右侧常驻胶囊，悬停闪现面板。 */
 
 .navigator {
   position: absolute;
   z-index: 110;
   top: 0;
-  right: 0;
+  right: 12px;
   bottom: 0;
   pointer-events: none;
 }
 
-/*
- * 悬停热区：贴右侧的窄带。
- * 面板用 top 固定而非垂直居中，因此热区只需要覆盖面板实际出现的纵向范围。
- */
 .hotspot {
   position: absolute;
-  top: 15%;
+  top: 50%;
   right: 0;
-  width: 22px;
-  height: 70%;
+  transform: translateY(-50%);
+  width: 32px;
+  height: min(128px, 40vh);
+  display: flex;
+  align-items: center;
+  justify-content: center;
   padding: 0;
-  border: 0;
-  border-radius: var(--r-lg) 0 0 var(--r-lg);
-  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-full);
+  background: color-mix(in srgb, var(--bg-app) 75%, transparent);
+  backdrop-filter: blur(8px);
+  /* 底色与纯色聊天背景相同时，仍能看到胶囊轮廓。 */
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
   cursor: pointer;
   pointer-events: auto;
+  transition: border-color var(--dur), background var(--dur), box-shadow var(--dur);
 }
-.hotspot:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-/* 极淡的边缘提示，指针靠近时才可见，不表示进度。 */
-.hotspot::after {
-  content: '';
+.hotspot:hover,
+.navigator[data-open='true'] .hotspot {
+  border-color: var(--border-subtle);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-sm);
+}
+.hotspot:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.triggerLabel {
+  position: absolute;
+  bottom: 2px;
+  color: var(--text-tertiary);
+  font-size: 9px;
+  font-family: var(--font-mono);
+}
+
+.progress {
+  position: relative;
+  display: block;
+  width: 3px;
+  height: calc(100% - 34px);
+  border-radius: var(--r-full);
+  background: var(--border);
+}
+.thumb {
+  position: absolute;
+  top: var(--round-progress);
+  left: 50%;
+  display: block;
+  width: 16px;
+  height: 5px;
+  border-radius: var(--r-full);
+  transform: translate(-50%, -50%);
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-soft);
+  transition: top var(--dur-slow) var(--ease-out);
+}
+.loading .thumb { animation: pulse .9s ease-in-out infinite alternate; }
+.locating {
   position: absolute;
   top: 50%;
-  right: 3px;
-  width: 2px;
-  height: calc(100% - 40px);
-  border-radius: var(--r-full);
-  background: var(--border-subtle);
+  right: 40px;
   transform: translateY(-50%);
-  opacity: 0;
-  transition: opacity var(--dur), background var(--dur);
+  padding: 3px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-full);
+  background: var(--bg-raised);
+  color: var(--text-secondary);
+  font-size: var(--t-xs);
+  white-space: nowrap;
 }
-.hotspot:hover::after { opacity: .7; background: var(--border-strong); }
 
 /*
  * 面板：顶边固定，垂直不再居中。
@@ -50,7 +88,7 @@
 .panel {
   position: absolute;
   top: 10%;
-  right: 18px;
+  right: 40px;
   width: min(340px, calc(100vw - 96px));
   /* 固定高度：搜索框与结果区的位置不随命中数量跳动 */
   height: min(520px, 72vh);
@@ -208,16 +246,19 @@
 }
 
 @media (max-width: 600px) {
-  .panel { width: min(300px, calc(100vw - 72px)); right: 14px; padding: 8px; }
+  .navigator { right: 8px; }
+  .panel { width: min(300px, calc(100vw - 72px)); padding: 8px; }
   .list { padding: 2px 5px 2px 3px; }
   .item { padding: 6px 7px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .panel { animation: none; }
-  .hotspot::after, .item, .search, .more { transition: none; }
+  .hotspot, .item, .search, .more, .thumb { transition: none; }
+  .loading .thumb { animation: none; }
 }
 
+@keyframes pulse { from { opacity: .45; } to { opacity: 1; } }
 @keyframes panelIn {
   from { opacity: 0; transform: translateX(6px); }
   to { opacity: 1; transform: none; }

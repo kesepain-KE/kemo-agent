@@ -1083,7 +1083,38 @@ describe('reduceRunEvent', () => {
     expect(items[2]).toMatchObject({ kind: 'tool', callId: 'c1', argumentsText: '{"command":"status"}', resultText: 'ok' })
   })
 
-  it('历史恢复时仅在助手正文出现后分割思考组', () => {
+  it('历史跳过空串和纯空白正文，保留相邻的非空 interim 原文', () => {
+    const items = buildHistoryItems(cardHistory({
+      messages: [
+        { role: 'assistant', level: 'interim', content: '' },
+        { role: 'assistant', level: 'interim', content: ' \t\n' },
+        { role: 'assistant', level: 'interim', content: '  第一段正文\n' },
+        { role: 'assistant', level: 'interim', content: '第二段正文' },
+      ],
+    }))
+
+    expect(items).toMatchObject([
+      { kind: 'message', role: 'assistant', level: 'interim', content: '  第一段正文\n' },
+      { kind: 'message', role: 'assistant', level: 'interim', content: '第二段正文' },
+    ])
+  })
+
+  it('历史空正文切断后续思考的续写归属', () => {
+    const items = buildHistoryItems(cardHistory({
+      messages: [
+        { role: 'assistant', level: 'interim', content: '', reasoning: '第一段思考' },
+        { role: 'assistant', level: 'interim', content: '' },
+        { role: 'assistant', level: 'interim', content: '', reasoning: '第二段思考' },
+      ],
+    }))
+
+    expect(items).toMatchObject([
+      { kind: 'reasoning', content: '第一段思考', streaming: false },
+      { kind: 'reasoning', content: '第二段思考', streaming: false },
+    ])
+  })
+
+  it('历史恢复时按助手卡片边界分割思考并保留工具顺序', () => {
     const integrationId = 'i_1'
     const createdAt = '2026-11-04T00:00:00Z'
     const assistantCard = (
@@ -1128,7 +1159,7 @@ describe('reduceRunEvent', () => {
       },
       assistantCard(2, '', '第一段思考'),
       toolCard(3, 'c1'),
-      assistantCard(4, '', '继续思考'),
+      assistantCard(4, '', '第二段思考'),
       toolCard(5, 'c2'),
       assistantCard(6, '临时正文', ''),
       assistantCard(7, '', '正文后的思考'),
@@ -1152,14 +1183,13 @@ describe('reduceRunEvent', () => {
     }))
 
     expect(items.map((item) => item.kind)).toEqual([
-      'message', 'reasoning', 'tool', 'tool', 'message', 'reasoning', 'tool', 'message', 'usage',
+      'message', 'reasoning', 'tool', 'reasoning', 'tool', 'message', 'reasoning', 'tool', 'message', 'usage',
     ])
-    expect(items[1]).toMatchObject({
-      kind: 'reasoning', content: '第一段思考继续思考', streaming: false,
-    })
-    expect(items[4]).toMatchObject({ kind: 'message', content: '临时正文' })
-    expect(items[5]).toMatchObject({ kind: 'reasoning', content: '正文后的思考', streaming: false })
-    expect(items[7]).toMatchObject({ kind: 'message', content: '最终正文', level: 'final' })
+    expect(items[1]).toMatchObject({ kind: 'reasoning', content: '第一段思考', streaming: false })
+    expect(items[3]).toMatchObject({ kind: 'reasoning', content: '第二段思考', streaming: false })
+    expect(items[5]).toMatchObject({ kind: 'message', content: '临时正文', level: 'interim' })
+    expect(items[6]).toMatchObject({ kind: 'reasoning', content: '正文后的思考', streaming: false })
+    expect(items[8]).toMatchObject({ kind: 'message', content: '最终正文', level: 'final' })
   })
 
   it('合并向上分页结果并保留绝对轮次和稳定消息标识', () => {

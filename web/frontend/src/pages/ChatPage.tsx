@@ -122,6 +122,22 @@ const MarkdownMessage = lazy(async () => ({
   default: (await import('../components/Chat/MarkdownMessage')).MarkdownMessage,
 }))
 
+const USER_MESSAGE_NOT_FOUND = '这条发言已不在当前对话中，请刷新后重试。'
+
+function captureHistoryScroll(element: HTMLDivElement) {
+  const bounds = element.getBoundingClientRect()
+  const anchor = Array.from(element.querySelectorAll<HTMLElement>(
+    '.msg.is-user, .assistant-response, .tool-call, .trace, .guidance-message',
+  )).find((candidate) => {
+    const rect = candidate.getBoundingClientRect()
+    return rect.height > 0 && rect.bottom > bounds.top && rect.top < bounds.bottom
+  }) ?? null
+  return {
+    scrollHeight: element.scrollHeight, scrollTop: element.scrollTop,
+    anchor, anchorTop: anchor?.getBoundingClientRect().top ?? 0,
+  }
+}
+
 export function ChatPage() {
   useLanguage()
   const { reasoningControl, sessionReady, sessionReadable, persistedRunStatus } = useOutletContext<ShellOutletContext>()
@@ -188,13 +204,16 @@ export function ChatPage() {
   const lastScrollTopRef = useRef(0)
   const readingPositionsRef = useRef(new Map<string, { top: number; follow: boolean }>())
   const restorePositionRef = useRef<{ top: number; follow: boolean } | undefined>(undefined)
-  const loadingEarlierRef = useRef(false)
-  const [navigationTarget, setNavigationTarget] = useState<{ id: string; scope: string } | null>(null)
-  const navigationTargetRef = useRef(navigationTarget)
-  navigationTargetRef.current = navigationTarget
-  const prependSnapshotRef = useRef<{
-    scrollHeight: number; scrollTop: number; anchor: HTMLElement | null; anchorTop: number
+  const loadingEarlierRef = useRef<{
+    pageCount: number; snapshot: ReturnType<typeof captureHistoryScroll>
   } | null>(null)
+  const [navigationTarget, setNavigationTarget] = useState<{ id: string } | null>(null)
+  const navigationTargetRef = useRef(navigationTarget)
+  const finishMessageNavigation = useCallback((error?: string) => {
+    navigationTargetRef.current = null
+    setNavigationTarget(null)
+    if (error) setConversationFeedback({ tone: 'error', text: `消息定位失败：${error}` })
+  }, [])
   const submittedUploadsRef = useRef(new Map<string, PendingUploadedFile[]>())
   const completionSoundRunIdsRef = useRef(new Set<string>())
   const failureSoundRunIdsRef = useRef(new Set<string>())
@@ -254,10 +273,14 @@ export function ChatPage() {
     return sessionReady || sessionId === locallyCommittedSessionRef.current
       || sessions.some((session) => session.session_id === sessionId)
   }, [sessionId, sessionReady, sessions])
+  const historyBefore = liveRun?.historyBefore
+  const historyScope = JSON.stringify([user, sessionId, historyBefore])
   const historyQuery = useChatHistory(
     user, sessionId, Boolean(user && sessionId && (hasCommitted || sessionReadable)),
-    liveRun?.historyBefore,
+    historyBefore,
   )
+  const { fetchNextPage, hasNextPage, isFetching, isFetchingNextPage } = historyQuery
+  const historyPageCount = historyQuery.data?.pages.length ?? 0
   const tasksQuery = useQuery({
     queryKey: ['tasks', user, sessionId],
     queryFn: ({ signal }) => getTasks(user, sessionId, signal),
@@ -319,7 +342,7 @@ export function ChatPage() {
       && item.integrationNumber !== undefined
       ? [item.integrationNumber] : []
   ))), [visibleLiveItems, liveRun?.recovered])
-  const historyItems = useMemo<ChatItem[]>(
+  const historyItems = useMemo(
     () => buildHistoryItems(historyData, liveIntegrationNumbers),
     [historyData, liveIntegrationNumbers],
   )
@@ -340,10 +363,6 @@ export function ChatPage() {
     if (!running) lastAttemptSessionRef.current = sessionId
     followOutputRef.current = restorePositionRef.current?.follow ?? true
     lastScrollTopRef.current = restorePositionRef.current?.top ?? 0
-    loadingEarlierRef.current = false
-    prependSnapshotRef.current = null
-    navigationTargetRef.current = null
-    setNavigationTarget(null)
     setShowFollowOutput(!followOutputRef.current)
     setEditingSource(null)
     undoneRoundBaselineRef.current = null
@@ -364,6 +383,12 @@ export function ChatPage() {
     setRunRetryNotice(null)
     setRunErrorNotice(null)
   }, [abortChatRun, user, sessionId])
+
+  useLayoutEffect(() => {
+    loadingEarlierRef.current = null
+    finishMessageNavigation()
+    return () => { navigationTargetRef.current = null }
+  }, [finishMessageNavigation, historyScope])
 
   useLayoutEffect(() => {
     const position = restorePositionRef.current
@@ -401,25 +426,25 @@ export function ChatPage() {
 
   useEffect(() => {
     const element = scrollRef.current
-    if (!element || !followOutputRef.current || prependSnapshotRef.current) return
+    if (!element || !followOutputRef.current || loadingEarlierRef.current) return
     if (typeof element.scrollTo === 'function') element.scrollTo({ top: element.scrollHeight, behavior: 'instant' })
     else element.scrollTop = element.scrollHeight
   }, [items.length, liveItems, running])
 
   useLayoutEffect(() => {
-    const snapshot = prependSnapshotRef.current
+    const load = loadingEarlierRef.current
     const element = scrollRef.current
-    if (!snapshot || !element) return
-    // Keep the item being read in place, including when earlier RAW cards are
-    // inserted inside an already expanded process rather than above the turn.
-    const delta = snapshot.anchor?.isConnected
-      ? snapshot.anchor.getBoundingClientRect().top - snapshot.anchorTop
-      : element.scrollHeight - snapshot.scrollHeight
-    element.scrollTop = snapshot.scrollTop + delta
+    if (!load || !element) return
+    const { snapshot } = load
+    // Keep the reading anchor stable both when the loading row appears and when
+    // earlier cards are inserted. Release the snapshot after the new page commits.
+    element.scrollTop = followOutputRef.current ? element.scrollHeight
+      : snapshot.anchor?.isConnected
+        ? element.scrollTop + snapshot.anchor.getBoundingClientRect().top - snapshot.anchorTop
+        : snapshot.scrollTop + element.scrollHeight - snapshot.scrollHeight
     lastScrollTopRef.current = element.scrollTop
-    prependSnapshotRef.current = null
-    loadingEarlierRef.current = false
-  }, [historyQuery.data?.pages.length])
+    if (historyPageCount > load.pageCount) loadingEarlierRef.current = null
+  }, [historyPageCount, isFetchingNextPage])
 
   const sendTurn = createSendHandler({
     draft, user, running, stopping, uploading, sessionId, draftKey, clientId,
@@ -1003,57 +1028,38 @@ export function ChatPage() {
     persistedUserMessages,
     Number(overview?.context.integration_count || 0),
   )
-  const captureHistoryScroll = (element: HTMLDivElement) => {
-    const bounds = element.getBoundingClientRect()
-    const anchor = Array.from(element.querySelectorAll<HTMLElement>(
-      '.msg.is-user, .assistant-response, .tool-call, .trace, .guidance-message',
-    )).find((candidate) => {
-      const rect = candidate.getBoundingClientRect()
-      return rect.height > 0 && rect.bottom > bounds.top && rect.top < bounds.bottom
-    }) ?? null
-    return {
-      scrollHeight: element.scrollHeight, scrollTop: element.scrollTop,
-      anchor, anchorTop: anchor?.getBoundingClientRect().top ?? 0,
-    }
-  }
-  const loadEarlierHistory = async () => {
+  const loadEarlierHistory = useCallback(async () => {
     const element = scrollRef.current
-    if (!element || !historyQuery.hasNextPage || historyQuery.isFetchingNextPage || loadingEarlierRef.current) return
-    loadingEarlierRef.current = true
+    if (!element || !hasNextPage || isFetching || loadingEarlierRef.current) return
+    const load = { pageCount: historyPageCount, snapshot: captureHistoryScroll(element) }
+    loadingEarlierRef.current = load
+    const navigation = navigationTargetRef.current
     followOutputRef.current = false
     setShowFollowOutput(true)
-    prependSnapshotRef.current = captureHistoryScroll(element)
-    const previousPageCount = historyQuery.data?.pages.length ?? 0
+    let failure: string
     try {
-      const result = await historyQuery.fetchNextPage({ cancelRefetch: false, throwOnError: true })
-      if (!isCurrentConversation(user, sessionId)) return
-      if ((result.data?.pages.length ?? 0) === previousPageCount) {
-        prependSnapshotRef.current = null
-        loadingEarlierRef.current = false
-      }
+      const result = await fetchNextPage({ cancelRefetch: false, throwOnError: true })
+      if ((result.data?.pages.length ?? 0) > load.pageCount) return
+      failure = '未能载入更早的对话。请重新选择轮次重试。'
     } catch (error) {
-      if (!isCurrentConversation(user, sessionId)) return
-      prependSnapshotRef.current = null
-      loadingEarlierRef.current = false
-      if (navigationTargetRef.current?.scope === `${user}\u0000${sessionId}`) {
-        navigationTargetRef.current = null
-        setNavigationTarget(null)
-        setConversationFeedback({
-          tone: 'error',
-          text: `消息定位失败：${error instanceof Error ? error.message : '历史读取失败'}。请重新选择轮次重试。`,
-        })
-      }
+      failure = `${error instanceof Error ? error.message : '历史读取失败'}。请重新选择轮次重试。`
     }
-  }
+    if (loadingEarlierRef.current !== load) return
+    loadingEarlierRef.current = null
+    if (navigation && navigationTargetRef.current === navigation) {
+      finishMessageNavigation(failure)
+    }
+  }, [fetchNextPage, finishMessageNavigation, hasNextPage, historyPageCount, isFetching])
+
   const handleChatScroll = () => {
     const element = scrollRef.current
     if (!element) return
     const movingUp = element.scrollTop < lastScrollTopRef.current
     lastScrollTopRef.current = element.scrollTop
-    if (navigationTargetRef.current?.scope === `${user}\u0000${sessionId}`) return
-    if (prependSnapshotRef.current) {
+    if (navigationTargetRef.current) return
+    if (loadingEarlierRef.current) {
       // The reader may keep scrolling while the next page is in flight.
-      prependSnapshotRef.current = captureHistoryScroll(element)
+      loadingEarlierRef.current.snapshot = captureHistoryScroll(element)
       return
     }
     const bounds = element.getBoundingClientRect()
@@ -1088,45 +1094,42 @@ export function ChatPage() {
     followOutputRef.current = false
     setShowFollowOutput(true)
   }
-  const jumpToUserMessage = (id: string) => {
+  const jumpToUserMessage = ({ id }: UserMessageMarker) => {
+    if (navigationTargetRef.current?.id === id) return
     followOutputRef.current = false
     setShowFollowOutput(true)
     setConversationFeedback(null)
-    const target = { id, scope: `${user}\u0000${sessionId}` }
+    const target = { id }
     navigationTargetRef.current = target
     setNavigationTarget(target)
   }
   useEffect(() => {
-    if (!navigationTarget || navigationTarget.scope !== `${user}\u0000${sessionId}`) return
+    if (!navigationTarget || navigationTargetRef.current !== navigationTarget) return
     const element = scrollRef.current
     if (!element) return
     const target = Array.from(element.querySelectorAll<HTMLElement>('[data-user-message-id]'))
       .find((candidate) => candidate.dataset.userMessageId === navigationTarget.id)
     if (!target) {
-      if (historyQuery.isFetching || loadingEarlierRef.current) return
-      if (historyQuery.hasNextPage) {
-        void loadEarlierHistory()
-      } else {
-        navigationTargetRef.current = null
-        setNavigationTarget(null)
-        setConversationFeedback({ tone: 'error', text: '消息定位失败：这条发言已不在当前对话中，请刷新后重试。' })
-      }
+      if (isFetching || loadingEarlierRef.current) return
+      if (hasNextPage) void loadEarlierHistory()
+      else finishMessageNavigation(USER_MESSAGE_NOT_FOUND)
       return
     }
     const containerRect = element.getBoundingClientRect()
     const targetRect = target.getBoundingClientRect()
     const top = targetRect.top - containerRect.top + element.scrollTop
       - Math.max(24, (element.clientHeight - targetRect.height) / 2)
-    if (typeof element.scrollTo === 'function') element.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
+    if (typeof element.scrollTo === 'function') element.scrollTo({ top: Math.max(0, top), behavior: 'instant' })
     else element.scrollTop = Math.max(0, top)
-    navigationTargetRef.current = null
-    setNavigationTarget(null)
-  })
+    // The jump itself must not be mistaken for a reader scrolling up to load history.
+    lastScrollTopRef.current = element.scrollTop
+    if (loadingEarlierRef.current) loadingEarlierRef.current.snapshot = captureHistoryScroll(element)
+    finishMessageNavigation()
+  }, [finishMessageNavigation, hasNextPage, isFetching, items, loadEarlierHistory, navigationTarget])
   const resumeFollowingOutput = () => {
     const element = scrollRef.current
     if (!element) return
-    navigationTargetRef.current = null
-    setNavigationTarget(null)
+    finishMessageNavigation()
     followOutputRef.current = true
     setShowFollowOutput(false)
     if (typeof element.scrollTo === 'function') element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })

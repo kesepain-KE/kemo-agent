@@ -50,6 +50,15 @@ if (process.argv.includes('--dist')) {
   if (!assets.some(asset => /^ReferencePage-.*\.js$/.test(asset))) failures.push('current ReferencePage chunk is missing')
   if (!assets.some(asset => /^ModuleWorkbench-.*\.js$/.test(asset))) failures.push('module workbench chunk is missing')
   if (!assets.some(asset => /^MessageWorkbench-.*\.js$/.test(asset))) failures.push('message workbench chunk is missing')
+
+  const bridgeIndex = resolve(root, '../../expand/global/kemo_bridge/ui/dist/index.html')
+  if (!existsSync(bridgeIndex)) {
+    failures.push('Kemo Bridge UI dist/index.html is missing')
+  } else {
+    const html = readFileSync(bridgeIndex)
+    if (html.includes('<!-- bridge-admin -->')) failures.push('Kemo Bridge UI dist/index.html still contains <!-- bridge-admin -->')
+    if (html.length < 5000) failures.push('Kemo Bridge UI dist/index.html is smaller than 5000 bytes')
+  }
 }
 if (failures.length) {
   console.error(`Current UI guard failed:\n${failures.map(message => `- ${message}`).join('\n')}`)

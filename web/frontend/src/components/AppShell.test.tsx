@@ -1,5 +1,5 @@
 import { cardHistory } from '../test/cardHistory'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { InfiniteQueryObserver, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { delay, http, HttpResponse } from 'msw'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate, useOutletContext } from 'react-router-dom'
@@ -1017,75 +1017,192 @@ describe('AppShell navigation', () => {
     expect(screen.getByText('已到达对话开头')).toBeInTheDocument()
   })
 
-  it('完整发言索引独立于预取，预选不额外拉页，激活最早发言后复用缓存并居中定位', async () => {
+  it('从全量索引逐页加载六页，连续渲染中间正文并居中定位', async () => {
+    const roundCount = 330
+    const cursors = [641, 541, 441, 341, 241, 141]
     const full = cardHistory({
       user: 'kesepain', session_id: 's1',
-      messages: Array.from({ length: 24 }, (_, index) => [
+      messages: Array.from({ length: roundCount }, (_, index) => [
         { role: 'user', content: `导航问题${index + 1}` },
         { role: 'assistant', content: `导航回答${index + 1}` },
       ]).flat(),
     })
     const requestedBefore: Array<string | null> = []
-    server.use(http.get('/api/users/kesepain/sessions/s1/history', ({ request }) => {
+    let releasePage!: () => void
+    const gate = new Promise<void>((resolve) => { releasePage = resolve })
+    server.use(http.get('/api/users/kesepain/sessions/s1/history', async ({ request }) => {
       const params = new URL(request.url).searchParams
       const before = params.get('before')
+      const limit = Number(params.get('limit'))
       requestedBefore.push(before)
-      expect(params.get('limit')).toBe(before ? '100' : '20')
-      const firstRound = before === '23' ? 1 : before === '45' ? 12 : 23
-      const lastRound = before === '23' ? 11 : before === '45' ? 22 : 24
-      const firstSeq = firstRound * 2 - 1
-      const cards = full.cards.filter((card) => card.seq >= firstSeq && card.seq <= lastRound * 2)
+      expect(limit).toBe(before ? 100 : 20)
+      if (before === '141') await gate
+      const end = before ? Number(before) - 1 : full.cards.length
+      const cards = full.cards.slice(Math.max(0, end - limit), end)
+      const firstSeq = cards[0].seq
+      const integrationIds = new Set(cards.map((card) => card.integration_id))
+      const integrations = full.integrations.filter((item) => integrationIds.has(item.integration_id))
       return HttpResponse.json({
         ...full, cards, messages: cards.flatMap((card) => card.message ? [card.message] : []),
-        integrations: full.integrations.filter((item) =>
-          item.integration_number >= firstRound && item.integration_number <= lastRound),
+        integrations,
         ...(!before ? { user_messages: full.messages.filter((message) => message.role === 'user') } : {}),
         pagination: {
-          limit: before ? 100 : 20, total_cards: 48, first_seq: firstSeq, last_seq: lastRound * 2,
-          integration_count: 24, first_integration_number: firstRound, last_integration_number: lastRound,
-          has_more_before: firstRound > 1, next_before: firstRound > 1 ? firstSeq : null, cursor_unit: 'raw_seq',
+          limit, total_cards: full.cards.length, first_seq: firstSeq, last_seq: end,
+          integration_count: roundCount, first_integration_number: integrations[0].integration_number,
+          last_integration_number: integrations.at(-1)?.integration_number,
+          has_more_before: firstSeq > 1, next_before: firstSeq > 1 ? firstSeq : null, cursor_unit: 'raw_seq',
         },
       })
     }))
     const app = renderApp('/chat?user=kesepain&session=s1')
-    await screen.findByText('导航问题24')
-    await waitFor(() => expect(app.client.getQueryState(
-      ['history', 'kesepain', 's1', 'page', 45],
-    )?.status).toBe('success'))
+    const key = ['history', 'kesepain', 's1']
+    await screen.findByText('导航问题330')
+    await waitFor(() => expect(app.client.getQueryState([...key, 'page', 641])?.status).toBe('success'))
     const scroll = document.querySelector<HTMLDivElement>('.chat-scroll')!
-    const scrollTo = vi.fn()
+    const scrollTo = vi.fn(({ top }: { top: number }) => { scroll.scrollTop = top })
     Object.defineProperties(scroll, { scrollTo: { value: scrollTo }, clientHeight: { value: 600 } })
     const originalBounds = HTMLElement.prototype.getBoundingClientRect
+    const targetId = 'history_card_s1_47_user'
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      if (this.dataset.userMessageId === 'history_card_s1_1_user') {
-        return { top: 800, bottom: 848, height: 48 } as DOMRect
-      }
+      if (this.dataset.userMessageId === targetId) return { top: 800, bottom: 848, height: 48 } as DOMRect
       if (this === scroll) return { top: 100, bottom: 700, height: 600 } as DOMRect
       return originalBounds.call(this)
     })
-    const trigger = screen.getByRole('button', { name: /用户消息历史/ })
-    const openList = () => {
-      if (trigger.getAttribute('aria-expanded') !== 'true') fireEvent.click(trigger)
-      return within(screen.getByRole('list')).getAllByRole('listitem')
+    fireEvent.click(screen.getByRole('button', { name: '用户消息历史' }))
+    const list = within(screen.getByRole('list'))
+    expect(list.getAllByRole('listitem')).toHaveLength(roundCount)
+    expect(screen.getByText(`${roundCount} 轮对话`)).toBeInTheDocument()
+    expect(scroll.querySelector(`[data-user-message-id="${targetId}"]`)).toBeNull()
+    expect(requestedBefore).toEqual([null, '641'])
+    try {
+      fireEvent.click(list.getByRole('button', { name: '第 24 轮 导航问题24' }))
+      await waitFor(() => expect(requestedBefore).toEqual([null, ...cursors.map(String)]), { timeout: 6000 })
+      expect(screen.getByText('正在定位消息…')).toBeVisible()
+      expect(scroll.querySelector(`[data-user-message-id="${targetId}"]`)).toBeNull()
+    } finally {
+      releasePage()
     }
-    const expected = full.messages.filter((message) => message.role === 'user')
-    const readIndex = () => openList().map((item) => item.textContent?.replace(/\s+/g, '') ?? '')
-    const entries = readIndex()
-    expect(entries).toHaveLength(24)
-    expect(entries).toEqual(expected.map((message) => `第${message.integration_number}轮${message.content}`))
-    expect(screen.getByText('24 轮对话')).toBeInTheDocument()
-    expect(scroll.querySelector('[data-user-message-id="history_card_s1_1_user"]')).toBeNull()
-    expect(requestedBefore.filter(Boolean)).toEqual(['45'])
-    // 定位要触发条目内的按钮，li 本身没有点击行为
-    fireEvent.click(within(screen.getByRole('list')).getAllByRole('button')[0])
-    await waitFor(() => expect(scroll.querySelector('[data-user-message-id="history_card_s1_1_user"]')).not.toBeNull())
-    await waitFor(() => expect(scrollTo).toHaveBeenLastCalledWith({ top: 424, behavior: 'smooth' }))
-    expect(readIndex()).toEqual(entries)
-    expect(requestedBefore.filter(Boolean)).toEqual(['45', '23'])
+    expect(await within(scroll).findByText('导航问题24')).toBeInTheDocument()
+    expect(await within(scroll).findByText('导航回答24')).toBeInTheDocument()
+    await waitFor(() => expect(scrollTo.mock.calls).toEqual([[{ top: 424, behavior: 'instant' }]]))
+    fireEvent.scroll(scroll)
+    await waitFor(() => expect(app.client.getQueryState([...key, 'page', 41])?.status).toBe('success'))
+    expect(requestedBefore).toEqual([null, ...cursors.map(String), '41'])
+    expect(app.client.getQueryData<{ pageParams: unknown[] }>(key)?.pageParams).toEqual([undefined, ...cursors])
+    expect(Array.from(scroll.querySelectorAll('.msg.is-user .bubble'), node => node.textContent))
+      .toEqual(Array.from({ length: roundCount - 20 }, (_, i) => `导航问题${i + 21}`))
     expect(screen.getByRole('status')).not.toHaveTextContent('正在定位消息')
   })
 
-  it('旧发言定位失败后停止并支持手动重试，切空间后不继续旧定位', async () => {
+  it('重复点击同一发言时每页只加载一次，定位完成后仍能手动翻页', async () => {
+    const full = cardHistory({
+      user: 'kesepain', session_id: 's1',
+      messages: Array.from({ length: 8 }, (_, i) => ({
+        role: 'user', integration_number: i + 1, content: `历史问题 ${i + 1}`,
+      })),
+    })
+    const cursors: number[] = []
+    const fetchNextPage = vi.spyOn(InfiniteQueryObserver.prototype, 'fetchNextPage')
+    let releasePage!: () => void
+    const gate = new Promise<void>(resolve => { releasePage = resolve })
+    server.use(http.get('/api/users/kesepain/sessions/s1/history', async ({ request }) => {
+      const before = Number(new URL(request.url).searchParams.get('before'))
+      if (before) cursors.push(before)
+      if (before === 6) await gate
+      const round = before ? before - 1 : 8
+      return HttpResponse.json({
+        ...full,
+        cards: full.cards.slice(round - 1, round), messages: full.messages.slice(round - 1, round),
+        integrations: full.integrations.slice(round - 1, round),
+        ...(!before ? { user_messages: full.messages } : {}),
+        pagination: {
+          limit: before ? 100 : 20, total_cards: 8, first_seq: round, last_seq: round,
+          integration_count: 8, first_integration_number: round, last_integration_number: round,
+          has_more_before: round > 1, next_before: round > 1 ? round : null, cursor_unit: 'raw_seq',
+        },
+      })
+    }))
+    const app = renderApp('/chat?user=kesepain&session=s1')
+    const key = ['history', 'kesepain', 's1']
+    const pages = () => app.client.getQueryData<{ pageParams: Array<number | undefined> }>(key)?.pageParams
+    await screen.findByText('历史问题 8')
+    const trigger = screen.getByRole('button', { name: '用户消息历史' })
+    const selectTarget = () => {
+      fireEvent.click(trigger)
+      fireEvent.click(within(screen.getByRole('list')).getByRole('button', { name: '第 3 轮 历史问题 3' }))
+    }
+    try {
+      selectTarget()
+      await waitFor(() => expect(cursors).toEqual([8, 7, 6]))
+      expect(pages()).toEqual([undefined, 8, 7])
+      expect(screen.getByText('正在定位消息…')).toBeVisible()
+      selectTarget()
+      expect(fetchNextPage).toHaveBeenCalledTimes(3)
+    } finally {
+      releasePage()
+    }
+
+    expect(await screen.findByText('历史问题 3')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText('正在定位消息…')).not.toBeInTheDocument())
+    // 下一游标依然可以预取，但不应自动挂载到正文。
+    await waitFor(() => expect(app.client.getQueryState([...key, 'page', 3])?.status).toBe('success'))
+    expect(cursors).toEqual([8, 7, 6, 5, 4, 3])
+    expect(pages()).toEqual([undefined, 8, 7, 6, 5, 4])
+    expect(fetchNextPage).toHaveBeenCalledTimes(5)
+    expect(screen.queryByText('历史问题 2')).not.toBeInTheDocument()
+
+    const scroll = document.querySelector<HTMLDivElement>('.chat-scroll')!
+    scroll.scrollTop = 300
+    fireEvent.scroll(scroll)
+    scroll.scrollTop = 100
+    fireEvent.scroll(scroll)
+    expect(await screen.findByText('历史问题 2')).toBeInTheDocument()
+    expect(pages()).toEqual([undefined, 8, 7, 6, 5, 4, 3])
+    expect(cursors.filter(cursor => cursor === 3)).toHaveLength(1)
+    expect(fetchNextPage).toHaveBeenCalledTimes(6)
+  })
+
+  it('逐页加载到对话开头仍没有目标发言时明确报错', async () => {
+    const current = cardHistory({
+      user: 'kesepain', session_id: 's1',
+      messages: [{ role: 'user', content: '当前话题' }],
+      pagination: { first_seq: 301, first_integration_number: 3, integration_count: 3,
+        has_more_before: true, next_before: 301 },
+    })
+    const cursors: Array<string | null> = []
+    server.use(http.get('/api/users/kesepain/sessions/s1/history', ({ request }) => {
+      const before = new URL(request.url).searchParams.get('before')
+      cursors.push(before)
+      if (!before) return HttpResponse.json({
+        ...current, user_messages: [
+          { card_id: 'removed', seq: 33, integration_number: 1, role: 'user', content: '已移除的话题' },
+          ...current.messages,
+        ],
+      })
+      const oldest = before === '201'
+      return HttpResponse.json(cardHistory({
+        user: 'kesepain', session_id: 's1',
+        messages: [{ role: 'user', content: oldest ? '对话开头的其他发言' : '上一页的发言' }],
+        pagination: { first_seq: oldest ? 32 : 201, first_integration_number: oldest ? 1 : 2,
+          integration_count: 3, has_more_before: !oldest, next_before: oldest ? null : 201 },
+      }))
+    }))
+    const app = renderApp('/chat?user=kesepain&session=s1')
+    const key = ['history', 'kesepain', 's1']
+    await screen.findByText('当前话题')
+    await waitFor(() => expect(app.client.getQueryState([...key, 'page', 301])?.status).toBe('success'))
+    fireEvent.click(screen.getByRole('button', { name: '用户消息历史' }))
+    fireEvent.click(within(screen.getByRole('list')).getByRole('button', { name: '第 1 轮 已移除的话题' }))
+
+    expect(await screen.findByText('消息定位失败：这条发言已不在当前对话中，请刷新后重试。')).toBeInTheDocument()
+    expect(screen.getByText('对话开头的其他发言')).toBeInTheDocument()
+    expect(screen.getByText('上一页的发言')).toBeInTheDocument()
+    expect(screen.getByRole('status')).not.toHaveTextContent('正在定位消息')
+    expect(app.client.getQueryData<{ pageParams: unknown[] }>(key)?.pageParams).toEqual([undefined, 301, 201])
+    expect(cursors).toEqual([null, '301', '201'])
+  })
+
+  it('逐页请求失败后停止并支持手动重试，切空间后不继续旧定位', async () => {
     const full = cardHistory({
       user: 'kesepain', session_id: 's1',
       messages: [
@@ -1093,53 +1210,66 @@ describe('AppShell navigation', () => {
         { role: 'user', content: '当前导航问题' }, { role: 'assistant', content: '当前结果' },
       ],
     })
-    let fail = true
+    let releaseFailure!: () => void
+    const failureGate = new Promise<void>((resolve) => { releaseFailure = resolve })
     let releasePage!: () => void
     const gate = new Promise<void>((resolve) => { releasePage = resolve })
-    let earlierRequests = 0
+    let targetRequests = 0
     server.use(http.get('/api/users/kesepain/sessions/s2/history', () => HttpResponse.json(cardHistory({
       user: 'kesepain', session_id: 's2', messages: [{ role: 'user', content: '另一个空间' }],
     }))))
     server.use(http.get('/api/users/kesepain/sessions/s1/history', async ({ request }) => {
       const before = new URL(request.url).searchParams.get('before')
-      if (before) {
-        earlierRequests += 1
-        if (fail) return HttpResponse.json({ error: { message: 'navigation offline' } }, { status: 503 })
+      if (before === '3') {
+        targetRequests += 1
+        if (targetRequests === 1) {
+          await failureGate
+          return HttpResponse.json({ error: { message: 'navigation offline' } }, { status: 503 })
+        }
         await gate
       }
-      const cards = before ? full.cards.slice(0, 2) : full.cards.slice(2)
+      const cards = before ? full.cards.slice(0, Number(before) - 1) : full.cards.slice(2)
       return HttpResponse.json({
         ...full, cards, messages: cards.flatMap((card) => card.message ? [card.message] : []),
         integrations: full.integrations.slice(before ? 0 : 1, before ? 1 : 2),
         ...(!before ? { user_messages: full.messages.filter((message) => message.role === 'user') } : {}),
-        pagination: { limit: 20, total_cards: 4, first_seq: before ? 1 : 3, last_seq: before ? 2 : 4,
+        pagination: { limit: before ? 100 : 20, total_cards: 4, first_seq: before ? 1 : 3, last_seq: cards.at(-1)?.seq,
           integration_count: 2, first_integration_number: before ? 1 : 2, last_integration_number: before ? 1 : 2,
           has_more_before: !before, next_before: before ? null : 3, cursor_unit: 'raw_seq' },
       })
     }))
     const app = renderApp('/chat?user=kesepain&session=s1')
     await screen.findByText('当前导航问题')
-    await waitFor(() => expect(app.client.getQueryState(
-      ['history', 'kesepain', 's1', 'page', 3],
-    )?.status).toBe('error'))
     expect(screen.queryByText(/消息定位失败/)).not.toBeInTheDocument()
     const trigger = screen.getByRole('button', { name: /用户消息历史/ })
-    fireEvent.click(trigger)
-    fireEvent.click(within(screen.getByRole('list')).getAllByRole('button')[0])
+    const selectTarget = () => {
+      fireEvent.click(trigger)
+      fireEvent.click(within(screen.getByRole('list')).getByRole('button', { name: '第 1 轮 较早导航问题' }))
+    }
+    try {
+      selectTarget()
+      await waitFor(() => expect(targetRequests).toBe(1))
+      expect(screen.getByRole('status')).toHaveTextContent('正在定位消息')
+    } finally {
+      releaseFailure()
+    }
     expect(await screen.findByText(/消息定位失败.*navigation offline/)).toBeInTheDocument()
-    expect(earlierRequests).toBe(2)
     expect(screen.getByRole('status')).not.toHaveTextContent('正在定位消息')
-    fail = false
-    fireEvent.click(trigger)
-    fireEvent.click(within(screen.getByRole('list')).getAllByRole('button')[0])
-    await waitFor(() => expect(earlierRequests).toBe(3))
-    expect(screen.getByRole('status')).toHaveTextContent('正在定位消息')
-    await act(async () => { app.navigate('/chat?user=kesepain&session=s2') })
-    releasePage()
+    try {
+      selectTarget()
+      await waitFor(() => expect(targetRequests).toBe(2))
+      expect(screen.getByRole('status')).toHaveTextContent('正在定位消息')
+      await act(async () => { app.navigate('/chat?user=kesepain&session=s2') })
+    } finally {
+      releasePage()
+    }
     await screen.findByText('另一个空间')
+    await waitFor(() => expect(app.client.getQueryState(
+      ['history', 'kesepain', 's1', 'page', 3],
+    )?.status).toBe('success'))
     expect(document.querySelector('.chat-scroll [data-user-message-id="history_card_s1_1_user"]')).toBeNull()
     expect(screen.queryByText(/消息定位失败/)).not.toBeInTheDocument()
-    expect(earlierRequests).toBe(3)
+    expect(targetRequests).toBe(2)
   })
 
   it('长任务结束切回末页历史后原始提问仍在，刷新页面后也只显示一次', async () => {
@@ -1212,15 +1342,19 @@ describe('AppShell navigation', () => {
       }))
     }))
     const app = renderApp('/chat?user=kesepain&session=s1')
-    await screen.findByText('当前问题')
+    const body = (await screen.findByText('当前结果')).closest('.msg-body')!
     const scroll = document.querySelector<HTMLDivElement>('.chat-scroll')!
     let height = 2000
     Object.defineProperties(scroll, {
       scrollHeight: { get: () => height },
       clientHeight: { get: () => 500 },
     })
-    const process = document.querySelector<HTMLDivElement>('.assistant-processing')!
-    fireEvent.click(screen.getByRole('button', { name: '展开处理过程' }))
+    const process = body.querySelector<HTMLDivElement>('.assistant-processing')!
+    expect(process.hidden).toBe(true)
+    const toggle = screen.getByRole('button', { name: '展开处理过程' })
+    fireEvent.click(toggle)
+    expect(process.hidden).toBe(false)
+    expect(screen.getByText('继续跟随最新回复')).toBeVisible()
     const tool = process.querySelector<HTMLButtonElement>('.tool-call-head')!
     fireEvent.click(tool)
     scroll.scrollTop = 300
@@ -1235,8 +1369,9 @@ describe('AppShell navigation', () => {
     releasePage()
     await screen.findByText('更早的问题')
     expect(scroll.scrollTop).toBe(660)
-    expect(document.contains(process)).toBe(true)
-    expect(process.hidden).toBe(false)
+    expect(body).toContainElement(process)
+    expect(process.querySelector('.tool-call-head')).toBe(tool)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
     expect(tool).toHaveAttribute('aria-expanded', 'true')
     fireEvent.scroll(scroll)
     await waitFor(() => expect(requestedBefore.filter(Boolean)).toEqual(['41', '21']))
@@ -2804,7 +2939,7 @@ describe('AppShell navigation', () => {
     expect(guidanceRequests).toBe(0)
   })
 
-  it('运行中只在输入框上方展示最新引导并在结束后归档到 Token 统计下方', async () => {
+  it('运行中只在输入框上方展示最新引导，结束后展开过程才按顺序看到引导', async () => {
     let streamController!: ReadableStreamDefaultController<Uint8Array>
     let markChatStarted!: () => void
     const chatStarted = new Promise<void>((resolve) => { markChatStarted = resolve })
@@ -2841,6 +2976,8 @@ describe('AppShell navigation', () => {
 
     streamController.enqueue(encoder.encode('event: guidance_applied\ndata: {"type":"guidance_applied","metadata":{"guidance":["先检查目录"]}}\n\n'))
     expect(await screen.findByText('智能体已读取该引导并继续运行')).toBeInTheDocument()
+    streamController.enqueue(encoder.encode('event: text_delta\ndata: {"type":"text_delta","content":"目录已检查","response_id":"resp-1","item_id":"interim"}\n\n'))
+    expect(await screen.findByText('目录已检查')).toBeVisible()
 
     fireEvent.change(screen.getByRole('textbox', { name: '消息内容' }), { target: { value: '结果放入临时区' } })
     fireEvent.keyDown(screen.getByRole('textbox', { name: '消息内容' }), { key: 'Enter' })
@@ -2850,24 +2987,31 @@ describe('AppShell navigation', () => {
     expect(screen.queryByText('先检查目录')).not.toBeInTheDocument()
 
     streamController.enqueue(encoder.encode('event: guidance_applied\ndata: {"type":"guidance_applied","metadata":{"guidance":["结果放入临时区"]}}\n\n'))
-    streamController.enqueue(encoder.encode('event: text_delta\ndata: {"type":"text_delta","content":"任务完成"}\n\n'))
+    streamController.enqueue(encoder.encode('event: text_delta\ndata: {"type":"text_delta","content":"任务完成","response_id":"resp-2","item_id":"final"}\n\n'))
     streamController.enqueue(encoder.encode('event: done\ndata: {"type":"done","usage":{"total_tokens":12},"metadata":{"status":"completed","guidance_count":2}}\n\n'))
     streamController.close()
 
     await screen.findByText('任务完成')
     await waitFor(() => expect(screen.queryByRole('button', { name: '停止生成' })).not.toBeInTheDocument())
-    expect(screen.getAllByText('引导成功')).toHaveLength(2)
-    expect(screen.getByText('先检查目录')).toBeInTheDocument()
-    expect(screen.getByText('结果放入临时区')).toBeInTheDocument()
-    const processing = screen.getByText('先检查目录').closest('.assistant-processing')!
-    expect(processing).toHaveAttribute('hidden')
-    const guidanceList = processing.querySelector('.assistant-processing-body')!
-    const completedCards = guidanceList.querySelectorAll('.guidance-message')
-    expect(completedCards).toHaveLength(2)
-    expect(completedCards[0]).toHaveTextContent('先检查目录')
-    expect(completedCards[1]).toHaveTextContent('结果放入临时区')
-    expect(processing.nextElementSibling).toHaveClass('assistant-turn-final')
-    expect(processing.nextElementSibling).toHaveTextContent('任务完成')
+    const body = screen.getByText('任务完成').closest('.msg-body')!
+    const cards = Array.from(body.children)
+    expect(cards.map((element) => element.classList[0])).toEqual([
+      'assistant-processing', 'assistant-response', 'assistant-turn-footer',
+    ])
+    expect(cards[0]).not.toBeVisible()
+    expect(cards[1]).toHaveTextContent('任务完成')
+    expect(cards[1]).toBeVisible()
+    const toggle = within(body.parentElement!).getByRole('button', { name: '展开处理过程' })
+    fireEvent.click(toggle)
+    expect(cards[0]).toBeVisible()
+    const process = Array.from(cards[0].children)
+    expect(process.map((element) => element.classList[0])).toEqual([
+      'guidance-message', 'assistant-response', 'guidance-message',
+    ])
+    expect(process[0]).toHaveTextContent('先检查目录')
+    expect(process[1]).toHaveTextContent('目录已检查')
+    expect(process[2]).toHaveTextContent('结果放入临时区')
+    expect(within(cards[0] as HTMLElement).getAllByText('引导成功')).toHaveLength(2)
   })
 
   it('运行中支持只发送音频视频附件作为多模态引导', async () => {
@@ -3034,7 +3178,7 @@ describe('AppShell navigation', () => {
     expect(requests).toHaveLength(1)
   })
 
-  it('任务计划和引导归档到折叠过程，Token 统计保留在正文下方', async () => {
+  it('任务计划和引导按归档顺序显示，Token 统计保留在正文下方', async () => {
     const pendingPlan = {
       plan_id: 'plan_12345678', title: '终态归档验收', description: '验证计划卡片位置', status: 'pending', auto_accept: false,
       reminder: '', source: 'web', session_id: 's1', current_step: 'step_1', revision: 1, created_at: '', updated_at: '',
@@ -3085,14 +3229,20 @@ describe('AppShell navigation', () => {
     const usage = within(executionTurn as HTMLElement).getByRole('group', { name: '第 2 轮运行统计' })
     const guidance = within(executionTurn as HTMLElement).getByText('执行时补充说明').closest<HTMLElement>('.guidance-message')
     if (!guidance) throw new Error('expected archived guidance card')
-    const processing = executionTurn!.querySelector('.assistant-processing')!
-    expect(processing).toHaveAttribute('hidden')
-    expect(processing).not.toContainElement(usage)
-    expect(processing).toContainElement(planCard)
-    expect(processing).toContainElement(guidance)
-    const final = executionTurn!.querySelector('.assistant-turn-final')!
-    expect(final.querySelector('.assistant-turn-footer')).toContainElement(usage)
-    expect(final.querySelector('.bubble')).not.toContainElement(usage)
+    const body = executionTurn!.querySelector('.msg-body')!
+    const cards = Array.from(body.children)
+    expect(cards.map((element) => element.classList[0])).toEqual([
+      'assistant-processing', 'assistant-response', 'task-plan-record', 'assistant-turn-footer',
+    ])
+    expect(cards[0]).toContainElement(guidance)
+    expect(guidance).not.toBeVisible()
+    expect(cards[1]).toHaveTextContent('任务计划执行完成。')
+    expect(cards[1]).not.toContainElement(usage)
+    expect(cards[2]).toBe(planCard)
+    expect(planCard).toBeVisible()
+    expect(cards[3]).toContainElement(usage)
+    fireEvent.click(within(executionTurn as HTMLElement).getByRole('button', { name: '展开处理过程' }))
+    expect(guidance).toBeVisible()
     expect(screen.getByText('任务计划已创建，请在左侧计划卡片中查看并确认。')).toBeInTheDocument()
     expect(screen.queryByText('新计划已生成：完整步骤')).not.toBeInTheDocument()
   })

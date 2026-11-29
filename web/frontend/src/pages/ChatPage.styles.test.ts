@@ -160,6 +160,14 @@ describe('ChatPage guidance styles', () => {
     expect(cardRule).toContain('margin: 0')
     expect(production).toContain('--composer-guidance-max: min(10.5rem, 20dvh)')
   })
+
+  it('keeps the 16px spacing next to guidance without leaving a collapsed gap', () => {
+    expect(production).toContain([
+      '.assistant-response + .guidance-message,',
+      '.guidance-message + .assistant-response { margin-top: 16px; }',
+      '.assistant-processing:has(+ .assistant-response) > :is(.assistant-response, .guidance-message):last-child { margin-bottom: 16px; }',
+    ].join('\n'))
+  })
 })
 
 describe('ChatPage tool-call theme styles', () => {

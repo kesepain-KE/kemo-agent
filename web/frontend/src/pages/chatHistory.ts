@@ -143,13 +143,13 @@ export function buildHistoryItems(
           })
         }
       }
-      if (message.content) {
+      if (message.content.trim()) {
         result.push({
           id: `history_${card.card_id}_assistant`, kind: 'message', role: 'assistant',
           content: message.content, level: card.raw_level || message.level,
         })
-        activeReasoningPosition = -1
       }
+      activeReasoningPosition = -1
     }
     const tool = card.tool
     if (tool) {

@@ -1,14 +1,22 @@
 import { build } from 'vite'
-import { copyFile, mkdir } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
 // The Bridge host workspace uses unbundled assets with a host-injected SDK.
 const bridge = resolve(root, 'expand/global/kemo_bridge/ui')
-await mkdir(resolve(bridge, 'dist'), { recursive: true })
-for (const entry of ['index.html', 'src/main.js', 'src/style.css']) {
-  await copyFile(resolve(bridge, entry), resolve(bridge, 'dist', entry.split('/').at(-1)))
+const dist = resolve(bridge, 'dist')
+const readHtml = async path => (await readFile(resolve(bridge, path), 'utf8')).replace(/\r\n?/g, '\n')
+const index = await readHtml('index.html')
+const admin = await readHtml('admin/index.html')
+await mkdir(dist, { recursive: true })
+await writeFile(resolve(dist, 'index.html'), index.replaceAll('<!-- bridge-admin -->', () => admin), 'utf8')
+for (const [source, name] of [
+  ['src/main.js', 'main.js'], ['src/style.css', 'style.css'],
+  ['admin/admin.js', 'admin.js'], ['admin/style.css', 'admin.css'],
+]) {
+  await copyFile(resolve(bridge, source), resolve(dist, name))
 }
 
 for (const relative of ['expand/global/kemo_gateway_status/ui', 'expand/global/kemo_graph/ui', 'template/sense-web/ui']) {

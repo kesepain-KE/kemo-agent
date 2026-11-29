@@ -2,10 +2,12 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ChangeEvent,
+  type CSSProperties,
   type KeyboardEvent,
   type RefObject,
 } from 'react'
@@ -22,7 +24,11 @@ interface UserMessageNavigatorProps {
   scrollContainerRef: RefObject<HTMLElement | null>
   integrationCount?: number
   navigating?: boolean
-  onNavigate: (id: string) => void
+  onNavigate: (marker: UserMessageMarker) => void
+}
+
+type RoundProgressStyle = CSSProperties & {
+  '--round-progress': string
 }
 
 const PAGE_SIZE = 60
@@ -45,6 +51,10 @@ export function compactUserMessagePreview(content: string, limit = 96) {
 
 function markerElements(container: HTMLElement) {
   return Array.from(container.querySelectorAll<HTMLElement>('[data-user-message-id]'))
+}
+
+function clamp(value: number, minimum: number, maximum: number) {
+  return Math.min(Math.max(value, minimum), maximum)
 }
 
 export function UserMessageNavigator({
@@ -78,6 +88,13 @@ export function UserMessageNavigator({
     integrationCount,
     markers.reduce((count, marker) => Math.max(count, marker.integration_number), 0),
   )
+  const active = markers.find((marker) => marker.id === activeId) ?? markers.at(-1)
+  const currentId = active?.id
+  const currentIndex = open ? filtered.findIndex((marker) => marker.id === currentId) : -1
+  const shownCount = Math.max(visibleCount, Math.ceil((currentIndex + 1) / PAGE_SIZE) * PAGE_SIZE)
+  const activeRound = active?.integration_number ?? totalRounds
+  const roundProgress = totalRounds <= 1 ? 1 : clamp((activeRound - 1) / (totalRounds - 1), 0, 1)
+  const progressStyle: RoundProgressStyle = { '--round-progress': `${roundProgress * 100}%` }
 
   const clearCloseTimer = useCallback(() => {
     if (closeTimerRef.current === null) return
@@ -116,7 +133,7 @@ export function UserMessageNavigator({
 
   const activate = useCallback((marker: UserMessageMarker) => {
     setActiveId(marker.id)
-    onNavigate(marker.id)
+    onNavigate(marker)
     close()
   }, [close, onNavigate])
 
@@ -156,7 +173,7 @@ export function UserMessageNavigator({
 
     const updateActive = () => {
       const center = container.getBoundingClientRect().top + container.clientHeight / 2
-      let closestId = markersRef.current[0]?.id ?? ''
+      let closestId = ''
       let closestDistance = Number.POSITIVE_INFINITY
       for (const element of markerElements(container)) {
         const id = element.dataset.userMessageId || ''
@@ -198,12 +215,26 @@ export function UserMessageNavigator({
     if (!markers.some((marker) => marker.id === activeId)) setActiveId('')
   }, [activeId, markerKey, markers])
 
+  useLayoutEffect(() => {
+    if (!open) return
+    const list = listRef.current
+    const item = list?.querySelector<HTMLElement>('[aria-current="true"]')
+    if (!list || !item) return
+    const rect = item.getBoundingClientRect()
+    const top = list.scrollTop + rect.top - list.getBoundingClientRect().top
+    list.scrollTop = Math.max(0, top - (list.clientHeight - rect.height) / 2)
+  }, [open, currentId])
+
+  const showMore = useCallback(() => {
+    setVisibleCount(shownCount + PAGE_SIZE)
+  }, [shownCount])
+
   const onListScroll = useCallback(() => {
     const list = listRef.current
-    if (!list) return
+    if (!list || shownCount >= filtered.length) return
     if (list.scrollTop + list.clientHeight < list.scrollHeight - 48) return
-    setVisibleCount((current) => (current >= filtered.length ? current : current + PAGE_SIZE))
-  }, [filtered.length])
+    showMore()
+  }, [filtered.length, showMore, shownCount])
 
   const onPanelKeyDown = useCallback((event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== 'Escape') return
@@ -213,7 +244,7 @@ export function UserMessageNavigator({
 
   if (markers.length === 0) return null
 
-  const shown = filtered.slice(0, visibleCount)
+  const shown = open ? filtered.slice(0, shownCount) : []
 
   return (
     <div
@@ -233,7 +264,22 @@ export function UserMessageNavigator({
         onPointerLeave={handlePointerLeave}
         onFocus={openPanel}
         onClick={openPanel}
-      />
+      >
+        <span
+          className={`user-message-progress ${styles.progress}${navigating ? ` loading ${styles.loading}` : ''}`}
+          role="progressbar"
+          aria-label="当前轮次位置"
+          aria-valuemin={1}
+          aria-valuemax={Math.max(1, totalRounds)}
+          aria-valuenow={Math.max(1, activeRound)}
+          style={progressStyle}
+        >
+          <span className={`user-message-progress-thumb ${styles.thumb}`} />
+        </span>
+        <span className={styles.triggerLabel} aria-hidden="true">{activeRound}</span>
+      </button>
+
+      {navigating && !open ? <span className={styles.locating} aria-hidden="true">正在定位消息…</span> : null}
 
       {open ? (
         <div
@@ -263,7 +309,7 @@ export function UserMessageNavigator({
             <span className={styles.summaryCount}>
               {query.trim() ? `匹配 ${filtered.length} 条` : `${totalRounds} 轮对话`}
             </span>
-            <span className={styles.summaryHint}>仅本对话的用户消息</span>
+            <span className={styles.summaryHint}>{navigating ? '正在定位消息…' : '仅本对话的用户消息'}</span>
           </div>
 
           <div
@@ -276,7 +322,7 @@ export function UserMessageNavigator({
             ) : (
               <ul className={styles.listItems} role="list">
                 {shown.map((marker) => {
-                  const current = marker.id === activeId
+                  const current = marker.id === currentId
                   return (
                     <li key={marker.id} className={styles.listItem} role="listitem">
                       <button
@@ -296,13 +342,13 @@ export function UserMessageNavigator({
                 })}
               </ul>
             )}
-            {visibleCount < filtered.length ? (
+            {shownCount < filtered.length ? (
               <button
                 className={`user-message-more ${styles.more}`}
                 type="button"
-                onClick={() => setVisibleCount((current) => current + PAGE_SIZE)}
+                onClick={showMore}
               >
-                继续显示（还有 {filtered.length - visibleCount} 条）
+                继续显示（还有 {filtered.length - shownCount} 条）
               </button>
             ) : null}
           </div>
@@ -310,7 +356,7 @@ export function UserMessageNavigator({
       ) : null}
 
       <span className={`user-message-progress-status ${styles.status}`} role="status" aria-live="polite">
-        {navigating ? '正在定位消息。' : ''}本对话共 {Math.max(1, totalRounds)} 轮
+        {navigating ? '正在定位消息。' : ''}当前第 {Math.max(1, activeRound)} 轮，共 {Math.max(1, totalRounds)} 轮
       </span>
     </div>
   )

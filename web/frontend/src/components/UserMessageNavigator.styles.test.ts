@@ -6,7 +6,7 @@ const css = readFileSync(resolve(process.cwd(), 'src/components/UserMessageNavig
 const component = readFileSync(resolve(process.cwd(), 'src/components/UserMessageNavigator.tsx'), 'utf8')
 
 describe('用户消息历史面板布局合同', () => {
-  it('组件直接导入样式，容器不拦指针，只有热区与面板可交互', () => {
+  it('组件直接导入样式，容器不拦指针，只有胶囊与面板可交互', () => {
     expect(component).toContain("import styles from './UserMessageNavigator.module.css'")
     const rule = css.match(/\.navigator\s*\{([^}]*)\}/)?.[1] ?? ''
     expect(rule).toContain('position: absolute')
@@ -15,11 +15,34 @@ describe('用户消息历史面板布局合同', () => {
     expect(css.match(/\.panel\s*\{([^}]*)\}/)?.[1]).toContain('pointer-events: auto')
   })
 
-  it('不再有上下进度条与轮次轨道', () => {
-    expect(css).not.toMatch(/\.progress\s*\{/)
-    expect(css).not.toMatch(/\.thumb\s*\{/)
-    expect(css).not.toMatch(/--round-progress/)
-    expect(component).not.toContain('role="progressbar"')
+  it('胶囊外壳在未悬停时可见，热区与胶囊等大，轮次数字位于底部', () => {
+    const hotspot = css.match(/\.hotspot\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(hotspot).toContain('width: 32px')
+    expect(hotspot).toContain('height: min(128px, 40vh)')
+    expect(hotspot).toContain('border-radius: var(--r-full)')
+    expect(hotspot).toContain('background: color-mix(in srgb, var(--bg-app) 75%, transparent)')
+    expect(hotspot).toContain('backdrop-filter: blur(8px)')
+    expect(hotspot).toContain('box-shadow: inset 0 0 0 1px var(--border-subtle)')
+    const label = css.match(/\.triggerLabel\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(label).toContain('position: absolute')
+    expect(label).toContain('bottom: 2px')
+  })
+
+  it('胶囊内的细竖线与强调色横向指示头显示轮次位置', () => {
+    const progress = css.match(/^\.progress\s*\{([^}]*)\}/m)?.[1] ?? ''
+    expect(progress).toContain('position: relative')
+    expect(progress).toContain('width: 3px')
+    expect(progress).toContain('height: calc(100% - 34px)')
+    expect(progress).toContain('background: var(--border)')
+    const thumb = css.match(/^\.thumb\s*\{([^}]*)\}/m)?.[1] ?? ''
+    expect(thumb).toContain('width: 16px')
+    expect(thumb).toContain('height: 5px')
+    expect(thumb).toContain('background: var(--accent)')
+    expect(thumb).toContain('top: var(--round-progress)')
+    expect(component).toContain("'--round-progress':")
+    expect(css.match(/\.loading\s+\.thumb\s*\{([^}]*)\}/)?.[1])
+      .toContain('animation: pulse .9s ease-in-out infinite alternate')
+    expect(css).toContain('@keyframes pulse')
   })
 
   it('悬停即闪现：热区与面板各自绑定进入/离开，触屏走独立分支', () => {

@@ -1,12 +1,14 @@
-import { useEffect } from 'react'
+import { useCallback, useEffect } from 'react'
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
 import { getHistory } from '../api/client'
 import { HISTORY_PAGE_SIZE } from './chatRunSupport'
 import { chatHistoryKey } from './chatHistory'
 
-export function useChatHistory(user: string, sessionId: string, enabled: boolean, frozenBefore?: number) {
+export function useChatHistory(
+  user: string, sessionId: string, enabled: boolean, frozenBefore?: number,
+) {
   const client = useQueryClient()
-  const pageOptions = (before: number) => ({
+  const pageOptions = useCallback((before: number) => ({
     queryKey: [...chatHistoryKey(user, sessionId, frozenBefore), 'page', before],
     queryFn: ({ signal }: { signal: AbortSignal }) => getHistory(
       user, sessionId, { limit: 100, before }, signal,
@@ -14,7 +16,7 @@ export function useChatHistory(user: string, sessionId: string, enabled: boolean
     staleTime: Infinity,
     gcTime: 120_000,
     retry: false,
-  })
+  }), [user, sessionId, frozenBefore])
   const history = useInfiniteQuery({
     queryKey: chatHistoryKey(user, sessionId, frozenBefore),
     queryFn: ({ pageParam, signal }) => pageParam === undefined
@@ -40,7 +42,7 @@ export function useChatHistory(user: string, sessionId: string, enabled: boolean
       void client.prefetchQuery(pageOptions(before))
     }, 150)
     return () => window.clearTimeout(timer)
-  }, [client, user, sessionId, frozenBefore, enabled, before, history.isFetching, history.dataUpdatedAt])
+  }, [client, pageOptions, enabled, before, history.isFetching, history.dataUpdatedAt])
 
   useEffect(() => {
     // Retain recent pages across switches, bounded by both bytes and sessions.

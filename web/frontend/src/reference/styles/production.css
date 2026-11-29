@@ -349,6 +349,8 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 }
 .msg.is-assistant > .msg-avatar { grid-column: 1; }
 .assistant-process-toggle {
+  display: grid;
+  place-items: center;
   box-sizing: border-box;
   padding: 0;
   border: 0;
@@ -364,6 +366,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 .assistant-process-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .msg.is-assistant > .msg-body { grid-column: 2; grid-row: 1; }
 .msg.is-assistant > .msg-body > :first-child { margin-top: 0; }
+.msg.is-assistant > .msg-body > .assistant-processing:first-child > :first-child { margin-top: 0; }
 .msg.is-user > .msg-avatar { grid-column: 3; }
 .msg.is-user > .msg-body {
   grid-column: 2;
@@ -437,16 +440,12 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
   box-shadow: var(--shadow-xs);
   overflow-wrap: anywhere;
 }
-.assistant-response + .assistant-response { margin-top: 16px; }
-.msg.is-assistant > .msg-body > .retry-boundary { margin-block: 8px; }
-.assistant-processing { min-width: 0; margin: 0 0 10px; }
-.assistant-processing-body {
-  min-width: 0;
-  margin: 0 0 0 5px;
-  padding-left: 12px;
-  border-left: 1px solid var(--border-subtle);
-}
-.assistant-turn-final { min-width: 0; }
+.assistant-processing:not([hidden]) { display: contents; }
+.assistant-response + .assistant-response,
+.assistant-response + .guidance-message,
+.guidance-message + .assistant-response { margin-top: 16px; }
+.assistant-processing:has(+ .assistant-response) > :is(.assistant-response, .guidance-message):last-child { margin-bottom: 16px; }
+.msg.is-assistant > .msg-body .retry-boundary { margin-block: 8px; }
 .assistant-turn-footer { display: flex; flex-wrap: wrap; gap: 8px 12px; margin-top: 10px; align-items: flex-start; }
 .assistant-turn-usage { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 1 380px; min-width: 0; }
 .assistant-turn-actions { display: flex; flex: none; align-items: center; gap: 12px; margin-left: auto; }
@@ -897,8 +896,6 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
   margin-top: 8px;
   background: var(--info-soft);
 }
-.guidance-message + .assistant-response,
-.assistant-response + .guidance-message { margin-top: 16px; }
 .guidance-handoff-notice {
   margin: 8px 0;
   padding: 8px 12px;

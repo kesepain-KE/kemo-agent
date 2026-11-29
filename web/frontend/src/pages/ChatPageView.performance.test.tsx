@@ -1,10 +1,11 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ChatItem, PlanSummary } from '../types/api'
+import type { ChatItem, HistoryResponse, PlanSummary } from '../types/api'
+import { cardHistory } from '../test/cardHistory'
 import { AssistantTurn, assistantTurnPropsEqual } from './ChatPageView'
 import { ChatStreamFixture, createChatStreamItems } from '../test/chatStreamFixture'
 import { stripBackendJudgmentAsides } from './assistantOutput'
-import { reduceRunEvent } from './chatState'
+import { buildHistoryItems, reduceRunEvent } from './chatState'
 
 const probes = vi.hoisted(() => ({ partition: vi.fn(), copy: vi.fn() }))
 vi.mock('./chatState', async (importOriginal) => {
@@ -134,7 +135,7 @@ describe('ChatPageView streaming render boundaries', () => {
     const view = render(<ChatStreamFixture items={items} />)
     await waitFor(() => expect(view.container.querySelectorAll('.markdown-body')).toHaveLength(21))
     const articles = Array.from(view.container.querySelectorAll('.msg.is-assistant'))
-    fireEvent.click(articles[0].querySelector('.assistant-process-toggle')!)
+    fireEvent.click(within(articles[0] as HTMLElement).getByRole('button', { name: '展开处理过程' }))
     const firstTool = articles[0].querySelector<HTMLButtonElement>('.tool-call-head')!
     fireEvent.click(firstTool)
     expect(firstTool).toHaveAttribute('aria-expanded', 'true')
@@ -180,25 +181,26 @@ describe('ChatPageView streaming render boundaries', () => {
     expect(Math.max(...samples)).toBeLessThan(50)
   })
 
-  it('keeps an expanded process and its tool DOM when earlier turns are prepended', async () => {
+  it('keeps the historical turn and its expanded tool DOM when earlier turns are prepended', async () => {
     const recent = createChatStreamItems(1)
     const view = render(<ChatStreamFixture items={recent} />)
     await waitFor(() => expect(view.container.querySelectorAll('.markdown-body')).toHaveLength(2))
-    const process = view.container.querySelector<HTMLDivElement>('.assistant-processing')!
-    fireEvent.click(view.container.querySelector('.assistant-process-toggle')!)
-    const tool = process.querySelector<HTMLButtonElement>('.tool-call-head')!
+    const body = view.container.querySelector('.msg.is-assistant > .msg-body')!
+    const toggle = screen.getByRole('button', { name: '展开处理过程' })
+    fireEvent.click(toggle)
+    const tool = body.querySelector<HTMLButtonElement>('.tool-call-head')!
+    expect(tool).toBeVisible()
     fireEvent.click(tool)
-    expect(process.hidden).toBe(false)
     expect(tool).toHaveAttribute('aria-expanded', 'true')
     const earlier: ChatItem[] = [
       { id: 'older-user', kind: 'message', role: 'user', content: '分页补入的提问' },
       { id: 'older-answer', kind: 'message', role: 'assistant', content: '分页补入的回复', level: 'final' },
     ]
     view.rerender(<ChatStreamFixture items={[...earlier, ...recent]} />)
-    expect(view.container.contains(process)).toBe(true)
-    expect(process.hidden).toBe(false)
-    expect(process.querySelector('.tool-call-head')).toBe(tool)
+    expect(body).toBeInTheDocument()
+    expect(body.querySelector('.tool-call-head')).toBe(tool)
     expect(tool).toHaveAttribute('aria-expanded', 'true')
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
   })
 
   it('copies the latest full reply on demand and uses the latest callback', () => {
@@ -245,13 +247,101 @@ describe('ChatPageView streaming render boundaries', () => {
     expect(copyMessage).toHaveBeenCalledWith('answer-backend-aside', stripBackendJudgmentAsides(content))
   })
 
-  it('uses the avatar to toggle a completed process and preserves its tool state', () => {
+  it.each([
+    ['思 工 文 思 工 文', ['思1', '工2', '文3', '思4', '工5', '文6']],
+    ['思 文 思 文', ['思1', '文2', '思3', '文4']],
+    ['思 工', ['思1', '工2']],
+    ['工 文 思 工 文', ['工1', '文2', '思3', '工4', '文5']],
+    ['文 思 工 文', ['文1', '思2', '工3', '文4']],
+    ['思 工 思 工 文 思', ['思1\n\n思3', '工2', '工4', '文5', '思6']],
+    ['思 空 工 思', ['思1\n\n思4', '工3']],
+  ])('按可见正文分思考气泡：%s', (sequence, expected) => {
+    let items: ChatItem[] = [{ id: 'user-live', kind: 'message', role: 'user', content: '试运行' }]
+    for (const [i, kind] of sequence.split(' ').entries()) {
+      const n = i + 1
+      if (kind === '思') {
+        items = reduceRunEvent(items, { type: 'reasoning_delta', content: `${kind}${n}`,
+          request_id: `request-${n}`, response_id: `response-${n}`, item_id: 'reasoning' })
+      } else if (kind === '工') {
+        items = reduceRunEvent(items, { type: 'tool_call_start', tool_call_id: `call-${n}`, tool_name: `${kind}${n}` })
+        items = reduceRunEvent(items, { type: 'tool_call_result', tool_call_id: `call-${n}`, result: { ok: true } })
+      } else {
+        items = reduceRunEvent(items, { type: 'text_delta', content: kind === '空' ? ' \t' : `${kind}${n}`,
+          response_id: `text-${n}`, item_id: 'message' })
+      }
+    }
+
+    const view = render(<ChatStreamFixture items={items} />)
+    const cards = view.container.querySelectorAll('.msg.is-assistant :is(.trace, .tool-call, .assistant-response)')
+    expect(Array.from(cards, (card) => (card.querySelector('pre, strong, .bubble') || card).textContent)).toEqual(expected)
+    expect(screen.queryByRole('button', { name: '展开处理过程' })).not.toBeInTheDocument()
+  })
+
+  it('流式最终正文出现时保留过程，收到 completed 后由头像收起', () => {
+    const events = [
+      { type: 'reasoning_delta', content: '本轮分析' },
+      { type: 'text_delta', content: '我先检查', response_id: 'resp-1', item_id: 'interim' },
+      { type: 'tool_call_start', tool_call_id: 'read-1', tool_name: 'file' },
+      { type: 'tool_call_result', tool_call_id: 'read-1', result: { ok: true } },
+      { type: 'text_delta', content: '检查完成', response_id: 'resp-2', item_id: 'final' },
+    ] as const
+    const items = events.reduce<ChatItem[]>(reduceRunEvent, [
+      { id: 'user-live', kind: 'message', role: 'user', content: '检查一下' },
+    ])
+    const view = render(<ChatStreamFixture items={items} />)
+    expect(screen.getByText('我先检查')).toBeVisible()
+    const tool = screen.getByRole('button', { name: /file/ })
+    fireEvent.click(tool)
+    expect(tool).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('检查完成')).toBeVisible()
+    expect(screen.queryByRole('button', { name: '展开处理过程' })).not.toBeInTheDocument()
+
+    const completed = reduceRunEvent(items, { type: 'done',
+      metadata: { status: 'completed', text: '检查完成', final_item_ids: ['final'] }, usage: { total_tokens: 12 } })
+    view.rerender(<ChatStreamFixture items={completed} />)
+    const toggle = screen.getByRole('button', { name: '展开处理过程' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByText('我先检查')).not.toBeVisible()
+    expect(screen.getByText('本轮分析').closest('.trace')!).not.toBeVisible()
+    expect(tool).not.toBeVisible()
+    expect(screen.getByText('检查完成')).toBeVisible()
+    expect(view.container.querySelector('.assistant-turn-footer .usage-card')).toBeVisible()
+    fireEvent.click(toggle)
+    expect(screen.getByText('我先检查')).toBeVisible()
+    expect(screen.getByRole('button', { name: /file/ })).toBe(tool)
+    expect(tool).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('只有引导和最终正文时也能展开，未结束的引导不进入过程区', () => {
+    const items: ChatItem[] = [
+      { id: 'question', kind: 'message', role: 'user', content: '查一下' },
+      { id: 'guide-only', kind: 'guidance', guidanceId: 'guide-only', content: '补充检查条件', status: 'accepted' },
+      { id: 'answer', kind: 'message', role: 'assistant', content: '已经查完', providerItemId: 'final', streaming: true },
+    ]
+    const view = render(<ChatStreamFixture items={items} />)
+    expect(screen.queryByText('补充检查条件')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '展开处理过程' })).not.toBeInTheDocument()
+
+    const completed = reduceRunEvent(items, { type: 'done',
+      metadata: { status: 'completed', text: '已经查完', final_item_ids: ['final'] } })
+    view.rerender(<ChatStreamFixture items={completed} />)
+    const toggle = screen.getByRole('button', { name: '展开处理过程' })
+    const guidance = screen.getByText('补充检查条件')
+    expect(guidance).not.toBeVisible()
+    expect(screen.getByText('已经查完')).toBeVisible()
+    fireEvent.click(toggle)
+    expect(guidance).toBeVisible()
+    expect(screen.getByText('引导成功')).toBeVisible()
+  })
+
+  it('keeps the completed turn footer and independent reasoning and tool disclosures', () => {
     const props = {
       block: { id: 'turn-final', kind: 'assistant' as const, items: [
-        { id: 'reasoning-1', kind: 'reasoning' as const, content: '第一段思考' },
+        { id: 'reasoning-1', kind: 'reasoning' as const, content: '第一段思考', streaming: false },
         toolItem('tool-1'),
+        { id: 'guidance', kind: 'guidance' as const, content: '保留的引导', status: 'completed' as const, finalized: true },
         { id: 'interim', kind: 'message' as const, role: 'assistant' as const, content: '临时正文', level: 'interim' as const },
-        { id: 'reasoning-2', kind: 'reasoning' as const, content: '第二段思考' },
+        { id: 'reasoning-2', kind: 'reasoning' as const, content: '第二段思考', streaming: false },
         toolItem('tool-2'),
         { id: 'final', kind: 'message' as const, role: 'assistant' as const, content: '最终正文', level: 'final' as const },
         { id: 'usage', kind: 'usage' as const, usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 }, providerRequestCount: 3, elapsedMs: 1200 },
@@ -263,21 +353,26 @@ describe('ChatPageView streaming render boundaries', () => {
     }
     const view = render(<AssistantTurn {...props} />)
     const body = view.container.querySelector('.msg-body')!
-    const process = body.querySelector<HTMLDivElement>('.assistant-processing')!
     const avatar = screen.getByRole('button', { name: '展开处理过程' })
-    expect(body.children).toHaveLength(2)
-    expect(process.hidden).toBe(true)
-    expect(avatar).toHaveAttribute('aria-expanded', 'false')
-    expect(avatar).toHaveAttribute('aria-controls', process.id)
     expect(avatar.querySelector('.kemo-logo')).not.toBeNull()
-    expect(body.querySelector('summary')).toBeNull()
-    expect(body.querySelector('details')).toBeNull()
-    const final = body.querySelector('.assistant-turn-final')!
-    const footer = final.querySelector('.assistant-turn-footer')!
-    expect(final.textContent).toContain('最终正文')
-    expect(footer.previousElementSibling).toHaveClass('assistant-response')
-    expect(final.querySelector('.bubble .assistant-turn-footer')).toBeNull()
-    expect(process.querySelector('.usage-card')).toBeNull()
+    expect(avatar).toHaveAttribute('aria-expanded', 'false')
+    const process = body.querySelector<HTMLDivElement>('.assistant-processing')!
+    expect(avatar).toHaveAttribute('aria-controls', process.id)
+    expect(process.hidden).toBe(true)
+    const guidance = within(process).getByText('保留的引导')
+    expect(guidance).not.toBeVisible()
+    expect(within(process).getByText('引导成功')).not.toBeVisible()
+    expect(screen.getByText('最终正文')).toBeVisible()
+    expect(screen.getByText('临时正文')).not.toBeVisible()
+    expect(Array.from(body.children).map((element) => element.classList[0])).toEqual([
+      'assistant-processing', 'assistant-response', 'assistant-turn-footer',
+    ])
+    expect(Array.from(process.children).map((element) => element.classList[0])).toEqual([
+      'trace', 'tool-call', 'guidance-message', 'assistant-response', 'trace', 'tool-call',
+    ])
+    const footer = body.lastElementChild!
+    expect(footer.previousElementSibling).toHaveTextContent('最终正文')
+    expect(body.querySelector('.bubble .assistant-turn-footer')).toBeNull()
     expect(body.querySelectorAll('.usage-card')).toHaveLength(1)
     expect(footer.querySelectorAll('.usage-summary-chip')).toHaveLength(6)
     const actions = footer.querySelector('.assistant-turn-actions')!
@@ -289,27 +384,87 @@ describe('ChatPageView streaming render boundaries', () => {
     expect(props.regenerateLastResponse).toHaveBeenCalledOnce()
 
     fireEvent.click(avatar)
-    expect(process.hidden).toBe(false)
-    expect(avatar).toHaveAttribute('aria-expanded', 'true')
     expect(avatar).toHaveAccessibleName('折叠处理过程')
-    expect(avatar.querySelector('.kemo-logo')).toBeNull()
     expect(avatar.querySelector('.lucide-chevron-up')).not.toBeNull()
-    const eventKinds = Array.from(process.querySelector('.assistant-processing-body')!.children)
-      .filter((element) => element.matches('.trace, .tool-call, .assistant-response'))
-      .map((element) => element.classList[0])
-    expect(eventKinds).toEqual(['trace', 'tool-call', 'assistant-response', 'trace', 'tool-call'])
-    const tool = process.querySelector<HTMLButtonElement>('.tool-call-head')!
+    expect(process).toBeVisible()
+    expect(guidance).toBeVisible()
+    const reasoning = body.querySelector('.trace-head')!
+    const tool = body.querySelector('.tool-call-head')!
+    expect(reasoning).toHaveAttribute('aria-expanded', 'false')
+    expect(tool).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(tool)
     expect(tool).toHaveAttribute('aria-expanded', 'true')
-    fireEvent.click(avatar)
-    expect(process.hidden).toBe(true)
-    expect(avatar).toHaveAccessibleName('展开处理过程')
-    expect(avatar.querySelector('.kemo-logo')).not.toBeNull()
-    expect(final).toBeVisible()
-    fireEvent.click(avatar)
-    expect(process.hidden).toBe(false)
-    expect(process.querySelector('.tool-call-head')).toBe(tool)
+    expect(reasoning).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(reasoning)
+    expect(reasoning).toHaveAttribute('aria-expanded', 'true')
     expect(tool).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(tool)
+    expect(tool).toHaveAttribute('aria-expanded', 'false')
+    expect(reasoning).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('临时正文')).toBeVisible()
+    expect(screen.getByText('最终正文')).toBeVisible()
+    fireEvent.click(avatar)
+    expect(guidance).not.toBeVisible()
+    expect(screen.getByText('最终正文')).toBeVisible()
+  })
+
+  it('历史回放展开后保留工具、引导和两段临时正文的顺序', () => {
+    const base = (seq: number) => ({ card_id: `card-${seq}`, integration_id: 'i_1', seq, created_at: '' })
+    const text = (seq: number, content: string, level: 'interim' | 'final' = 'interim'): HistoryResponse['cards'][number] => ({
+      ...base(seq), raw_kind: 'agent_text', raw_level: level,
+      message: { role: 'assistant', content, ...(!content ? { reasoning_items: [
+        { item_id: 'shared-id', response_id: `resp-${seq}`, content: `思考${seq}` },
+      ] } : {}) },
+    })
+    const tool = (seq: number): HistoryResponse['cards'][number] => ({
+      ...base(seq), raw_kind: 'tool_result', raw_level: null,
+      tool: { execution_id: `exec-${seq}`, call_id: `call-${seq}`, name: `工具${seq}`, status: 'success',
+        seq, elapsed_ms: 0, arguments_text: '{}', arguments_truncated: false, result_text: 'ok', result_truncated: false },
+    })
+    const guidance = (seq: number, content: string): HistoryResponse['cards'][number] => ({
+      ...base(seq), raw_kind: 'user_text', raw_level: 'guidance',
+      message: { role: 'user', content, guidance_id: `guide-${seq}` },
+    })
+    const items = buildHistoryItems(cardHistory({
+      cards: [text(1, ''), tool(2), text(3, ''), text(4, '第一段临时正文'),
+        guidance(5, '先检查另一处'), text(6, ''), tool(7), text(8, '第二段临时正文'),
+        guidance(9, '最后补充一条'), text(10, '最终正文', 'final')],
+      integrations: [{ integration_id: 'i_1', last_seq: 10, acknowledged_seq: 8,
+        usage: { prompt_tokens: 10, completion_tokens: 2 } }],
+    }))
+    const copyMessage = vi.fn()
+    const view = render(<AssistantTurn
+      block={{ id: 'historical-turn', kind: 'assistant', items }}
+      user="alice"
+      sessionId="session-1"
+      running={false}
+      conversationBusy=""
+      lastUserMessage={undefined}
+      copiedItem=""
+      resolvePlan={(plan) => plan}
+      revealPlan={vi.fn()}
+      regenerateLastResponse={vi.fn()}
+      copyMessage={copyMessage}
+      handleWidgetAction={vi.fn()}
+    />)
+    const body = view.container.querySelector('.msg-body')!
+    const process = body.querySelector<HTMLDivElement>('.assistant-processing')!
+    expect(process.hidden).toBe(true)
+    expect(screen.getByText('先检查另一处')).not.toBeVisible()
+    expect(screen.getByText('最后补充一条')).not.toBeVisible()
+    expect(screen.getByText('最终正文')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '展开处理过程' }))
+    expect(Array.from(process.children, (element) =>
+      element.querySelector('pre, strong, .bubble')?.textContent)).toEqual([
+      '思考1\n\n思考3', '工具2', '第一段临时正文', '先检查另一处', '思考6', '工具7', '第二段临时正文', '最后补充一条',
+    ])
+    expect(within(process).getByText('引导成功')).toBeVisible()
+    expect(within(process).getByText('本轮未生效')).toBeVisible()
+    for (const content of ['第一段临时正文', '第二段临时正文']) {
+      expect(screen.getByText(content)).toBeVisible()
+    }
+    fireEvent.click(screen.getByRole('button', { name: '复制智能体回复' }))
+    expect(copyMessage).toHaveBeenCalledWith('history_card-10_assistant', '第一段临时正文\n\n第二段临时正文\n\n最终正文')
   })
 
   it('keeps an unfinished turn in its streamed event order', () => {
@@ -328,13 +483,29 @@ describe('ChatPageView streaming render boundaries', () => {
     }
     const view = render(<AssistantTurn {...props} />)
     const body = view.container.querySelector('.msg-body')!
-    expect(body.querySelector('.assistant-processing')).toBeNull()
+    const process = body.querySelector<HTMLDivElement>('.assistant-processing')!
+    expect(process.hidden).toBe(false)
     expect(view.container.querySelector('.assistant-process-toggle')).toBeNull()
-    expect(Array.from(body.children)
-      .filter((element) => !element.classList.contains('assistant-turn-footer'))
-      .map((element) => element.classList[0])).toEqual([
+    expect(Array.from(process.children, (element) => element.classList[0])).toEqual([
       'trace', 'tool-call', 'assistant-response', 'trace', 'assistant-response',
     ])
+  })
+
+  it.each(['partial', 'failed', 'cancelled', 'limited'])('非正常终态 %s 不把阶段正文藏成已完成过程', (status) => {
+    const events = [
+      { type: 'reasoning_delta', content: '已有分析' },
+      { type: 'text_delta', content: '已有进度' },
+      { type: 'tool_call_start', tool_call_id: 'read-1', tool_name: 'file' },
+      { type: 'tool_call_result', tool_call_id: 'read-1', result: { ok: false }, metadata: { status: 'timed_out_running' } },
+      { type: 'done', metadata: { status } },
+    ] as const
+    const items = events.reduce<ChatItem[]>(reduceRunEvent, [])
+    render(<ChatStreamFixture items={items} />)
+    expect(screen.getByText('已有进度')).toBeVisible()
+    expect(screen.getByRole('button', { name: '思考过程' })).toBeVisible()
+    expect(screen.getByRole('button', { name: /file/ }).querySelector('.tool-call-status'))
+      .toHaveAccessibleName('超时后未确认退出')
+    expect(screen.queryByRole('button', { name: '展开处理过程' })).not.toBeInTheDocument()
   })
 
   it('keeps final response statistics visible without an empty process disclosure', () => {
@@ -352,8 +523,10 @@ describe('ChatPageView streaming render boundaries', () => {
     const body = view.container.querySelector('.msg-body')!
     expect(body.querySelector('.assistant-processing')).toBeNull()
     expect(view.container.querySelector('.assistant-process-toggle')).toBeNull()
-    expect(body.querySelectorAll(':scope > *')).toHaveLength(1)
+    expect(Array.from(body.children).map((element) => element.classList[0])).toEqual([
+      'assistant-response', 'assistant-turn-footer',
+    ])
     expect(body.textContent).toContain('直接回答')
-    expect(body.querySelector('.assistant-turn-final > .assistant-turn-footer .usage-card')).not.toBeNull()
+    expect(body.querySelector(':scope > .assistant-turn-footer .usage-card')).not.toBeNull()
   })
 })
