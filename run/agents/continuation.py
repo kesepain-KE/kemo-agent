@@ -122,10 +122,13 @@ class CheckpointStore:
             raise ValueError("续跑快照超过安全上限")
         temporary = self.directory / f"{self.task_id}.{uuid.uuid4().hex}.tmp"
         # Exclusive creation and replace: never expose a partially written JSON.
-        with temporary.open("xb") as file:
-            file.write(raw)
-        self.checked()
-        temporary.replace(self.path)
+        try:
+            with temporary.open("xb") as file:
+                file.write(raw)
+            self.checked()
+            temporary.replace(self.path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
     def load(self, *, source, session_id, definition=None, run_count=None):
         self.checked()

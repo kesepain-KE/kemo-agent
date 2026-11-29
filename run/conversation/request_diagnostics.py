@@ -7,7 +7,7 @@ import hashlib
 import json
 from typing import Any
 
-from provider.protocol.models import KemoRequest
+from provider.protocol.models import KemoRequest, ModelCapabilities
 from run.config import PromptBundle
 
 
@@ -100,12 +100,13 @@ def record_provider_request_diagnostic(
 
 def build_conversation_request(*, runtime, system_prompt, items, tools, max_output_tokens,
                                stream, reasoning_enabled, reasoning_effort,
+                               capabilities: ModelCapabilities | None,
                                user, source, session_id, run_id, integration_id, snapshot_id,
                                iteration):
-    from provider.protocol.models import KemoRequest
     return KemoRequest.create(
         model=runtime["model"], system_prompt=system_prompt, input=items, tools=tools,
         stream=stream,
+        parallel_tool_calls=capabilities is None or capabilities.tools.parallel_calls,
         generation={"max_output_tokens": max_output_tokens},
         reasoning=({"enabled": True, "effort": reasoning_effort, "return": "auto"}
                    if reasoning_enabled else {"enabled": False}),

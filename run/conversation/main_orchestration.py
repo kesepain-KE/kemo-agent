@@ -575,6 +575,7 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                 max_output_tokens=request_output_limit,
                 stream=bool(request.get("stream", runtime.get("stream", False))),
                 reasoning_enabled=reasoning.enabled, reasoning_effort=reasoning.effort,
+                capabilities=reasoning.capabilities,
                 user=user, source=source, session_id=session_id, run_id=run_id,
                 integration_id=integration_id, snapshot_id=barrier.snapshot.snapshot_id, iteration=iteration)
             request_diagnostics.append(provider_request_diagnostic(native_request, bundle, iteration=iteration, attempt=1))

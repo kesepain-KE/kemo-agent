@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterator, cast
@@ -546,6 +546,9 @@ def invoke_expand(
         raise ExpandRuntimeError("command 必须是合法的非空命令名")
     if params is not None and not isinstance(params, dict):
         raise ExpandRuntimeError("params 必须是 JSON 对象")
+    bridge = (scope, module) == ("global", "kemo_bridge")
+    if bridge and command == "peer_chat":
+        return _invoke_bridge_chat(root, user, params or {}, timeout, cancel_event, result_validator)
     module_root, meta = resolve_expand(root, user, scope, module)
     entry = cast(Path, meta.control_script)
     _reject_link_components(module_root, entry)
@@ -569,11 +572,12 @@ def invoke_expand(
 
     started = time.monotonic()
     try:
-        with module_execution_lock(
-            module_root,
-            timeout=timeout,
-            cancel_event=cancel_event,
-        ):
+        # These commands can only read a run already authorized in the outbound
+        # ledger. No module can opt out of the lock through its manifest.
+        waiting = bridge and command in {"peer_chat_query", "peer_chat_wait"}
+        with (nullcontext() if waiting else module_execution_lock(
+            module_root, timeout=timeout, cancel_event=cancel_event
+        )):
             remaining_timeout = max(
                 0.1,
                 float(timeout) - (time.monotonic() - started),
@@ -663,3 +667,29 @@ def invoke_expand(
         "result": public_result,
         "artifacts": artifacts,
     }
+
+
+def _invoke_bridge_chat(root, user, params, timeout, cancel_event, result_validator) -> dict:
+    started = time.monotonic()
+    duration = params.get("max_wait_seconds", timeout)
+    if type(duration) not in (int, float) or not 0 < duration < float("inf"):
+        raise ExpandRuntimeError("max_wait_seconds 必须是正有限数")
+    # Leave time for subprocess startup and for returning the receipt before
+    # the outer tool watchdog. The caller can still choose a shorter wait.
+    budget = min(duration, 3600.0, timeout - min(1.0, timeout / 2))
+    options = {"root": root, "user": user, "scope": "global", "module": "kemo_bridge", "cancel_event": cancel_event}
+    response = invoke_expand(**options, command="peer_chat_submit", timeout=timeout,
+                             params={**params, "max_wait_seconds": budget, "_wait_deadline": started + budget})
+    receipt = response["result"]
+    elapsed = time.monotonic() - started
+    if (follow := receipt.get("next_action")) and elapsed < budget:
+        response = invoke_expand(**options, command="peer_chat_wait", timeout=timeout - elapsed,
+                                 params={**follow["params"], "max_wait_seconds": budget - elapsed,
+                                         "_wait_deadline": started + budget})
+        receipt = response["result"]
+    elapsed = time.monotonic() - started
+    receipt.update(waited_seconds=round(elapsed, 3), budget_remaining_seconds=round(max(0, budget - elapsed), 3))
+    receipt.setdefault("next_action", None)
+    if result_validator is not None:
+        result_validator(receipt)
+    return {**response, "command": "peer_chat", "duration_ms": round(elapsed * 1000)}
