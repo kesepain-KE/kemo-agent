@@ -76,14 +76,17 @@ python -c "import sqlite3,sys; from pathlib import Path; from contextlib import 
 
 RAW 事件仅允许追加，数据库触发器拒绝更新和删除。用户正文与引导、助手 interim/final、
 工具调用和结果都属于历史卡片。工具调用与结果用不同 seq 写入，通过 tool_call_id 与
-execution_id 关联；结果重复携带完整 original_call，可独立理解。
+execution_id 关联；结果 RAW 保留完整 original_call，供审计和界面查看。
 
 工具结果的模型可见 VIEW 统一受 `run/tools/result_limits.py` 的 100,000 JSON 字符
 上限约束。超限时保留完整 RAW，以部分预览、省略标记及完整结果文件路径替代 VIEW
-中的正文；原调用参数/诊断过长时也只省略其 VIEW 副本，原生调用配对仍核对 RAW。
+中的正文。已配对结果只保留调用标识、工具名、执行状态和结果，不在结果里重发原参数；
+独立结果在限额内补回原调用供模型理解。成功的 file.write 仅给模型短回执，按行核对用
+file.read_range；原样快照仍在 RAW。原生调用配对仍核对 RAW。
 执行状态与成功/失败保持真实，运行中通知不冒充执行完成。文件导出失败仍保留 RAW，
 VIEW 明示归档卡片 ID 和导出错误。RAW、受限 VIEW 及有效 Token 增量同事务提交；
-RAW Token 是原文证据，有效 Token 按 VIEW 计算。
+RAW Token 是原文证据，有效历史 Token 按 VIEW 计算；请求屏障另按实际发送内容计量，
+包括为独立结果补回的参数。
 VIEW 策略版本纳入 meter_key，旧对话在下一请求前只更新活跃 VIEW 并重新计量，
 不会改写原文、重新执行工具或反复导出已受限的同一结果。
 

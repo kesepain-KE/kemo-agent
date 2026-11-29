@@ -424,6 +424,8 @@ Kemo 网关已经提供类型化 `ToolCallItem`、明确响应状态和有序 SS
 - `response.incomplete/failed/cancelled` 进入明确运行错误，不触发工具执行；
 - 网络重试与业务终态分离，参数损坏不是可重试传输错误。
 
+主对话复用当前模型的能力声明设置 `parallel_tool_calls`。模型不支持并行时仍发送已授权工具，只请求串行调用；拿不到能力声明时维持协议默认。
+
 ### 工具参数生成恢复
 
 `tools.invalid_tool_arguments_retries` 默认是 2。Chat 或 Kemo 被统一映射为
