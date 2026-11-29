@@ -12,6 +12,7 @@ from provider.protocol.models import (
     Item, JsonContent, MessageItem, ProviderState, ReasoningItem, ToolCallItem, ToolResultItem,
 )
 from run.cards.models import Card, CardSnapshot, historical_data_text, json_text, user_content
+from run.tools import project_tool_receipt
 
 
 def _item_id(card: Card, prefix: str = "msg") -> str:
@@ -52,10 +53,6 @@ def protocol_items(
         payload = card.view_payload or {}
         if card.view_kind == "summary":
             output.append(_data_message(card, "rolling_summary", payload))
-        elif historical_tools and card.view_kind in {"tool_call", "tool_result"}:
-            output.append(_data_message(card, card.view_kind, {
-                "call_id": _call_id(card), "data": payload,
-            }))
         elif card.view_kind in {"user_text", "agent_text"}:
             role = "user" if card.view_kind == "user_text" else "assistant"
             if role == "assistant" and model:
@@ -92,10 +89,13 @@ def protocol_items(
             identity = _call_id(card)
             original = {"name": payload["name"], "arguments": payload.get("arguments", {})}
             calls[identity] = original
-            output.append(ToolCallItem(
-                id=_item_id(card, "call"), call_id=identity,
-                name=original["name"], arguments=original["arguments"],
-            ))
+            if historical_tools:
+                output.append(_data_message(card, "tool_call", {"call_id": identity, "data": payload}))
+            else:
+                output.append(ToolCallItem(
+                    id=_item_id(card, "call"), call_id=identity,
+                    name=original["name"], arguments=original["arguments"],
+                ))
         elif card.view_kind == "tool_result":
             identity = _call_id(card)
             execution = payload.get("execution", {})
@@ -103,20 +103,25 @@ def protocol_items(
             if original.get("arguments_omitted"):
                 original = card.raw_payload.get("original_call") or {}
             # arguments_raw/parse_error are diagnostics, not semantic call fields.
-            if (identity in calls and identity not in completed
-                    and calls[identity] == {key: original.get(key) for key in ("name", "arguments")}
-                    and not execution.get("execution_live")):
-                result = payload.get("result") if native_items else payload
+            paired = (identity in calls and identity not in completed
+                      and calls[identity] == {key: original.get(key) for key in ("name", "arguments")}
+                      and not execution.get("execution_live"))
+            receipt = project_tool_receipt(payload, detached_call=None if paired else original)
+            if historical_tools:
+                output.append(_data_message(card, "tool_result", {"call_id": identity, "data": receipt}))
+            elif paired:
+                result = receipt.get("result") if native_items else receipt
                 output.append(ToolResultItem.model_validate({
                     "id": _item_id(card, "result"), "call_id": identity, "name": calls[identity]["name"],
                     "is_error": execution.get("status") not in {"completed", "duplicate_reused", "handed_off"},
                     "content": result if native_items and isinstance(result, list)
                     else [JsonContent(data=result)],
                 }))
-                completed.add(identity)
             else:
                 label = "tool_execution_update" if execution.get("execution_live") else "detached_tool_result"
-                output.append(_data_message(card, label, payload))
+                output.append(_data_message(card, label, receipt))
+            if paired:
+                completed.add(identity)
         else:
             raise ValueError(f"Unknown CardStream view kind: {card.view_kind}")
         output.extend(transient_after.get(card.seq, ()))

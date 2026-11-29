@@ -3,16 +3,71 @@ from __future__ import annotations
 
 import json
 from concurrent.futures import Future
+import hashlib
 from types import SimpleNamespace
 
 import pytest
 
+from plugins.file.tool import run as run_file
 from provider.protocol.models import JsonContent, MessageItem, TextContent, ToolCallItem, ToolResultItem
 from provider.tokenizer import TOKENIZER_ID
 from run.cards import CardMeter, CardStore, IntegrationStore, protocol_items
 from run.cards.barrier import prepare_request
 from run.tools import MAX_TOOL_RESULT_CHARS, limit_tool_result_items
-from tests.type_assertions import require_present
+from run.tools.result_contracts import tool_result_payload
+from tests.type_assertions import require_present, require_type
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["new-view", "remeter-v1"])
+def test_file_write_has_a_short_model_receipt_without_changing_raw(tmp_path, legacy):
+    (tmp_path / "users/alice").mkdir(parents=True)
+    store = (CardStore(tmp_path, "alice", meter=CardMeter(key=f"cardstream-{TOKENIZER_ID}-tool-result-v1"))
+             if legacy else CardStore(tmp_path, "alice"))
+    integration = IntegrationStore(store, "web", "s1", "i")
+    integration.start()
+    lines = [f"第 {i} 行：本次写入的正文用于验证回执是否重复。" for i in range(1, 121)]
+    body = "\n".join(lines) + "\n"
+    args = {"action": "write", "path": "written.txt", "content": body}
+    execution, _ = integration.register_tool("callid_write", {"name": "file", "arguments": args})
+    context = {"root": tmp_path, "user": "alice"}
+    raw_result = run_file(**args, context=context)
+    payload = tool_result_payload("file", raw_result, root=tmp_path, user="alice")
+    card = integration.tool_result(execution["execution_id"], payload, status="completed", duration_ms=1)
+    if legacy:
+        with store.db(write=True) as db:
+            db.execute("UPDATE context_cards SET view_payload=raw_payload,view_tokens=raw_tokens WHERE card_id=?",
+                       (card.card_id,))
+            db.execute("UPDATE card_sessions SET active_tokens=(SELECT SUM(view_tokens) FROM context_cards)")
+        store = CardStore(tmp_path, "alice")
+
+    prepared = prepare_request(store, "web", "s1", system_prompt="", dynamic_tail=lambda: {},
+                               tools=[], input_limit=50_000)
+    call, item = prepared.items
+    call, item = require_type(call, ToolCallItem), require_type(item, ToolResultItem)
+    assert call.arguments == args and call.call_id == item.call_id and not item.is_error
+    receipt = require_type(item.content[0], JsonContent).data
+    assert receipt["original_call"] == {"name": "file", "arguments_omitted": True}
+    assert receipt["result"]["result"] == {
+        "ok": True, "action": "write", "path": str(tmp_path / "written.txt"),
+        "size": len(body.encode()), "sha256": hashlib.sha256(body.encode()).hexdigest(),
+        "sha256_complete": True, "encoding": "utf-8", "total_lines": len(lines),
+    }
+    assert (tmp_path / "written.txt").read_bytes() == body.encode()
+    saved = store.raw_page("web", "s1")[-1]
+    assert saved.raw_payload_json == card.raw_payload_json and saved.raw_tokens == card.raw_tokens
+    assert saved.raw_payload["original_call"]["arguments"] == args
+    assert [line["text"] for line in saved.raw_payload["result"]["result"]["lines"]] == lines
+    assert saved.view_tokens < saved.raw_tokens
+    assert prepared.occupancy.history_tokens == sum(c.view_tokens for c in prepared.snapshot.history.cards)
+
+    child = require_type(prepared.snapshot.items(native_items=True)[-1], ToolResultItem)
+    assert require_type(child.content[0], JsonContent).data == receipt["result"]
+    detached = require_type(protocol_items((saved,))[0], MessageItem)
+    text = require_type(detached.content[0], TextContent).text
+    assert json.loads(text.split("\n", 1)[1]) == receipt
+    ranged = run_file("read_range", "written.txt", start_line=80, end_line=80, context=context)
+    assert ranged["lines"] == [{"line": 80, "text": lines[79]}]
+    assert store.remeter("web", "s1") == prepared.snapshot.history
 
 
 @pytest.mark.parametrize("result,status", [

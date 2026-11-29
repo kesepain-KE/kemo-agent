@@ -68,6 +68,7 @@ from run.tools.result_limits import (
     TOOL_RESULT_VIEW_VERSION,
     limit_tool_result,
     limit_tool_result_items,
+    project_tool_receipt,
     tool_result_card_view,
 )
 

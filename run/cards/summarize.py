@@ -18,6 +18,7 @@ from provider.retry import RetryManager, transient
 from provider.request_scope import provider_priority
 from provider.token_usage import complete_usage
 from run.cards.assembly import protocol_items
+from run.tools import project_tool_receipt
 from run.cards.errors import CardCapacityError, CardCompactionError
 from run.cards.meter import estimate_request_tokens
 from run.cards.models import CompactionBatch, json_text, validate_summary
@@ -259,7 +260,10 @@ class ProviderSummarizer:
                     # Split only this read-only input projection, never RAW or
                     # persisted VIEW. No native call is manufactured/executed.
                     card = batch.cards[offset]
-                    serialized = json_text(card.view_payload)
+                    payload = card.view_payload
+                    if card.view_kind == "tool_result" and payload is not None:
+                        payload = project_tool_receipt(payload, detached_call=card.raw_payload.get("original_call"))
+                    serialized = json_text(payload)
 
                     def fragment(end):
                         return MessageItem.text("user",

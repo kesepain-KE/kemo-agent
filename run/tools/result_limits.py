@@ -10,7 +10,7 @@ from run.tools.result_artifacts import save_result_artifact
 
 
 MAX_TOOL_RESULT_CHARS = 100_000
-TOOL_RESULT_VIEW_VERSION = "tool-result-v1"
+TOOL_RESULT_VIEW_VERSION = "tool-result-v2"
 
 
 def _render(value: Any) -> str:
@@ -85,24 +85,52 @@ def limit_tool_result(
     return receipt
 
 
+def _file_write_receipt(payload: dict[str, Any]) -> dict[str, Any] | None:
+    original = payload.get("original_call") or {}
+    execution = payload.get("execution") or {}
+    result = payload.get("result")
+    if (original.get("name") != "file" or execution.get("status") != "completed"
+            or execution.get("execution_live") or not isinstance(result, dict) or result.get("ok") is not True):
+        return None
+    value = result.get("result", result)
+    if isinstance(value, dict) and value.get("ok") is True and value.get("action") == "write":
+        return value
+    return None
+
+
+def project_tool_receipt(
+    payload: dict[str, Any], *, detached_call: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Keep execution facts; restore call context only for a bounded, standalone receipt."""
+    write = _file_write_receipt(payload)
+    if detached_call and write is None:
+        detached = {**payload, "original_call": detached_call}
+        if len(_render(detached)) <= MAX_TOOL_RESULT_CHARS:
+            return detached
+
+    original = payload.get("original_call") or {}
+    identity = {"name": original.get("name"), "arguments_omitted": True}
+    view = {**payload, "original_call": identity} if original and original != identity else payload
+    if write is not None and "lines" in write:
+        short = {key: value for key, value in write.items() if key not in {"lines", "shown", "snapshot_truncated"}}
+        result = payload["result"]
+        view = {**view, "result": short if result is write else {**result, "result": short}}
+    return view
+
+
 def tool_result_card_view(
     payload: dict[str, Any], context: dict[str, Any], *, raw_card_id: str,
 ) -> dict[str, Any]:
     """Bound the whole card payload, while RAW retains results and call diagnostics."""
-    if len(_render(payload)) <= MAX_TOOL_RESULT_CHARS:
-        return payload
+    projected = project_tool_receipt(payload)
+    if len(_render(projected)) <= MAX_TOOL_RESULT_CHARS:
+        return projected
     original = payload.get("original_call") or {}
-    view = {**payload, "result": None}
-    # Call arguments/raw parsing diagnostics can themselves dominate a result
-    # card. Keep identity/status; native pairing still uses the immutable call.
-    if len(_render(view)) > MAX_TOOL_RESULT_CHARS // 2:
-        view["original_call"] = {
-            "name": original.get("name"), "arguments_omitted": True,
-        }
+    view = {**projected, "result": None}
     available = MAX_TOOL_RESULT_CHARS - len(_render(view)) + len("null")
     view["result"] = limit_tool_result(
         str(original.get("name") or "unknown_tool"), original.get("arguments") or {},
-        payload.get("result"), context, limit_chars=available,
+        projected.get("result"), context, limit_chars=available,
         execution_completed=not (payload.get("execution") or {}).get("execution_live", False),
         raw_card_id=raw_card_id,
     )
