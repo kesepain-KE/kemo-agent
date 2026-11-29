@@ -16,7 +16,7 @@
 9. **精确替换优先**：编辑的新内容推荐使用 `new_text`；`content` 只为兼容旧调用保留。`replace_text` 默认保持 `expected_count=1`，匹配失败后重新读取目标内容，不要直接改成 `-1`。只有用户明确要求批量替换时才使用 `expected_count=-1`。
 10. **行编辑必须带原文保护**：`replace_line`、`replace_range`、`delete_line`、`delete_range` 必须传入从最近一次读取获得的 `expected_old_text`；Tab、空格和文本必须一致。`insert` 必须传入最近一次读取返回的 `sha256` 作为 `expected_hash`。校验失败后重新读取，禁止猜行号继续修改。
 11. **不要手工补行尾**：`replace_line` 和 `replace_range` 会保留目标区域原有的行尾，`new_text` 末尾无需附加换行。编辑器会保留文件编码、BOM、LF/CRLF/CR 和末尾换行；未修改区域不会被统一改写。
-12. **新文件可直接安全续编**：`write` 保留传入的换行字节，先编码再原子替换；成功后返回完整文件 `sha256` 和有界的带行号 `lines` 快照。快照被截断时应先使用 `read_range` 获取目标区域。若 `read_range` 只返回 `line_preview`，预览不是完整行，不可直接拿来做整行编辑。
+12. **新文件的续编**：`write` 保留传入的换行字节，先编码再原子替换。成功回执提供路径、字节数、完整文件 `sha256` 和总行数，不回显正文。要按行编辑时，用 `read_range` 获取目标区域；`line_preview` 不是完整行，不可拿来做整行编辑。
 
 ## 输出字段
 
@@ -30,11 +30,11 @@
 | `lines` | read_range | 带显式 1-based 行号的 `[{line, text}]` 数组；优先使用此字段定位编辑 |
 | `sha256` | read/read_range/write | 完整读取或写入后整个文件的 SHA256，可作为后续 `expected_hash`；截断读取为空字符串，避免为读取日志尾部扫描整个大文件 |
 | `sha256_complete` | read/read_range/write | `sha256` 是否覆盖整个文件；为 false 时如需插入操作，先显式调用 `hash` |
-| `size` | read/stat | 原始文件大小（字节） |
+| `size` | read/stat/write | 文件大小或写入量（字节） |
 | `read_bytes` | read | 实际读取字节数 |
 | `truncated` | read/read_range/search | 是否因字节、行数、回执大小或匹配数量等限制而截断 |
 | `line_preview` | read_range | 单行超过回执预算时的有界预览，含行号、前缀和原始字符数；不计入完整 `lines` |
-| `total_lines` | read_range | 总行数（大文件可能是估算值） |
+| `total_lines` | read_range/write | 总行数（大文件分段读取可能是估算值） |
 | `total_lines_estimated` | read_range | `total_lines` 是否为采样估算 |
 | `shown` | read_range | 实际返回行数 |
 | `type` | exists/stat/copy/move | file 或 dir |

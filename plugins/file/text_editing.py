@@ -351,8 +351,8 @@ def validate_expected_text(expected: str | None, actual: str, *, label: str) -> 
         raise ValueError(
             f"{label} 的 expected_old_text 与当前目标区域不一致，拒绝写入；"
             f"预期 {len(normalized_expected)} 字符，实际 {len(normalized_actual)} 字符。"
-            "若文件刚由 write 创建，可依据 write 返回的 lines/sha256 核对范围；"
-            "否则请重新使用 read_range 获取带行号内容"
+            "请用 read_range 重新获取带行号的内容；"
+            "若文件刚由 write 创建，可用 write 返回的 sha256 作为 expected_hash"
         )
 
 
