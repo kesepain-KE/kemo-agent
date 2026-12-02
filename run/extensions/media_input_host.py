@@ -23,8 +23,10 @@ class MediaInputHost:
         known: list[dict[str, Any]], user_text: str, cancel_event: Any = None,
         input_limit: int | None = None, audit: list[dict[str, Any]] | None = None,
         visible_asset_ids: set[str] | None = None,
+        allow_unlisted_paths: bool = False,
     ) -> None:
         self.source = scope[1]
+        self.allow_unlisted_paths = allow_unlisted_paths
         scope = (str(root.resolve()), user, *scope)
         queue = state.get("media_input_queue")
         if queue is None:
@@ -77,6 +79,7 @@ class MediaInputHost:
             receipt = self.queue.enqueue(
                 {**arguments, "asset_ids": asset_ids}, root=self.root, user=self.user, call_id=call_id,
                 known=self.known, user_text=self.user_text, tool_records=tool_records,
+                allow_unlisted_paths=self.allow_unlisted_paths,
                 config=self.config, runtime_provider=self.runtime_provider,
                 provider=self.provider, cancel_event=self.cancel_event,
                 input_limit=self.input_limit,

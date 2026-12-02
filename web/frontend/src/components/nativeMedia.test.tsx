@@ -42,7 +42,16 @@ describe('native media descriptors and state', () => {
     expect(toolNativeInputs(tool({ result: { ok: false, result: { assets: [media] } } }))).toEqual([])
     expect(toolNativeInputs(tool({ name: 'shell' }))).toEqual([])
     expect(toolNativeInputs(tool({ result: undefined, arguments: { paths: ['screen.png'] } }))).toEqual([])
-    expect(parseNativeInputs(Array(100).fill(media))).toHaveLength(32)
+  })
+
+  it('keeps delivery state for all 256 media inputs in a run', () => {
+    const assets = Array.from({ length: 257 }, (_, i) => ({ ...media, asset_id: `asset_${i}`, status: 'included' }))
+    expect(parseNativeInputs(assets)).toHaveLength(256)
+    const original = tool({ mediaInputs: [{ ...media, asset_id: 'asset_255' }] })
+    const [done] = reduceRunEvent([original], { type: 'done', metadata: { media_inputs: assets } })
+    expect(toolNativeInputs(done as typeof original)).toEqual([
+      expect.objectContaining({ asset_id: 'asset_255', status: 'included' }),
+    ])
   })
 
   it('updates only the active round, preserves receipts, and terminates unsent queued media', () => {

@@ -76,10 +76,15 @@ def test_forged_intent_does_not_enqueue(tmp_path):
                     call_id="callid_1", tool_records=[])
 
 
-@pytest.mark.parametrize("authorization", ["user", "tool", "managed"])
+@pytest.mark.parametrize("authorization", ["user", "tool", "managed", "configured"])
 def test_local_path_authorization(tmp_path, authorization):
     config, image = make_root(tmp_path)
-    if authorization != "managed":
+    if authorization == "configured":
+        config["media_assets"] = {"local_path_roots": {"alice": ["tmp/xhs"]}}
+        image = tmp_path / "tmp/xhs/screen.png"
+        image.parent.mkdir(parents=True)
+        image.write_bytes(PNG)
+    elif authorization != "managed":
         image = tmp_path / "outside.png"
         image.write_bytes(PNG)
     host = make_host(tmp_path, config, user_text=str(image) if authorization == "user" else "")
@@ -100,13 +105,16 @@ def test_unapproved_path_rejected(tmp_path, records):
 
 
 @pytest.mark.parametrize("as_asset", [False, True])
-def test_other_user_even_with_explicit_path_is_forbidden(tmp_path, as_asset):
+@pytest.mark.parametrize("allow_unlisted_paths", [False, True])
+def test_other_user_even_with_explicit_path_is_forbidden(tmp_path, as_asset, allow_unlisted_paths):
     config, _ = make_root(tmp_path)
+    config["media_assets"] = {"local_path_roots": {"alice": ["users/bob/download"]}}
     image = tmp_path / "users/bob/download/private.png"
     image.parent.mkdir(parents=True)
     image.write_bytes(PNG)
     descriptor = describe_local_asset(tmp_path, "alice", {"path": str(image)})
-    host = make_host(tmp_path, config, known=[descriptor], user_text=str(image))
+    host = make_host(tmp_path, config, known=[descriptor], user_text=str(image),
+                     allow_unlisted_paths=allow_unlisted_paths)
     args = {"asset_ids": [descriptor["asset_id"]]} if as_asset else {"paths": [str(image)]}
     with pytest.raises(AttachmentError, match="其他用户"):
         enqueue(host, args)
@@ -128,13 +136,15 @@ def test_parent_symlink_rejected(tmp_path):
 
 def test_url_and_unknown_asset_rejected(tmp_path):
     config, _ = make_root(tmp_path)
+    host = make_host(tmp_path, config, allow_unlisted_paths=True)
     for args, pattern in [
         ({"paths": ["https://example.com/private.png"]}, "URL"),
         ({"paths": [r"\\server\share\private.png"]}, "URL"),
+        ({"paths": ["users/alice/download"]}, "不是文件"),
         ({"asset_ids": ["asset_unknown"]}, "不属于"),
     ]:
         with pytest.raises(AttachmentError, match=pattern):
-            enqueue(make_host(tmp_path, config), args)
+            enqueue(host, args)
 
 
 @pytest.mark.parametrize("fault", ["changed", "missing", "spoofed"])
@@ -251,6 +261,40 @@ def test_unsupported_modality_never_queues(tmp_path, provider_type, kind):
     with pytest.raises(AttachmentError, match="不支持"):
         enqueue(host, {"paths": [str(path)]})
     assert not host.queue.entries
+
+
+def test_run_media_limit_across_batches(tmp_path):
+    from PIL import Image
+
+    config, image = make_root(tmp_path, provider_type="kemo")
+    provider = MediaProvider(max_images=8)
+    host = make_host(tmp_path, config, provider)
+    paths = []
+    for i in range(257):
+        path = image.with_name(f"frame-{i:03}.png")
+        Image.new("RGB", (1, 1), (i % 256, i // 256, 0)).save(path)
+        paths.append(str(path))
+
+    ids = []
+    for start in range(0, 256, 8):
+        call_id = f"attach-{start}"
+        receipt = enqueue(host, {"paths": paths[start:start + 8]}, call_id=call_id)
+        assert len(receipt["asset_ids"]) == 8
+        ids.extend(receipt["asset_ids"])
+        messages = []
+        host.refresh_messages(messages)
+        host.validate_request(messages)
+        assert len(messages) == 8
+        host.acknowledge()
+
+    assert len(set(ids)) == len(provider.uploads) == len(host.audit) == 256
+    assert [row["asset_id"] for row in host.audit] == ids
+    assert all(row["status"] == "included" for row in host.audit)
+    assert host.audit[-1]["tool_call_id"] == "attach-248"
+    with pytest.raises(AttachmentError, match="当前 Run 最多装载 256 个不同媒体"):
+        enqueue(host, {"paths": paths[256:]})
+    assert list(host.queue.entries) == ids
+    assert len(host.audit) == len(provider.uploads) == 256
 
 
 def test_route_budget_and_limits_are_atomic(tmp_path, monkeypatch):
@@ -392,7 +436,8 @@ def test_parent_directory_junction_rejected(tmp_path):
     junction = tmp_path / "users/alice/download/junction"
     getattr(importlib.import_module("_winapi"), "CreateJunction")(str(target), str(junction))
     with pytest.raises(AttachmentError, match="符号链接|联接"):
-        enqueue(make_host(tmp_path, config), {"paths": [str(junction / "screen.png")]})
+        enqueue(make_host(tmp_path, config, allow_unlisted_paths=True),
+                {"paths": [str(junction / "screen.png")]})
 
 
 def test_explicit_subagent_json_path_is_authorized_without_inheriting_main_assets(tmp_path):

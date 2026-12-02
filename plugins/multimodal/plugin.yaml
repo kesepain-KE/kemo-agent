@@ -29,7 +29,7 @@ input_schema:
         minLength: 1
         maxLength: 4096
       maxItems: 8
-      description: 明确的本地文件或媒体路径；支持绝对路径或相对项目根目录路径，与 asset_ids 合计最多 8 项
+      description: 当前任务所需的本机文件或媒体路径，支持绝对路径或相对项目根目录路径，与 asset_ids 合计最多 8 项
     instruction:
       type: string
       minLength: 1

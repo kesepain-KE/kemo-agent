@@ -262,6 +262,7 @@ def run(
     descriptors = context.get("uploaded_files") or []
     if not isinstance(descriptors, list):
         raise ValueError("当前 Run 的附件上下文无效")
+    config = load_config(user, root)
     ids, retained = resolve_retained_media(
         root, user, ids, source=str(context.get("source") or ""),
         session_id=str(context.get("session_id") or ""),
@@ -273,20 +274,20 @@ def run(
     if registered_inputs:
         resolve_media_attachment(
             root, user, {"asset_ids": registered_inputs, "paths": []},
-            descriptors, user_text=context.get("user_text") or "",
+            descriptors, config=config, user_text=context.get("user_text") or "",
             tool_records=context.get("tool_records") or [],
         )
     local_descriptors = [
         descriptor
         for value in local_paths
         for descriptor in resolve_media_attachment(
-            root, user, {"asset_ids": [], "paths": [value]}, descriptors,
+            root, user, {"asset_ids": [], "paths": [value]}, descriptors, config=config,
             user_text=context.get("user_text") or "",
             tool_records=context.get("tool_records") or [],
+            allow_unlisted_paths=context.get("allow_unlisted_media_paths") is True,
         )
     ]
     ids.extend(str(item["asset_id"]) for item in local_descriptors)
-    config = load_config(user, root)
     local_descriptors = retain_media_descriptors(
         root, user, local_descriptors, source=str(context.get("source") or ""),
         session_id=str(context.get("session_id") or ""),

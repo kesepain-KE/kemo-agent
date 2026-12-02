@@ -59,6 +59,7 @@ class MediaInputQueue:
         config: dict[str, Any],
         runtime_provider: dict[str, Any],
         provider: Any,
+        allow_unlisted_paths: bool = False,
         cancel_event: Any = None,
         input_limit: int | None = None,
     ) -> dict[str, Any]:
@@ -71,7 +72,8 @@ class MediaInputQueue:
         resolved = resolve_media_attachment(
             root, user, {**intent, "asset_ids": [value for value in intent["asset_ids"] if value in local_ids]},
             local,
-            user_text=user_text, tool_records=tool_records,
+            config=config, user_text=user_text, tool_records=tool_records,
+            allow_unlisted_paths=allow_unlisted_paths,
         )
         local_by_id = {str(item["asset_id"]): item for item in resolved}
         descriptors = []

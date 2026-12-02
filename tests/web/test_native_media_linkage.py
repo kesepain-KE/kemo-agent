@@ -14,38 +14,60 @@ from events import RunEvent
 from provider.schema import ChatResponse, ToolCall
 from run.engine import iter_request_events
 from run.extensions.media_input_metadata import public_media_assets
-from tests.media_input_support import PNG, MediaProvider, make_root
+from tests.media_input_support import PNG, MediaProvider, make_root, native_blocks
 from web.app import create_app
 from web.service import WebRunService
 from web.services.native_media import media_inputs
 
 
-def test_native_media_stream_and_history_preserve_status_and_managed_location(tmp_path):
-    _, image = make_root(tmp_path)
+@pytest.mark.parametrize("external", [False, True])
+def test_native_media_stream_and_history_preserve_status_and_location(tmp_path, external):
+    root = tmp_path / "kemo"
+    _, image = make_root(root)
+    if external:
+        image = tmp_path / "outside.png"
+        image.write_bytes(PNG)
     provider = MediaProvider([
         ChatResponse(text="", tool_calls=[ToolCall(id="attach-one", name="attach_media", arguments={"paths": [str(image)]})]),
         ChatResponse(text="image received"),
     ])
     events = list(iter_request_events(
         {"user": "alice", "source": "web", "session_id": "native-link", "prompt": "inspect"},
-        root=tmp_path, provider_factory=lambda _: provider,
+        root=root, provider_factory=lambda _: provider,
     ))
+    assert not native_blocks(provider.requests[0])
+    assert [block.type for block in native_blocks(provider.requests[1])] == ["image"]
     updates = [event.metadata["media_inputs"] for event in events if event.type == "media_input_update"]
     assert [items[0]["status"] for items in updates] == ["prepared", "included"]
     for items in updates:
-        assert items[0]["scope"] == "download"
-        assert items[0]["relative_path"] == "screen.png"
-        assert items[0]["available"] is True
+        assert items[0]["scope"] == ("external" if external else "download")
+        assert items[0]["relative_path"] == ("" if external else "screen.png")
+        assert items[0]["available"] is (not external)
         assert "path" not in items[0]
         assert RunEvent.from_dict({"type": "media_input_update", "metadata": {"media_inputs": items}}).type == "media_input_update"
     done = next(event for event in events if event.type == "done")
     assert done.metadata["media_inputs"][0]["status"] == "included"
-    history = WebRunService(tmp_path).history("alice", "native-link")
+    history = WebRunService(root).history("alice", "native-link")
     history_tool = history["integration_traces"][0]["tools"][0]
     returned = history_tool["media_inputs"][0]
     assert returned["status"] == "included" and returned["tool_call_id"] == history_tool["call_id"]
-    assert returned["scope"] == "download" and returned["available"] is True
+    assert returned["scope"] == ("external" if external else "download")
+    assert returned["available"] is (not external)
+    assert "path" not in returned
     assert str(tmp_path) not in json.dumps(returned)
+
+
+def test_native_media_history_projection_retains_256_entries(tmp_path):
+    assets = [
+        {"asset_id": f"asset_{i}", "name": f"frame-{i}.png", "status": "included"}
+        for i in range(257)
+    ]
+    expected = [f"asset_{i}" for i in range(256)]
+    public = public_media_assets(assets, root=tmp_path, user="alice")
+    assert [item["asset_id"] for item in public] == expected
+    restored = media_inputs(tmp_path, "alice", assets, final=True)
+    assert [item["asset_id"] for item in restored] == expected
+    assert restored[-1]["status"] == "included"
 
 
 def test_projection_never_grants_private_foreign_or_traversing_paths(tmp_path):

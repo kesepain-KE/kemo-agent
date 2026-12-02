@@ -2,7 +2,7 @@
 from pathlib import Path
 from typing import Any
 
-from run.extensions import public_media_assets
+from run.extensions import MAX_RUN_MEDIA_ITEMS, public_media_assets
 
 _STATES = {"queued", "prepared", "included", "failed", "not_sent", "unconfirmed"}
 
@@ -13,7 +13,7 @@ def media_inputs(root: Path, user: str, values: Any, *, paths: Any = None,
         return []
     result = []
     candidates = [value for value in paths[:8] if isinstance(value, str)] if isinstance(paths, list) else []
-    for raw in values[:32]:
+    for raw in values[:MAX_RUN_MEDIA_ITEMS]:
         if not isinstance(raw, dict):
             continue
         raw = dict(raw)

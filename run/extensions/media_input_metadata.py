@@ -3,11 +3,12 @@ from pathlib import Path
 from typing import Any
 
 from run.extensions.attachments import history_attachment_descriptors, _is_link_or_junction
+from run.extensions.media_input_request import MAX_RUN_MEDIA_ITEMS
 
 
 def public_media_assets(values: list[dict[str, Any]], *, root: Path, user: str) -> list[dict[str, Any]]:
     result = []
-    for raw in values[:32]:
+    for raw in values[:MAX_RUN_MEDIA_ITEMS]:
         projected = history_attachment_descriptors([raw])
         if not projected:
             continue

@@ -1,12 +1,14 @@
 import type { ChatItem, NativeMediaInput, RunEvent } from '../types/api'
 import { t } from '../i18n'
 
+const MAX_RUN_MEDIA_ITEMS = 256
+
 const object = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
 
 export function parseNativeInputs(value: unknown, callId = '', status = 'queued'): NativeMediaInput[] {
   if (!Array.isArray(value)) return []
-  return value.slice(0, 32).flatMap(raw => {
+  return value.slice(0, MAX_RUN_MEDIA_ITEMS).flatMap(raw => {
     const item = object(raw)
     if (!item || typeof item.asset_id !== 'string' || !/^asset_[\w.:-]+$/.test(item.asset_id)
       || typeof item.name !== 'string' || !item.name) return []

@@ -17,7 +17,7 @@ input_schema:
         minLength: 1
         maxLength: 4096
       maxItems: 8
-      description: 明确获准的本地文件或媒体路径，支持绝对路径或相对项目根目录路径
+      description: 当前任务所需的本机文件或媒体路径，支持绝对路径或相对项目根目录路径
     note:
       type: string
       maxLength: 4000

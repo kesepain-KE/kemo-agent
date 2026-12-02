@@ -8,6 +8,7 @@ import re
 import json
 from typing import Any, Iterable
 
+from run.config import media_local_path_roots
 from run.extensions.attachments import (
     AttachmentError,
     RunAssetResolver,
@@ -19,7 +20,7 @@ from run.extensions.attachments import (
 
 
 MAX_ATTACH_ITEMS = 8
-MAX_RUN_MEDIA_ITEMS = 32
+MAX_RUN_MEDIA_ITEMS = 256
 MAX_RUN_MEDIA_BYTES = 1024 * 1024 * 1024
 
 
@@ -51,14 +52,18 @@ def request_media_attachment(
     return {"ok": True, "media_input_request": {**checked, "note": note, "detail": detail}}
 
 
-def checked_media_path(root: Path, user: str, raw: str) -> Path:
-    """Reject aliases into private users and linked ancestors before reading bytes."""
-    if raw.startswith(("\\\\", "//")) or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", raw):
+def _local_path(root: Path, raw: str) -> Path:
+    if raw.replace("\\", "/").startswith("//") or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", raw):
         raise AttachmentError("只允许本地媒体路径，不接受远程 URL")
     candidate = Path(raw).expanduser()
-    if not candidate.is_absolute():
-        candidate = root / candidate
-    candidate = Path(os.path.abspath(candidate))
+    if candidate.anchor and not candidate.is_absolute():
+        raise AttachmentError("媒体路径必须是完整本地绝对路径或相对项目根目录的路径")
+    return Path(os.path.abspath(root / candidate))
+
+
+def checked_media_path(root: Path, user: str, raw: str) -> Path:
+    """Reject aliases into private users and linked ancestors before reading bytes."""
+    candidate = _local_path(root, raw)
     try:
         for part in (candidate, *candidate.parents):
             if _is_link_or_junction(part):
@@ -122,8 +127,10 @@ def resolve_media_attachment(
     intent: dict[str, Any],
     known: Iterable[dict[str, Any]],
     *,
+    config: dict[str, Any],
     user_text: str,
     tool_records: Iterable[dict[str, Any]],
+    allow_unlisted_paths: bool = False,
 ) -> list[dict[str, Any]]:
     descriptors = [dict(item) for item in known]
     resolver = RunAssetResolver(root, user, descriptors)
@@ -136,34 +143,32 @@ def resolve_media_attachment(
             checked_media_path(root, user, str(registered["path"]))
         _, descriptor = resolver.local_asset(asset_id)
         resolved.append(descriptor)
-    observed_paths = [
-        value
-        for record in tool_records
-        if isinstance(record.get("result"), dict)
-        and record["result"].get("ok") is True
-        for value in _referenced_paths(record["result"].get("result"))
-    ]
-    users_root = (root / "users").resolve()
-    own_root = (users_root / user).resolve()
+    roots = ()
+    observed_paths = []
+    if intent["paths"] and not allow_unlisted_paths:
+        observed_paths = [
+            value
+            for record in tool_records
+            if isinstance(record.get("result"), dict)
+            and record["result"].get("ok") is True
+            for value in _referenced_paths(record["result"].get("result"))
+        ]
+        own_root = (root / "users").resolve() / user
+        roots = (
+            own_root / "download", own_root / "file_upload",
+            *(_local_path(root, value) for value in media_local_path_roots(config).get(user, ())),
+        )
     for raw in intent["paths"]:
         path = checked_media_path(root, user, raw)
-        managed = any(
-            path.is_relative_to((own_root / directory).resolve())
-            for directory in ("download", "file_upload")
-        )
-        observed = False
-        for value in observed_paths:
-            observed_path = Path(value).expanduser()
-            if not observed_path.is_absolute():
-                observed_path = root / observed_path
-            if observed_path.resolve() == path:
-                observed = True
-                break
-        mentioned = _path_mentioned_in_input(raw, user_text)
-        if not managed and not observed and not mentioned:
+        if (
+            not allow_unlisted_paths
+            and not any(path.is_relative_to(directory) for directory in roots)
+            and not _path_mentioned_in_input(raw, user_text)
+            and not any((root / Path(value).expanduser()).resolve() == path for value in observed_paths)
+        ):
             raise AttachmentError(
                 "本地路径必须由用户明确提供、由本轮成功工具结果返回，"
-                "或位于当前用户的 download/file_upload"
+                "或位于当前用户的 download/file_upload 或全局配置授权的素材目录"
             )
         descriptor = describe_local_asset(root, user, {"path": raw})
         # Preserve the original authorization rules of Web/message descriptors.

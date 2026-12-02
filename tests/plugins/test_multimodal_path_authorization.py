@@ -12,9 +12,10 @@ from plugins.multimodal import tool
 from provider.protocol.models import ToolCallItem, ToolResultItem
 from provider.schema import ChatResponse, ToolCall
 from run.agents import AgentRunner
+from run.config import ConfigError
 from run.engine import handle_request
 from run.extensions import AttachmentError, describe_local_asset
-from tests.media_input_support import PNG, PROJECT, MediaProvider, make_root
+from tests.media_input_support import PNG, PROJECT, MediaProvider, make_root, native_blocks
 
 
 def setup_media(root, monkeypatch, *, provider_type="chat"):
@@ -46,6 +47,37 @@ def test_own_managed_path_is_allowed_without_mention(tmp_path, monkeypatch, dire
     result = tool.run("analyze_image", paths=[str(image)], instruction="inspect",
                       context=context(tmp_path))
     assert result["ok"] is True and len(dedicated.requests) == 1
+
+
+@pytest.mark.parametrize("account", ["alice", "bob"])
+def test_global_material_root_authorizes_only_named_user(tmp_path, monkeypatch, account):
+    config, _, dedicated, factory = setup_media(tmp_path, monkeypatch)
+    media = tmp_path / "tmp/xhs/screen.png"
+    media.parent.mkdir(parents=True)
+    media.write_bytes(PNG)
+    config["media_assets"] = {"local_path_roots": {account: ["tmp/xhs"]}}
+    (tmp_path / "config/global_config.yaml").write_text(json.dumps(config), "utf-8")
+    if account == "bob":
+        with pytest.raises(AttachmentError, match="本地路径必须"):
+            tool.run("analyze_image", paths=[str(media)], instruction="inspect",
+                     context=context(tmp_path))
+        factory.assert_not_called()
+    else:
+        result = tool.run("analyze_image", paths=[str(media)], instruction="inspect",
+                          context=context(tmp_path))
+        assert result["ok"] is True and len(dedicated.requests) == 1
+
+
+def test_user_config_cannot_grant_a_material_root(tmp_path, monkeypatch):
+    _, _, _, factory = setup_media(tmp_path, monkeypatch)
+    path = tmp_path / "users/alice/user_config.yaml"
+    config = json.loads(path.read_text("utf-8"))
+    config["media_assets"] = {"local_path_roots": {"alice": ["."]}}
+    path.write_text(json.dumps(config), "utf-8")
+    with pytest.raises(ConfigError, match="local_path_roots 仅支持全局配置"):
+        tool.run("analyze_image", paths=["tmp/xhs/screen.png"], instruction="inspect",
+                 context=context(tmp_path))
+    factory.assert_not_called()
 
 
 @pytest.mark.parametrize("provider_type", ["chat", "kemo"])
@@ -119,19 +151,23 @@ def vision_call(image):
     })
 
 
-@pytest.mark.parametrize("caller", ["main", "subagent"])
-@pytest.mark.parametrize("authorization", ["mentioned", "successful_tool", "failed_tool", "absent"])
-def test_real_tool_context_uses_only_current_run_authorization(tmp_path, monkeypatch, caller, authorization):
-    config, _, dedicated, factory = setup_media(tmp_path, monkeypatch)
+@pytest.mark.parametrize(("caller", "authorization"), [
+    ("web", "absent"), ("cli", "absent"), ("plan", "absent"), ("message:test", "absent"),
+    *((caller, authorization) for caller in ("app", "subagent")
+      for authorization in ("mentioned", "successful_tool", "failed_tool", "absent")),
+])
+def test_real_tool_context_checks_local_path_scope(tmp_path, monkeypatch, caller, authorization):
+    root = tmp_path / "kemo"
+    config, _, dedicated, factory = setup_media(root, monkeypatch)
     # Thread mode lets this offline test use the in-memory dedicated provider.
-    shutil.copytree(PROJECT / "plugins/multimodal", tmp_path / "plugins/multimodal")
-    manifest_path = tmp_path / "plugins/multimodal/plugin.yaml"
+    shutil.copytree(PROJECT / "plugins/multimodal", root / "plugins/multimodal")
+    manifest_path = root / "plugins/multimodal/plugin.yaml"
     import yaml
     manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
     manifest["execution_mode"] = "thread"
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     from run.tools import discover_tools
-    registry = discover_tools(tmp_path, "alice")
+    registry = discover_tools(root, "alice")
     registry.tools["multimodal"]._callable = tool.run
     image = tmp_path / "captured.png"
     image.write_bytes(PNG)
@@ -141,7 +177,7 @@ def test_real_tool_context_uses_only_current_run_authorization(tmp_path, monkeyp
         from run.tools import ToolDefinition
         registry.tools["capture"] = ToolDefinition(
             name="capture", description="offline capture", input_schema={"type": "object"},
-            version="1", enabled=True, source="test", directory=tmp_path,
+            version="1", enabled=True, source="test", directory=root,
             entrypoint="capture.py:run", execution_mode="thread",
             _callable=lambda: {"ok": authorization == "successful_tool", "path": str(image)},
         )
@@ -160,18 +196,20 @@ def test_real_tool_context_uses_only_current_run_authorization(tmp_path, monkeyp
         }) if caller == "subagent" else "finished"),
     ])
     main = MediaProvider(responses)
-    if caller == "main":
-        handle_request({"user": "alice", "source": "web", "session_id": "path-auth", "prompt": prompt},
-                       root=tmp_path, provider_factory=lambda _: main,
+    if caller != "subagent":
+        request = {"user": "alice", "source": caller, "session_id": "path-auth", "prompt": prompt}
+        if caller == "plan":
+            request.update(source="web", _task_plan_mode="executor_managed")
+        handle_request(request, root=root, provider_factory=lambda _: main,
                        tool_registry_factory=lambda *_: registry)
     else:
-        shutil.copytree(PROJECT / "agents/general_worker", tmp_path / "agents/general_worker")
-        agent_config = tmp_path / "agents/general_worker/agent-config.json"
+        shutil.copytree(PROJECT / "agents/general_worker", root / "agents/general_worker")
+        agent_config = root / "agents/general_worker/agent-config.json"
         value = json.loads(agent_config.read_text(encoding="utf-8"))
         value["tools"]["plugins"]["allow"] = ["multimodal", "capture"]
         agent_config.write_text(json.dumps(value), encoding="utf-8")
         monkeypatch.setattr("run.agents.runner.build_agent_tool_registry", lambda *_: registry)
-        runner = AgentRunner(tmp_path, "alice", config=config, provider_factory=lambda _: main)
+        runner = AgentRunner(root, "alice", config=config, provider_factory=lambda _: main)
         runner.run(
             "general_worker",
             {"task": prompt},
@@ -184,6 +222,8 @@ def test_real_tool_context_uses_only_current_run_authorization(tmp_path, monkeyp
     results = [item for item in main.requests[-1].input
                if isinstance(item, ToolResultItem) and item.call_id in vision_ids]
     assert len(results) == 1, [(item.type, getattr(item, "call_id", None)) for item in main.requests[-1].input]
-    allowed = authorization in {"mentioned", "successful_tool"}
+    allowed = caller in {"web", "cli"} or authorization in {"mentioned", "successful_tool"}
     assert len(dedicated.requests) == (1 if allowed else 0)
     assert factory.call_count == (1 if allowed else 0)
+    if allowed:
+        assert [block.type for block in native_blocks(dedicated.requests[0])] == ["image"]
