@@ -1,5 +1,7 @@
 """The child uses real SQLite; Providers are local fixtures with inspected wire input."""
 import json
+import threading
+from concurrent.futures import Future
 from datetime import datetime, timezone
 
 import pytest
@@ -7,10 +9,11 @@ import pytest
 from provider.protocol.models import (
     JsonContent, MessageItem, ProviderState, ReasoningItem, ToolCallItem, ToolResultItem, text_from_content,
 )
-from run.agents import AgentRunner
+from run.agents import AgentCancelledError, AgentRunner
 from run.agents.card_stream import SOURCE, agent_store, read_checkpoint
 from run.agents.continuation import CheckpointStore
 from run.cards import CardStore
+from run.tools import ToolCancelledError
 from tests.agents.test_general_worker import OUTPUT, workspace  # noqa: F401
 from tests.agents.test_subagent_continuation import Provider, call, legacy_task, write_plugin
 from tests.type_assertions import require_type
@@ -86,6 +89,53 @@ def test_child_projects_native_call_order_and_tool_results_from_private_store(wo
     encoded = "\n".join(card.raw_payload_json for card in raw)
     assert all(text not in encoded for text in (token, reasoning, "本段工具额度"))
     assert "[redacted]" in encoded
+
+
+@pytest.mark.parametrize("mode", ["exited", "still_running", "unknown_exit"])
+def test_child_tool_stop_keeps_snapshot_without_replaying_the_batch(workspace, monkeypatch, mode):
+    root, config = workspace
+    write_plugin(root)
+    task_id = "agent-task-" + "4" * 32
+    store = agent_store(root, "alice", task_id)
+    cancel = threading.Event()
+    pending = Future() if mode == "still_running" else None
+    calls = []
+
+    def execute(_, arguments, **kwargs):
+        calls.append(arguments["value"])
+        cancel.set()
+        raise ToolCancelledError("fixture interrupted", snapshot={"output": "partial"},
+                                 completion_future=pending, exit_confirmed=mode != "unknown_exit")
+
+    def receipts():
+        return [x.raw_payload for x in store.raw_page(SOURCE, task_id) if x.raw_kind == "tool_result"]
+
+    monkeypatch.setattr("run.agents.model_loop.execute_tool", execute)
+    provider = Provider([[call(index=1), call(value="never", index=2)]])
+    runner = AgentRunner(root, "alice", config=config, provider_factory=lambda _: provider)
+    try:
+        with pytest.raises(AgentCancelledError) as failure:
+            runner.run("general_worker", {"task": "停止后保留部分输出"}, task_id=task_id,
+                       source="web", session_id="parent", managed=True, cancel_event=cancel)
+        assert failure.value.process_terminated is (mode == "exited")
+        if pending is not None:
+            notice, = receipts()
+            assert notice["execution"]["status"] == "cancelling"
+            assert notice["execution"]["execution_live"] is True
+            assert notice["result"]["result"] == {"output": "partial"}
+            pending.set_result(None)
+            with pytest.raises(AgentCancelledError) as exited:
+                failure.value.completion_future.result(10)
+            assert exited.value.process_terminated is True
+        assert calls == ["first"] and len(provider.requests) == 1
+        stopped, unstarted = receipts()[-2:]
+        assert stopped["execution"]["status"] == ("stop_exit_unconfirmed" if mode == "unknown_exit" else "cancelled")
+        assert stopped["execution"]["execution_live"] is (mode == "unknown_exit")
+        assert stopped["result"]["incomplete"] and stopped["result"]["result"] == {"output": "partial"}
+        assert unstarted["execution"]["status"] == "not_executed"
+    finally:
+        if pending is not None and not pending.done():
+            pending.set_result(None)
 
 
 def test_failed_response_registration_rolls_back_before_tool_runs(workspace, monkeypatch):

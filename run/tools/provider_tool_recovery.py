@@ -271,14 +271,47 @@ def response_invalid_tool_arguments_error(
     return error
 
 
-def tool_argument_repair_instruction(*, tool_name: str, retry_number: int) -> str:
+def tool_argument_repair_hint(error: dict[str, Any], schemas: dict[str, dict[str, Any]]) -> str:
+    """Explain a rejected field using only paths that exist in our tool Schema."""
+    details = safe_invalid_tool_details(error.get("incomplete_details"))
+    types = {
+        "number": "JSON 数字", "integer": "JSON 整数", "null": "null", "boolean": "JSON 布尔值",
+        "string": "JSON 字符串", "array": "JSON 数组", "object": "JSON 对象",
+    }
+    for call in details.get("invalid_tool_calls", []):
+        name = call.get("name")
+        if name not in schemas:
+            continue
+        for item in call.get("validation_error", {}).get("errors", []):
+            path, kind = item["path"], item["kind"]
+            rule = schemas[name]
+            for field, index in re.findall(r"\.([A-Za-z_][A-Za-z0-9_-]*)|\[([0-9]+)\]", path):
+                rule = (rule.get("items") if index else (rule.get("properties") or {}).get(field))
+                if not isinstance(rule, dict):
+                    break
+            if not isinstance(rule, dict):
+                continue
+            if kind != "type":
+                return f"{name}.{path} 未满足 Schema 的 {kind} 约束。"
+            declared = rule.get("type")
+            expected = [declared] if isinstance(declared, str) else (declared or [])
+            labels = [types[key] for key in expected if key in types]
+            if labels:
+                suffix = " 数字不要加引号。" if {"number", "integer"}.intersection(expected) else ""
+                return f"{name}.{path} 类型不符，应为{'或'.join(labels)}。{suffix}"
+    return ""
+
+
+def tool_argument_repair_instruction(*, tool_name: str, retry_number: int, field_hint: str = "") -> str:
     target = f"工具 {tool_name!r}" if tool_name else "刚才的工具"
+    schema_hint = f"\n{field_hint}\n" if field_hint else ""
     return (
         "[provider_tool_argument_repair]\n"
         f"上一次生成{target}时，arguments 未通过 Provider 校验或不是完整 JSON 对象。"
         f"这是第 {retry_number} 次恢复请求。请只重新生成原计划中的完整工具调用，"
         "严格符合当前工具 Schema，并确保 arguments 的根节点是完整 JSON object；"
         "不要重复已经输出的解释文字，也不要把 JSON 放进普通文本。\n"
+        f"{schema_hint}"
         "[/provider_tool_argument_repair]"
     )
 
@@ -310,9 +343,11 @@ def system_prompt_with_tool_argument_repair(
     *,
     tool_name: str,
     retry_number: int,
+    field_hint: str = "",
 ) -> str:
     correction = tool_argument_repair_instruction(
         tool_name=tool_name,
         retry_number=retry_number,
+        field_hint=field_hint,
     )
     return f"{system_prompt.rstrip()}\n\n{correction}"

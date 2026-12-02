@@ -498,13 +498,25 @@ class AgentScheduler:
         *,
         source: str = "",
         session_id: str = "",
+        cancel_event: threading.Event | None = None,
     ) -> Any:
         with self._lock:
             task = self._tasks.get(task_id)
             if task is None:
                 raise AgentTaskNotFoundError(f"未知子代理任务：{task_id}")
             self._require_task_scope_locked(task, source=source, session_id=session_id)
-        if not task.done_event.wait(timeout):
+        if cancel_event is None:
+            finished = task.done_event.wait(timeout)
+        else:
+            deadline = None if timeout is None else time.monotonic() + timeout
+            while not cancel_event.is_set():
+                remaining = .05 if deadline is None else max(0.0, deadline - time.monotonic())
+                if task.done_event.wait(min(.05, remaining)) or remaining == 0:
+                    break
+            if cancel_event.is_set():
+                raise AgentCancelledError("已取消等待；子代理任务本身未被取消")
+            finished = task.done_event.is_set()
+        if not finished:
             raise AgentTaskWaitTimeout(f"等待子代理任务超时：{task_id}")
         with self._lock:
             if task.host_exception is not None:

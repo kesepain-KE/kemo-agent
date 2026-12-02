@@ -1,6 +1,7 @@
 """Native user questions, persisted as ordinary CardStream tool executions."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import datetime
 import json
 from typing import Any
@@ -114,10 +115,10 @@ class DecisionStore:
 
     def settle(self, source: str, session_id: str, decision_id: str, *, status: str,
                option_id: str = "", text: str = "", resolution: str = "",
-               integration_id: str = "", now: float | None = None):
+               integration_id: str = "", now: float | None = None, transaction=None):
         import time
         current = time.time() if now is None else now
-        with self.store.db(write=True) as db:
+        with (nullcontext(transaction) if transaction is not None else self.store.db(write=True)) as db:
             rows = self._rows(db, source, session_id, decision_id=decision_id,
                               integration_id=integration_id)
             if not rows or rows[0]["lifecycle"] != "open":
@@ -130,7 +131,7 @@ class DecisionStore:
                 raise DecisionClosedError(f"该问题已结束（{item['status']}），不能覆盖结果")
             if row["response_closed"]:
                 status = "cancelled"
-            elif current >= item["expires_at"]:
+            elif status != "cancelled" and current >= item["expires_at"]:
                 status = "expired"
             result: dict[str, Any] = {"ok": True, "decision_id": decision_id, "status": status}
             if status == "answered":
@@ -168,16 +169,32 @@ class DecisionStore:
             )
         return {**item, **result}
 
-    def refresh(self, source: str, session_id: str, *, integration_id="", cancel=False):
+    def cancel_integration(self, integration: IntegrationStore) -> None:
+        with self.store.db(write=True) as db:
+            row = integration._row(db)
+            for question in self._rows(db, integration.source, integration.session_id,
+                                       integration_id=integration.id, pending=True):
+                self.settle(
+                    integration.source, integration.session_id, question["execution_id"],
+                    integration_id=integration.id, status="cancelled",
+                    transaction=db,
+                )
+            if not row["response_closed"]:
+                # A cancelled question must not trigger model recovery after a host exit.
+                db.execute("UPDATE card_integrations SET "
+                           "record_json=json_set(record_json,'$.decision_stop_requested',1) "
+                           "WHERE integration_id=?", (integration.id,))
+
+    def refresh(self, source: str, session_id: str, *, integration_id=""):
         import time
         items = self.list(source, session_id, integration_id=integration_id)
         enabled = interactive_decisions_enabled(load_config(self.store.user, self.store.root))
         for item in items:
-            if cancel or not enabled or time.time() >= item["expires_at"]:
+            if not enabled or time.time() >= item["expires_at"]:
                 try:
                     self.settle(
                         source, session_id, item["decision_id"],
-                        status="cancelled" if cancel or not enabled else "expired",
+                        status="cancelled" if not enabled else "expired",
                     )
                 except DecisionClosedError:
                     pass  # Another answer/timeout/close already committed.

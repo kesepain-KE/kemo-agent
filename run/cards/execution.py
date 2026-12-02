@@ -45,6 +45,9 @@ class IntegrationStore:
 
     @staticmethod
     def _decision_resumable(db, row) -> bool:
+        record = json.loads(row["record_json"])
+        if row["response_closed"] or record.get("decision_stop_requested") or not record.get("decision_checkpoint"):
+            return False
         executions = db.execute(
             "SELECT original_call,execution_live,last_result_seq FROM card_tool_executions "
             "WHERE integration_id=?", (row["integration_id"],),
@@ -59,8 +62,7 @@ class IntegrationStore:
                 execution["last_result_seq"] or 0
             ) > row["acknowledged_seq"]):
                 question = True
-        return question and not row["response_closed"] and bool(
-            json.loads(row["record_json"]).get("decision_checkpoint"))
+        return question
 
     def checkpoint_decisions(self, request: dict) -> None:
         with self.store.db(write=True) as db:
@@ -341,7 +343,7 @@ class IntegrationStore:
                 execution_live or row["response_closed"] or row["generation"] != self.generation
                 or row["owner_pid"] != os.getpid() or row["owner_token"] != _OWNER
             ):
-                raise CardConflictError("原整合已关闭或不再拥有该执行，拒绝 Shell 移交")
+                raise CardConflictError("原整合已关闭或不再拥有该执行，拒绝工具移交")
             execution = db.execute(
                 "SELECT * FROM card_tool_executions WHERE execution_id=? AND integration_id=?",
                 (execution_id, self.id),

@@ -2,11 +2,45 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from provider.protocol.models import ToolCallItem
+from run.cards import Card
+
+
+def time_plan_writes(name: str, arguments: dict[str, Any]) -> tuple[str, ...]:
+    """Map a time parser invocation to the cron writes it controls."""
+    if (name != "subagent_dispatch" or arguments.get("action") != "call"
+            or arguments.get("agent") != "time_plan"):
+        return ()
+    payload = arguments.get("input")
+    action = payload.get("action") if isinstance(payload, dict) else None
+    if action == "create":
+        return ("create",)
+    if action == "edit":
+        return ("update",)
+    if action == "delete":
+        return ()
+    return ("create", "update")
+
+
+def delivered_time_plan_writes(
+    calls: dict[str, str], children: list[dict[str, Any]], cards: Sequence[Card],
+    notice_ids: Sequence[str],
+) -> set[str]:
+    """Only an accepted request containing a successful draft can unlock writes."""
+    result_seqs = {card.seq for card in cards if card.view_kind == "tool_result"}
+    drafts = {
+        child.get("tool_call_id"): child["result"].get("action")
+        for child in children
+        if child["agent"] == "time_plan" and child["status"] == "completed"
+        and not child.get("execution_live") and isinstance(child.get("result"), dict)
+        and (child["id"] in notice_ids or child.get("card_result_seq") in result_seqs)
+    }
+    return {action for action, call_id in calls.items()
+            if drafts.get(call_id) == ("edit" if action == "update" else action)}
 
 
 def task_plan_creation_batch(calls: list[ToolCallItem], *, record) -> Iterator[tuple[ToolCallItem, bool]]:

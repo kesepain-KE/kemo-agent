@@ -6,6 +6,7 @@ import copy
 import json
 import time
 import uuid
+from concurrent.futures import wait as wait_for_futures
 from typing import TYPE_CHECKING, Any
 
 from events import RunEvent
@@ -40,7 +41,7 @@ from run.agents.retry_policy import (
 from run.retry import HOST_CONTROL_EXCEPTIONS, AttemptToolDedup, view_from_error
 from run.tools import (
     ConsecutiveIdenticalToolCallTracker, ConsecutiveToolFailureTracker, ShellInbox,
-    ToolExecutionCapacityError, ToolResultTooLargeError, execute_tool,
+    ToolCancelledError, ToolExecutionCapacityError, ToolResultTooLargeError, execute_tool,
     invalid_tool_name, response_invalid_tool_arguments_error,
     system_prompt_with_tool_argument_repair, tool_call_signature,
     tool_result_payload, validate_tool_call_batch,
@@ -603,6 +604,24 @@ def run_model(
                             user=agent_runner.user, session_id=context.session_id,
                         )
                         status = "completed" if payload["ok"] is True else "failed"
+                    except ToolCancelledError as exc:
+                        payload = exc.result_payload()
+                        elapsed = round((_tool_time.monotonic() - tool_started) * 1000)
+                        future = exc.completion_future
+                        if future is not None and not future.done():
+                            stream.result(call.call_id, payload, "cancelling", duration_ms=elapsed)
+                            # Keep the child executor live until its host tool has exited.
+                            wait_for_futures((future,))
+                        live = exc.still_running and future is None
+                        payload["error"]["still_running"] = live
+                        status = "stop_exit_unconfirmed" if live else "cancelled"
+                        stream.result(call.call_id, payload, status, duration_ms=elapsed)
+                        progress("tool_finished", iteration=iteration, tool_name=call.name,
+                                 tool_call_id=call.call_id, tool_status=status,
+                                 arguments=call.arguments, result=payload, elapsed_ms=elapsed)
+                        raise AgentCancelledError(
+                            f"子代理 {definition.name} 已取消工具调用", process_terminated=not live,
+                        ) from exc
                     except ToolResultTooLargeError as exc:
                         payload = {"ok": False, "error": exc.error_payload()}
                         status = "result_too_large"

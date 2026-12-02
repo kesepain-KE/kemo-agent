@@ -5,6 +5,7 @@ from provider.protocol.models import IncompleteDetails, Usage
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
+from pathlib import Path
 import threading
 import time
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from events import RunEvent
+from plugins.manifest import parse_plugin_manifest
 from provider.protocol.enums import (
     ErrorCode,
     IncompleteReason,
@@ -22,6 +24,7 @@ from provider.protocol.enums import (
 from provider.protocol.models import (
     KemoResponse,
     MessageItem,
+    ReasoningItem,
     ToolCallItem,
     UnifiedError,
     text_from_content,
@@ -351,6 +354,91 @@ def test_stream_invalid_tool_arguments_error_enters_bounded_repair_loop(root):
     assert "work" in requests[1].system_prompt
     assert executed == ["corrected"]
     assert events[-1].metadata["tool_argument_retries"] == 1
+
+
+def test_gateway_tool_field_repair_exhaustion_does_not_duplicate_persisted_reasoning(root):
+    requests, executions = [], []
+    project = Path(__file__).resolve().parents[2]
+    manifest = parse_plugin_manifest(project / "plugins/subagent_dispatch/SKILL.md", root=project)
+    tool = definition(
+        root, lambda **kwargs: executions.append(kwargs), name="subagent_dispatch",
+        schema=manifest.tool["input_schema"],
+    )
+    marker = "provider-private-argument-value"
+
+    class Provider:
+        def stream(self, request):
+            requests.append(request)
+            attempt = len(requests)
+            reason = ReasoningItem(id=f"rs_{attempt}", content=f"attempt {attempt} reasoning")
+            result = KemoResponse(
+                request_id=request.request_id, model=request.model,
+                status=ResponseStatus.INCOMPLETE, output=[reason],
+                incomplete_details=IncompleteDetails(reason=IncompleteReason.INVALID_TOOL_ARGUMENTS,
+                    details={"invalid_tool_calls": [{
+                        "name": "subagent_dispatch", "call_id": "callid_wait",
+                        "arguments_raw": json.dumps({"action": "status", "wait": True, "timeout": "60",
+                                                     "task_id": marker}),
+                        "validation_error": {"errors": [
+                            {"kind": "type", "path": "arguments.not_in_schema"},
+                            {"kind": "type", "path": "arguments.unsafe\nmessage"},
+                            {"kind": "type", "path": "arguments.timeout", "value": marker},
+                        ]},
+                    }]}),
+            )
+            delta = ProviderStreamEvent(
+                type=StreamEventType.REASONING_CONTENT_DELTA, sequence=0,
+                request_id=request.request_id, response_id=result.id,
+                item_id=reason.id, delta=reason.content,
+            )
+            yield delta
+            yield ProviderStreamEvent(
+                type=StreamEventType.RESPONSE_INCOMPLETE, sequence=1,
+                request_id=request.request_id, response_id=result.id, response=result,
+                previous_sequence=delta.sequence,
+            )
+
+    events = list(run(root, Provider(), tools=[tool], stream=True))
+    terminal = events[-1]
+    assert terminal.type == "error", terminal.to_dict()
+    assert terminal.error and terminal.error.get("code") == "invalid_tool_arguments", terminal.to_dict()
+    assert len(requests) == 3 and not executions
+    assert len([event for event in events if event.type == "reasoning_delta"]) == 3
+    for request in requests[1:]:
+        assert "subagent_dispatch.arguments.timeout" in request.system_prompt
+        assert "数字不要加引号" in request.system_prompt
+        assert "not_in_schema" not in request.system_prompt and "unsafe" not in request.system_prompt
+        assert marker not in request.system_prompt and '"60"' not in request.system_prompt
+    cards = history(root)
+    assert [card.raw_payload.get("reasoning") for card in cards if card.raw_kind == "agent_text"] == [
+        "attempt 1 reasoning", "attempt 2 reasoning", "attempt 3 reasoning",
+    ]
+    assert all(marker not in card.raw_payload_json for card in cards)
+    record, = require_present(session_history(root, "alice", "web", "s1")).integrations
+    assert record["tool_argument_retries"] == 2
+    assert record["failed_request_id"] == requests[-1].request_id
+    fields = record["error"]["incomplete_details"]["invalid_tool_calls"][0]["validation_error"]["errors"]
+    assert {"kind": "type", "path": "arguments.timeout"} in fields
+    assert all("\n" not in field["path"] for field in fields)
+    assert marker not in json.dumps(record)
+
+
+def test_terminal_stream_failure_keeps_uncommitted_reasoning_once(root):
+    class Provider:
+        def stream(self, request):
+            yield ProviderStreamEvent(
+                type=StreamEventType.REASONING_CONTENT_DELTA, sequence=0,
+                request_id=request.request_id, response_id="resp_interrupted",
+                item_id="rs_interrupted", delta="partial reasoning before disconnect",
+            )
+            raise ConnectionError("stream closed before a terminal response")
+
+    events = list(run(root, Provider(), stream=True))
+    error = require_present(events[-1].error)
+    assert events[-1].type == "error" and error["exception_type"] == "ConnectionError"
+    partial, = [card for card in history(root) if card.raw_kind == "agent_text"]
+    assert partial.raw_payload["incomplete"] is True
+    assert partial.raw_payload["reasoning"] == "partial reasoning before disconnect"
 
 
 def test_cleanup_database_failure_preserves_the_original_failure_and_does_not_retry_cleanup(root):

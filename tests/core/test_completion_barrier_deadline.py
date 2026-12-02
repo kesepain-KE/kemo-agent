@@ -232,40 +232,38 @@ def test_repeated_finish_uses_one_deadline_and_does_not_fake_child_exit(setup):
             thread.join(5)
 
 
-def test_user_stop_keeps_children_running_unless_cascade_was_explicit(setup):
+@pytest.mark.parametrize("legacy_flag", [False, True])
+def test_user_stop_always_signals_owned_children_and_reports_unconfirmed_exit(setup, legacy_flag):
     root, scheduler = setup
     bounded_config(root)
-    for cancel_children in (False, True):
-        request_with_policy = {
-            **request(),
-            "_cancel_subagents_event": threading.Event(),
-        }
-        if cancel_children:
-            request_with_policy["_cancel_subagents_event"].set()
-        coordinator = TaskCoordinator(
-            root, "alice", "web", f"stop-{cancel_children}", "run", request_with_policy,
-        )
-        release, started = threading.Event(), threading.Event()
+    session_id = f"stop-{legacy_flag}"
+    legacy = threading.Event()
+    if legacy_flag:
+        legacy.set()
+    coordinator = TaskCoordinator(
+        root, "alice", "web", session_id, "run", {**request(), "_cancel_subagents_event": legacy},
+    )
+    release, started = threading.Event(), threading.Event()
 
-        def uncooperative(_):
-            started.set()
-            release.wait(5)
-            return {"answer": "late"}
+    def uncooperative(_):
+        started.set()
+        release.wait(5)
+        return {"answer": "late"}
 
-        child = scheduler.submit_callable(
-            "worker", {}, uncooperative, source="web",
-            session_id=f"stop-{cancel_children}",
-            ownership=coordinator.ownership("call"),
-        )
+    child = scheduler.submit_callable(
+        "worker", {}, uncooperative, source="web", session_id=session_id,
+        ownership=coordinator.ownership("call"),
+    )
+    child_task = scheduler._tasks[child]
+    try:
         assert started.wait(STARTUP_TIMEOUT)
         coordinator.finish("cancelled")
-        child_task = scheduler._tasks[child]
-        root_record = coordinator.ledger.get(
-            coordinator.id, "web", f"stop-{cancel_children}",
-        )
+        root_record = coordinator.ledger.get(coordinator.id, "web", session_id)
         assert root_record["status"] == "partial"
+        assert root_record["stop_reason"] == "stop_exit_unconfirmed"
         assert root_record["response_closed"] and root_record["execution_live"]
-        assert child_task.cancel_event.is_set() is cancel_children
+        assert child_task.cancel_event.is_set()
+    finally:
         release.set()
         assert child_task.done_event.wait(3)
 

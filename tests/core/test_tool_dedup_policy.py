@@ -14,6 +14,7 @@ import pytest
 
 from provider.schema import ChatResponse, ProviderError, ToolCall
 from run.agents import AgentRunner
+from run.cards import CardStore, IntegrationStore
 from run.modules import read_manifest, ModuleSpecError
 from run.engine import iter_request_events
 from run.tools import ConsecutiveIdenticalToolCallTracker
@@ -145,23 +146,20 @@ def test_repeat_side_effect_is_blocked_without_execution_count(workspace, monkey
     assert "duplicate_blocked" in json.dumps(provider.requests[-1].messages)
 
 
-def test_inflight_duplicate_policy_blocks_side_effects_and_live_reads():
+def test_inflight_duplicate_policy_blocks_side_effects_and_live_reads(workspace):
     from run.conversation.runtime_helpers import duplicate_execution_should_block
 
-    class Integration:
-        def __init__(self, live):
-            self.live = live
+    root, _ = workspace
+    integration = IntegrationStore(CardStore(root, "alice"), "web", "dedup", "live-dedup")
+    integration.start()
+    call = {"name": "file", "arguments": {"action": "read_range", "path": "same.txt"}}
+    execution, _ = integration.register_tool("live-call", call)
+    execution_id = execution["execution_id"]
 
-        def live_executions(self):
-            return self.live
-
-    assert duplicate_execution_should_block(
-        Integration([{"execution_id": "exec-1"}]), "exec-1",
-    )
-    assert not duplicate_execution_should_block(Integration([]), "exec-1")
-    assert not duplicate_execution_should_block(
-        Integration([{"execution_id": "exec-other"}]), "exec-1",
-    )
+    assert duplicate_execution_should_block(integration, execution_id)
+    assert not duplicate_execution_should_block(integration, "exec-other")
+    integration.tool_result(execution_id, {"ok": True}, status="completed", duration_ms=1)
+    assert not duplicate_execution_should_block(integration, execution_id)
 
 
 def test_completed_live_read_is_reexecuted_after_finishing_during_provider_request(

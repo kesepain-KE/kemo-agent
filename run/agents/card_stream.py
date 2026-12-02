@@ -426,7 +426,8 @@ class AgentCardStream:
         safe = private_data(payload)
         card = self.integration.tool_result(
             execution_id, safe, status=status, duration_ms=duration_ms,
-            execution_live=status == "timed_out_running", transaction=db,
+            execution_live=status in {"timed_out_running", "cancelling", "stop_exit_unconfirmed"},
+            transaction=db,
         )
         self.head = max(self.head, card.seq)
         if safe != payload:

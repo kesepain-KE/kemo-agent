@@ -285,6 +285,78 @@ def test_stopping_a_run_closes_questions_and_releases_the_session(root, mode):
     IntegrationStore(store, "web", "s1", "next-integration").start()
 
 
+@pytest.mark.parametrize("mode", ["wait", "async"])
+def test_web_stop_closes_owned_questions_without_waiting_for_provider(root, mode):
+    enable(root)
+    requests = []
+    entered, release, cancel = (threading.Event() for _ in range(3))
+
+    class Provider:
+        def create(self, request):
+            requests.append(request)
+            if len(requests) == 1:
+                return response(request, "", calls=[call("user_decision", **QUESTION)])
+            if len(requests) == 2:
+                args = {**QUESTION, "title": "确认剩余工作", "mode": mode}
+                return response(request, "", calls=[call("user_decision", "callid_pending", **args)])
+            entered.set()
+            assert release.wait(12)
+            return response(request, "", calls=[call("user_decision", "callid_late", **QUESTION)])
+
+    store = CardStore(root, "alice")
+    decisions = DecisionStore(store)
+    other = IntegrationStore(store, "app", "s1", "other-question-integration")
+    other.start()
+    unrelated, _ = other.register_tool("other-question", {"name": "user_decision", "arguments": QUESTION})
+    provider = Provider()
+
+    def source(request, **kwargs):
+        yield from iter_request_events(
+            {**request, "stream": False}, provider_factory=lambda _: provider,
+            tool_registry_factory=lambda *_: registry(root), **kwargs,
+        )
+
+    service = WebRunService(root, event_source=source)
+    client = TestClient(create_app(root=root, service=service), client=("127.0.0.1", 50000))
+    run_id = "run_decision_stop"
+    stream = service.stream_chat("alice", "s1", "继续设计", cancel_event=cancel, run_id=run_id)
+
+    def answer(decision_id):
+        return client.post(f"/api/users/alice/sessions/s1/decisions/{decision_id}/answer",
+                           json={"option_id": "pg"})
+
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(list, stream)
+        try:
+            first = await_question(root)
+            assert answer(first["decision_id"]).status_code == 200
+            question = await_question(root)
+            assert question["mode"] == mode
+            if mode == "async":
+                assert entered.wait(5) and not future.done()
+            ack = client.post(f"/api/runs/{run_id}/cancel", json={"user": "alice", "session_id": "s1"})
+            assert ack.status_code == 200 and ack.json()["status"] == "stopping", ack.text
+            assert pending(root) == []
+            assert decisions.get("web", "s1", question["decision_id"])["status"] == "cancelled"
+            assert answer(question["decision_id"]).status_code == 409
+            assert decisions.get("web", "s1", first["decision_id"])["answer"]["option_id"] == "pg"
+            assert decisions.get("app", "s1", unrelated["execution_id"])["status"] == "pending"
+            if mode == "async":
+                assert not release.is_set() and not future.done()
+            release.set()
+            events = future.result(6)
+            assert events[-1].type == "done" and events[-1].metadata["status"] == "cancelled"
+            assert len(requests) == (3 if mode == "async" else 2)
+            assert not any(event.tool_call_id == "callid_late" for event in events)
+            stopped, = [card for card in store.raw_page("web", "s1")
+                        if card.raw_kind == "tool_result" and card.tool_call_id == "callid_pending"
+                        and card.raw_payload["result"]["status"] == "cancelled"]
+            assert stopped.raw_payload["execution"]["execution_live"] is False
+        finally:
+            release.set()
+            cancel.set()
+
+
 def test_answer_timeout_and_agent_close_commit_one_terminal_fact(root):
     store, integration, decision_id = stored_question(root)
     decisions = DecisionStore(store)
@@ -408,6 +480,52 @@ def test_dead_owner_can_resume_same_wait_without_replaying_tool_or_user_message(
         row = db.execute("SELECT * FROM card_integrations").fetchone()
         assert row["integration_id"] == integration.id and row["owner_token"] == _OWNER
         assert row["response_closed"] == 1
+
+
+def test_decision_resume_keeps_a_failed_time_plan_from_authorizing_a_write(root):
+    from plugins.task_time.tool import run as task_time
+    from run.scheduler import CronStore
+
+    store, integration, decision_id = stored_question(root)
+    store.append("web", "s1", integration.id, "user_text", {"text": "Set a reminder"}, level="initial")
+    parser, _ = integration.register_tool("parser-call", {
+        "name": "subagent_dispatch",
+        "arguments": {"action": "call", "agent": "time_plan", "input": {"action": "create"}},
+    })
+    integration.tool_result(
+        parser["execution_id"], {"ok": False, "error": {"code": "invalid_input"}},
+        status="failed", duration_ms=1,
+    )
+    with store.db(write=True) as db:
+        db.execute("UPDATE card_integrations SET owner_pid=2147483647,owner_token='lost'")
+    DecisionStore(store).settle("web", "s1", decision_id, status="answered", option_id="pg")
+    tools = ToolRegistry({
+        **registry(root).tools,
+        "task_time": definition(root, task_time, name="task_time"),
+    })
+    requests = []
+
+    class Provider:
+        def create(self, request):
+            requests.append(request)
+            if len(requests) == 1:
+                return response(request, calls=[call(
+                    "task_time", action="create", title="guessed reminder",
+                    type="daily", time="09:30", prompt="Send a reminder",
+                )])
+            return response(request, "No schedule was saved")
+
+    events = list(iter_request_events({
+        "user": "alice", "source": "web", "session_id": "s1", "run_id": "run_decision_test",
+        "prompt": "", "_resume_decision_integration": integration.id,
+    }, root=root, provider_factory=lambda _: Provider(), tool_registry_factory=lambda *_: tools))
+    assert events[-1].type == "done" and events[-1].metadata["status"] == "completed", events[-1].to_dict()
+    assert len(requests) == 2
+    assert "PostgreSQL" in requests[0].model_dump_json()
+    assert "time_plan_required" in requests[1].model_dump_json()
+    assert not any(event.type == "tool_call_start" for event in events)
+    assert CronStore(root, "alice").list_tasks() == []
+    assert sum(card.raw_kind == "user_text" for card in store.raw_page("web", "s1")) == 1
 
 
 def test_unknown_live_external_tool_prevents_automatic_decision_resume(root):

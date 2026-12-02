@@ -11,6 +11,7 @@ from typing import Any, Literal
 
 
 GuidanceMode = Literal["interrupt", "background"]
+HandoffAction = Literal["background", "stop", "wait"]
 
 # Ordering stamps must survive coarse platform clocks. Windows CPython before
 # 3.13 reads time.monotonic() from GetTickCount64 with a 15.6 ms tick, so a
@@ -101,6 +102,38 @@ class GuidanceMailbox:
         self._queue: queue.Queue[Any] = queue.Queue(maxsize=max(1, int(maxsize)))
         self._lock = threading.Lock()
         self._open = True
+        self._handoff_choices: dict[tuple[str, str], tuple[HandoffAction, ...]] = {}
+        self._handoff_answers: dict[tuple[str, str], HandoffAction] = {}
+
+    def request_handoff_choice(self, guidance_id: str, execution_id: str,
+                               actions: tuple[HandoffAction, ...]) -> bool:
+        with self._lock:
+            if not self._open:
+                return False
+            self._handoff_choices[guidance_id, execution_id] = actions
+            return True
+
+    def choose_handoff(self, guidance_id: str, execution_id: str, action: HandoffAction) -> bool:
+        with self._lock:
+            key = (guidance_id, execution_id)
+            if action not in self._handoff_choices.get(key, ()) or key in self._handoff_answers:
+                return False
+            self._handoff_answers[key] = action
+            return True
+
+    def take_handoff_choice(self, guidance_id: str, execution_id: str) -> HandoffAction | None:
+        with self._lock:
+            key = (guidance_id, execution_id)
+            action = self._handoff_answers.pop(key, None)
+            if action is not None:
+                self._handoff_choices.pop(key, None)
+            return action
+
+    def close_handoff_choice(self, guidance_id: str, execution_id: str) -> None:
+        with self._lock:
+            key = (guidance_id, execution_id)
+            self._handoff_choices.pop(key, None)
+            self._handoff_answers.pop(key, None)
 
     def offer(self, value: str | GuidanceInput | dict[str, Any]) -> tuple[bool, int]:
         """Return ``(accepted_by_current_run, queue_size)``."""
@@ -130,19 +163,24 @@ class GuidanceMailbox:
         with self._lock:
             values = self._drain_unlocked()
             if not values:
-                self._open = False
+                self._close_unlocked()
             return values
 
     def close(self) -> None:
         with self._lock:
-            self._open = False
+            self._close_unlocked()
 
     def close_and_drain(self) -> list[Any]:
         """Atomically stop offers and return values needing a final disposition."""
 
         with self._lock:
-            self._open = False
+            self._close_unlocked()
             return self._drain_unlocked()
+
+    def _close_unlocked(self) -> None:
+        self._open = False
+        self._handoff_choices.clear()
+        self._handoff_answers.clear()
 
     @property
     def accepting(self) -> bool:
@@ -150,7 +188,8 @@ class GuidanceMailbox:
             return self._open
 
     def qsize(self) -> int:
-        return self._queue.qsize()
+        with self._lock:
+            return self._queue.qsize() + len(self._handoff_answers)
 
     def get(self, block: bool = True, timeout: float | None = None) -> Any:
         """Queue-compatible accessor for custom event sources and tests."""

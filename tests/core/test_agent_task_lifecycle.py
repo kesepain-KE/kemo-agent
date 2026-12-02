@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import threading
 import time
 from concurrent.futures import Future
@@ -8,12 +9,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from provider.schema import ChatResponse, ToolCall
+from plugins.task_time.tool import run as task_time
 from provider.protocol.models import ToolCallItem, ToolResultItem
-from run.agents import AgentScheduler, AgentTimeoutError
+from provider.schema import ChatResponse, ToolCall
+from run.agents import AgentRunResult, AgentScheduler, AgentTimeoutError
 from run.agents import TaskCoordinator, TaskLedger, safe
+from run.cards import CardStore
+from run.conversation import GuidanceMailbox
 from run.engine import iter_request_events
-from tests.media_input_support import make_root, MediaProvider
+from run.scheduler import CronStore
+from tests.media_input_support import PROJECT, MediaProvider, make_root
 
 SCHEDULERS = {}
 JOBS = {}
@@ -35,21 +40,22 @@ def setup(tmp_path, monkeypatch):
     directory.mkdir()
     manifest = {'name': 'subagent_dispatch', 'description': 'test scoped dispatch',
                 'input_schema': {'type': 'object', 'properties': {
-                    'action': {'type': 'string'}, 'agent': {'type': 'string'}, 'wait': {'type': 'boolean'}},
+                    'action': {'type': 'string'}, 'agent': {'type': 'string'}, 'wait': {'type': 'boolean'},
+                    'input': {'type': 'object'}},
                     'required': ['action', 'agent'], 'additionalProperties': False},
                 'entrypoint': 'tool.py:run', 'version': '1.0.0', 'enabled': True, 'execution_mode': 'thread'}
     (directory / 'SKILL.md').write_text('# subagent_dispatch\nTest\n\n', 'utf-8')
     (directory / 'plugin.yaml').write_text(json.dumps(manifest), 'utf-8')
     (directory / 'tool.py').write_text('''from tests.core.test_agent_task_lifecycle import SCHEDULERS, JOBS
 
-def run(action, agent, wait=False, *, context):
+def run(action, agent, wait=False, input=None, *, context):
     scheduler = SCHEDULERS[context['root']]
-    task_id = scheduler.submit_callable(agent, {}, JOBS[agent], source=context['source'],
+    task_id = scheduler.submit_callable(agent, input or {}, JOBS[agent], source=context['source'],
         session_id=context['session_id'], ownership=context['task_ownership_factory']())
     if wait:
         value = scheduler.wait(task_id, timeout=3, source=context['source'], session_id=context['session_id'])
         return {'ok': True, 'status': 'completed', 'task_id': task_id, 'data': value}
-    return {'ok': True, 'status': 'queued', 'task_id': task_id}
+    return {'ok': True, 'status': 'queued', 'task_id': task_id, 'detached': True}
 ''', 'utf-8')
     scheduler = AgentScheduler(SimpleNamespace(root=tmp_path, user='alice', config={}))
     SCHEDULERS[str(tmp_path)] = scheduler
@@ -83,6 +89,197 @@ def launch(root, *, agents=('worker',), wait=False, provider=None, mailbox=None)
 def root_record(root):
     records, _ = TaskLedger(root, 'alice').records('web', 'scope', parent='')
     return records[0] if records else {}
+
+
+@pytest.fixture
+def timer_setup(setup):
+    root, _ = setup
+    shutil.copytree(PROJECT / 'plugins/task_time', root / 'plugins/task_time')
+    return setup
+
+
+def time_parse(action):
+    return ToolCall(id='time_parser', name='subagent_dispatch', arguments={
+        'action': 'call', 'agent': 'time_plan', 'input': {'action': action},
+    })
+
+
+def time_write(call_id, *, title, task_id=None):
+    arguments = {'title': title, 'type': 'daily', 'time': '09:30', 'prompt': 'send a reminder',
+                 'action': 'update' if task_id else 'create'}
+    if task_id:
+        arguments['task_id'] = task_id
+    return ToolCall(id=call_id, name='task_time', arguments=arguments)
+
+
+def time_results(root):
+    return [card.raw_payload for card in CardStore(root, 'alice').raw_page('web', 'scope', limit=100)
+            if card.raw_kind == 'tool_result' and card.raw_payload['original_call']['name'] == 'task_time'
+            and not card.raw_payload['execution']['execution_live']]
+
+
+@pytest.mark.parametrize('action', ['create', 'edit'])
+@pytest.mark.parametrize('write_first', [True, False])
+def test_time_plan_blocks_both_batch_orders_until_the_draft_reaches_the_model(timer_setup, action, write_first):
+    root, _ = timer_setup
+    cron = CronStore(root, 'alice')
+    task_id = None
+    if action == 'edit':
+        task_id = task_time('create', title='untouched', prompt='original', type='daily', time='07:00',
+                            context={'root': str(root), 'user': 'alice', 'source': 'test'})['task']['task_id']
+    original = cron.list_tasks()
+    release = threading.Event()
+    draft = {'action': action, 'title': 'verified-draft', 'type': 'daily', 'time': '09:30',
+             'prompt': 'send a reminder'}
+    JOBS['time_plan'] = lambda cancel: release.wait(10) and draft
+    early = time_write('early', title='guessed-time', task_id=task_id)
+    parser = time_parse(action)
+    provider = MediaProvider([
+        ChatResponse(text='', tool_calls=[early, parser] if write_first else [parser, early]),
+        ChatResponse(text='', tool_calls=[time_write('after_draft', title=draft['title'], task_id=task_id)]),
+        ChatResponse(text='done'),
+    ])
+    thread, _, events, errors, _ = launch(root, provider=provider)
+    try:
+        eventually(lambda: root_record(root).get('status') == 'waiting_children' and bool(time_results(root)))
+        assert len(provider.requests) == 1
+        assert cron.list_tasks() == original
+        early_result, = time_results(root)
+        assert early_result['execution']['status'] == 'not_executed'
+        assert early_result['result']['error']['code'] == 'time_plan_required'
+    finally:
+        release.set()
+        thread.join(12)
+    assert not thread.is_alive() and not errors
+    assert events[-1].type == 'done' and events[-1].metadata['status'] == 'completed', events[-1].to_dict()
+    assert len(provider.requests) == 3 and draft['title'] in provider.requests[1].model_dump_json()
+    task, = cron.list_tasks()
+    assert task['title'] == draft['title'] and task['time'] == draft['time']
+    assert task_id is None or task['task_id'] == task_id
+    assert [r['execution']['status'] for r in time_results(root)] == ['not_executed', 'completed']
+    assert [e.arguments['title'] for e in events
+            if e.type == 'tool_call_start' and e.tool_name == 'task_time'] == [draft['title']]
+
+
+@pytest.mark.parametrize('outcome', ['failed', 'cancelled', 'skip'])
+def test_time_plan_without_a_draft_cannot_authorize_a_later_write(timer_setup, outcome):
+    root, scheduler = timer_setup
+    release = threading.Event()
+
+    def parse(cancel):
+        assert release.wait(10)
+        if outcome == 'failed':
+            raise ValueError('parser rejected the input')
+        return {'action': 'skip', 'message': 'no usable time'}
+
+    JOBS['time_plan'] = parse
+    provider = MediaProvider([
+        ChatResponse(text='', tool_calls=[time_parse('create')]),
+        ChatResponse(text='', tool_calls=[time_write('guess_again', title='guessed-time')]),
+        ChatResponse(text='no draft'),
+    ])
+    thread, _, events, errors, _ = launch(root, provider=provider)
+    try:
+        eventually(lambda: root_record(root).get('status') == 'waiting_children')
+        assert len(provider.requests) == 1
+        if outcome == 'cancelled':
+            child, = TaskLedger(root, 'alice').records(parent=root_record(root)['id'])[0]
+            scheduler.cancel(child['id'], source='web', session_id='scope')
+    finally:
+        release.set()
+        thread.join(12)
+    assert not thread.is_alive() and not errors
+    assert events[-1].type == 'done' and events[-1].metadata['status'] == 'completed', events[-1].to_dict()
+    child, = TaskLedger(root, 'alice').records(parent=root_record(root)['id'])[0]
+    assert child['status'] == ('completed' if outcome == 'skip' else outcome) and child['handled']
+    result, = time_results(root)
+    assert result['execution']['status'] == 'not_executed'
+    assert result['result']['error']['code'] == 'time_plan_required'
+    assert CronStore(root, 'alice').list_tasks() == []
+
+
+def test_guidance_request_cannot_use_a_time_draft_that_arrives_in_flight(timer_setup):
+    root, _ = timer_setup
+    release, return_response = threading.Event(), threading.Event()
+    draft = {'action': 'create', 'title': 'late-draft', 'type': 'daily', 'time': '09:30',
+             'prompt': 'send a reminder'}
+    JOBS['time_plan'] = lambda cancel: release.wait(10) and draft
+
+    class Provider(MediaProvider):
+        def create(self, request):
+            result = super().create(request)
+            if len(self.requests) == 2:
+                assert return_response.wait(10)
+            return result
+
+    provider = Provider([
+        ChatResponse(text='', tool_calls=[time_parse('create')]),
+        ChatResponse(text='', tool_calls=[time_write('during_guidance', title='guessed-time')]),
+        ChatResponse(text='', tool_calls=[time_write('after_draft', title=draft['title'])]),
+        ChatResponse(text='done'),
+    ])
+    mailbox = GuidanceMailbox()
+    thread, _, events, errors, _ = launch(root, provider=provider, mailbox=mailbox)
+    try:
+        eventually(lambda: root_record(root).get('status') == 'waiting_children')
+        assert mailbox.offer('keep the message short')[0]
+        eventually(lambda: len(provider.requests) == 2)
+        request = provider.requests[1].model_dump_json()
+        assert 'keep the message short' in request and draft['title'] not in request
+        release.set()
+        ledger = TaskLedger(root, 'alice')
+        eventually(lambda: any(child.get('card_result_seq') for child in
+                   ledger.records(parent=root_record(root)['id'])[0]))
+        assert CronStore(root, 'alice').list_tasks() == []
+    finally:
+        release.set()
+        return_response.set()
+        thread.join(12)
+    assert not thread.is_alive() and not errors
+    assert events[-1].type == 'done' and events[-1].metadata['status'] == 'completed', events[-1].to_dict()
+    assert len(provider.requests) == 4 and draft['title'] in provider.requests[2].model_dump_json()
+    assert [r['execution']['status'] for r in time_results(root)] == ['not_executed', 'completed']
+    assert [e.arguments['title'] for e in events
+            if e.type == 'tool_call_start' and e.tool_name == 'task_time'] == [draft['title']]
+    assert [item['title'] for item in CronStore(root, 'alice').list_tasks()] == [draft['title']]
+
+
+def test_task_plan_boundary_does_not_wait_for_a_time_draft(setup):
+    root, _ = setup
+    parsing, parser_stopped = threading.Event(), threading.Event()
+
+    def parse(cancel):
+        parsing.set()
+        if cancel.wait(30):
+            parser_stopped.set()
+        return {'action': 'skip'}
+
+    def plan(cancel):
+        assert parsing.wait(10)
+        return AgentRunResult(
+            'task_plan', {'action': 'create'}, '', {}, 'fixture',
+            metadata={'plan': {'plan_id': 'plan_ready', 'status': 'pending', 'auto_accept': False, 'revision': 1}},
+        )
+
+    JOBS.update(time_plan=parse, task_plan=plan)
+    provider = MediaProvider([ChatResponse(text='', tool_calls=[
+        time_parse('create'),
+        ToolCall(id='plan', name='subagent_dispatch',
+                 arguments={'action': 'call', 'agent': 'task_plan', 'input': {'action': 'create'}}),
+    ])])
+    thread, cancel, events, errors, _ = launch(root, provider=provider)
+    try:
+        assert parser_stopped.wait(12)
+    finally:
+        if not parser_stopped.is_set():
+            cancel.set()
+        thread.join(12)
+    assert not thread.is_alive() and not errors
+    assert len(provider.requests) == 1
+    terminal = events[-1]
+    assert terminal.type == 'done' and terminal.metadata['status'] == 'limited', terminal.to_dict()
+    assert terminal.metadata['requested_stop_reason'] == 'task_plan_approval_required'
+    assert terminal.metadata['plan_id'] == 'plan_ready'
 
 
 def test_background_final_is_blocked_then_result_resumes_with_paired_tools(setup):
@@ -303,7 +500,6 @@ def test_timed_out_running_is_not_an_execution_terminal(setup):
 
 def test_guidance_wakes_the_same_parent_before_child_exits(setup):
     root, _ = setup
-    from run.conversation import GuidanceMailbox
     mailbox = GuidanceMailbox()
     release = threading.Event()
     JOBS['worker'] = lambda cancel: release.wait(30) and {'answer': 'child-output'}

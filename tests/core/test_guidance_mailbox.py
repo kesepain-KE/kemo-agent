@@ -32,7 +32,7 @@ class GuidanceOrderStampTests(unittest.TestCase):
             self.cancel_event = threading.Event()
             self.advanced = []
 
-        def shell_handoff_state(self, execution_id):
+        def guidance_handoff_state(self, execution_id):
             self.advanced.append(execution_id)
             return "waiting"  # Only target binding is under test here.
 

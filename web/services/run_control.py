@@ -24,7 +24,7 @@ import queue
 from typing import Any
 
 from run.config import load_config
-from run.conversation import GuidanceInput, GuidanceMode, session_lock
+from run.conversation import GuidanceInput, GuidanceMode, HandoffAction, session_lock
 from run.extensions import history_attachment_descriptors
 from run.cards import CardStore
 from run.history import other_presence
@@ -181,6 +181,15 @@ class RunControlServiceMixin:
             }),
         }
 
+    def choose_guidance_handoff(
+        self, user: str, run_id: str, guidance_id: str, execution_id: str,
+        action: HandoffAction, *, source: str, session_id: str,
+    ) -> dict[str, Any]:
+        active = self._find_run(user, run_id, session_id=session_id, source=source)
+        if active.cancel_event.is_set() or not active.guidance.choose_handoff(guidance_id, execution_id, action):
+            raise ConflictError("此工具已结束，或当前不能执行该选项")
+        return {"ok": True}
+
     def cancel_run(
         self,
         user: Any,
@@ -188,7 +197,6 @@ class RunControlServiceMixin:
         *,
         source: Any = "web",
         session_id: Any = "",
-        cancel_subagents: bool = False,
     ) -> dict[str, Any]:
         """Request an idempotent emergency stop for one active run owned by the user."""
 
@@ -205,10 +213,10 @@ class RunControlServiceMixin:
                 or active.session_id != normalized_session
             ):
                 raise NotFoundError(f"运行不存在或已结束：{normalized_run_id}")
-            if cancel_subagents:
-                active.cancel_subagents_event.set()
             active.cancel_event.set()
             active.guidance.close()
+        if stop_owned := active.stop_owned:
+            stop_owned()
         return {
             "run_id": normalized_run_id,
             "user": name,

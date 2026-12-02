@@ -24,7 +24,7 @@ from run.extensions import (
     RunAssetResolver,
     history_attachment_descriptors,
 )
-from run.conversation.guidance import GuidanceInput, normalize_guidance
+from run.conversation.guidance import GuidanceInput, GuidanceMailbox, HandoffAction, normalize_guidance
 from run.extensions import (
     main_model_supports_input, select_vision_route, retain_media_descriptors, retain_media_aliases,
 )
@@ -62,6 +62,10 @@ class InterruptGuidance:
     item: GuidanceInput
     targets: dict[str, dict[str, Any]] = field(default_factory=dict)
     unconfirmed: set[str] = field(default_factory=set)
+    choosing: set[str] = field(default_factory=set)
+    waiting: set[str] = field(default_factory=set)
+    stopping: set[str] = field(default_factory=set)
+    approved: set[str] = field(default_factory=set)
 
     def _notice(self, target, status, message, **detail) -> RunEvent:
         return RunEvent(
@@ -72,53 +76,93 @@ class InterruptGuidance:
             },
         )
 
-    def advance(self, runtime: ToolRuntime) -> Iterable[RunEvent]:
+    def _confirm(self, target, mailbox: GuidanceMailbox | None, message: str, *, reason: str,
+                 transferable: bool = False) -> RunEvent:
+        execution_id = target["id"]
+        actions: tuple[HandoffAction, ...] = ("background", "stop", "wait") if transferable else ("stop", "wait")
+        if mailbox is not None and mailbox.request_handoff_choice(self.item.id, execution_id, actions):
+            self.choosing.add(execution_id)
+            return self._notice(target, "awaiting_confirmation", message, reason=reason, actions=list(actions))
+        self.waiting.add(execution_id)
+        return self._notice(target, "failed", message, reason=reason)
+
+    def advance(self, runtime: ToolRuntime, mailbox: GuidanceMailbox | None = None,
+                ensure_owner: Callable[[], None] | None = None) -> Iterable[RunEvent]:
         from run.tools import ShellHandoffUncertain
 
         for execution_id, target in list(self.targets.items()):
             if runtime.cancel_event.is_set():
                 return
-            if execution_id in self.unconfirmed:
+            if execution_id in self.unconfirmed or execution_id in self.waiting or execution_id in self.stopping:
                 continue
-            state = runtime.shell_handoff_state(execution_id) if target["name"] == "shell" else None
+            if execution_id in self.choosing:
+                assert mailbox is not None
+                action = mailbox.take_handoff_choice(self.item.id, execution_id)
+                if action is None:
+                    continue
+                self.choosing.remove(execution_id)
+                if action == "wait":
+                    self.waiting.add(execution_id)
+                    yield self._notice(target, "waiting", "继续等待此调用结束")
+                    continue
+                if action == "stop":
+                    self.stopping.add(execution_id)
+                    if runtime.stop_for_guidance(execution_id):
+                        yield self._notice(target, "stopping", "正在停止此调用")
+                    continue
+                self.approved.add(execution_id)
+            state = runtime.guidance_handoff_state(execution_id)
             if state == "waiting":
                 continue
-            if state is None:
-                if target["name"] == "shell" and runtime.has_events():
-                    continue  # A Shell owner can disappear after queuing its result.
-                del self.targets[execution_id]
-                yield self._notice(target, "failed", "当前工具不可移交，仍按原方式运行；引导将在阻塞结束后投递。",
-                                   reason="not_transferable")
+            if state == "unavailable":
+                yield self._confirm(target, mailbox, "此调用不能转后台。", reason="not_transferable")
+                continue
+            if state == "confirm" and execution_id not in self.approved:
+                yield self._confirm(target, mailbox, "转后台后，此调用仍会继续执行，可能产生写入或外部影响。",
+                                    reason="side_effects", transferable=True)
                 continue
             try:
-                runtime.handoff_shell(execution_id)
+                if ensure_owner is not None:
+                    ensure_owner()
+                runtime.handoff_tool(execution_id)
             except HOST_CONTROL_EXCEPTIONS:
                 raise
             except ShellHandoffUncertain:
                 # Only the original receipt or normal result can resolve this.
                 self.unconfirmed.add(execution_id)
-                yield self._notice(target, "unconfirmed", "暂时无法核对移交回执；引导已保留，不会重新启动命令。",
+                yield self._notice(target, "unconfirmed", "暂时无法核对移交回执；引导已保留，不会重新启动调用。",
                                    reason="receipt_unconfirmed")
             except Exception as error:
-                if runtime.cancel_event.is_set() or runtime.shell_handoff_state(execution_id) != "ready":
+                if runtime.cancel_event.is_set() or runtime.guidance_handoff_state(execution_id) == "waiting":
                     continue  # A terminal claim won while the job was being prepared.
-                del self.targets[execution_id]
                 if isinstance(error, ValueError) and str(error) == "后台活动作业数量已达到用户上限":
                     reason, message = "quota_full", "后台作业名额已满"
                 else:
-                    logging.getLogger(__name__).exception("Shell 移交登记失败：%s", execution_id)
+                    logging.getLogger(__name__).exception("工具移交登记失败：%s", execution_id)
                     reason, message = "registration_failed", "后台作业登记失败"
-                yield self._notice(target, "failed", f"{message}，命令仍在前台运行；引导将在阻塞结束后投递。",
-                                   reason=reason)
+                yield self._confirm(target, mailbox, f"{message}，此调用仍在前台运行。", reason=reason)
 
-    def observe(self, result: RunEvent) -> RunEvent | None:
-        if result.metadata.get("execution_live"):
-            return None
+    def observe(self, result: RunEvent, mailbox: GuidanceMailbox | None = None) -> RunEvent | None:
         execution_id = result.metadata["execution_id"]
+        status = result.metadata.get("status")
+        if result.metadata.get("execution_live"):
+            if execution_id in self.stopping and status in {"cancelling", "stop_exit_unconfirmed"}:
+                return self._notice(self.targets[execution_id], "stopping", "已请求停止，尚未确认此调用退出")
+            return None
+        was_unconfirmed = execution_id in self.unconfirmed
         self.unconfirmed.discard(execution_id)
         target = self.targets.pop(execution_id, None)
-        if target is not None and result.metadata.get("status") == "handed_off":
+        if target is None:
+            return None
+        if mailbox is not None:
+            mailbox.close_handoff_choice(self.item.id, execution_id)
+        if status == "handed_off":
             return self._notice(target, "handed_off", "已转后台", job_id=result.result["job_id"])
+        if execution_id in self.stopping and status == "cancelled":
+            return self._notice(target, "stopped", "此调用已停止")
+        if (was_unconfirmed or execution_id in self.choosing or execution_id in self.waiting
+                or execution_id in self.stopping or execution_id in self.approved):
+            return self._notice(target, "settled", "此调用已结束")
         return None
 
 
@@ -126,6 +170,7 @@ def advance_queued_guidance(
     values: Iterable[Any], *, tool_batch: int, batch_dispatch_times: dict[str, int],
     async_execution_ids: set[str], integration: IntegrationStore, runtime: ToolRuntime,
     delayed: list[tuple[int, GuidanceInput]], interrupts: list[InterruptGuidance],
+    mailbox: GuidanceMailbox | None = None, ensure_owner: Callable[[], None] | None = None,
 ) -> Iterable[RunEvent]:
     """Bind new interrupts to their foreground batch and advance pending handoffs."""
     new_interrupts = []
@@ -145,14 +190,16 @@ def advance_queued_guidance(
     if scoped_interrupts and batch_dispatch_times:
         targets = {tool["id"]: tool for tool in integration.live_executions()
                    if tool["id"] in batch_dispatch_times and tool["id"] not in async_execution_ids}
+        claimed = {key for entry in interrupts for key in entry.targets}
         for entry in scoped_interrupts:
             # Compare dispatch order, not wall time: Windows CPython before 3.13
             # has a 15.6 ms monotonic tick, which would collapse both sides.
             entry.targets = {key: target for key, target in targets.items()
-                             if batch_dispatch_times[key] <= entry.item._offer_order}
+                             if key not in claimed and batch_dispatch_times[key] <= entry.item._offer_order}
+            claimed.update(entry.targets)
     for entry in interrupts:
         if entry.targets:
-            yield from entry.advance(runtime)
+            yield from entry.advance(runtime, mailbox, ensure_owner)
 
 
 @dataclass(slots=True)

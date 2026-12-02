@@ -196,12 +196,15 @@ def _execute_agent(
                 )
                 status = "completed"
                 return result
+        except AgentCancelledError:
+            status = "cancelled"
+            raise
         finally:
             try:
                 stream = context.card_stream
                 if stream is not None and stream.opened:
                     state = context.continuation
-                    if context.cancel_event.is_set():
+                    if context.cancel_event.is_set() or status == "cancelled":
                         status = "cancelled"
                     elif state is not None and state.wrap_up.is_set():
                         status = "limited"
@@ -558,6 +561,10 @@ class AgentRunner:
             while not future.done() and time.monotonic() < cleanup_deadline:
                 time.sleep(0.05)
             process_terminated = not abandon_execution(execution_id)
+            if future.done() and not future.cancelled():
+                inner = future.exception()
+                if isinstance(inner, AgentCancelledError):
+                    return inner
             return AgentCancelledError(
                 (f"子代理 {name} 执行已退出" if process_terminated
                  else f"子代理 {name} 已请求中断，底层执行仍在运行"),

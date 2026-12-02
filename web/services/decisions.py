@@ -90,7 +90,7 @@ class DecisionServiceMixin:
                     "session_id": row["session_id"], "run_id": run_id,
                     "_resume_decision_integration": row["integration_id"],
                     "_guidance_queue": active.guidance,
-                    "_cancel_subagents_event": active.cancel_subagents_event,
+                    "_bind_owned_stop": active.bind_owned_stop,
                 }
 
                 def resume(active=active, request=request):

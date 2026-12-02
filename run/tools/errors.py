@@ -3,6 +3,24 @@
 from __future__ import annotations
 
 from typing import Any
+import re
+
+from run.infra import diagnostic_text
+
+
+STOP_CLEANUP_SECONDS = 8.0
+_SECRET_FIELD = re.compile(
+    r"(?:^|[_-])(?:api[_-]?key|password|passwd|secret|token|authorization|cookies?)$", re.I,
+)
+
+
+def stop_snapshot_arguments(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: "***" if _SECRET_FIELD.search(key) else stop_snapshot_arguments(item)
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [stop_snapshot_arguments(item) for item in value]
+    return diagnostic_text(value) if isinstance(value, str) else value
 
 
 class ToolError(RuntimeError):
@@ -55,10 +73,20 @@ class ToolProcessError(ToolError):
 class ToolCancelledError(ToolError):
     """The user explicitly cancelled the run while a tool was executing."""
 
-    def __init__(self, message: str, *, completion_future: Any = None) -> None:
+    def __init__(self, message: str, *, completion_future: Any = None,
+                 snapshot: dict[str, Any] | None = None, exit_confirmed: bool = True) -> None:
         super().__init__(message)
         self.completion_future = completion_future
-        self.still_running = completion_future is not None and not completion_future.done()
+        self.snapshot = snapshot
+        self.still_running = not exit_confirmed or (
+            completion_future is not None and not completion_future.done()
+        )
+
+    def result_payload(self) -> dict[str, Any]:
+        return {"ok": False, "incomplete": True, "cancelled": True,
+                **({"result": self.snapshot} if self.snapshot is not None else {}),
+                "error": {"message": str(self), "exception_type": type(self).__name__,
+                          "still_running": self.still_running, "retryable": False}}
 
 
 def _oversized_result_instruction(tool_name: str, action: str) -> str:

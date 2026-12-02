@@ -8,6 +8,7 @@ import threading
 import time
 
 from events import RunEvent
+from run.tools import stop_snapshot_arguments
 
 
 def _event_bytes(value):
@@ -24,6 +25,7 @@ class RunEventJournal:
         self.cursor = 0
         self.history_seq = 0
         self.snapshot_events = []
+        self.handoff_choices = {}
         self.snapshot_size = 0
         self.snapshot_incomplete = False
         self.closed = False
@@ -56,7 +58,15 @@ class RunEventJournal:
             # Tool cards are already durable before their events are published.
             # The snapshot only adds progress since the durable card watermark.
             durable_tool = history_seq and event.type in {"tool_call_start", "tool_call_result"}
-            if not durable_tool and event.type not in {"done", "error"}:
+            if event.type == "guidance_handoff":
+                # Confirmation is live control state, not a history delta.
+                # Saving another tool's result must not erase this choice.
+                execution_id = event.metadata.get("execution_id")
+                if execution_id and event.metadata.get("status") == "awaiting_confirmation":
+                    self.handoff_choices[execution_id] = value
+                else:
+                    self.handoff_choices.pop(execution_id, None)
+            elif not durable_tool and event.type not in {"done", "error"}:
                 last = self.snapshot_events[-1] if self.snapshot_events else None
                 if (last and event.type in {"text_delta", "reasoning_delta"}
                         and all(last.get(key) == value.get(key)
@@ -76,10 +86,13 @@ class RunEventJournal:
                     removed = self.snapshot_events.pop(0)
                     self.snapshot_size -= _event_bytes(removed)
                     self.snapshot_incomplete = True
+            if event.type == "tool_call_result" and not event.metadata.get("execution_live"):
+                self.handoff_choices.pop(event.metadata.get("execution_id"), None)
             if event.type in {"done", "error"} and not (
                 event.metadata.get("retryable") and event.metadata.get("committed") is False
             ):
                 self.closed = True
+                self.handoff_choices.clear()
                 self.terminal = {**value, "metadata": {
                     key: data for key, data in value.get("metadata", {}).items()
                     if key in {"run_id", "integration_id", "source", "session_id", "user", "status", "cancelled",
@@ -101,7 +114,10 @@ class RunEventJournal:
         with self.condition:
             return {
                 "cursor": self.cursor, "history_seq": self.history_seq,
-                "events": copy.deepcopy(self.snapshot_events),
+                "events": copy.deepcopy(sorted(
+                    [*self.snapshot_events, *self.handoff_choices.values()],
+                    key=lambda value: value["metadata"]["web_event_seq"],
+                )),
                 "snapshot_incomplete": self.snapshot_incomplete, "finished": self.closed,
                 "terminal": copy.deepcopy(self.terminal),
             }
@@ -125,6 +141,10 @@ def publish_run_event(service, active, event):
     event = copy.copy(event)
     event.metadata = {**dict(event.metadata or {}), "user": active.user, "source": active.source,
                       "session_id": active.session_id, "run_id": active.run_id}
+    if event.type in {"tool_call_start", "tool_call_result"}:
+        event.arguments = stop_snapshot_arguments(event.arguments)
+        if isinstance(original := event.metadata.get("original_call"), dict):
+            event.metadata["original_call"] = stop_snapshot_arguments(original)
     history_seq = 0
     if event.type == "context_window":
         history_seq = int((event.metadata.get("context_snapshot") or {}).get("last_seq") or 0)

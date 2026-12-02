@@ -66,6 +66,21 @@ def test_terminal_snapshot_keeps_integration_identity_without_response_body():
     assert terminal["usage"] == {"total_tokens": 12}
 
 
+def test_live_handoff_choice_survives_durable_other_tool_and_closes_on_its_own_result():
+    journal = RunEventJournal()
+    journal.publish(RunEvent(type="guidance_handoff", content="选择", metadata={
+        "execution_id": "first", "status": "awaiting_confirmation",
+    }))
+    journal.publish(RunEvent(type="tool_call_result", metadata={
+        "execution_id": "second", "execution_live": False,
+    }), history_seq=4)
+    assert [event["type"] for event in journal.snapshot()["events"]] == ["guidance_handoff"]
+    journal.publish(RunEvent(type="tool_call_result", metadata={
+        "execution_id": "first", "execution_live": False,
+    }), history_seq=5)
+    assert journal.snapshot()["events"] == []
+
+
 def test_disconnect_preserves_run_guidance_quota_and_scoped_recovery(tmp_path):
     for user in ("alice", "bob"):
         (tmp_path / "users" / user).mkdir(parents=True)

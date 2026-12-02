@@ -3,6 +3,7 @@
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from run.infra import EngineError as EngineError
+    from run.conversation.guidance import HandoffAction as HandoffAction
     from run.conversation.provider_events import (
         is_context_length_exceeded as is_context_length_exceeded,
         response_terminal_error as response_terminal_error,

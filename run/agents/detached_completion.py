@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 from datetime import datetime, timezone
 from typing import Any
-from run.agents.contracts import AgentRunResult
+from run.agents.contracts import AgentCancelledError, AgentRunResult
 
 def watch_detached_completion(scheduler, task, future: Any, continuation=None):
     """Reconcile a task after the caller timed out but its worker survived."""
@@ -37,7 +37,7 @@ def watch_detached_completion(scheduler, task, future: Any, continuation=None):
                         "cancel_requested": bool(
                             previous.get("cancel_requested")
                         ),
-                        "process_terminated": True,
+                        "process_terminated": not isinstance(exc, AgentCancelledError) or exc.process_terminated,
                     }
                 )
                 if user_cancel_requested:

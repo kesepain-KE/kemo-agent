@@ -37,7 +37,9 @@ def run_source(
                 if provisional:
                     continue
                 terminal = event.type in {"done", "error"}
-                if cancel_event.is_set() and not terminal:
+                if cancel_event.is_set() and not terminal and event.type not in {
+                    "tool_call_start", "tool_call_result",
+                }:
                     # Keep driving the engine through its cancellation cleanup;
                     # it owns tool/child liveness and the truthful terminal.
                     continue

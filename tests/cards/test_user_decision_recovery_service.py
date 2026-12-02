@@ -3,7 +3,7 @@ import threading
 import time
 from functools import partial
 
-from run.cards import CardStore
+from run.cards import CardStore, IntegrationStore
 from run.engine import iter_request_events
 from run.tools.user_decisions import DecisionStore
 from tests.cards.test_runtime import response, root  # noqa: F401
@@ -48,3 +48,19 @@ def test_web_recovery_resumes_pending_question_in_same_integration_and_records_f
     finally:
         for active in list(service._active_runs.values()):
             active.cancel_event.set()
+
+
+def test_stopped_question_does_not_make_an_abandoned_run_resumable(root):
+    store, integration, decision_id = stored_question(root, mode="async")
+    decisions = DecisionStore(store)
+    decisions.cancel_integration(integration)
+    assert decisions.get("web", "s1", decision_id)["status"] == "cancelled"
+
+    with store.db(write=True) as db:
+        db.execute("UPDATE card_integrations SET owner_pid=2147483647,owner_token='lost' "
+                   "WHERE integration_id=?", (integration.id,))
+
+    # A host can exit after committing the stop but before closing its response.
+    # A new turn must be able to retire that response instead of preserving it for recovery.
+    IntegrationStore(store, "web", "s1", "after-stop").start()
+    assert decisions.get("web", "s1", decision_id)["status"] == "cancelled"

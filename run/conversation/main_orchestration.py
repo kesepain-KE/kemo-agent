@@ -36,20 +36,23 @@ from run.retry import (
     AttemptToolDedup,
     HOST_CONTROL_EXCEPTIONS,
 )
-from run.tasks import detect_task_plan_creation_boundary, task_plan_creation_batch
+from run.tasks import (
+    delivered_time_plan_writes, detect_task_plan_creation_boundary,
+    task_plan_creation_batch, time_plan_writes,
+)
 from run.tools import (
     ConsecutiveIdenticalToolCallTracker, ConsecutiveToolFailureTracker,
-    ShellInbox, ToolRegistry, ToolRuntime, apply_runtime_tool_policy,
+    STOP_CLEANUP_SECONDS, ShellInbox, ToolRegistry, ToolRuntime, apply_runtime_tool_policy,
     invalid_tool_name, response_invalid_tool_arguments_error,
-    system_prompt_with_tool_argument_repair, tool_call_signature,
+    system_prompt_with_tool_argument_repair, tool_argument_repair_hint, tool_call_signature,
     validate_tool_call_batch,
 )
-from run.conversation.guidance import GuidanceInput, next_order, normalize_guidance
+from run.conversation.guidance import GuidanceInput, GuidanceMailbox, next_order, normalize_guidance
 from run.conversation.guidance_runtime import (
     InterruptGuidance, advance_queued_guidance, guidance_failure_details, prepare_guidance,
 )
 from run.conversation.media_routing import prepare_provider_request
-from run.conversation.provider_exchange import exchange
+from run.conversation.provider_exchange import ProviderResponseError, exchange
 from run.conversation.provider_events import is_context_length_exceeded
 from run.conversation.request_input import content_display, request_content_blocks
 from run.conversation.request_diagnostics import provider_request_diagnostic, build_conversation_request
@@ -113,6 +116,14 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
             request.update(resumed_record["decision_checkpoint"])
             usage_total.update(resumed_record.get("usage") or {})
         integration = candidate_integration
+        tool_runtime = ToolRuntime(integration, cancel_event=cancel_event)
+        bind_owned_stop = request.get("_bind_owned_stop")
+        if resume_id:
+            tool_runtime.restore_decisions()
+            if callable(bind_owned_stop):
+                bind_owned_stop(tool_runtime.cancel_decisions)
+        if cancel_event.is_set():
+            raise RetryCancelled("用户停止了当前整合")
         prepared = prepare_provider_request(
             request, base=root, user=user, source=source, session_id=session_id,
             content_blocks=content_blocks,
@@ -168,7 +179,7 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                 prior = db.execute(
                     "SELECT t.*,c.raw_payload FROM card_tool_executions t "
                     "LEFT JOIN context_cards c ON c.session_key=? AND c.seq=t.last_result_seq "
-                    "WHERE t.integration_id=?", (integration.key, integration.id),
+                    "WHERE t.integration_id=? ORDER BY t.rowid", (integration.key, integration.id),
                 ).fetchall()
             for execution in prior:
                 original = json.loads(execution["original_call"])
@@ -187,13 +198,18 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                                      memory_store=memory, source=source, session_id=session_id)
         memory_revision = (memory.prompt_revision()
                            if bundle.diagnostics["memory_prompt_injection"] else None)
-        tool_runtime = ToolRuntime(integration, cancel_event=cancel_event)
-        if resume_id:
-            tool_runtime.restore_decisions()
         request["_cardstream_integration_id"] = integration_id
         request["_cardstream_generation"] = integration.generation
         request["_cardstream_meter_key"] = store.meter.key
         coordinator = TaskCoordinator(root, user, source, session_id, run_id, request)
+        if callable(bind_owned_stop):
+            def stop_owned():
+                try:
+                    tool_runtime.cancel_decisions()
+                finally:
+                    coordinator.request_stop()
+
+            bind_owned_stop(stop_owned)
         shell = ShellInbox(root, user, source, session_id, root_task_id=coordinator.id)
         descriptors = prepared.uploaded_descriptors
         prompt = content_display(content_blocks)
@@ -202,6 +218,10 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
             config=config, runtime_provider=runtime, provider=provider, session_id=session_id,
             known=descriptors, user_text=prompt, cancel_event=cancel_event,
             input_limit=input_limit, visible_asset_ids=prepared.direct_asset_ids,
+            # An executor-managed step can inherit the original chat's source.
+            allow_unlisted_paths=(
+                source in {"web", "cli"} and request.get("_task_plan_mode") != "executor_managed"
+            ),
         )
         virtual_media = []
         if prepared.provider_media:
@@ -341,17 +361,91 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
             return outcome
 
         iteration, dispatched, invalid_batches, argument_corrections = 0, 0, 0, 0
+        time_plan_calls: dict[str, str] = {}
+        ready_time_writes: set[str] = set()
         tool_batch = 0
         batch_dispatch_times: dict[str, int] = {}
+        guidance_mailbox = channel if isinstance(channel, GuidanceMailbox) else None
         if resume_id:
             dispatched = len(prior)
-        repair_pending, repair_tool_name = False, ""
+            for execution in prior:
+                if execution["status"] not in {"running", "completed", "failed", "cancelled", "handed_off"}:
+                    continue
+                original = json.loads(execution["original_call"])
+                for action in time_plan_writes(original["name"], original["arguments"]):
+                    time_plan_calls[action] = execution["tool_call_id"]
+        repair_error: dict[str, Any] | None = None
         continuation = True
         plan_call_id = None
         child_notice = shell_notice = None
-        while True:
-            if cancel_event.is_set():
-                raise RetryCancelled("用户停止了当前整合")
+
+        def dispatch_tool_batch(calls: list[ToolCallItem], *, iteration: int, retry_recovery: bool) -> bool:
+            nonlocal dispatched, tool_batch
+            started_executions: dict[str, int] = {}
+            batch_signatures: set[str] = set()
+            continuation = False
+            batch_time_writes = {action for call in calls for action in time_plan_writes(call.name, call.arguments)}
+            for call, plan_generation in task_plan_creation_batch(calls, record=tool_runtime.record):
+                if cancel_event.is_set():
+                    raise RetryCancelled("用户停止了当前整合")
+                action = call.arguments.get("action")
+                if call.name == "task_time" and isinstance(action, str) and (
+                    action in batch_time_writes
+                    or (action in time_plan_calls and action not in ready_time_writes)
+                ):
+                    tool_runtime.record(call, {
+                        "ok": False, "execution": {"executed": False},
+                        "error": {"code": "time_plan_required",
+                                  "message": "未取得本轮 time_plan 的有效草案，本次未写入。"
+                                             "等框架交付结果后再生成写入调用；失败或跳过时不要猜测时间。"},
+                    }, status="not_executed")
+                    continue
+                explicitly_async = not plan_generation and _call_is_explicitly_async(call)
+                continuation = (continuation or explicitly_async) and not plan_generation
+                call_iterations[call.call_id] = iteration
+                signature = tool_call_signature(call.name, call.arguments)
+                if settle_tool_without_execution(
+                    call, signature=signature, integration=integration, tool_runtime=tool_runtime,
+                    batch_signatures=batch_signatures, live_signatures=live_signatures,
+                    failures=failures, seen=seen, identical=identical, retry_recovery=retry_recovery,
+                ):
+                    continue
+                definition = registry.get(call.name)
+                context = {
+                    "root": str(root), "user": user, "source": source, "session_id": session_id,
+                    "run_id": run_id, "integration_id": integration_id,
+                    "shell_ownership": shell.ownership(), "tool_timeout": tool_settings.get("timeout", 240),
+                    "agent_timeout": (config.get("agent_runtime") or {}).get("default_timeout", 600),
+                    "knowledge_scopes": list(prepared.source_policy.direct_knowledge_scopes()),
+                    "uploaded_files": copy.deepcopy(descriptors),
+                    "task_plan_id": request.get("_task_plan_id"),
+                    "task_plan_step_id": request.get("_task_plan_step_id"),
+                    "task_plan_mode": request.get("_task_plan_mode"),
+                }
+                transform = configure_tool_call(
+                    call, definition, context, request=request, integration=integration,
+                    coordinator=coordinator, media=media, prompt=prompt, tool_records=tool_records,
+                    run_id=run_id,
+                )
+                dispatched_at = next_order()
+                execution_id = tool_runtime.start(call, definition, context=context,
+                    timeout=float(tool_settings.get("timeout", 240)), transform=transform)
+                for write in time_plan_writes(call.name, call.arguments):
+                    time_plan_calls[write] = call.call_id
+                    ready_time_writes.discard(write)
+                started_executions[execution_id] = dispatched_at
+                if explicitly_async:
+                    async_execution_ids.add(execution_id)
+                live_signatures[signature] = execution_id
+                dispatched += 1
+            tool_runtime.handoff(list(started_executions))
+            if started_executions:
+                tool_batch = iteration
+                batch_dispatch_times.update(started_executions)
+            return continuation
+
+        def drain_tool_events(iteration: int):
+            nonlocal plan_call_id
             tool_runtime.poll_decisions()
             result_events = tool_runtime.events()
             plan_boundary = None
@@ -381,14 +475,23 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                 yield event
                 if cancel_event.is_set():
                     raise RetryCancelled("用户停止了当前整合")
+                execution_id = event.metadata["execution_id"]
+                if not event.metadata.get("execution_live"):
+                    batch_dispatch_times.pop(execution_id, None)
                 for entry in interrupt_guidance:
-                    if (notice := entry.observe(event)) is not None:
+                    if (notice := entry.observe(event, guidance_mailbox)) is not None:
                         yield notice
                 boundary = detect_task_plan_creation_boundary(
                     tool_name=event.tool_name, arguments=event.arguments or {}, result_payload=payload,
                 )
                 if boundary is not None:
                     plan_boundary = boundary
+            return plan_boundary
+
+        while True:
+            if cancel_event.is_set():
+                raise RetryCancelled("用户停止了当前整合")
+            plan_boundary = yield from drain_tool_events(iteration)
             if plan_call_id and (record := coordinator.plan_result(plan_call_id)):
                 plan_call_id = None
                 if record.get("stop_reason") == "plan_result_unverified":
@@ -409,7 +512,8 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
             yield from advance_queued_guidance(
                 _drain(channel), tool_batch=tool_batch, batch_dispatch_times=batch_dispatch_times,
                 async_execution_ids=async_execution_ids, integration=integration, runtime=tool_runtime,
-                delayed=delayed_guidance, interrupts=interrupt_guidance,
+                delayed=delayed_guidance, interrupts=interrupt_guidance, mailbox=guidance_mailbox,
+                ensure_owner=coordinator.ensure_started,
             )
             # Child and Shell notifications are runtime state in the virtual
             # tail, not invented user history or an extra persistence mechanism.
@@ -435,13 +539,10 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                 ready = [entry.item for entry in interrupt_guidance]
                 interrupt_guidance.clear()
                 append_guidance(ready)
-            if overflow_error is None:
-                # Reserve only when a request is permitted. Overflow recovery
-                # reuses the exact notices until the Provider accepts them.
-                child_notice = coordinator.notifications(heartbeat_only=plan_waiting) if allow_notifications else None
-                shell_notice = shell.take() if allow_notifications and not plan_waiting else None
+            children, jobs = coordinator.pending(), shell.pending()
+            time_plan_pending = {child["id"] for child in children
+                                 if child["agent"] == "time_plan" and not plan_waiting}
             if delayed_guidance and allow_notifications and not plan_waiting:
-                children, jobs = coordinator.pending(), shell.pending()
                 child_calls = {child["id"]: child.get("tool_call_id") for child in children}
                 # A child submission can still be registering its required task.
                 waiting_calls = [tool["tool_call_id"] for tool in live_tools
@@ -454,10 +555,16 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                 delayed_guidance[:] = [(batch, item) for batch, item in delayed_guidance
                                        if batch in waiting_batches]
                 append_guidance(ready)
-                dependencies_pending = bool(live or children or jobs)
-            else:
-                dependencies_pending = bool(live or pending_handoffs or coordinator.pending() or shell.pending() or plan_waiting)
-            needs_request = allow_notifications and bool(
+            # A dispatch receipt is not a time draft. Only explicit guidance
+            # warrants another inference before the parser terminates.
+            allow_notices = allow_notifications and (not time_plan_pending or bool(pending_guidance))
+            if overflow_error is None:
+                # Reserve only when a request is permitted. Overflow recovery
+                # reuses the exact notices until the Provider accepts them.
+                child_notice = coordinator.notifications(heartbeat_only=plan_waiting) if allow_notices else None
+                shell_notice = shell.take() if allow_notices and not plan_waiting else None
+            dependencies_pending = bool(live or pending_handoffs or children or jobs or plan_waiting)
+            needs_request = allow_notices and bool(
                 continuation or pending_guidance or child_notice or shell_notice or unseen
                 or (final_payload is None and not dependencies_pending)
             )
@@ -466,7 +573,7 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
             if not needs_request:
                 if dependencies_pending:
                     integration.phase("waiting")
-                    pending_jobs = shell.pending()
+                    pending_jobs = jobs
                     if pending_jobs:
                         yield RunEvent(type="background_job_progress", metadata={
                             "status": "waiting",
@@ -477,7 +584,7 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                         coordinator, cancel_event=cancel_event, channel=channel,
                         integration=integration, tool_runtime=tool_runtime, shell=shell,
                         pending_handoffs=pending_handoffs, allow_notifications=allow_notifications,
-                        plan_call_id=plan_call_id,
+                        plan_call_id=plan_call_id, time_plan_pending=time_plan_pending,
                     ):
                         if cancel_event.is_set():
                             raise RetryCancelled("用户停止了当前整合")
@@ -525,10 +632,12 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
             request_system_prompt = (
                 system_prompt_with_tool_argument_repair(
                     bundle.text,
-                    tool_name=repair_tool_name,
+                    tool_name=invalid_tool_name(repair_error),
                     retry_number=argument_corrections,
+                    field_hint=tool_argument_repair_hint(
+                        repair_error, {tool.name: tool.parameters for tool in request_tools}),
                 )
-                if repair_pending else bundle.text
+                if repair_error is not None else bundle.text
             )
             media.refresh_items(virtual_media)
             if media.audit:
@@ -613,6 +722,8 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                         "incomplete": True, "retry_snapshot": True,
                         "request_id": getattr(error, "failed_request_id", native_request.request_id),
                     }, level="interim")
+                    observed_text.clear()
+                    observed_reasoning.clear()
                 continuation = True
                 overflow_attempts += 1
                 overflow_wire = barrier.wire_tokens
@@ -624,8 +735,7 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
             overflow_wire = 0
             overflow_error = None
             response = accepted.response
-            repair_pending = False
-            repair_tool_name = ""
+            repair_error = None
             context_stats["provider_latency"] += accepted.latency_ms
             context_stats["latency_unit"] = "ms"
             actual_input = response.usage.input_tokens
@@ -649,6 +759,11 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
             request_inflight = False
             coordinator.acknowledge()
             shell.acknowledge()
+            if time_plan_calls.keys() - ready_time_writes:
+                ready_time_writes.update(delivered_time_plan_writes(
+                    time_plan_calls, coordinator.children(), barrier.snapshot.history.cards,
+                    child_notice["result_ids"] if child_notice else (),
+                ))
             # A valid response consumes transient media once; invalid batches
             # retain the original input for correction, with RAW unchanged.
             if not invalid_batch:
@@ -674,6 +789,11 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                     all_reasoning.append(payload["reasoning"])
             if interim_payload is not None:
                 store.append(source, session_id, integration_id, "agent_text", interim_payload, level="interim")
+            if interim_payload is not None or final_payload is not None:
+                # The typed response now owns these deltas: the interim card is
+                # durable and the final candidate is buffered separately.
+                observed_text.clear()
+                observed_reasoning.clear()
             if invalid_batch:
                 # Record what the model requested and why no tool ran. Correction
                 # is a new inference over these facts; no integration/tool replay.
@@ -685,59 +805,21 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                     }, status="invalid_arguments")
                 invalid_batches += 1
                 if invalid_batches > argument_repairs:
-                    raise EngineError("Provider 工具参数纠错次数耗尽；整批未执行，未重放任何副作用")
+                    detail = provider_argument_error or invalid or {}
+                    hint = tool_argument_repair_hint(detail, schemas)
+                    raise ProviderResponseError({
+                        **detail, "code": "invalid_tool_arguments", "retryable": False,
+                        "message": "Provider 工具参数纠错次数耗尽；整批未执行，未重放任何副作用。" + hint,
+                    }, failed_request_id=accepted.request.request_id)
                 argument_corrections += 1
                 if provider_argument_error is not None and not calls:
-                    repair_pending = True
-                    repair_tool_name = invalid_tool_name(provider_argument_error)
+                    repair_error = provider_argument_error
                 continuation = True
                 observed_text.clear()
                 observed_reasoning.clear()
                 continue
             invalid_batches = 0
-            started_executions: dict[str, int] = {}
-            batch_signatures: set[str] = set()
-            continuation = False
-            for call, plan_generation in task_plan_creation_batch(calls, record=tool_runtime.record):
-                explicitly_async = not plan_generation and _call_is_explicitly_async(call)
-                continuation = (continuation or explicitly_async) and not plan_generation
-                call_iterations[call.call_id] = iteration
-                signature = tool_call_signature(call.name, call.arguments)
-                if settle_tool_without_execution(
-                    call, signature=signature, integration=integration, tool_runtime=tool_runtime,
-                    batch_signatures=batch_signatures, live_signatures=live_signatures,
-                    failures=failures, seen=seen, identical=identical, retry_recovery=provider_retry_recovery,
-                ):
-                    continue
-                definition = registry.get(call.name)
-                context = {
-                    "root": str(root), "user": user, "source": source, "session_id": session_id,
-                    "run_id": run_id, "integration_id": integration_id,
-                    "shell_ownership": shell.ownership(), "tool_timeout": tool_settings.get("timeout", 240),
-                    "agent_timeout": (config.get("agent_runtime") or {}).get("default_timeout", 600),
-                    "knowledge_scopes": list(prepared.source_policy.direct_knowledge_scopes()),
-                    "uploaded_files": copy.deepcopy(descriptors),
-                    "task_plan_id": request.get("_task_plan_id"),
-                    "task_plan_step_id": request.get("_task_plan_step_id"),
-                    "task_plan_mode": request.get("_task_plan_mode"),
-                }
-                transform = configure_tool_call(
-                    call, definition, context, request=request, integration=integration,
-                    coordinator=coordinator, media=media, prompt=prompt, tool_records=tool_records,
-                    run_id=run_id,
-                )
-                dispatched_at = next_order()
-                execution_id = tool_runtime.start(call, definition, context=context,
-                    timeout=float(tool_settings.get("timeout", 240)), transform=transform)
-                started_executions[execution_id] = dispatched_at
-                if explicitly_async:
-                    async_execution_ids.add(execution_id)
-                live_signatures[signature] = execution_id
-                dispatched += 1
-            tool_runtime.handoff(list(started_executions))
-            if started_executions:
-                tool_batch = iteration
-                batch_dispatch_times = started_executions
+            continuation = dispatch_tool_batch(calls, iteration=iteration, retry_recovery=provider_retry_recovery)
             observed_text.clear()
             observed_reasoning.clear()
     except BaseException as error:
@@ -781,11 +863,16 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
             preparing_guidance.clear()
             cancelled = (isinstance(error, (RetryCancelled, GeneratorExit))
                          or cancel_event.is_set() or getattr(error, "cancelled", False) is True)
-            if isinstance(error, GeneratorExit):
+            if cancelled:
                 cancel_event.set()
+            stop_deadline = time.monotonic() + STOP_CLEANUP_SECONDS
             terminal_status = "cancelled" if cancelled else "failed"
             receipt = (cleanup(lambda: coordinator.finish(terminal_status, defer_terminal=True))
                        if coordinator is not None else None) or {}
+            if cancelled and tool_runtime is not None:
+                stop_events = cleanup(lambda: tool_runtime.drain_stop(deadline=stop_deadline)) or []
+                if isinstance(error, Exception) and not isinstance(error, HOST_CONTROL_EXCEPTIONS):
+                    yield from stop_events
             live_tools = (cleanup(integration.live_executions) or [])
             partial_status = bool(receipt or live_tools)
             partial = final_payload or {"text": "".join(observed_text), "reasoning": "".join(observed_reasoning),
@@ -838,9 +925,12 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
             try:
                 if tool_runtime is not None:
                     tool_runtime.poll_decisions(cancel=True)
+                stop_deadline = time.monotonic() + STOP_CLEANUP_SECONDS
                 if request_inflight:
                     integration.request_finished()
                 receipt = coordinator.finish("cancelled", defer_terminal=True) if coordinator is not None else None
+                if tool_runtime is not None:
+                    tool_runtime.drain_stop(deadline=stop_deadline)
                 live_tools = integration.live_executions()
                 integration.finish("partial" if receipt or live_tools else "cancelled", final_payload=final_payload, metadata={
                     **(receipt or {}),

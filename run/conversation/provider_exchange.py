@@ -37,7 +37,7 @@ class AcceptedResponse:
 class ProviderResponseError(ProviderError):
     """Keep the protocol terminal's cancellation and retry evidence intact."""
 
-    def __init__(self, detail: dict[str, Any]):
+    def __init__(self, detail: dict[str, Any], *, failed_request_id: str | None = None):
         super().__init__(
             str(detail.get("message") or "Provider response failed"),
             category=str(detail.get("category") or detail.get("type") or "protocol_error"),
@@ -53,6 +53,7 @@ class ProviderResponseError(ProviderError):
         self.provider_exception_type = detail.get("exception_type")
         self.code = str(detail.get("code") or "")
         self.retry_scope = detail.get("retry_scope")
+        self.failed_request_id = failed_request_id
 
 
 def _argument_correction(response: KemoResponse) -> bool:

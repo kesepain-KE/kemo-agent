@@ -44,7 +44,7 @@ def record_tool_result(
     synthetic_statuses = {
         "blocked", "duplicate_blocked", "duplicate_reused",
         "identical_call_blocked", "invalid_arguments",
-        "retry_reuse_blocked", "temporarily_unavailable", "not_executed",
+        "retry_reuse_blocked", "temporarily_unavailable", "not_executed", "cancelled",
     }
     payload = copy.deepcopy(raw)
     event.result = payload
@@ -59,7 +59,7 @@ def record_tool_result(
         async_execution_ids.discard(event.metadata["execution_id"])
         # Synthetic duplicate receipts have their own IDs; only the original
         # execution's terminal receipt may release its fence.
-        if live_signatures.get(signature) == event.metadata.get("execution_id"):
+        if status != "handed_off" and live_signatures.get(signature) == event.metadata.get("execution_id"):
             live_signatures.pop(signature, None)
         if status not in synthetic_statuses and not capacity_limited:
             identical.record(event.tool_name, arguments)
@@ -85,6 +85,7 @@ def wait_for_dependencies(
     coordinator: TaskCoordinator, *, cancel_event: threading.Event, channel: Any,
     integration: IntegrationStore, tool_runtime: ToolRuntime, shell: ShellInbox,
     pending_handoffs: set[str], allow_notifications: bool, plan_call_id: str | None,
+    time_plan_pending: set[str],
 ) -> bool:
     plan_waiting = plan_call_id is not None
 
@@ -93,7 +94,7 @@ def wait_for_dependencies(
         return (tool_runtime.poll_decisions()
                 or tool_runtime.changed.is_set()
                 or bool(callable(size) and size())
-                or bool(allow_notifications and not plan_waiting and shell.ready()))
+                or bool(allow_notifications and not plan_waiting and not time_plan_pending and shell.ready()))
 
     def waiting_tools():
         if not pending_handoffs:
@@ -104,14 +105,15 @@ def wait_for_dependencies(
         for key in pending_handoffs - tools.keys():
             tools[key] = {
                 "id": key, "status": (
-                    "running" if tool_runtime.shell_execution(key) is not None else "result_commit_pending"
+                    "running" if tool_runtime.tool_execution(key) is not None else "result_commit_pending"
                 ),
             }
         return list(tools.values())
 
     return coordinator.wait(
         cancel_event, wake=wake, pending=waiting_tools,
-        allow_notifications=allow_notifications, heartbeat_only=plan_waiting, plan_call_id=plan_call_id,
+        allow_notifications=allow_notifications and not time_plan_pending,
+        heartbeat_only=plan_waiting, plan_call_id=plan_call_id, blocking_task_ids=time_plan_pending,
     )
 
 
@@ -215,7 +217,11 @@ def build_failure_metadata(
     unfinished = [*(receipt.get("unfinished_tasks") or []), *live_tools]
     safe_error = sanitize_provider_diagnostic(error_event(error, phase="provider").error)
     if isinstance(safe_error, dict) and safe_error.get("phase") == "provider":
-        safe_error["message"] = "Provider 请求失败；保留错误类别和状态码供诊断"
+        safe_error["message"] = (
+            "工具参数纠错次数耗尽，未执行被拒绝的工具批次。"
+            if safe_error.get("code") == "invalid_tool_arguments"
+            else "Provider 请求失败；保留错误类别和状态码供诊断"
+        )
     return {
         "usage": copy.deepcopy(usage), "context": context,
         "guidance_details": guidance,
@@ -228,6 +234,8 @@ def build_failure_metadata(
         **receipt,
         "elapsed_ms": elapsed_ms,
         "status": "partial" if receipt or live_tools else ("cancelled" if cancelled else "failed"),
+        "cancelled": cancelled,
+        **({"stop_reason": "stop_exit_unconfirmed"} if cancelled and (receipt or live_tools) else {}),
         "unfinished_tasks": unfinished[:80],
         "unfinished_task_count": int(receipt.get("unfinished_task_count") or 0) + len(live_tools),
         "unfinished_tasks_truncated": bool(receipt.get("unfinished_tasks_truncated"))
@@ -253,7 +261,7 @@ def call_is_explicitly_async(call) -> bool:
         # The built-in submission receipt does not wait for the child itself.
         return action == "split" or (
             action in {"call", "resume"} and arguments.get("wait") is not True
-            and not (action == "call" and arguments.get("agent") == "task_plan")
+            and not (action == "call" and arguments.get("agent") in {"task_plan", "time_plan"})
         )
     if call.name == "user_decision":
         return arguments.get("action") == "ask" and arguments.get("mode") == "async"
@@ -295,7 +303,7 @@ def duplicate_execution_should_block(
     execution_id: str,
 ) -> bool:
     return any(
-        item.get("execution_id") == execution_id
+        item["id"] == execution_id
         for item in integration.live_executions()
     )
 
@@ -326,7 +334,8 @@ def settle_tool_without_execution(
         return True
     if signature in live_signatures:
         active_execution_id = live_signatures[signature]
-        if duplicate_execution_should_block(integration, active_execution_id):
+        if (duplicate_execution_should_block(integration, active_execution_id)
+                or tool_runtime.handoff_in_progress(active_execution_id)):
             tool_runtime.record(call, {"ok": False, "execution": {"executed": False},
                 "error": {"code": "duplicate_blocked",
                           "message": "相同调用仍在执行；本次未再次启动工具",
@@ -354,7 +363,10 @@ def configure_tool_call(
     if call.name == "shell":
         coordinator.ensure_started()
     if call.name == "multimodal":
-        context.update(user_text=prompt, tool_records=copy.deepcopy(tool_records))
+        context.update(
+            user_text=prompt, tool_records=copy.deepcopy(tool_records),
+            allow_unlisted_media_paths=media.allow_unlisted_paths,
+        )
     if call.name == "subagent_dispatch":
         callback = request.get("_subagent_event_callback")
         if callable(callback):
