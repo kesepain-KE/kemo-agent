@@ -27,6 +27,8 @@ def discover_chat_models(config: dict[str, Any]) -> list[dict[str, str]]:
         headers={
             "Authorization": f"Bearer {config.get('api_key') or ''}",
             "Accept": "application/json",
+            # 部分站点（如 Cloudflare 1010）按 UA 黑名单拦截 Python-urllib 默认标识。
+            "User-Agent": "kemo-agent/2.1.0",
         },
         method="GET",
     )
@@ -57,7 +59,10 @@ def discover_chat_models(config: dict[str, Any]) -> list[dict[str, str]]:
         return list(models.values())
     except urllib.error.HTTPError as exc:
         if exc.code in {401, 403}:
-            raise ProviderAccessError("Chat API 密钥无效或没有获取模型列表的权限", status=exc.code) from exc
+            raise ProviderAccessError(
+                "Chat API 密钥无效、无权限，或被站点防护（如 Cloudflare）拦截",
+                status=exc.code,
+            ) from exc
         raise ProviderDiscoveryError("Chat 模型列表获取失败，请检查 Provider 的 /models 接口") from exc
     except (OSError, ValueError, TypeError) as exc:
         # 不转发上游正文、异常详情或密钥到客户端。

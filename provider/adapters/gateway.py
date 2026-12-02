@@ -116,6 +116,7 @@ class KemoGatewayAdapter:
             "Content-Type": content_type,
             "Accept": "text/event-stream" if stream else "application/json",
             "X-Kemo-Protocol-Version": "2.0",
+            "User-Agent": "kemo-agent/2.1.0",
         }
         if last_event_id:
             headers["Last-Event-ID"] = last_event_id
