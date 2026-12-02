@@ -3737,7 +3737,6 @@ class WebBackendTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["status"], "stopping")
         self.assertTrue(active.cancel_event.is_set())
-        self.assertFalse(active.cancel_subagents_event.is_set())
 
         active.cancel_event.clear()
         denied = self.request(
@@ -3755,12 +3754,11 @@ class WebBackendTests(unittest.TestCase):
             "/api/runs/run_cancel_123/cancel",
             json={
                 "user": "alice", "source": "web", "session_id": "cancel-session",
-                "cancel_subagents": True,
+                "cancel_subagents": False,
             },
         )
         self.assertEqual(cascade.status_code, 200, cascade.text)
         self.assertTrue(active.cancel_event.is_set())
-        self.assertTrue(active.cancel_subagents_event.is_set())
 
 
 

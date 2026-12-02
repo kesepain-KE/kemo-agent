@@ -333,6 +333,9 @@ def merge_user_config(
         for key, value in global_config.items()
         if key not in USER_ONLY_SECTIONS
     }
+    user_media = user_config.get("media_assets")
+    if isinstance(user_media, dict) and "local_path_roots" in user_media:
+        raise ConfigError("media_assets.local_path_roots 仅支持全局配置")
     merged = deep_merge(global_defaults, user_config)
     # Retired host policies do not affect user-owned Provider routes.
     merged.pop("provider_security", None)
@@ -391,6 +394,20 @@ def media_asset_ttl_seconds(config: dict[str, Any]) -> int:
     return value
 
 
+def media_local_path_roots(config: dict[str, Any]) -> dict[str, tuple[str, ...]]:
+    section = config.get("media_assets", {})
+    if not isinstance(section, dict):
+        raise ConfigError("media_assets 必须是对象")
+    roots = section.get("local_path_roots", {})
+    if not isinstance(roots, dict) or any(
+        not isinstance(name, str) or not name.strip() or not isinstance(paths, list)
+        or any(not isinstance(path, str) or not path.strip() for path in paths)
+        for name, paths in roots.items()
+    ):
+        raise ConfigError("media_assets.local_path_roots 必须是用户名到本地目录列表的映射")
+    return {name: tuple(path.strip() for path in paths) for name, paths in roots.items()}
+
+
 def interactive_decisions_enabled(config: dict[str, Any]) -> bool:
     section = config.get("interactive_decisions", {})
     if not isinstance(section, dict) or type(section.get("enabled", False)) is not bool:
@@ -441,6 +458,7 @@ def load_config(user: str, root: Path | None = None) -> dict[str, Any]:
 
     validate_multimodal_config(merged)
     media_asset_ttl_seconds(merged)
+    media_local_path_roots(merged)
     from run.config.web_ui import web_background, web_language
 
     try:

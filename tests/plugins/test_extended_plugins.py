@@ -1358,7 +1358,6 @@ class ShellPluginTests(unittest.TestCase):
                 "schema_version": 1, "root": str(root), "user": "alice",
                 "job_id": job_id, "cwd": str(root),
                 "process_command": [sys.executable, "-c", "pass"],
-                "deadline_at": deadline,
             })
 
             with patch("run.tools.background_worker.subprocess.Popen",
@@ -1721,7 +1720,7 @@ class ShellPluginTests(unittest.TestCase):
             )
             paths["stdout"].write_text("old", encoding="utf-8")
             with patch(
-                "run.tools.background_jobs.BACKGROUND_JOB_RETENTION_SECONDS",
+                "run.tools.background_job_files.BACKGROUND_JOB_RETENTION_SECONDS",
                 60,
             ):
                 prepare_background_job(
@@ -1770,7 +1769,7 @@ class ShellPluginTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "users" / "alice").mkdir(parents=True)
-            fake_worker = SimpleNamespace(pid=12345, poll=lambda: None)
+            fake_worker = SimpleNamespace(pid=12345, poll=lambda: None, stdin=io.BytesIO())
             failed_record = {
                 "job_id": "job_00000000000000000000000000000000",
                 "status": "failed",
@@ -1801,6 +1800,7 @@ class ShellPluginTests(unittest.TestCase):
             self.assertFalse(result["ok"])
             self.assertEqual(result["status"], "failed")
             terminate.assert_called_once_with(fake_worker)
+            self.assertTrue(fake_worker.stdin.closed)
             requests = list(
                 (root / "users" / "alice" / "runtime" / "background_jobs").glob(
                     "*.request.json"
@@ -1812,7 +1812,7 @@ class ShellPluginTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "users" / "alice").mkdir(parents=True)
-            fake_worker = SimpleNamespace(pid=12345, poll=lambda: None)
+            fake_worker = SimpleNamespace(pid=12345, poll=lambda: None, stdin=io.BytesIO())
             calls = 0
 
             def update_with_race(

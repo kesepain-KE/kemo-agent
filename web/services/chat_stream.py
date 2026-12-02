@@ -26,11 +26,16 @@ class ActiveRun:
     session_id: str
     source: str = "web"
     cancel_event: threading.Event = field(default_factory=threading.Event)
-    cancel_subagents_event: threading.Event = field(default_factory=threading.Event)
     guidance: GuidanceMailbox = field(default_factory=lambda: GuidanceMailbox(maxsize=8))
     started_at: float = field(default_factory=time.monotonic)
     journal: RunEventJournal = field(default_factory=RunEventJournal)
     on_finish: Callable[[], None] | None = None
+    stop_owned: Callable[[], None] | None = None
+
+    def bind_owned_stop(self, callback: Callable[[], None]) -> None:
+        self.stop_owned = callback
+        if self.cancel_event.is_set():
+            callback()
 
 
 def stream_chat(
@@ -97,7 +102,7 @@ def stream_chat(
         "stream": True,
         "run_id": normalized_run_id,
         "_guidance_queue": active.guidance,
-        "_cancel_subagents_event": active.cancel_subagents_event,
+        "_bind_owned_stop": active.bind_owned_stop,
         "_history_active_key": service._interactive_active_key(
             name, normalized_client, source=normalized_source
         ),

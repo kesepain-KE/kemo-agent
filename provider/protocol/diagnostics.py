@@ -23,6 +23,8 @@ _MAX_DIAGNOSTIC_NODES = 2048
 _MAX_DIAGNOSTIC_COLLECTION_ITEMS = 512
 _SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9_.:/-]+$")
 _SAFE_FINISH_REASON_RE = re.compile(r"^[a-z0-9_.:-]{1,64}$")
+_SAFE_ARGUMENT_PATH_RE = re.compile(r"arguments(?:\.[A-Za-z_][A-Za-z0-9_-]*|\[[0-9]{1,6}\])*")
+_SCHEMA_PATH_ERROR_KINDS = frozenset({"type", "enum", "minimum", "maximum", "min_length", "max_length"})
 _NON_RETRYABLE_INCOMPLETE_REASONS = frozenset(
     {
         "cancel",
@@ -520,15 +522,31 @@ def safe_invalid_tool_details(value: Any) -> dict[str, Any]:
         for item in invalid_calls[:_MAX_INVALID_TOOL_CALLS]:
             if not isinstance(item, dict):
                 continue
-            safe_calls.append(
-                invalid_tool_call_diagnostic(
-                    call_id=item.get("call_id"),
-                    name=item.get("name") or item.get("tool_name"),
-                    raw_arguments=(checked_492 if isinstance(checked_492 := item.get("arguments_raw"), str) else item.get("raw_arguments")),
-                    parse_error=item.get("parse_error"),
-                    arguments_diagnostic=item.get("arguments_diagnostic"),
-                )
+            call = invalid_tool_call_diagnostic(
+                call_id=item.get("call_id"),
+                name=item.get("name") or item.get("tool_name"),
+                raw_arguments=(checked_492 if isinstance(checked_492 := item.get("arguments_raw"), str) else item.get("raw_arguments")),
+                parse_error=item.get("parse_error"),
+                arguments_diagnostic=item.get("arguments_diagnostic"),
             )
+            validation = item.get("validation_error")
+            if isinstance(validation, dict):
+                errors = validation.get("errors")
+                fields = []
+                for error in errors[:8] if isinstance(errors, list) else ():
+                    if not isinstance(error, dict):
+                        continue
+                    kind, path = error.get("kind"), error.get("path")
+                    if (isinstance(kind, str) and kind in _SCHEMA_PATH_ERROR_KINDS
+                            and isinstance(path, str) and len(path) <= _MAX_IDENTIFIER_CHARS
+                            and _SAFE_ARGUMENT_PATH_RE.fullmatch(path)
+                            and redact_diagnostic_text(path) == path):
+                        fields.append({"kind": kind, "path": path})
+                if fields:
+                    call["validation_error"] = {"errors": fields}
+                if item.get("parse_error") is None:
+                    call.pop("parse_error")
+            safe_calls.append(call)
     if safe_calls:
         result["invalid_tool_calls"] = safe_calls
     return result

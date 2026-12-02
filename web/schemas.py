@@ -61,11 +61,21 @@ class GuidanceBody(BaseModel):
         return self
 
 
+class GuidanceHandoffBody(BaseModel):
+    user: str
+    source: Literal["web", "app"] = "web"
+    session_id: str = Field(min_length=1, max_length=128)
+    guidance_id: str = Field(min_length=1, max_length=160)
+    execution_id: str = Field(min_length=1, max_length=160)
+    action: Literal["background", "stop", "wait"]
+
+
 class RunCancelBody(BaseModel):
     user: str
     source: str = Field(default="web", pattern="^(web|app)$")
     session_id: str = Field(min_length=1, max_length=128)
-    cancel_subagents: StrictBool = False
+    # Accepted from older clients; stopping always cascades to owned work.
+    cancel_subagents: StrictBool = True
 
 
 class WorkspaceAgentGuideBody(BaseModel):

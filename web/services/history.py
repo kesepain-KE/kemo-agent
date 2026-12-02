@@ -6,6 +6,7 @@ from pathlib import Path
 from run.cards import card_read_connection, session_key
 from run.history import session_record
 from run.extensions import public_media_assets
+from run.tools import stop_snapshot_arguments
 from web.errors import NotFoundError, WebServiceError
 from web.services._paths import _reject_link_path, _safe_relative_target
 from web.services.native_media import media_inputs
@@ -223,9 +224,12 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
         elif row["raw_kind"] in {"tool_call", "tool_result"}:
             original = payload if row["raw_kind"] == "tool_call" else payload["original_call"]
             eid, call_id = payload["execution_id"], row["tool_call_id"]
+            state = payload.get("execution") or {}
+            displayed_eid = state.get("original_execution_id") or eid
             # Older service exits remain RAW for pagination, without a tool card.
             if (row["event_key"] == f"shell-result:{eid}"
-                    and original.get("arguments", {}).get("completion_mode") == "detached"):
+                    and original.get("arguments", {}).get("completion_mode") == "detached"
+                    and state.get("status") != "cancelled" and displayed_eid == eid):
                 continue
             execution = executions.get(eid, {})
             if (execution.get("status") == "interrupted_unknown"
@@ -236,9 +240,18 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
             result = payload.get("result")
             # Latest durable execution truth supersedes an older timeout notice.
             # The historical receipt remains RAW, including its original status.
-            state = execution or payload.get("execution") or {}
+            state = execution or state
             live = bool(state.get("execution_live", execution.get("execution_live", False)))
-            if live:
+            if state.get("status") == "cancelled":
+                status = "cancelled"
+            elif state.get("status") == "stop_exit_unconfirmed" or (
+                live and saved.get("stop_reason") == "stop_exit_unconfirmed"
+                and state.get("status") in {"running", "cancelling"}
+            ):
+                status = "stop_exit_unconfirmed"
+            elif state.get("status") == "cancelling":
+                status = "cancelling"
+            elif live:
                 status = ("timed_out_running" if state.get("status") in {
                     "timed_out_running", "interrupted_unknown"} else "running")
             elif state.get("status") == "handed_off":
@@ -246,7 +259,7 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
             else:
                 status = ("success" if state.get("status") in {"completed", "duplicate_reused"}
                           and isinstance(result, dict) and result.get("ok") is True else "error")
-            previous = trace["tools"].get(eid)
+            previous = trace["tools"].get(displayed_eid)
             if row["raw_kind"] == "tool_call" and previous:
                 continue
             body = (result.get("result") if isinstance(result, dict) and "result" in result
@@ -262,18 +275,19 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
                 saved_media = {item["asset_id"]: item for item in metric["media_inputs"]
                                if item.get("tool_call_id") == call_id}
                 attached = [saved_media.get(item["asset_id"], item) for item in attached]
+            visible_original = stop_snapshot_arguments(original)
             tool = {
-                "call_id": call_id, "execution_id": eid, "name": original["name"], "status": status,
+                "call_id": call_id, "execution_id": displayed_eid, "name": original["name"], "status": status,
                 "seq": row["seq"], "elapsed_ms": state.get(
                     "duration_ms", (payload.get("execution") or {}).get("duration_ms", 0)),
-                "arguments_text": _tool_text_preview(original.get("arguments", {}))[0],
+                "arguments_text": _tool_text_preview(visible_original["arguments"])[0],
                 "arguments_truncated": False, "result_text": _tool_text_preview(result)[0] if result is not None else "",
-                "result_truncated": False, "original_call": original,
+                "result_truncated": False, "original_call": visible_original,
                 "artifacts": _artifacts(service, name, body.get("artifacts") if isinstance(body, dict) else None),
                 "media_inputs": attached,
             }
             card["tool"] = tool
-            trace["tools"][eid] = tool
+            trace["tools"][displayed_eid] = tool
     for trace in traces.values():
         trace["tools"] = list(trace["tools"].values())
     first, last = (rows[0]["seq"], rows[-1]["seq"]) if rows else (0, 0)

@@ -289,7 +289,8 @@ def test_web_startup_inspection_reconciles_lost_provider_owner_without_replay(ro
     assert history.cards == cards
 
 
-def test_web_sweep_preserves_terminal_shell_job_with_uncommitted_receipt(root):
+@pytest.mark.parametrize("stop_first", [True, False], ids=["stop-first", "finish-first"])
+def test_web_sweep_preserves_terminal_shell_job_with_uncommitted_receipt(root, monkeypatch, stop_first):
     from run.agents import TaskCoordinator
     from run.tools.background_jobs import prepare_background_job, publish_background_result, read_background_job
     from run.tools.background_worker import _finish
@@ -305,6 +306,7 @@ def test_web_sweep_preserves_terminal_shell_job_with_uncommitted_receipt(root):
         "_cardstream_meter_key": store.meter.key,
         "_cancel_subagents_event": threading.Event(),
     })
+    monkeypatch.setattr(coordinator, "_deadline", time.monotonic)
     coordinator.ensure_started()
     call = {"name": "shell", "arguments": {}}
     execution, _ = integration.register_tool("shell-call", call)
@@ -319,15 +321,22 @@ def test_web_sweep_preserves_terminal_shell_job_with_uncommitted_receipt(root):
     integration.tool_result(execution["execution_id"], {"ok": True, "job_id": job_id},
                             status="completed", duration_ms=1)
     assert not integration.live_executions()
-    receipt = require_present(coordinator.finish("cancelled", defer_terminal=True))
-    assert receipt["status"] == "partial"
-    # The host can stop after committing the response, before sealing the root ledger.
-    integration.finish("partial", metadata=receipt)
-
+    status = "cancelled" if stop_first else "completed"
     with patch("run.tools.background_notifications.persist_shell_result", side_effect=OSError("test-only receipt write failure")):
-        _finish(root, "alice", job_id, exit_code=0, output_tail=["late result"])
+        if not stop_first:
+            _finish(root, "alice", job_id, exit_code=0, output_tail=["shell output"])
+        receipt = require_present(coordinator.finish("cancelled", defer_terminal=True))
+        assert receipt["status"] == "partial"
+        # The host can stop after committing the response, before sealing the root ledger.
+        integration.finish("partial", metadata=receipt)
+        if stop_first:
+            stopping = read_background_job(root, "alice", job_id)
+            assert stopping["status"] == "cancelling" and stopping["run_stop_requested"] is True
+            _finish(root, "alice", job_id, exit_code=0, output_tail=["shell output"])
         terminal = read_background_job(root, "alice", job_id)
-        assert terminal["status"] == "completed" and not terminal.get("card_result_seq")
+        assert terminal["status"] == status and not terminal.get("card_result_seq")
+        assert terminal["cancel_requested"] is stop_first
+        assert terminal["card_result_error_type"] == "OSError"
         result = inspect_stale_web_sessions(root, "alice", idle_seconds=5400, now=time.time() + 6000)
 
     lifecycle = require_present(find_record(root, "alice", "web", sid))["lifecycle"]
@@ -337,6 +346,9 @@ def test_web_sweep_preserves_terminal_shell_job_with_uncommitted_receipt(root):
     )
     cards = [card for card in store.raw_page("web", sid) if card.event_key == f"shell-result:{job_id}"]
     assert len(cards) == 1 and cards[0].seq == published["card_result_seq"]
+    assert cards[0].raw_payload["execution"]["status"] == status
+    assert cards[0].raw_payload["result"]["ok"] is not stop_first
+    assert cards[0].raw_payload["result"]["output_tail"] == ["shell output"]
 
 
 def test_stale_processing_claim_can_return_to_offline_recovery(root):

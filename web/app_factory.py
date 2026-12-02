@@ -25,6 +25,7 @@ from web.streaming import (
 
 from web.schemas import ChatBody as _AnnotationChatBody
 from web.schemas import GuidanceBody as _AnnotationGuidanceBody
+from web.schemas import GuidanceHandoffBody as _AnnotationGuidanceHandoffBody
 from fastapi.responses import JSONResponse as _AnnotationJSONResponse
 from web.schemas import LoginBody as _AnnotationLoginBody
 from fastapi import Request as _AnnotationRequest
@@ -387,14 +388,20 @@ def create_app(
             mode=body.mode,
         )
 
+    @app.post("/api/runs/{run_id}/guidance/handoff")
+    def choose_guidance_handoff(run_id: str, body: _AnnotationGuidanceHandoffBody) -> dict[str, Any]:
+        return getattr(backend, "choose_guidance_handoff")(
+            body.user, run_id, body.guidance_id, body.execution_id, body.action,
+            source=body.source, session_id=body.session_id,
+        )
+
     @app.post("/api/runs/{run_id}/cancel")
-    async def cancel_run(run_id: str, body: _AnnotationRunCancelBody) -> dict[str, Any]:
+    def cancel_run(run_id: str, body: _AnnotationRunCancelBody) -> dict[str, Any]:
         return getattr(backend, "cancel_run")(
             body.user,
             run_id,
             source=body.source,
             session_id=body.session_id,
-            cancel_subagents=body.cancel_subagents,
         )
 
     @app.post("/api/chat")

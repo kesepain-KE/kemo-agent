@@ -219,12 +219,13 @@ def validate_settings_document(config: dict[str, Any]) -> None:
     """Validate one merged document with the rules the runtime itself applies."""
     from provider.retry import RetryManager
     from run.config import (
-        media_asset_ttl_seconds, memory_prompt_injection,
+        media_asset_ttl_seconds, media_local_path_roots, memory_prompt_injection,
         parse_prompt_settings, validate_cardstream_settings,
     )
 
     validate_cardstream_settings(config)
     media_asset_ttl_seconds(config)
+    media_local_path_roots(config)
     for kind in ("tiered", "important"):
         memory_prompt_injection(config, kind=kind)
     parse_prompt_settings(config)
