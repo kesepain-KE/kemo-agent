@@ -50,9 +50,8 @@
 .empty svg { color: var(--brand); }
 .empty strong { color: var(--text-2); font-size: .8125rem; }
 .empty span { max-width: 240px; font-size: .6875rem; line-height: 1.55; }
-.spinning { animation: spin .85s linear infinite; }
+.spinning { animation: kemo-spin .85s linear infinite; }
 
-@keyframes spin { to { transform: rotate(360deg); } }
 
 @media (max-width: 780px) {
   .body { padding: 12px !important; }

@@ -1,4 +1,5 @@
 import { t as tr, useLanguage } from '../i18n'
+import { useEffect, useState } from 'react'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { createPortal } from 'react-dom'
 import { Archive, LoaderCircle, X } from 'lucide-react'
@@ -41,17 +42,51 @@ export function ReadOnlySessionHistoryDialog({
   session: SessionSummary | null
   onClose: () => void
 }) {
-  if (!session) return null
-  return <ReadOnlySessionHistoryDialogContent user={user} session={session} onClose={onClose} />
+  // 退场动画：session 置空后先播放 150ms 淡出再卸载；减弱动效时立即卸载。
+  const [renderedSession, setRenderedSession] = useState(session)
+  const [closing, setClosing] = useState(false)
+
+  useEffect(() => {
+    if (session) {
+      setRenderedSession(session)
+      setClosing(false)
+      return
+    }
+    if (!renderedSession) return
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      setRenderedSession(null)
+      return
+    }
+    setClosing(true)
+  }, [session, renderedSession])
+
+  useEffect(() => {
+    if (!closing) return
+    const timer = window.setTimeout(() => {
+      setRenderedSession(null)
+      setClosing(false)
+    }, 150)
+    return () => window.clearTimeout(timer)
+  }, [closing])
+
+  if (!renderedSession) return null
+  return <ReadOnlySessionHistoryDialogContent
+    user={user}
+    session={renderedSession}
+    closing={closing}
+    onClose={closing ? () => undefined : onClose}
+  />
 }
 
 function ReadOnlySessionHistoryDialogContent({
   user,
   session,
+  closing,
   onClose,
 }: {
   user: string
   session: SessionSummary
+  closing: boolean
   onClose: () => void
 }) {
   useLanguage()
@@ -91,8 +126,8 @@ function ReadOnlySessionHistoryDialogContent({
       : '历史归档暂时读取失败，请稍后重试。'
 
   return createPortal(
-    <div className={styles.layer} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
-      <section className={styles.dialog} role="dialog" aria-modal="true" aria-label="只读历史归档">
+    <div className={`${styles.layer} ${closing ? styles.closing : ''}`} onMouseDown={(event) => { if (event.target === event.currentTarget && !closing) onClose() }}>
+      <section className={styles.dialog} role="dialog" aria-modal="true" aria-hidden={closing || undefined} aria-label="只读历史归档">
         <header className={styles.header}>
           <span className={styles.icon}><Archive size={19} /></span>
           <span className={styles.heading}>

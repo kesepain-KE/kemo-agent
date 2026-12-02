@@ -102,8 +102,7 @@
 .expanded .pageHeader, .expanded .scopeNav, .expanded .moduleList, .expanded .functionTabs, .expanded .separator, .expanded .moduleHeader { display: none; }
 .expanded .columns { display: flex; min-height: 0; }
 .expanded .details { flex: 1; }
-.spinning { animation: spin 1s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
+.spinning { animation: kemo-spin .85s linear infinite; }
 @media (max-width: 1150px) {
   .workbench { padding: 18px; }
   .pageHeader { align-items: flex-start; flex-wrap: wrap; }

@@ -9,7 +9,10 @@
   box-shadow: 0 9px 26px rgba(31, 31, 31, .055);
   color: var(--text);
   overflow: hidden;
+  animation: widgetCardIn .24s var(--ease-out, ease-out) both;
 }
+
+@keyframes widgetCardIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 
 .header {
   min-width: 0;
@@ -495,7 +498,7 @@
 .feedback p { margin: .35rem 0 0; color: var(--text-2); font-size: .72rem; line-height: 1.6; }
 .pending { border-color: color-mix(in srgb, var(--brand) 24%, var(--line)); background: color-mix(in srgb, var(--brand-soft) 34%, var(--surface-2)); color: var(--brand); }
 .invalid { border-color: color-mix(in srgb, var(--amber) 28%, var(--line)); background: color-mix(in srgb, var(--amber-soft) 34%, var(--surface-2)); color: var(--amber); }
-.spinner { animation: widget-spin .85s linear infinite; }
+.spinner { animation: kemo-spin .85s linear infinite; }
 
 .neutral { color: var(--text-2); }
 .brand { color: var(--brand); border-color: color-mix(in srgb, var(--brand) 24%, var(--line)); background-color: color-mix(in srgb, var(--brand-soft) 45%, var(--surface-2)); }
@@ -503,7 +506,6 @@
 .warning { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 28%, var(--line)); background-color: color-mix(in srgb, var(--amber-soft) 42%, var(--surface-2)); }
 .danger { color: var(--red); border-color: color-mix(in srgb, var(--red) 28%, var(--line)); background-color: color-mix(in srgb, var(--red-soft) 42%, var(--surface-2)); }
 
-@keyframes widget-spin { to { transform: rotate(360deg); } }
 
 @media (max-width: 620px) {
   .widget { padding: .8rem; border-radius: 13px; }

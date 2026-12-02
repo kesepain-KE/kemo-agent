@@ -72,7 +72,7 @@
 .state small { color: inherit; }
 .busyOverlay { position: absolute; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; gap: .45rem; border-radius: 12px; background: color-mix(in srgb, var(--surface-elevated) 82%, transparent); color: var(--brand); font-size: .68rem; font-weight: 750; }
 .previewText { margin: 0; color: inherit; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
-.spinning { animation: module-panel-spin .85s linear infinite; }
+.spinning { animation: kemo-spin .85s linear infinite; }
 
 @container (max-width: 50rem) {
   .quarter, .third { grid-column: span 6; }
@@ -82,7 +82,6 @@
   .quarter, .third, .half { grid-column: span 12; }
 }
 
-@keyframes module-panel-spin { to { transform: rotate(360deg); } }
 
 @media (prefers-reduced-motion: reduce) {
   .switch span { transition: none; }

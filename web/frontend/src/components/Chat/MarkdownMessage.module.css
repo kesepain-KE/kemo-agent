@@ -3,11 +3,11 @@
   overflow-wrap: anywhere;
 }
 
-.markdownBody > :first-child {
+:is(.markdownBody, :global(.markdown-text)) > :first-child {
   margin-top: 0;
 }
 
-.markdownBody > :last-child {
+:is(.markdownBody, :global(.markdown-text)) > :last-child {
   margin-bottom: 0;
 }
 
@@ -47,6 +47,10 @@
   margin: 0.8em 0;
   border-radius: 8px;
 }
+
+.markdownBody:not(.streaming) :global(.markdown-text) :is(p, li) { text-wrap: pretty; }
+
+.markdownBody:not(.streaming) :global(.markdown-text) :is(h1, h2, h3) { text-wrap: balance; }
 
 .streaming {
   overflow-anchor: none;
@@ -144,7 +148,8 @@
   overflow-x: auto;
   border: 0;
   border-radius: 0;
-  background: var(--surface-2);
+  background: var(--code-bg);
+  color: var(--code-text);
   white-space: pre;
 }
 
@@ -208,9 +213,25 @@
   line-height: 1.6;
 }
 
-.markdownBody :global(.hljs) {
-  background: transparent;
-}
+.codeBlockWrapper :global(.hljs-keyword),
+.codeBlockWrapper :global(.hljs-literal),
+.codeBlockWrapper :global(.hljs-selector-tag) { color: var(--syn-key); font-weight: var(--wght-strong); }
+
+.codeBlockWrapper :global(.hljs-string),
+.codeBlockWrapper :global(.hljs-regexp) { color: var(--syn-str); }
+
+.codeBlockWrapper :global(.hljs-number) { color: var(--syn-num); }
+
+.codeBlockWrapper :global(.hljs-title),
+.codeBlockWrapper :global(.hljs-attr) { color: var(--syn-fn); }
+
+.codeBlockWrapper :global(.hljs-built_in),
+.codeBlockWrapper :global(.hljs-type) { color: var(--syn-typ); }
+
+.codeBlockWrapper :global(.hljs-comment) { color: var(--syn-cmt); font-style: italic; }
+
+.codeBlockWrapper :global(.hljs-emphasis) { font-style: italic; }
+.codeBlockWrapper :global(.hljs-strong) { font-weight: var(--wght-strong); }
 
 @media (max-width: 620px) {
   .codeBlockWrapper pre {

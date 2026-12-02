@@ -1,5 +1,5 @@
 import { t as tr } from '../i18n'
-import { useEffect, useId, useRef } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import styles from './GlobalConfirmDialog.module.css'
@@ -54,12 +54,39 @@ export function GlobalConfirmDialog({
   const confirmRef = useRef<HTMLButtonElement>(null)
   const pendingRef = useRef(pending)
   const onCancelRef = useRef(onCancel)
+  // 退场动画：open 变 false 后先播放 150ms 淡出，再真正卸载；减弱动效时立即卸载。
+  const [rendered, setRendered] = useState(open)
+  const [closing, setClosing] = useState(false)
 
   pendingRef.current = pending
   onCancelRef.current = onCancel
 
   useEffect(() => {
-    if (!open || typeof document === 'undefined') return
+    if (open) {
+      setRendered(true)
+      setClosing(false)
+      return
+    }
+    if (!rendered) return
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      setRendered(false)
+      return
+    }
+    setClosing(true)
+  }, [open, rendered])
+
+  useEffect(() => {
+    if (!closing) return
+    const timer = window.setTimeout(() => {
+      setRendered(false)
+      setClosing(false)
+    }, 150)
+    return () => window.clearTimeout(timer)
+  }, [closing])
+
+  useEffect(() => {
+    // open=false 时立即释放滚动锁并归还焦点；视觉退场由 rendered 单独维持。
+    if (!open || !rendered || typeof document === 'undefined') return
 
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     const previousOverflow = document.body.style.overflow
@@ -97,15 +124,15 @@ export function GlobalConfirmDialog({
       document.body.style.overflow = previousOverflow
       if (previousFocus?.isConnected) previousFocus.focus()
     }
-  }, [open])
+  }, [open, rendered])
 
-  if (!open || typeof document === 'undefined') return null
+  if (!rendered || typeof document === 'undefined') return null
 
   return createPortal(
     <div
-      className={styles.overlay}
+      className={`${styles.overlay} ${closing ? styles.closing : ''}`}
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !pending) onCancel()
+        if (event.target === event.currentTarget && !pending && !closing) onCancel()
       }}
     >
       <section
@@ -113,6 +140,7 @@ export function GlobalConfirmDialog({
         className={`${styles.dialog} ${styles[tone]}`}
         role="alertdialog"
         aria-modal="true"
+        aria-hidden={closing || undefined}
         aria-labelledby={titleId}
         aria-describedby={descriptionId}
       >

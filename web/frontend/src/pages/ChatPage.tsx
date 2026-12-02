@@ -1,5 +1,6 @@
 import { Fragment, Suspense, lazy, type MouseEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useIsMutating, useQuery, useQueryClient } from '@tanstack/react-query'
+import { copyFeedbackDuration } from '../utils/copyFeedback'
 import {
   Check,
   ChevronDown,
@@ -177,6 +178,8 @@ export function ChatPage() {
   } | null>(null)
   const [editedSources, setEditedSources] = useState<Set<string>>(() => new Set())
   const [copiedItem, setCopiedItem] = useState('')
+  const copyTimer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(copyTimer.current), [])
   const [knowledgeDrawerOpen, setKnowledgeDrawerOpen] = useState(false)
   const [capabilityDrawerOpen, setCapabilityDrawerOpen] = useState(false)
   const [conversationBusy, setConversationBusy] = useState<ConversationCommandAction | 'edit' | ''>('')
@@ -209,6 +212,13 @@ export function ChatPage() {
   } | null>(null)
   const [navigationTarget, setNavigationTarget] = useState<{ id: string } | null>(null)
   const navigationTargetRef = useRef(navigationTarget)
+  const followReveal = useCallback(() => {
+    const element = scrollRef.current
+    if (element && followOutputRef.current && !loadingEarlierRef.current) {
+      element.scrollTop = element.scrollHeight
+      lastScrollTopRef.current = element.scrollTop
+    }
+  }, [])
   const finishMessageNavigation = useCallback((error?: string) => {
     navigationTargetRef.current = null
     setNavigationTarget(null)
@@ -333,6 +343,19 @@ export function ChatPage() {
   const persistedUserMessages = historyData?.pagination?.integration_count
     ?? historyData?.messages.filter((message) => message.role === 'user').length
     ?? 0
+  const conversationKey = `${user}\0${liveSessionId}`
+  const snapshotRevision = liveRun?.snapshotRevision
+  const displayedStream = useRef({ key: conversationKey, revision: snapshotRevision, seen: liveItems })
+  const entering = displayedStream.current.key !== conversationKey || displayedStream.current.revision !== snapshotRevision
+  const seenOnEntry = entering ? liveItems : displayedStream.current.seen
+  useLayoutEffect(() => {
+    if (entering) displayedStream.current = { key: conversationKey, revision: snapshotRevision, seen: liveItems }
+  }, [conversationKey, snapshotRevision, entering, liveItems])
+  const savedOnEntry = useMemo(() => new Set(seenOnEntry), [seenOnEntry])
+  const revealItems = useMemo(() => new Set(!stopping
+    ? liveItems.filter(item => !savedOnEntry.has(item) && (item.kind === 'reasoning' ? item.streaming
+        : item.kind === 'message' && item.role === 'assistant' && item.streaming))
+    : []), [liveItems, stopping, savedOnEntry])
   const handoffReady = liveRun?.phase === 'awaiting_history'
     && (!liveRun.recovered || historyQuery.dataUpdatedAt >= (liveRun.historyUpdatedAfter || 0))
     && persistedUserMessages > liveRun.historyUserMessages
@@ -778,7 +801,8 @@ export function ChatPage() {
   const copyMessage = async (id: string, content: string) => {
     await copyText(content)
     setCopiedItem(id)
-    window.setTimeout(() => setCopiedItem((current) => current === id ? '' : current), 1200)
+    window.clearTimeout(copyTimer.current)
+    copyTimer.current = window.setTimeout(() => setCopiedItem((current) => current === id ? '' : current), copyFeedbackDuration())
   }
 
   const queueFollowUp = () => {
@@ -991,7 +1015,7 @@ export function ChatPage() {
     && plan.session_id === sessionId && (plan.source || 'web') === 'web'
     && ['pending', 'approved', 'paused', 'failed'].includes(plan.status))
   const dockedPlan = requestedPlan ? resolvePlan(requestedPlan) : selectDockedPlan(renderedSessionPlans) ?? selectDockedPlan(persistedSessionPlans)
-  const stopCurrentRun = async (cancelSubagents = false) => {
+  const stopCurrentRun = async () => {
     if (dockedPlan?.status === 'running') {
       void commandPlanStatus(dockedPlan, 'pause')
     }
@@ -1001,7 +1025,7 @@ export function ChatPage() {
     if (!targetUser || !targetSession || !targetRunId || stopping) return
     setStopping(true, targetUser, targetSession, targetRunId, chatRunToken)
     const accepted = await executeStopRequest(
-      () => cancelRun(targetUser, targetRunId, targetSession, 'web', cancelSubagents),
+      () => cancelRun(targetUser, targetRunId, targetSession),
       (error) => {
         const message = error instanceof Error
           ? `紧急停止请求失败：${error.message}`
@@ -1132,7 +1156,10 @@ export function ChatPage() {
     finishMessageNavigation()
     followOutputRef.current = true
     setShowFollowOutput(false)
-    if (typeof element.scrollTo === 'function') element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
+    if (typeof element.scrollTo === 'function') element.scrollTo({
+      top: element.scrollHeight,
+      behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+    })
     else element.scrollTop = element.scrollHeight
   }
   const referenceKnowledge = (document: KnowledgeDocumentSummary) => {
@@ -1189,13 +1216,13 @@ export function ChatPage() {
   const showWelcome = sessionWritable && items.length === 0 && !editingSource
 
   return <><ChatPageView {...{
-    showWelcome, scrollRef, handleChatScroll, handleChatContentClick, sessionId, historyQuery, sessionWritable, persistedRunStatus,
+    showWelcome, scrollRef, handleChatScroll, handleChatContentClick, sessionId, historyQuery, sessionWritable, persistedRunStatus, effectiveRunId,
     user, overview, reasoningControl, activePlan, dockedPlan, activeTaskOpen, setActiveTaskOpen, navigate, setDraft,
     recentTasks,
     tokenTotal: runtimeTokensQuery.data?.tokens.total_tokens,
     tokenCacheRate: runtimeTokensQuery.data?.tokens.cache_rate,
     outputTokens: runtimeTokensQuery.data?.tokens.received_tokens,
-    liveItems, items, historyData, conversationBlocks, userAvatarUrl,
+    liveItems, items, historyData, conversationBlocks, userAvatarUrl, revealItems, followReveal,
     editedSources, running, lastUserMessage, editAndResend, conversationBusy, conversationFeedback, setConversationFeedback, copyMessage, copiedItem,
     resolvePlan, revealPlan, showFollowOutput, resumeFollowingOutput, userMessageMarkers, totalRounds,
     navigatingMessage: Boolean(navigationTarget), jumpToUserMessage, runRetryNotice, setRunErrorNotice, runErrorNotice,

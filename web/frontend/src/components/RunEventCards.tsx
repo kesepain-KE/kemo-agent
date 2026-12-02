@@ -1,10 +1,14 @@
 import { t as tr, useLanguage } from '../i18n'
-import { memo, useEffect, useRef, useState } from 'react'
-import { AlertCircle, Check, CheckCircle2, ChevronDown, Copy, LoaderCircle, Wrench } from 'lucide-react'
-import type { ChatItem } from '../types/api'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { copyFeedbackDuration } from '../utils/copyFeedback'
+import { AlertCircle, ArrowDownRight, Check, CheckCircle2, ChevronDown, Clock, Copy, LoaderCircle, Square, Wrench } from 'lucide-react'
+import { chooseGuidanceHandoff } from '../api/streamClient'
+import { ApiError } from '../api/transport'
+import type { ChatItem, GuidanceHandoffAction } from '../types/api'
 import { copyText } from '../utils/clipboard'
 import { ShellJobLink } from './workspace/ShellJobLink'
 import { NativeMediaLinks } from './NativeMediaLinks'
+import { StreamText, useLiveTextMotion, useStreamResize, useStreamTextStart } from './Chat/StreamText'
 
 const SENSITIVE_ARGUMENT_KEY = /(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|authorization|cookie|credential|private[_-]?key)/i
 
@@ -122,56 +126,78 @@ function escapeToolString(value: string, multiline = false) {
     .replace(/\t/g, multiline ? '\t' : '\\t')
 }
 
-export const ReasoningTrace = memo(function ReasoningTrace({ item }: { item: Extract<ChatItem, { kind: 'reasoning' }> }) {
+export const ReasoningTrace = memo(function ReasoningTrace({ item, reveal = false, toolBoundary, onRevealLayout }: {
+  item: Extract<ChatItem, { kind: 'reasoning' }>; reveal?: boolean; toolBoundary?: string; onRevealLayout?: () => void
+}) {
   useLanguage()
-  const [open, setOpen] = useState(item.streaming)
+  const streaming = Boolean(item.streaming)
+  const [disclosure, setDisclosure] = useState({ streaming, open: streaming })
+  const open = disclosure.streaming === streaming ? disclosure.open : streaming
+  if (disclosure.streaming !== streaming) setDisclosure({ streaming, open })
   const [copied, setCopied] = useState(false)
-  const wasStreaming = useRef(item.streaming)
+  const copyTimer = useRef<number | undefined>(undefined)
   const bodyRef = useRef<HTMLDivElement | null>(null)
+  const textRef = useRef<HTMLPreElement | null>(null)
   const followBodyRef = useRef(true)
+  const [following, setFollowing] = useState(true)
+  const followBodyFrom = (value: boolean) => {
+    if (followBodyRef.current === value) return
+    followBodyRef.current = value
+    setFollowing(value)
+  }
+  const enabled = useLiveTextMotion(textRef, reveal && streaming && open && following)
+  const from = useStreamTextStart(item.content, enabled, toolBoundary)
 
-  useEffect(() => {
-    if (wasStreaming.current && !item.streaming) setOpen(false)
-    if (!wasStreaming.current && item.streaming) setOpen(true)
-    wasStreaming.current = item.streaming
-  }, [item.streaming])
-
-  useEffect(() => {
+  const followBody = useCallback(() => {
     const body = bodyRef.current
-    if (!body || !open || !item.streaming || !followBodyRef.current) return
-    const frame = window.requestAnimationFrame(() => {
-      body.scrollTop = body.scrollHeight
-    })
+    if (body && followBodyRef.current) body.scrollTop = body.scrollHeight
+  }, [])
+  const followLayout = useCallback(() => {
+    followBody()
+    onRevealLayout?.()
+  }, [followBody, onRevealLayout])
+  useStreamResize(textRef, streaming && open ? followLayout : undefined)
+
+  useEffect(() => () => window.clearTimeout(copyTimer.current), [])
+
+  useEffect(() => {
+    if (!open || !streaming) return
+    const frame = window.requestAnimationFrame(followBody)
     return () => window.cancelAnimationFrame(frame)
-  }, [item.content, item.streaming, open])
+  }, [item.content, open, streaming, followBody])
 
   const copy = async () => {
     await copyText(item.content)
     setCopied(true)
-    window.setTimeout(() => setCopied(false), 1200)
+    window.clearTimeout(copyTimer.current)
+    copyTimer.current = window.setTimeout(() => setCopied(false), copyFeedbackDuration())
   }
-  const toggle = () => setOpen((value) => {
-    if (!value) followBodyRef.current = true
-    return !value
-  })
+  const toggle = () => {
+    if (!open) followBodyFrom(true)
+    setDisclosure({ streaming, open: !open })
+  }
   return (
-    <article className={`trace ${item.streaming ? 'streaming' : 'complete'} ${open ? 'open' : ''}`}>
+    <article className={`trace ${streaming ? 'streaming' : 'complete'} ${open ? 'open' : ''}`}>
       <button className="trace-head" onClick={toggle} aria-expanded={open}>
-        <span>{item.streaming ? '正在思考' : '思考过程'}</span><ChevronDown size={15} />
+        <span>{streaming ? '正在思考' : '思考过程'}</span><ChevronDown size={15} />
       </button>
+      <div className="trace-collapse" inert={!open} aria-hidden={!open}><div>
       <div
         className="trace-body"
         ref={bodyRef}
         onScroll={(event) => {
           const element = event.currentTarget
-          followBodyRef.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 32
+          followBodyFrom(element.scrollHeight - element.scrollTop - element.clientHeight <= 32)
         }}
       >
-        <pre>{item.content || '等待内容…'}</pre>
+        <pre ref={textRef}>
+          {item.content ? <StreamText text={item.content} from={from} /> : '等待内容…'}
+        </pre>
         <div className="trace-body-actions">
-          <button className="event-copy-btn" onClick={() => void copy()} disabled={!item.content} aria-label="复制思考过程">{copied ? <Check size={13} /> : <Copy size={13} />}{copied ? tr('已复制') : tr('复制')}</button>
+          <button className={`event-copy-btn ${copied ? 'copy-feedback' : ''}`} onClick={() => void copy()} disabled={!item.content} aria-label="复制思考过程">{copied ? <Check size={13} /> : <Copy size={13} />}{copied ? tr('已复制') : tr('复制')}</button>
         </div>
       </div>
+      </div></div>
     </article>
   )
 })
@@ -179,6 +205,7 @@ export const ReasoningTrace = memo(function ReasoningTrace({ item }: { item: Ext
 export const ToolCallCard = memo(function ToolCallCard({ item, user = '', sessionId = '' }: { item: Extract<ChatItem, { kind: 'tool' }>; user?: string; sessionId?: string }) {
   useLanguage()
   const [open, setOpen] = useState(false)
+  const [mounted, setMounted] = useState(false)
   const [liveElapsedMs, setLiveElapsedMs] = useState(0)
   const elapsedStartedAt = useRef(Date.now())
 
@@ -188,21 +215,25 @@ export const ToolCallCard = memo(function ToolCallCard({ item, user = '', sessio
     setLiveElapsedMs(0)
     const timer = window.setInterval(() => {
       setLiveElapsedMs(Date.now() - elapsedStartedAt.current)
-    }, 100)
+    }, 250)
     return () => window.clearInterval(timer)
   }, [item.status])
 
-  const body = open ? {
+  const body = useMemo(() => mounted ? {
     arguments: toolPayloadPreview(item.argumentsText, item.arguments ?? {}, item.argumentsTruncated),
     result: item.status === 'running'
       ? null
       : item.result === undefined && item.resultText === undefined
         ? '工具未返回结果'
       : toolPayloadPreview(item.resultText, item.result, item.resultTruncated),
-  } : null
+  } : null, [mounted, item.argumentsText, item.arguments, item.argumentsTruncated,
+    item.status, item.result, item.resultText, item.resultTruncated])
   const statusLabel = item.status === 'running' ? tr('运行中')
     : item.status === 'handed_off' ? tr('已转后台')
       : item.status === 'still_running' ? '超时后未确认退出'
+      : item.status === 'cancelling' ? tr('正在停止')
+      : item.status === 'cancelled' ? '已中断'
+      : item.status === 'stop_exit_unconfirmed' ? '未确认退出'
       : item.status === 'success' ? tr('已完成') : tr('失败')
   const argumentSummary = toolArgumentSummary(item.argumentsText, item.arguments)
   const elapsed = item.status === 'running'
@@ -210,7 +241,7 @@ export const ToolCallCard = memo(function ToolCallCard({ item, user = '', sessio
     : elapsedLabel(item.elapsedMs ?? liveElapsedMs)
   return (
     <article className={`tool-call ${open ? 'open' : ''}`}>
-      <button className="tool-call-head" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
+      <button className="tool-call-head" onClick={() => { setMounted(true); setOpen((value) => !value) }} aria-expanded={open}>
         <span className="tool-call-icon"><Wrench size={15} /></span>
         <span className="tool-call-copy"><strong>{item.name || '未知工具'}</strong></span>
         <span className="tool-call-summary" title={argumentSummary}>{argumentSummary}</span>
@@ -223,35 +254,82 @@ export const ToolCallCard = memo(function ToolCallCard({ item, user = '', sessio
             {item.status === 'handed_off' && statusLabel}
             {item.status === 'error' && <AlertCircle size={17} />}
             {item.status === 'still_running' && <AlertCircle size={17} />}
+            {item.status === 'cancelling' && <LoaderCircle className="spin tool-running-spinner" size={16} />}
+            {item.status === 'cancelled' && <Square size={14} />}
+            {item.status === 'stop_exit_unconfirmed' && <AlertCircle size={17} />}
           </span>
         </span>
       </button>
-      <ShellJobLink user={user} sessionId={sessionId} name={item.name} result={item.result} resultText={item.resultText} showId={item.status === 'handed_off'} />
+      <ShellJobLink user={user} sessionId={sessionId} name={item.name} result={item.result} resultText={item.resultText} handedOff={item.status === 'handed_off'} />
       <NativeMediaLinks user={user} item={item} />
+      <div className="tool-call-collapse" inert={!open} aria-hidden={!open}><div>
       {body && <div className="tool-call-body">
         {item.status === 'still_running' && <p role="status">超时后未确认退出，执行结果尚未确认，请先核对状态，勿重复执行。</p>}
         <div className="tool-call-grid">
           <div className="tool-call-panel"><label>输入参数</label><pre>{body.arguments}</pre></div>
           <div className={`tool-call-panel ${body.result === null ? 'waiting' : ''}`}>
-            <label>{tr("返回结果")}</label>
+            <label>{['cancelled', 'cancelling', 'stop_exit_unconfirmed'].includes(item.status) ? '结果快照（不完整）' : tr("返回结果")}</label>
             {body.result === null
               ? <div className="tool-result-waiting"><LoaderCircle className="spin tool-running-spinner" size={14} />工具仍在运行，完成后显示结果</div>
               : <pre>{body.result}</pre>}
           </div>
         </div>
       </div>}
+      </div></div>
     </article>
   )
 })
 
-export function GuidanceHandoffNotice({ item, user, sessionId }: {
-  item: Extract<ChatItem, { kind: 'guidance_handoff' }>; user: string; sessionId: string
-}) {
+const handoffOptions = {
+  background: { Icon: ArrowDownRight, label: '转后台并继续引导' },
+  stop: { Icon: Square, label: '停止此调用并继续引导' },
+  wait: { Icon: Clock, label: '继续等待' },
+}
+
+type HandoffNoticeProps = {
+  item: Extract<ChatItem, { kind: 'guidance_handoff' }>; user: string; sessionId: string; actionable: boolean
+}
+
+export function GuidanceHandoffNotice({ item, user, sessionId, actionable }: HandoffNoticeProps) {
   useLanguage()
-  return <div className="guidance-handoff-notice" role="status">
-    <span>{item.toolName ? `${item.toolName}：` : ''}{tr(item.content)}</span>
-    {item.jobId && <ShellJobLink user={user} sessionId={sessionId} name={item.toolName} result={{ job_id: item.jobId }} showId />}
+  const actions = item.actions
+  if (actions?.length && (!actionable || !item.runId || !sessionId)) return null
+  return <div className="guidance-handoff-notice">
+    <span role="status">{tr(item.content)}</span>
+    {actions?.length ? <GuidanceHandoffChoices key={actions.join(',')} item={item} user={user} sessionId={sessionId} /> : null}
   </div>
+}
+
+function GuidanceHandoffChoices({ item, user, sessionId }: Omit<HandoffNoticeProps, 'actionable'>) {
+  const locked = useRef(false)
+  const [disabled, setDisabled] = useState(false)
+  const [error, setError] = useState('')
+  const choose = async (action: GuidanceHandoffAction) => {
+    if (locked.current || !item.runId) return
+    locked.current = true
+    setDisabled(true)
+    setError('')
+    try {
+      await chooseGuidanceHandoff(user, sessionId, item.runId, item.guidanceId, item.executionId, action)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : tr('未能提交选择'))
+      if (!(err instanceof ApiError && [404, 409].includes(err.status))) {
+        locked.current = false
+        setDisabled(false)
+      }
+    }
+  }
+  return <>
+    <div className="guidance-handoff-actions" role="group" aria-label={tr('工具调用处理方式')}>
+      {item.actions?.map((action) => {
+        const { Icon, label } = handoffOptions[action]
+        return <button key={action} type="button" data-action={action} disabled={disabled} onClick={() => void choose(action)}>
+          <Icon size={13} aria-hidden="true" />{tr(label)}
+        </button>
+      })}
+    </div>
+    {error && <div role="alert">{error}</div>}
+  </>
 }
 
 function metric(value: unknown) {

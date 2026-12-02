@@ -93,7 +93,7 @@ describe('inline widget protocol', () => {
   it('does not detect widget-looking text inside a normal fenced code block', () => {
     const source = '````markdown\n```kemo-widget\n{"id":"example"}\n```\n````'
 
-    expect(splitInlineWidgets(source)).toEqual([{ type: 'markdown', source, key: 'markdown-0' }])
+    expect(splitInlineWidgets(source)).toEqual([{ type: 'markdown', source, key: 'markdown-0', offset: 0 }])
   })
 
   it('replaces widget JSON with fallback text when copying a reply', () => {

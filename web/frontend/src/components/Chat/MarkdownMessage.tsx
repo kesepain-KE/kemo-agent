@@ -1,5 +1,5 @@
 import { t as tr, useLanguage } from '../../i18n'
-import { type HTMLAttributes, type ReactNode, memo, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, type HTMLAttributes, type ReactNode, memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Copy, TriangleAlert } from 'lucide-react'
 import ReactMarkdown, { type Components, type UrlTransform } from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
@@ -10,10 +10,12 @@ import remarkBreaks from 'remark-breaks'
 import remarkEmoji from 'remark-emoji'
 import remarkGfm from '../../markdownLinks'
 import remarkMath from 'remark-math'
-import type { PluggableList } from 'unified'
-import 'highlight.js/styles/github-dark.min.css'
+import type { Element, Root } from 'hast'
+import type { PluggableList, Plugin } from 'unified'
 import 'katex/dist/katex.min.css'
 import { randomUUID } from '../../randomId'
+import { copyFeedbackDuration } from '../../utils/copyFeedback'
+import { StreamText, useLiveTextMotion, useStreamResize, useStreamTextStart } from './StreamText'
 import { InlineWidgetBlock, InlineWidgetPending } from './InlineWidget'
 import { splitInlineWidgets, type InlineWidgetAction } from './inlineWidgetProtocol'
 import styles from './MarkdownMessage.module.css'
@@ -187,7 +189,7 @@ function CodeBlock({ code, children, preProps }: {
       .then(() => setCopyState('copied'))
       .catch(() => setCopyState('error'))
       .finally(() => {
-        resetTimer.current = window.setTimeout(() => setCopyState('idle'), 1600)
+        resetTimer.current = window.setTimeout(() => setCopyState('idle'), copyFeedbackDuration())
       })
   }
 
@@ -198,7 +200,7 @@ function CodeBlock({ code, children, preProps }: {
     <div className={styles.codeBlockWrapper}>
       <button
         type="button"
-        className={`${styles.copyButton} ${copyState !== 'idle' ? styles[copyState] : ''}`}
+        className={`${styles.copyButton} ${copyState !== 'idle' ? styles[copyState] : ''}${copyState === 'copied' ? ' copy-feedback' : ''}`}
         onClick={copy}
         disabled={!code}
         aria-label={label}
@@ -212,7 +214,42 @@ function CodeBlock({ code, children, preProps }: {
   )
 }
 
+const streamOffset = createContext<number | undefined>(undefined)
+
+declare module 'hast' {
+  interface ElementData {
+    streamText?: { text: string; offset: number }
+  }
+}
+
+const specialText = new Set(['a', 'code', 'pre', 'table', 'math', 'svg'])
+const rehypeStreamText: Plugin<[], Root> = () => (tree, file) => {
+  const source = String(file.value)
+  function visit(parent: Root | Element) {
+    if (parent.type === 'element' && specialText.has(parent.tagName)) return
+    for (const [index, node] of parent.children.entries()) {
+      if (node.type === 'element') visit(node)
+      if (node.type !== 'text' || !node.value.trim()) continue
+      const offset = node.position?.start.offset
+      const end = node.position?.end.offset
+      if (offset === undefined || end === undefined || source.slice(offset, end) !== node.value) continue
+      parent.children[index] = {
+        type: 'element', tagName: 'span', properties: {}, children: [],
+        data: { streamText: { text: node.value, offset } },
+      }
+    }
+  }
+  visit(tree)
+}
+
 const markdownComponents: Components = {
+  span: function MarkdownSpan({ node, children, ...props }) {
+    const from = useContext(streamOffset)
+    const part = node?.data?.streamText
+    if (!part) return <span {...props}>{children}</span>
+    return <StreamText key={part.offset} text={part.text}
+      from={from === undefined ? undefined : Math.min(part.text.length, Math.max(0, from - part.offset))} />
+  },
   a({ node: _node, href, children, ...props }) {
     if (!href) return <span>{children}</span>
     const external = EXTERNAL_URL_RE.test(href)
@@ -271,13 +308,15 @@ const markdownComponents: Components = {
 export interface MarkdownMessageProps {
   content: string
   streaming?: boolean
+  reveal?: boolean
   className?: string
+  onRevealLayout?: () => void
   onWidgetAction?: (action: InlineWidgetAction) => void
 }
 
 const streamingRemarkPlugins: PluggableList = [[remarkGfm, { singleTilde: false }], remarkMath]
 const staticRemarkPlugins: PluggableList = [...streamingRemarkPlugins, remarkBreaks, remarkEmoji]
-const streamingRehypePlugins: PluggableList = []
+const streamingRehypePlugins: PluggableList = [rehypeStreamText]
 const staticRehypePlugins: PluggableList = [[rehypeSanitize, markdownSchema], rehypeKatex, rehypeHighlight]
 
 const MarkdownText = memo(function MarkdownText({ source, streaming }: { source: string; streaming: boolean }) {
@@ -291,25 +330,31 @@ const MarkdownText = memo(function MarkdownText({ source, streaming }: { source:
 
 // The parent keys this mounted memo boundary by message id. Its parsed tree and
 // local widget state survive deltas appended to other messages in the same run.
-export const MarkdownMessage = memo(function MarkdownMessage({ content, streaming = false, className = '', onWidgetAction }: MarkdownMessageProps) {
+export const MarkdownMessage = memo(function MarkdownMessage({
+  content, streaming = false, reveal = streaming, className = '', onRevealLayout, onWidgetAction,
+}: MarkdownMessageProps) {
+  const ref = useRef<HTMLDivElement>(null)
+  const enabled = useLiveTextMotion(ref, streaming && reveal)
+  const from = useStreamTextStart(content, enabled)
   const classes = [styles.markdownBody, 'markdown-body', streaming ? styles.streaming : '', className]
     .filter(Boolean)
     .join(' ')
   const segments = useMemo(() => splitInlineWidgets(content), [content])
+  useStreamResize(ref, streaming ? onRevealLayout : undefined)
 
   return (
-    <div className={classes}>
+    <div className={classes} ref={ref}>
       {segments.map((segment) => segment.type === 'widget'
         ? segment.complete
           ? <InlineWidgetBlock key={segment.key} source={segment.source} blocked={segment.blocked} onAction={onWidgetAction} />
           : <InlineWidgetPending key={segment.key} interrupted={!streaming} />
         : segment.source
           ? (
-            <MarkdownText
-              key={segment.key}
-              source={segment.source}
-              streaming={streaming}
-            />
+            <div key={segment.key} className="markdown-text">
+              <streamOffset.Provider value={from === undefined ? undefined : from - segment.offset}>
+                <MarkdownText source={segment.source} streaming={streaming} />
+              </streamOffset.Provider>
+            </div>
           )
           : null)}
     </div>

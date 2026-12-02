@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { GuidanceMessage } from '../pages/chatPresentation'
+import * as clipboard from '../utils/clipboard'
 import { ReasoningTrace, ToolCallCard, toolArgumentSummary, UsageCard } from './RunEventCards'
 
 describe('RunEventCards', () => {
@@ -38,6 +39,123 @@ describe('RunEventCards', () => {
     expect(screen.getByRole('button', { name: '复制思考过程' }).closest('.trace-body-actions')).not.toBeNull()
   })
 
+  it('思考增量同帧显示，保留纯文本、换行和复制；折叠时清理、展开不补播', async () => {
+    const copy = vi.spyOn(clipboard, 'copyText').mockResolvedValue()
+    const show = (content: string, streaming = true) => <ReasoningTrace reveal
+      item={{ id: 'r1', kind: 'reasoning', content, streaming }} />
+    try {
+      const { container, rerender } = render(show('先想'))
+      const pre = container.querySelector('pre')!
+      const units = () => [...pre.querySelectorAll('.stream-text-reveal')]
+      const first = units()[0]
+      rerender(show('先想清楚'))
+      expect(units()[0]).toBe(first)
+      expect(pre.textContent).toBe('先想清楚')
+
+      const content = '先想清楚\n  **原样保留**：English text 👨‍👩‍👧‍👦'
+      rerender(show(content))
+      expect(units().map(node => node.textContent)).toContain('👨‍👩‍👧‍👦')
+      expect(pre.textContent).toBe(content)
+      expect(pre.querySelector('strong')).toBeNull()
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: '复制思考过程' })))
+      expect(copy).toHaveBeenCalledWith(content)
+
+      const toggle = screen.getByRole('button', { name: '正在思考' })
+      fireEvent.click(toggle)
+      rerender(show(content + '\n折叠时收到'))
+      expect(units()).toHaveLength(0)
+      fireEvent.click(toggle)
+      expect(pre.textContent).toBe(content + '\n折叠时收到')
+      expect(units()).toHaveLength(0)
+      const all = content + '\n折叠时收到\n新的字'
+      rerender(show(all))
+      expect(units().map(node => node.textContent).join('')).toBe('新的字')
+      rerender(show(all, false))
+      expect(pre.textContent).toBe(all)
+      expect(units()).toHaveLength(0)
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    } finally { copy.mockRestore() }
+  })
+
+  it('减少动态效果时立即显示思考文本，调回后只渐显新字', () => {
+    let reduced = true
+    const media = Object.defineProperty(new EventTarget(), 'matches', { get: () => reduced })
+    vi.stubGlobal('matchMedia', () => media)
+    const show = (content: string) => <ReasoningTrace reveal
+      item={{ id: 'r1', kind: 'reasoning', content, streaming: true }} />
+    try {
+      const { container, rerender } = render(show('立即出现'))
+      const pre = container.querySelector('pre')!
+      expect(pre.textContent).toBe('立即出现')
+      expect(pre.querySelector('.stream-text-reveal')).toBeNull()
+      act(() => { reduced = false; media.dispatchEvent(new Event('change')) })
+      rerender(show('立即出现后续文字'))
+      expect(Array.from(pre.querySelectorAll('.stream-text-reveal'), node => node.textContent).join('')).toBe('后续文字')
+      act(() => { reduced = true; media.dispatchEvent(new Event('change')) })
+      expect(pre.textContent).toBe('立即出现后续文字')
+      expect(pre.querySelector('.stream-text-reveal')).toBeNull()
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('隐藏标签页时结束动效，回来后只对新内容播放', () => {
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const show = (content: string) => <ReasoningTrace reveal
+      item={{ id: 'r1', kind: 'reasoning', content, streaming: true }} />
+    try {
+      const { container, rerender } = render(show('第一段'))
+      const pre = container.querySelector('pre')!
+      expect(pre.querySelector('.stream-text-reveal')).not.toBeNull()
+      hidden.mockReturnValue(true)
+      fireEvent(document, new Event('visibilitychange'))
+      rerender(show('第一段后台收到'))
+      expect(pre.textContent).toBe('第一段后台收到')
+      expect(pre.querySelector('.stream-text-reveal')).toBeNull()
+      hidden.mockReturnValue(false)
+      fireEvent(document, new Event('visibilitychange'))
+      expect(pre.querySelector('.stream-text-reveal')).toBeNull()
+      rerender(show('第一段后台收到新的文字'))
+      expect([...pre.querySelectorAll('.stream-text-reveal')].map(node => node.textContent).join('')).toBe('新的文字')
+    } finally { hidden.mockRestore() }
+  })
+
+  it('两张实时思考卡各自确定新增范围，替换一张不影响另一张', () => {
+    const show = (text: string) => <>
+      <ReasoningTrace reveal item={{ id: 'a', kind: 'reasoning', content: text, streaming: true }} />
+      <ReasoningTrace reveal item={{ id: 'b', kind: 'reasoning', content: '另一张卡', streaming: true }} />
+    </>
+    const { container, rerender } = render(show('旧思考'))
+    const [first, second] = container.querySelectorAll('pre')
+    const live = second.querySelector('.stream-text-reveal')
+    expect(live).not.toBeNull()
+    rerender(show('替换后的思考'))
+    expect(first.textContent).toBe('替换后的思考')
+    expect(first.querySelector('.stream-text-reveal')).toBeNull()
+    expect(second.querySelector('.stream-text-reveal')).toBe(live)
+    rerender(show('替换后的思考继续'))
+    expect([...first.querySelectorAll('.stream-text-reveal')].map(node => node.textContent).join('')).toBe('继续')
+    expect(second.querySelector('.stream-text-reveal')).toBe(live)
+  })
+
+  it('手动上滚读思考时不去追新内容，也不在回到底部补播', () => {
+    const show = (content: string) => <ReasoningTrace reveal
+      item={{ id: 'r1', kind: 'reasoning', content, streaming: true }} />
+    const { container, rerender } = render(show('已有思考'))
+    const body = container.querySelector<HTMLElement>('.trace-body')!
+    vi.spyOn(body, 'scrollHeight', 'get').mockReturnValue(600)
+    vi.spyOn(body, 'clientHeight', 'get').mockReturnValue(300)
+    body.scrollTop = 0
+    fireEvent.scroll(body)
+    rerender(show('已有思考不影响正在查看的内容'))
+    expect(body.scrollTop).toBe(0)
+    expect(body.querySelector('pre')?.textContent).toBe('已有思考不影响正在查看的内容')
+    expect(body.querySelector('.stream-text-reveal')).toBeNull()
+    body.scrollTop = 300
+    fireEvent.scroll(body)
+    expect(body.querySelector('.stream-text-reveal')).toBeNull()
+    rerender(show('已有思考不影响正在查看的内容新字'))
+    expect([...body.querySelectorAll('.stream-text-reveal')].map(node => node.textContent).join('')).toBe('新字')
+  })
+
   it('工具调用即使运行中也默认折叠', () => {
     render(<ToolCallCard item={{ id: 't1', kind: 'tool', callId: 'call-1', name: 'file', status: 'running' }} />)
     expect(screen.getByRole('button', { name: /file/ })).toHaveAttribute('aria-expanded', 'false')
@@ -66,8 +184,10 @@ describe('RunEventCards', () => {
         id: 't1', kind: 'tool', callId: 'call-1', name: 'shell', arguments: { command: 'status' }, status: 'running',
       }} />)
       expect(container.querySelector('.tool-elapsed')).toHaveTextContent('0.0 s')
-      act(() => vi.advanceTimersByTime(1200))
-      expect(container.querySelector('.tool-elapsed')).toHaveTextContent('1.2 s')
+      act(() => vi.advanceTimersByTime(1000))
+      expect(container.querySelector('.tool-elapsed')).toHaveTextContent('1.0 s')
+      act(() => vi.advanceTimersByTime(250))
+      expect(container.querySelector('.tool-elapsed')).toHaveTextContent('1.3 s')
 
       fireEvent.click(screen.getByRole('button', { name: /shell/ }))
       expect(screen.getByText('工具仍在运行，完成后显示结果')).toBeInTheDocument()
@@ -101,6 +221,12 @@ describe('RunEventCards', () => {
     const payloads = [...container.querySelectorAll('.tool-call-panel pre')].map((node) => node.textContent || '')
     expect(payloads).toHaveLength(2)
     expect(payloads.every((text) => text === longText)).toBe(true)
+
+    const body = container.querySelector('.tool-call-body')
+    fireEvent.click(screen.getByRole('button', { name: /shell/ }))
+    expect(container.querySelector('.tool-call-collapse')).toHaveAttribute('aria-hidden', 'true')
+    fireEvent.click(screen.getByRole('button', { name: /shell/ }))
+    expect(container.querySelector('.tool-call-body')).toBe(body)
   })
 
   it('超时时未确认退出使用独立状态、固定已知耗时并显示回执', () => {

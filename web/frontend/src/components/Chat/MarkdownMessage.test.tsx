@@ -74,7 +74,7 @@ describe('MarkdownMessage', () => {
       <MarkdownMessage content={'1~12）：VBAT → PC13~15\n\n~~已废弃~~'} streaming={streaming} />,
     )
 
-    expect(screen.getByText('1~12）：VBAT → PC13~15')).toBeInTheDocument()
+    expect(container.querySelector('p')).toHaveTextContent('1~12）：VBAT → PC13~15')
     expect(container.querySelectorAll('del')).toHaveLength(1)
     expect(container.querySelector('del')).toHaveTextContent('已废弃')
   })
@@ -282,6 +282,83 @@ describe('MarkdownMessage', () => {
     const { container } = render(<MarkdownMessage content={'$unfinished'} streaming />)
     expect(container.querySelector('.katex')).not.toBeInTheDocument()
     expect(container.querySelector('.hljs')).not.toBeInTheDocument()
+  })
+
+  it('adds the whole burst in one render, fading in only new text and preserving the static prefix', () => {
+    const prefix = '这段已经读过的内容保持稳定。'.repeat(10)
+    const added = '清晨河岸轻雾渐散远处鸟鸣掠过桥面天光正一层一层漫上青石而微风摇动瓦檐下的绿叶👨‍👩‍👧‍👦'
+    const source = `\`\`\`python\nprint('你好')\n\`\`\`\n\n${prefix}`
+    const { container, rerender } = render(<MarkdownMessage content={source} streaming reveal={false} />)
+    rerender(<MarkdownMessage content={source + added} streaming />)
+    const code = container.querySelector('code')
+    const paragraph = container.querySelector('p')
+    const prefixNode = paragraph?.firstChild?.firstChild
+    const chunks = Array.from(container.querySelectorAll('.stream-text-reveal'))
+    expect(code).toHaveTextContent("print('你好')")
+    expect(code?.querySelector('.stream-text-reveal')).toBeNull()
+    expect(chunks.length).toBeGreaterThan(1)
+    expect(chunks.length).toBeLessThanOrEqual(96)
+    expect(chunks.map(chunk => chunk.textContent).join('')).toBe(added)
+    expect(chunks.at(-1)?.textContent).toContain('👨‍👩‍👧‍👦')
+    expect(paragraph).toHaveTextContent(prefix + added)
+    rerender(<MarkdownMessage content={source + added + '继续'} streaming />)
+    expect(container.querySelector('code')).toBe(code)
+    expect(container.querySelector('p')?.firstChild?.firstChild).toBe(prefixNode)
+    expect(container.querySelector('p')).toHaveTextContent(prefix + added + '继续')
+    rerender(<MarkdownMessage content={source + added + '继续'} />)
+    expect(container.querySelector('.stream-text-reveal')).toBeNull()
+  })
+
+  it('keeps active nodes across appends and cleans up settled units without reparsing Markdown', () => {
+    const prefix = '甲乙丙丁'
+    const { container, rerender } = render(<MarkdownMessage content={prefix} streaming />)
+    const units = () => [...container.querySelectorAll('.stream-text-reveal')]
+    const first = units()[0]
+    const end = units().at(-1)!
+    expect(first).toHaveTextContent('甲乙丙')
+    rerender(<MarkdownMessage content={prefix + '戊己'} streaming />)
+    expect(units()[0]).toBe(first)
+    expect(units().map(node => node.textContent).join('')).toBe(prefix + '戊己')
+    const calls = markdownRenders.mock.calls.length
+    fireEvent.animationEnd(end)
+    expect(markdownRenders).toHaveBeenCalledTimes(calls)
+    expect(units().map(node => node.textContent).join('')).toBe('戊己')
+    expect(container.querySelector('p')?.textContent).toBe(prefix + '戊己')
+    fireEvent.animationEnd(units().at(-1)!)
+    expect(units()).toHaveLength(0)
+    expect(container.querySelector('p')?.firstElementChild?.childNodes).toHaveLength(1)
+  })
+
+  it('renders rewritten content and reparsed table cells without replay, then animates a new paragraph', () => {
+    const header = '| 名字 | 值 |'
+    const table = header + '\n| --- | --- |\n| 测试 | 正常 |'
+    const { container, rerender } = render(<MarkdownMessage content={header} streaming />)
+    expect(container.querySelector('.stream-text-reveal')).not.toBeNull()
+    rerender(<MarkdownMessage content={table} streaming />)
+    expect(screen.getByRole('table')).toHaveTextContent('测试')
+    expect(container.querySelector('.stream-text-reveal')).toBeNull()
+    rerender(<MarkdownMessage content={table + '\n\n新增说明'} streaming />)
+    expect(container.querySelector('table .stream-text-reveal')).toBeNull()
+    expect(container.querySelector('p')?.textContent).toBe('新增说明')
+    expect(container.querySelector('p .stream-text-reveal')).not.toBeNull()
+    rerender(<MarkdownMessage content="替换快照" streaming />)
+    expect(container.querySelector('p')?.textContent).toBe('替换快照')
+    expect(container.querySelector('.stream-text-reveal')).toBeNull()
+    rerender(<MarkdownMessage content="替换快照继续" streaming />)
+    expect([...container.querySelectorAll('.stream-text-reveal')].map(node => node.textContent).join('')).toBe('继续')
+  })
+
+  it('animates ordinary headings, lists and quotes without wrapping inline code or math', () => {
+    const source = "# 这是标题\n\n- 列表文本\n\n> 引用文本\n\n普通正文：`print(123)`，$a^2$"
+    const { container, rerender } = render(<MarkdownMessage content={source} streaming />)
+    for (const tag of ['h1', 'li', 'blockquote']) {
+      expect(container.querySelector(tag + ' .stream-text-reveal')).not.toBeNull()
+    }
+    expect(container.querySelectorAll('code')).toHaveLength(2)
+    expect(container.querySelector('code .stream-text-reveal')).toBeNull()
+    rerender(<MarkdownMessage content={source} />)
+    expect(container.querySelector('.katex')).not.toBeNull()
+    expect(container.querySelector('.stream-text-reveal')).toBeNull()
   })
 
   it('embeds a validated comparison widget between markdown paragraphs', () => {

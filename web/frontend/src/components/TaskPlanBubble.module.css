@@ -253,7 +253,7 @@ details[open] > .stepTitle > svg { transform: rotate(180deg); }
 }
 .collapsedSummary strong { margin-left: auto; font-variant-numeric: tabular-nums; }
 
-.loadingIcon { animation: taskSpin 1s linear infinite; }
+.loadingIcon { animation: kemo-spin .85s linear infinite; }
 
 .bottomPointer {
   position: absolute;
@@ -386,7 +386,6 @@ details[open] > .stepTitle > svg { transform: rotate(180deg); }
   from { opacity: 0; transform: translateY(7px); }
   to { opacity: 1; transform: translateY(0); }
 }
-@keyframes taskSpin { to { transform: rotate(360deg); } }
 @keyframes taskStepBreath {
   0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--brand) 30%, transparent); }
   50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand) 0%, transparent); }

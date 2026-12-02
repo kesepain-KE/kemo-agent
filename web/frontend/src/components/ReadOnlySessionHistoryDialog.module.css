@@ -55,9 +55,19 @@
 .error { padding: 9px 11px; border: 1px solid color-mix(in srgb, var(--red) 28%, var(--line)); border-radius: var(--radius-control-lg); color: var(--red); background: var(--red-soft); font-size: .68rem; }
 .loadMore { align-self: center; min-height: 34px; display: inline-flex; align-items: center; gap: 6px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; color: var(--brand); background: var(--surface-2); cursor: pointer; }
 .dialog footer { color: var(--muted-2); font-size: .63rem; text-align: center; }
-.spinning { animation: spin .85s linear infinite; }
+.spinning { animation: kemo-spin .85s linear infinite; }
 
-@keyframes spin { to { transform: rotate(360deg); } }
+
+@keyframes layerIn { from { opacity: 0; } }
+@keyframes dialogIn { from { opacity: 0; transform: translateY(8px) scale(.985); } }
+@keyframes layerOut { to { opacity: 0; } }
+@keyframes dialogOut { to { opacity: 0; transform: translateY(6px) scale(.985); } }
+
+.layer { animation: layerIn .16s ease-out; }
+.dialog { animation: dialogIn .18s cubic-bezier(.2, .8, .2, 1); }
+/* 退场：150ms 淡出后再卸载（组件内计时一致）；全局 reduced-motion 兜底会压平时长。 */
+.closing { pointer-events: none; animation: layerOut .15s ease-in forwards; }
+.closing .dialog { animation: dialogOut .15s ease-in forwards; }
 
 @media (max-width: 680px) {
   .layer { padding: 8px; }

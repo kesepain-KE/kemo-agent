@@ -582,11 +582,11 @@ function closesFence(line: string, character: '`' | '~', minimumLength: number):
 }
 
 export type InlineWidgetSegment =
-  | { type: 'markdown'; source: string; key: string }
+  | { type: 'markdown'; source: string; key: string; offset: number }
   | { type: 'widget'; source: string; complete: boolean; blocked: boolean; key: string }
 
 export function splitInlineWidgets(source: string): InlineWidgetSegment[] {
-  if (!source.includes('kemo-widget')) return [{ type: 'markdown', source, key: 'markdown-0' }]
+  if (!source.includes('kemo-widget')) return [{ type: 'markdown', source, key: 'markdown-0', offset: 0 }]
   const spans: Array<{ start: number; end: number; bodyStart: number; bodyEnd: number; complete: boolean }> = []
   let active: null | {
     character: '`' | '~'
@@ -624,7 +624,7 @@ export function splitInlineWidgets(source: string): InlineWidgetSegment[] {
       complete: false,
     })
   }
-  if (!spans.length) return [{ type: 'markdown', source, key: 'markdown-0' }]
+  if (!spans.length) return [{ type: 'markdown', source, key: 'markdown-0', offset: 0 }]
 
   const result: InlineWidgetSegment[] = []
   let cursor = 0
@@ -634,6 +634,7 @@ export function splitInlineWidgets(source: string): InlineWidgetSegment[] {
         type: 'markdown',
         source: source.slice(cursor, span.start),
         key: `markdown-${cursor}`,
+        offset: cursor,
       })
     }
     result.push({
@@ -646,7 +647,7 @@ export function splitInlineWidgets(source: string): InlineWidgetSegment[] {
     cursor = span.end
   }
   if (cursor < source.length) {
-    result.push({ type: 'markdown', source: source.slice(cursor), key: `markdown-${cursor}` })
+    result.push({ type: 'markdown', source: source.slice(cursor), key: `markdown-${cursor}`, offset: cursor })
   }
   return result
 }

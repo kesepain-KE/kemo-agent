@@ -50,10 +50,9 @@
 
 .icon { width: 14px; height: 14px; color: var(--brand); }
 .round { min-width: 0; overflow: hidden; color: var(--text-2); font-size: .5625rem; font-weight: 750; line-height: 1; text-overflow: ellipsis; white-space: nowrap; }
-.spinner { width: 14px; height: 14px; color: var(--brand); animation: subagent-spin 1.2s linear infinite; }
+.spinner { width: 14px; height: 14px; color: var(--brand); animation: kemo-spin .85s linear infinite; }
 .spinnerPlaceholder { width: 14px; height: 14px; }
 
-@keyframes subagent-spin { to { transform: rotate(360deg); } }
 
 @media (max-width: 1180px) {
   .stack {
