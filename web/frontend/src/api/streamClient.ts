@@ -1,4 +1,4 @@
-import type { ApiErrorPayload, GuidanceMode, RunEvent } from '../types/api'
+import type { ApiErrorPayload, GuidanceHandoffAction, GuidanceMode, RunEvent } from '../types/api'
 import { z } from 'zod'
 import {
   ApiError,
@@ -174,17 +174,25 @@ export async function submitGuidance(
   return { ...result, status: result.status }
 }
 
+export function chooseGuidanceHandoff(user: string, sessionId: string, runId: string,
+  guidanceId: string, executionId: string, action: GuidanceHandoffAction) {
+  return requestJson<{ ok: true }>(`/api/runs/${encodeURIComponent(runId)}/guidance/handoff`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ user, source: 'web', session_id: sessionId, guidance_id: guidanceId, execution_id: executionId, action }),
+  })
+}
+
 export async function cancelRun(
   user: string,
   runId: string,
   sessionId: string,
   source: 'web' | 'app' = 'web',
-  cancelSubagents = false,
 ): Promise<{ run_id: string; user: string; session_id: string; status: 'stopping' }> {
   return requestJson(`/api/runs/${encodeURIComponent(runId)}/cancel`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ user, source, session_id: sessionId, cancel_subagents: cancelSubagents }),
+    body: JSON.stringify({ user, source, session_id: sessionId }),
   })
 }
 

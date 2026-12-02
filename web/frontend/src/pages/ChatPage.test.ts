@@ -15,15 +15,22 @@ import { mergeHistoryAndLiveItems, shouldPrefetchEarlierHistory } from './chatHi
 
 it('ChatPage 把 Alt 和 Ctrl 引导原样发到当前运行，入队不等于已应用', async () => {
   let stream: ReadableStreamDefaultController<Uint8Array> | undefined
+  let runId: string | undefined
   const guidance: Record<string, unknown>[] = []
+  const choices: Record<string, unknown>[] = []
   server.use(
     http.post('/api/chat', () => new HttpResponse(new ReadableStream<Uint8Array>({
       start(controller) { stream = controller },
     }), { headers: { 'Content-Type': 'text/event-stream' } })),
     http.post('/api/runs/:runId/guidance', async ({ params, request }) => {
+      runId = String(params.runId)
       const body = await request.json() as Record<string, unknown>
       guidance.push(body)
       return HttpResponse.json({ run_id: params.runId, status: 'accepted_current_run', queued: 1 })
+    }),
+    http.post('/api/runs/:runId/guidance/handoff', async ({ params, request }) => {
+      choices.push({ ...await request.json() as Record<string, unknown>, runId: params.runId })
+      return HttpResponse.json({ ok: true })
     }),
   )
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -54,26 +61,48 @@ it('ChatPage 把 Alt 和 Ctrl 引导原样发到当前运行，入队不等于�
 
     const jobId = `job_${'a'.repeat(32)}`
     const guidanceId = guidance[1].guidance_id
-    const failure = '后台作业名额已满，命令仍在前台运行；引导将在阻塞结束后投递。'
+    const failure = '后台作业名额已满，此调用仍在前台运行。'
     const emit = (event: RunEvent) => stream!.enqueue(new TextEncoder().encode(
       `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`,
     ))
-    emit({ type: 'tool_call_start', tool_name: 'shell', tool_call_id: 'c1' })
-    emit({ type: 'tool_call_result', tool_name: 'shell', tool_call_id: 'c1', result: { ok: true, job_id: jobId },
-      metadata: { status: 'handed_off', execution_live: false } })
-    emit({ type: 'guidance_handoff', tool_name: 'shell', tool_call_id: 'c1', content: '已转后台',
-      metadata: { guidance_id: guidanceId, execution_id: 'exec_1', status: 'handed_off', job_id: jobId } })
-    emit({ type: 'guidance_handoff', tool_name: 'shell', tool_call_id: 'c2', content: failure,
-      metadata: { guidance_id: guidanceId, execution_id: 'exec_2', status: 'failed', reason: 'quota_full' } })
-    expect(await screen.findByText(`shell：${failure}`)).toBeVisible()
+    emit({ type: 'tool_call_start', tool_name: 'wait_for_condition', tool_call_id: 'c1', metadata: { execution_id: 'exec_1' } })
+    emit({ type: 'tool_call_start', tool_name: 'shell', tool_call_id: 'c2', metadata: { execution_id: 'exec_2' } })
+    emit({ type: 'tool_call_result', tool_name: 'wait_for_condition', tool_call_id: 'c1', result: { ok: true, job_id: jobId },
+      metadata: { status: 'handed_off', execution_id: 'exec_1', execution_live: false } })
+    emit({ type: 'guidance_handoff', tool_name: 'wait_for_condition', tool_call_id: 'c1', content: '已转后台',
+      metadata: { guidance_id: guidanceId, execution_id: 'exec_1', run_id: runId, status: 'handed_off', job_id: jobId } })
+    const pending = { guidance_id: guidanceId, execution_id: 'exec_2', run_id: runId,
+      status: 'awaiting_confirmation', reason: 'quota_full', actions: ['stop', 'wait'] }
+    const tool = await screen.findByRole('button', { name: /shell/ })
+    fireEvent.click(tool)
+    emit({ type: 'guidance_handoff', tool_name: 'shell', tool_call_id: 'c2', content: failure, metadata: pending })
+    emit({ type: 'guidance_handoff', tool_name: 'orphan', content: '无对应卡片',
+      metadata: { ...pending, execution_id: 'missing' } })
+    const bubble = (await screen.findByText(failure)).closest('.guidance-handoff-notice')!
+    expect(bubble).toBeVisible()
+    expect(bubble.previousElementSibling).toBe(tool.closest('.tool-call'))
+    expect(tool).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.queryByText('无对应卡片')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '转后台并继续引导' })).not.toBeInTheDocument()
+    const wait = screen.getByRole('button', { name: '继续等待' })
+    fireEvent.click(wait)
+    fireEvent.click(wait)
+    await waitFor(() => expect(choices).toEqual([{
+      user: 'kesepain', source: 'web', session_id: 's1', runId,
+      guidance_id: guidanceId, execution_id: 'exec_2', action: 'wait',
+    }]))
+    expect(wait).toBeDisabled()
     const card = await screen.findByLabelText('已转后台')
     expect(card).toHaveClass('handed_off')
     expect(card.closest('.tool-call')).not.toHaveTextContent('已完成')
-    expect(screen.getAllByRole('button', { name: jobId })).toHaveLength(2)
+    expect(screen.getByRole('button', { name: jobId }).closest('.tool-call')).toBe(card.closest('.tool-call'))
     expect(screen.getByRole('button', { name: '停止生成' })).toBeInTheDocument()
     expect(screen.queryByText('引导成功')).not.toBeInTheDocument()
+    emit({ type: 'tool_call_result', tool_name: 'shell', tool_call_id: 'c2', result: { ok: true },
+      metadata: { execution_id: 'exec_2', execution_live: false, status: 'completed' } })
     emit({ type: 'text_delta', content: '继续推理中' })
     expect(await screen.findByText('继续推理中')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '继续等待' })).not.toBeInTheDocument()
   } finally {
     stream?.enqueue(new TextEncoder().encode('event: done\ndata: {"type":"done","metadata":{"status":"completed"}}\n\n'))
     stream?.close()
@@ -288,27 +317,35 @@ describe('reduceRunEvent', () => {
     expect(isRetryAttemptProgress({ type: 'error', metadata: { retryable: true, committed: false } })).toBe(false)
   })
 
-  it('批量合并高频流式增量，并允许非增量事件到达前同步冲刷', () => {
-    vi.useFakeTimers()
+  it('在下一帧合并增量，工具边界或页面隐藏立即冲刷', () => {
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] })
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const batches: RunEvent[][] = []
+    const batcher = createDeltaEventBatcher((events) => batches.push(events))
     try {
-      const batches: RunEvent[][] = []
-      const batcher = createDeltaEventBatcher((events) => batches.push(events), 80)
       for (let index = 0; index < 100; index += 1) {
         batcher.push({ type: 'text_delta', content: String(index) })
       }
       expect(batches).toHaveLength(0)
-      vi.advanceTimersByTime(79)
-      expect(batches).toHaveLength(0)
-      vi.advanceTimersByTime(1)
+      vi.advanceTimersToNextFrame()
       expect(batches).toHaveLength(1)
-      expect(batches[0]).toHaveLength(100)
+      expect(batches[0].map(event => event.content)).toEqual(Array.from({ length: 100 }, (_, i) => String(i)))
 
       batcher.push({ type: 'reasoning_delta', content: '等待工具前冲刷' })
       batcher.flush()
       expect(batches).toHaveLength(2)
       expect(batches[1][0].type).toBe('reasoning_delta')
-      batcher.dispose()
+
+      batcher.push({ type: 'text_delta', content: '隐藏前收到' })
+      hidden.mockReturnValue(true)
+      document.dispatchEvent(new Event('visibilitychange'))
+      batcher.push({ type: 'text_delta', content: '隐藏期间收到' })
+      expect(batches.flat().slice(-2).map(event => event.content)).toEqual(['隐藏前收到', '隐藏期间收到'])
+      vi.advanceTimersToNextFrame()
+      expect(batches).toHaveLength(4)
     } finally {
+      batcher.dispose()
+      hidden.mockRestore()
       vi.useRealTimers()
     }
   })
@@ -1371,13 +1408,34 @@ describe('reduceRunEvent', () => {
       },
     })
 
-    expect(items[1]).toMatchObject({ kind: 'tool', status: 'error' })
+    expect(items[1]).toMatchObject({ kind: 'tool', status: 'cancelled', result: { incomplete: true } })
     expect(items[2]).toMatchObject({
       kind: 'message',
       role: 'assistant',
       streaming: false,
       content: '部分结果\n\n[本轮已由用户紧急停止]',
     })
+  })
+
+  it('工具仍在停止时保留已收到的输出，回合收口不宣称已经退出', () => {
+    const start: RunEvent = { type: 'tool_call_start', tool_call_id: 'shell-call', tool_name: 'shell' }
+    const snapshot = { ok: false, incomplete: true, result: { output: '已收到的输出' } }
+    const items = reduceRunEvent(reduceRunEvent([], start), {
+      type: 'tool_call_result', tool_call_id: 'shell-call', result: snapshot,
+      metadata: { status: 'cancelling', execution_live: true },
+    })
+    expect(items).toMatchObject([{ kind: 'tool', status: 'cancelling', result: snapshot }])
+
+    const stopped = reduceRunEvent(items, {
+      type: 'done',
+      metadata: {
+        status: 'cancelled', stop_reason: 'stop_exit_unconfirmed',
+        unfinished_tasks: [{ tool_call_id: 'shell-call', execution_live: true }],
+      },
+    })
+    expect(stopped.filter(item => item.kind === 'tool')).toMatchObject([
+      { kind: 'tool', status: 'stop_exit_unconfirmed', result: snapshot },
+    ])
   })
 
   it('工具循环受限会保留终止正文并结束尚未执行的工具卡片', () => {

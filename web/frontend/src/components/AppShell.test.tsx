@@ -15,6 +15,11 @@ import type { OverviewResponse, SessionSummary } from '../types/api'
 import { forgetSession, readRememberedSession, rememberSession } from '../sessionNavigation'
 import type { ShellOutletContext } from './appShellTypes'
 
+const assistantText = (text: string) => (_: string, element: Element | null) =>
+  element?.classList.contains('markdown-body') === true && element.textContent === text
+const reasoningText = (text: string) => (_: string, element: Element | null) =>
+  element?.matches('.trace-body pre') === true && element.textContent === text
+
 afterEach(() => {
   useScratchSender.setState({ handlers: {} })
   useChatDraftStore.getState().clearAll()
@@ -519,7 +524,7 @@ describe('Windows run sound', () => {
   })
 })
 
-function renderApp(path = '/chat', chatPage = <ChatPage />) {
+function renderApp(path = '/chat', chatPage = <ChatPage />, settingsPage = <SettingsPage />) {
   let currentSearch = new URL(path, 'http://test').search
   let currentPathname = new URL(path, 'http://test').pathname
   let navigateRoute: ((target: string) => void) | undefined
@@ -542,7 +547,7 @@ function renderApp(path = '/chat', chatPage = <ChatPage />) {
         <Routes>
           <Route path="/" element={<AppShell />}>
             <Route path="chat" element={chatPage} />
-            <Route path="settings" element={<SettingsPage />} />
+            <Route path="settings" element={settingsPage} />
           </Route>
         </Routes>
       </MemoryRouter>
@@ -572,8 +577,10 @@ function conversationCommand(name: RegExp) {
 it('刷新页面发现同一个后台运行，恢复历史与实时进度后仍可明确停止，不重发任务', async () => {
   let completed = false
   let released!: () => void
+  let releaseDelta!: () => void
   let discoveries = 0
   const finished = new Promise<void>(resolve => { released = resolve })
+  const receivedLive = new Promise<void>(resolve => { releaseDelta = resolve })
   const submissions: unknown[] = []
   const cancellations: Array<Record<string, unknown>> = []
   const snapshot = {
@@ -593,11 +600,18 @@ it('刷新页面发现同一个后台运行，恢复历史与实时进度后仍�
         { role: 'assistant', content: completed ? '已确认停止并保存' : '已保存的历史片段' }],
       pagination: { integration_count: 1 },
     }))),
-    http.get('/api/runs/run_recovery_existing/events', async () => {
+    http.get('/api/runs/run_recovery_existing/events', async ({ request }) => {
+      if (new URL(request.url).searchParams.get('after') === '4') {
+        await receivedLive
+        return HttpResponse.json({
+          reset: false, cursor: 5, finished: false,
+          events: [{ type: 'text_delta', content: '恢复后的增量', metadata: { web_event_seq: 5 } }],
+        })
+      }
       await finished
       return HttpResponse.json({
-        reset: false, cursor: 5, finished: true,
-        events: [{ type: 'done', metadata: { status: 'cancelled', committed: true, cancelled: true, web_event_seq: 5 } }],
+        reset: false, cursor: 6, finished: true,
+        events: [{ type: 'done', metadata: { status: 'cancelled', committed: true, cancelled: true, web_event_seq: 6 } }],
       })
     }),
     http.post('/api/chat', async ({ request }) => {
@@ -613,19 +627,22 @@ it('刷新页面发现同一个后台运行，恢复历史与实时进度后仍�
   )
   const first = renderApp('/chat?user=kesepain&session=s1')
   try {
-    await screen.findByText('后台实时片段')
+    await screen.findByText(assistantText('后台实时片段'))
     first.unmount()
     renderApp('/chat?user=kesepain&session=s1')
-    await screen.findByText('后台实时片段')
+    expect((await screen.findByText(assistantText('后台实时片段'))).querySelector('.stream-text-reveal')).toBeNull()
     expect(screen.getAllByText('原始任务不应再次提交')).toHaveLength(1)
     expect(discoveries).toBeGreaterThanOrEqual(2)
+    releaseDelta()
+    const live = await screen.findByText(assistantText('后台实时片段恢复后的增量'))
+    expect([...live.querySelectorAll('.stream-text-reveal')].map(node => node.textContent).join('')).toBe('恢复后的增量')
     fireEvent.click(screen.getByRole('button', { name: '停止生成' }))
     await screen.findByText('已确认停止并保存')
     await screen.findByRole('button', { name: '发送' })
     expect(cancellations).toEqual([expect.objectContaining({ user: 'kesepain', source: 'web', session_id: 's1' })])
     expect(submissions).toHaveLength(0)
-    expect(screen.queryByText('后台实时片段')).not.toBeInTheDocument()
-  } finally { released() }
+    expect(screen.queryByText(assistantText('后台实时片段'))).not.toBeInTheDocument()
+  } finally { releaseDelta(); released() }
 })
 
 it('离开恢复中的会话后释放实时快照，超过后台恢复保留期再返回仍读取最终历史', async () => {
@@ -651,7 +668,7 @@ it('离开恢复中的会话后释放实时快照，超过后台恢复保留期�
   )
   const app = renderApp('/chat?user=kesepain&session=s1')
   try {
-    await screen.findByText('离开前的临时进度')
+    await screen.findByText(assistantText('离开前的临时进度'))
     app.navigate('/chat?user=kesepain&session=s2')
     await screen.findByRole('button', { name: '发送' })
     completed = true
@@ -661,7 +678,7 @@ it('离开恢复中的会话后释放实时快照，超过后台恢复保留期�
     })
     app.navigate('/chat?user=kesepain&session=s1')
     await screen.findByText('缓冲过期后的最终历史')
-    expect(screen.queryByText('离开前的临时进度')).not.toBeInTheDocument()
+    expect(screen.queryByText(assistantText('离开前的临时进度'))).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '停止生成' })).not.toBeInTheDocument()
   } finally { release() }
 })
@@ -1440,13 +1457,14 @@ describe('AppShell navigation', () => {
     expect(screen.getByRole('menuitem', { name: /reviewer/ })).toBeDisabled()
 
     fireEvent.click(screen.getByRole('link', { name: /^对话$/ }))
-    const abortedBeforeStop = chatSignal?.aborted
     fireEvent.click(await screen.findByRole('button', { name: '停止生成' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: '停止生成' })).toHaveTextContent('正在停止'))
-    expect(chatSignal?.aborted).toBe(abortedBeforeStop)
+    const stoppingButton = await screen.findByRole('button', { name: '正在停止' })
+    expect(stoppingButton).toBeDisabled()
+    expect(stoppingButton).toHaveTextContent('正在停止')
+    expect(chatSignal?.aborted).toBe(false)
 
     releaseChat()
-    await waitFor(() => expect(screen.queryByRole('button', { name: '停止生成' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^(停止生成|正在停止)$/ })).not.toBeInTheDocument())
     fireEvent.click(screen.getByRole('link', { name: /^配置$/ }))
     fireEvent.click(await screen.findByRole('button', { name: '用户切换' }))
     expect(await screen.findByRole('button', { name: '切换到用户 reviewer' })).toBeEnabled()
@@ -1489,8 +1507,15 @@ describe('AppShell navigation', () => {
     fireEvent.change(composer, { target: { value: '开始长任务' } })
     fireEvent.click(screen.getByRole('button', { name: '发送' }))
     await waitFor(() => expect(chatRequests).toBe(1))
+    const thought = '先分析仍在运行的长任务'
+    firstStreamController.enqueue(new TextEncoder().encode(
+      `event: reasoning_delta\ndata: ${JSON.stringify({ type: 'reasoning_delta', content: thought })}\n\n`,
+    ))
+    await waitFor(() => expect(document.querySelector('.trace-body .stream-text-reveal')).not.toBeNull())
     fireEvent.click(await screen.findByRole('button', { name: '停止生成' }))
     await cancelStarted
+    expect(document.querySelector('.trace-body pre')?.textContent).toBe(thought)
+    expect(document.querySelector('.trace-body .stream-text-reveal')).toBeNull()
 
     firstStreamController.enqueue(new TextEncoder().encode(
       'event: done\ndata: {"type":"done","metadata":{"committed":false,"status":"cancelled","cancelled":true}}\n\n',
@@ -1570,7 +1595,7 @@ describe('AppShell navigation', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: '停止生成' })).not.toBeInTheDocument())
   })
 
-  it('切换页面后继续接收流式事件并在返回对话页时恢复现场', async () => {
+  it.each(['text_delta', 'reasoning_delta'] as const)('切换页面后继续接收流式事件，返回只对新字做动效（%s）', async (type) => {
     let streamController!: ReadableStreamDefaultController<Uint8Array>
     let markChatStarted!: () => void
     const chatStarted = new Promise<void>((resolve) => { markChatStarted = resolve })
@@ -1588,7 +1613,20 @@ describe('AppShell navigation', () => {
       return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } })
     }))
 
-    renderApp('/chat?user=kesepain&session=s1')
+    const first = '切页后仍然可见'
+    const next = '新字继续'
+    const emit = (content: string) => streamController.enqueue(encoder.encode(
+      `event: ${type}\ndata: ${JSON.stringify({ type, content })}\n\n`,
+    ))
+    const matcher = type === 'text_delta' ? assistantText : reasoningText
+    let receivedOffscreen = false
+    function SettingsProbe() {
+      const { chatRuns } = useOutletContext<ShellOutletContext>()
+      receivedOffscreen = Object.values(chatRuns).some(run => run.items.some(item =>
+        (item.kind === 'reasoning' || item.kind === 'message' && item.role === 'assistant') && item.content === first))
+      return <SettingsPage />
+    }
+    renderApp('/chat?user=kesepain&session=s1', <ChatPage />, <SettingsProbe />)
     await screen.findByRole('textbox', { name: '消息内容' })
     fireEvent.change(screen.getByRole('textbox', { name: '消息内容' }), { target: { value: '跨页面运行测试' } })
     fireEvent.click(screen.getByRole('button', { name: '发送' }))
@@ -1596,12 +1634,18 @@ describe('AppShell navigation', () => {
 
     fireEvent.click(screen.getByRole('link', { name: /^配置$/ }))
     await screen.findByRole('heading', { name: '配置' })
-    streamController.enqueue(encoder.encode('event: text_delta\ndata: {"type":"text_delta","content":"切页后仍然可见"}\n\n'))
+    emit(first)
+    await waitFor(() => expect(receivedOffscreen).toBe(true))
 
     fireEvent.click(screen.getByRole('link', { name: /^对话$/ }))
     expect(await screen.findByText('跨页面运行测试')).toBeInTheDocument()
-    expect(await screen.findByText('切页后仍然可见')).toBeInTheDocument()
+    const resumed = await screen.findByText(matcher(first))
+    expect(resumed.querySelector('.stream-text-reveal')).toBeNull()
     expect(screen.getByRole('button', { name: '停止生成' })).toBeInTheDocument()
+
+    emit(next)
+    const updated = await screen.findByText(matcher(first + next))
+    expect(Array.from(updated.querySelectorAll('.stream-text-reveal'), node => node.textContent).join('')).toBe(next)
 
     streamController.enqueue(encoder.encode('event: done\ndata: {"type":"done"}\n\n'))
     streamController.close()
@@ -2569,7 +2613,7 @@ describe('AppShell navigation', () => {
       + 'event: retrying\ndata: {"type":"retrying","metadata":{"phase":"provider","partial_response":true,"failed_attempt":1,"next_attempt":2,"failed_request_id":"failed-request"}}\n\n'
       + 'event: text_delta\ndata: {"type":"text_delta","content":"重试后的实时正文"}\n\n',
     ))
-    await screen.findByText('重试后的实时正文')
+    await screen.findByText(assistantText('重试后的实时正文'))
     await act(async () => {
       await app.client.invalidateQueries({ queryKey: ['history', 'kesepain', 's1'] })
       await delay(0)
@@ -2586,10 +2630,10 @@ describe('AppShell navigation', () => {
     streamController.enqueue(encoder.encode('event: done\ndata: {"type":"done","metadata":{"committed":true,"status":"completed"}}\n\n'))
     streamController.close()
     await waitFor(() => expect(screen.queryByRole('button', { name: '停止生成' })).not.toBeInTheDocument())
-    expect(screen.getByText('重试后的实时正文')).toBeInTheDocument()
+    expect(screen.getByText(assistantText('重试后的实时正文'))).toBeInTheDocument()
     await waitFor(() => expect(document.querySelector('[data-user-message-id="history_card_s1_3_user"]')).not.toBeNull())
     expect(screen.getAllByText(prompt)).toHaveLength(2)
-    expect(screen.getAllByText('重试后的实时正文')).toHaveLength(1)
+    expect(screen.getAllByText(assistantText('重试后的实时正文'))).toHaveLength(1)
     expect(chatRequests).toBe(1)
   })
 
@@ -2977,7 +3021,7 @@ describe('AppShell navigation', () => {
     streamController.enqueue(encoder.encode('event: guidance_applied\ndata: {"type":"guidance_applied","metadata":{"guidance":["先检查目录"]}}\n\n'))
     expect(await screen.findByText('智能体已读取该引导并继续运行')).toBeInTheDocument()
     streamController.enqueue(encoder.encode('event: text_delta\ndata: {"type":"text_delta","content":"目录已检查","response_id":"resp-1","item_id":"interim"}\n\n'))
-    expect(await screen.findByText('目录已检查')).toBeVisible()
+    expect(await screen.findByText(assistantText('目录已检查'))).toBeVisible()
 
     fireEvent.change(screen.getByRole('textbox', { name: '消息内容' }), { target: { value: '结果放入临时区' } })
     fireEvent.keyDown(screen.getByRole('textbox', { name: '消息内容' }), { key: 'Enter' })
@@ -3161,7 +3205,7 @@ describe('AppShell navigation', () => {
       )?.pages[0].pagination.integration_count).toBe(2))
       expect(screen.getAllByText('get_current_time', { exact: true })).toHaveLength(1)
       expect(screen.getAllByText('task_plan', { exact: true })).toHaveLength(1)
-      await waitFor(() => expect(screen.getAllByText('续跑思考', { exact: true })).toHaveLength(1))
+      await waitFor(() => expect(screen.getAllByText(reasoningText('续跑思考'))).toHaveLength(1))
       expect(screen.queryByText(/【任务计划连续执行】/)).not.toBeInTheDocument()
     } finally {
       closed = true
@@ -3170,11 +3214,14 @@ describe('AppShell navigation', () => {
       ))
       streamController.close()
     }
-    expect(await screen.findByText('续跑已完成')).toBeInTheDocument()
     await screen.findByRole('button', { name: '发送' })
-    expect(screen.getAllByText('get_current_time', { exact: true })).toHaveLength(1)
-    expect(screen.getAllByText('task_plan', { exact: true })).toHaveLength(1)
-    expect(screen.getAllByRole('group', { name: '第 2 轮运行统计' })).toHaveLength(1)
+    // The composer unlocks before the visible tail is replaced by persisted history.
+    await waitFor(() => {
+      expect(screen.getByText(assistantText('续跑已完成'))).toBeInTheDocument()
+      expect(screen.getAllByText('get_current_time', { exact: true })).toHaveLength(1)
+      expect(screen.getAllByText('task_plan', { exact: true })).toHaveLength(1)
+      expect(screen.getAllByRole('group', { name: '第 2 轮运行统计' })).toHaveLength(1)
+    })
     expect(requests).toHaveLength(1)
   })
 

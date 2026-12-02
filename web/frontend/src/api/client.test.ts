@@ -59,9 +59,9 @@ describe('ordered document presence', () => {
         { headers: { 'Content-Type': 'application/json' } })
     }))
     try {
-      await cancelRun('alice', 'run_cancellation', 's1', 'web', true)
+      await cancelRun('alice', 'run_cancellation', 's1', 'web')
       expect(calls[0].url).toBe('/api/runs/run_cancellation/cancel')
-      expect(JSON.parse(String(calls[0].init?.body))).toMatchObject({ cancel_subagents: true })
+      expect(JSON.parse(String(calls[0].init?.body))).toEqual({ user: 'alice', source: 'web', session_id: 's1' })
     } finally {
       vi.unstubAllGlobals()
     }

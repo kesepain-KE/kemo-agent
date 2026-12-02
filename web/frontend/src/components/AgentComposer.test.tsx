@@ -22,11 +22,11 @@ function renderComposer(overrides: Partial<ComponentProps<typeof AgentComposer>>
 
 describe('AgentComposer', () => {
   it('uses the single stop action to stop the run and cancel subagents', () => {
-    const onStopAndCancelSubagents = vi.fn()
-    renderComposer({ running: true, onStop: vi.fn(), onStopAndCancelSubagents })
+    const onStop = vi.fn()
+    renderComposer({ running: true, onStop })
     expect(screen.getAllByRole('button', { name: '停止生成' })).toHaveLength(1)
     fireEvent.click(screen.getByRole('button', { name: '停止生成' }))
-    expect(onStopAndCancelSubagents).toHaveBeenCalledOnce()
+    expect(onStop).toHaveBeenCalledOnce()
   })
 
   it('运行中 Enter 继续跟进，Ctrl+Enter 本轮引导，Alt+Enter 延迟引导，Shift+Enter 保留换行', () => {
@@ -172,12 +172,10 @@ describe('AgentComposer', () => {
 
   it('运行时只显示一个停止按钮，并统一取消当前子任务', () => {
     const onStop = vi.fn()
-    const onStopAndCancelSubagents = vi.fn()
-    renderComposer({ running: true, value: '补充要求', onStop, onStopAndCancelSubagents })
+    renderComposer({ running: true, value: '补充要求', onStop })
     expect(screen.getAllByRole('button', { name: '停止生成' })).toHaveLength(1)
     fireEvent.click(screen.getByRole('button', { name: '停止生成' }))
-    expect(onStopAndCancelSubagents).toHaveBeenCalledOnce()
-    expect(onStop).not.toHaveBeenCalled()
+    expect(onStop).toHaveBeenCalledOnce()
     expect(screen.queryByRole('button', { name: '发送' })).not.toBeInTheDocument()
   })
 
@@ -191,7 +189,7 @@ describe('AgentComposer', () => {
     expect(screen.queryByRole('button', { name: '发送' })).not.toBeInTheDocument()
     fireEvent.keyDown(screen.getByRole('textbox', { name: '消息内容' }), { key: 'Enter' })
     expect(onSubmit).toHaveBeenCalledOnce()
-    expect(screen.getByRole('button', { name: '停止生成' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '正在停止' })).toBeDisabled()
   })
 
   it('通过隐藏文件选择器把用户选择的文件交给上传处理器', () => {

@@ -40,7 +40,7 @@ import {
 } from './chatPresentation'
 import { HISTORY_PAGE_SIZE } from './chatRunSupport'
 import { FollowUpQueue } from './FollowUpQueue'
-import { groupAssistantOutput, stripBackendJudgmentAsides } from './assistantOutput'
+import { groupAssistantOutput, stripBackendJudgmentAsides, type OutputItem } from './assistantOutput'
 import { CONVERSATION_COMMAND_EVENT, type ConversationCommandAction } from '../components/appShellConfig'
 
 const MarkdownMessage = lazy(async () => ({
@@ -49,11 +49,21 @@ const MarkdownMessage = lazy(async () => ({
 
 type AssistantTurnBlock = Extract<ConversationBlock, { kind: 'assistant' }>
 type AssistantMessageItem = Extract<ChatItem, { kind: 'message' }>
+type HandoffItem = Extract<ChatItem, { kind: 'guidance_handoff' }>
 
-function sameItemSequence(left: ChatItem[], right: ChatItem[]) {
+function sameItemSequence(left?: readonly ChatItem[], right?: readonly ChatItem[]) {
   if (left === right) return true
-  if (left.length !== right.length) return false
+  if (!left || !right || left.length !== right.length) return false
   return left.every((item, index) => item === right[index])
+}
+
+function turnRevealItems(items: ChatItem[], candidates?: ReadonlySet<ChatItem>) {
+  if (!candidates?.size) return
+  let matches: ChatItem[] | undefined
+  for (const item of items) {
+    if (candidates.has(item)) (matches ??= []).push(item)
+  }
+  return matches
 }
 
 interface AssistantTurnProps {
@@ -62,6 +72,9 @@ interface AssistantTurnProps {
   sessionId: string
   dockedPlanId?: string
   running: boolean
+  revealItems?: readonly ChatItem[]
+  followReveal?: () => void
+  handoffRunId?: string
   conversationBusy: string
   lastUserMessage: ChatItem | undefined
   copiedItem: string
@@ -82,6 +95,9 @@ export function assistantTurnPropsEqual(
     || previous.sessionId !== next.sessionId
     || previous.dockedPlanId !== next.dockedPlanId
     || previous.running !== next.running
+    || !sameItemSequence(previous.revealItems, next.revealItems)
+    || previous.followReveal !== next.followReveal
+    || previous.handoffRunId !== next.handoffRunId
     || previous.conversationBusy !== next.conversationBusy
     || previous.lastUserMessage !== next.lastUserMessage
     || previous.copiedItem !== next.copiedItem
@@ -98,13 +114,23 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
   item,
   user,
   sessionId,
+  handoffs,
+  handoffRunId,
   hasPlanBubble,
+  reveal,
+  toolBoundary,
+  followReveal,
   handleWidgetAction,
 }: {
   item: ChatItem
   user: string
   sessionId: string
+  handoffs?: HandoffItem[]
+  handoffRunId?: string
   hasPlanBubble: boolean
+  reveal: boolean
+  toolBoundary?: string
+  followReveal?: () => void
   handleWidgetAction: (action: InlineWidgetAction) => void
 }) {
   if (item.kind === 'context_compression' || item.kind === 'subagent_progress') return null
@@ -115,22 +141,27 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
         : `第 ${item.attempt} 次尝试继续执行`}
     </div>
   }
-  if (item.kind === 'reasoning') return <ReasoningTrace item={item} />
+  if (item.kind === 'reasoning') return <ReasoningTrace item={item} reveal={reveal} toolBoundary={toolBoundary} onRevealLayout={followReveal} />
   if (item.kind === 'execution_marker') return null
   if (item.kind === 'tool') {
-    return item.name === 'subagent_dispatch'
-      ? <SubagentToolCard item={item} user={user} sessionId={sessionId} />
-      : <ToolCallCard item={item} user={user} sessionId={sessionId} />
+    return <>
+      {item.name === 'subagent_dispatch'
+        ? <SubagentToolCard item={item} user={user} sessionId={sessionId} />
+        : <ToolCallCard item={item} user={user} sessionId={sessionId} />}
+      {handoffs?.map((handoff) => <GuidanceHandoffNotice key={handoff.id} item={handoff} user={user} sessionId={sessionId}
+        actionable={item.status === 'running' && Boolean(handoffRunId && handoffRunId === handoff.runId)} />)}
+    </>
   }
   if (item.kind === 'media') return <MediaArtifactCard user={user} artifact={item.artifact} />
-  if (item.kind === 'guidance_handoff') return <GuidanceHandoffNotice item={item} user={user} sessionId={sessionId} />
-  if (item.kind === 'usage' || item.kind === 'task_plan' || item.kind === 'guidance') return null
+  if (item.kind === 'usage' || item.kind === 'task_plan' || item.kind === 'guidance' || item.kind === 'guidance_handoff') return null
   if (item.kind === 'error') return <div className="chat-error">{item.content}</div>
   if (item.role !== 'assistant') return null
   return (
     <AssistantResponse
       item={item}
       hasPlanBubble={hasPlanBubble}
+      reveal={reveal}
+      followReveal={followReveal}
       handleWidgetAction={handleWidgetAction}
     />
   )
@@ -139,10 +170,14 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
 const AssistantResponse = memo(function AssistantResponse({
   item,
   hasPlanBubble,
+  reveal,
+  followReveal,
   handleWidgetAction,
 }: {
   item: AssistantMessageItem
   hasPlanBubble: boolean
+  reveal: boolean
+  followReveal?: () => void
   handleWidgetAction: (action: InlineWidgetAction) => void
 }) {
   const rawContent = item.content || (item.streaming ? '…' : '')
@@ -155,6 +190,8 @@ const AssistantResponse = memo(function AssistantResponse({
           <MarkdownMessage
             content={content}
             streaming={Boolean(item.streaming)}
+            reveal={reveal && Boolean(item.streaming)}
+            onRevealLayout={followReveal}
             onWidgetAction={handleWidgetAction}
           />
         </Suspense>
@@ -169,6 +206,9 @@ export const AssistantTurn = memo(function AssistantTurn({
   sessionId,
   dockedPlanId,
   running,
+  revealItems,
+  followReveal,
+  handoffRunId,
   conversationBusy,
   lastUserMessage,
   copiedItem,
@@ -184,9 +224,19 @@ export const AssistantTurn = memo(function AssistantTurn({
     [block.items],
   )
   const sections = useMemo(
-    () => groupAssistantOutput(block.items, finalAssistantMessage),
-    [block.items, finalAssistantMessage],
+    () => groupAssistantOutput(block.items, finalAssistantMessage, revealItems),
+    [block.items, finalAssistantMessage, revealItems],
   )
+  const handoffs = useMemo(() => {
+    const byExecution = new Map<string, HandoffItem[]>()
+    for (const item of block.items) {
+      if (item.kind !== 'guidance_handoff') continue
+      const matches = byExecution.get(item.executionId)
+      if (matches) matches.push(item)
+      else byExecution.set(item.executionId, [item])
+    }
+    return byExecution
+  }, [block.items])
   const processId = useId()
   const [openFinalId, setOpenFinalId] = useState<string>()
   const finalId = finalAssistantMessage?.id
@@ -225,13 +275,13 @@ export const AssistantTurn = memo(function AssistantTurn({
             <RotateCcw size={14} />
           </button>
           <button className="assistant-turn-copy" onClick={() => void copyAssistantText()} disabled={!hasAssistantText} aria-label="复制智能体回复">
-            {copiedItem === assistantCopyId ? <Check size={13} /> : <Copy size={13} />}{copiedItem === assistantCopyId ? tr('已复制') : tr('复制')}
+            {copiedItem === assistantCopyId ? <Check className="copy-feedback-icon" size={13} /> : <Copy size={13} />}{copiedItem === assistantCopyId ? tr('已复制') : tr('复制')}
           </button>
         </div>
       )}
     </div>
   )
-  const renderItem = (item: ChatItem) => {
+  const renderItem = ({ item, reveal, toolBoundary }: OutputItem) => {
     if (item.kind === 'task_plan' && item.presentation !== 'reference') {
       const plan = resolvePlan(item.plan)
       return <TaskPlanRecord key={item.id} plan={plan} docked={plan.plan_id === dockedPlanId} onOpen={revealPlan} />
@@ -245,7 +295,12 @@ export const AssistantTurn = memo(function AssistantTurn({
         item={item}
         user={user}
         sessionId={sessionId}
+        handoffs={item.kind === 'tool' && item.executionId ? handoffs.get(item.executionId) : undefined}
+        handoffRunId={handoffRunId}
         hasPlanBubble={hasPlanBubble}
+        reveal={reveal}
+        toolBoundary={toolBoundary}
+        followReveal={reveal ? followReveal : undefined}
         handleWidgetAction={handleWidgetAction}
       />
     )
@@ -267,8 +322,8 @@ export const AssistantTurn = memo(function AssistantTurn({
       ) : <span className="msg-avatar is-assistant" title="kemo-agent"><KemoLogo /></span>}
       <div className="msg-body">
         {sections.map((section, index) => section.kind === 'standalone'
-          ? renderItem(section.item)
-          : <div key={section.items[0].id} id={`${processId}-${index}`} className="assistant-processing"
+          ? renderItem(section.entry)
+          : <div key={section.items[0].item.id} id={`${processId}-${index}`} className="assistant-processing"
               hidden={finalId !== undefined && !processOpen}>
               {section.items.map(renderItem)}
             </div>)}
@@ -291,15 +346,17 @@ interface ChatPageViewProps {
   jumpToUserMessage: (marker: UserMessageMarker) => void
   pendingUploads: PendingUploadedFile[]
   capabilityItems: CapabilityReferenceItem[]
+  revealItems?: ReadonlySet<ChatItem>
+  followReveal?: () => void
 }
 
 export function ChatPageView(props: ChatPageViewProps) {
   useLanguage()
   const {
     showWelcome, scrollRef, handleChatScroll, handleChatContentClick, sessionId, historyQuery,
-    sessionWritable = true, persistedRunStatus,
+    sessionWritable = true, persistedRunStatus, effectiveRunId,
     user, overview, reasoningControl, activePlan, dockedPlan, activeTaskOpen, setActiveTaskOpen, navigate, setDraft,
-    recentTasks, tokenTotal, tokenCacheRate, outputTokens, liveItems, items, historyData, conversationBlocks, userAvatarUrl,
+    recentTasks, tokenTotal, tokenCacheRate, outputTokens, liveItems, items, historyData, conversationBlocks, userAvatarUrl, revealItems, followReveal,
     editedSources, running, lastUserMessage, editAndResend, conversationBusy, conversationFeedback, setConversationFeedback, copyMessage, copiedItem,
     resolvePlan, revealPlan, showFollowOutput, resumeFollowingOutput, userMessageMarkers, totalRounds,
     navigatingMessage, jumpToUserMessage, runRetryNotice, setRunErrorNotice, runErrorNotice, connectionNotice,
@@ -456,9 +513,12 @@ return (
               key={block.id}
               block={block}
               user={user}
-              sessionId={sessionId}
+              sessionId={sessionId || liveSessionId || ''}
               dockedPlanId={dockedPlan?.plan_id}
               running={running}
+              revealItems={turnRevealItems(block.items, revealItems)}
+              followReveal={followReveal}
+              handoffRunId={running && !stopping ? effectiveRunId : undefined}
               conversationBusy={conversationBusy || (editingSource ? 'edit' : '')}
               lastUserMessage={sessionWritable ? lastUserMessage : undefined}
               copiedItem={copiedItem}
@@ -565,7 +625,6 @@ return (
         onSubmit={() => { if (running || stopping) queueFollowUp(); else void send(undefined, { uploadedFiles: pendingUploads }) }}
         onGuide={guideDraft}
         onStop={() => { void stopCurrentRun() }}
-        onStopAndCancelSubagents={() => { void stopCurrentRun(true) }}
       />
       </div>
       <div className="composer-hint"><span><kbd>Enter</kbd> {running ? tr('下一轮跟进') : tr('发送')}</span><span><kbd>Shift</kbd> + <kbd>Enter</kbd> {tr("换行")}</span><span><kbd>Ctrl</kbd> + <kbd>Enter</kbd> {tr('本轮引导')}</span><span><kbd>Alt</kbd> + <kbd>Enter</kbd> {tr('延迟引导')}</span><span><kbd>Ctrl</kbd> + <kbd>K</kbd> {tr("命令面板")}</span></div>

@@ -1,6 +1,9 @@
-.layout { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.layout { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 0px; flex: 1; min-width: 0; min-height: 0; overflow: hidden; transition: grid-template-columns var(--dur) var(--ease); }
+.layout[data-workspace-open="true"][data-workspace-overlay="false"] { grid-template-columns: minmax(0, 1fr) var(--workspace-width); }
+.layout[data-workspace-dragging="true"] { transition: none; }
 .main { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden; isolation: isolate; }
-.panel { display: flex; flex-direction: column; flex: none; min-width: 0; min-height: 0; border-left: 1px solid var(--border); background: var(--bg-surface); color: var(--text-primary); backdrop-filter: blur(var(--background-ui-blur, 0px)); overflow: hidden; }
+.panel { display: flex; flex-direction: column; flex: none; min-width: 0; min-height: 0; border-left: 1px solid var(--border); background: var(--bg-surface); color: var(--text-primary); backdrop-filter: blur(var(--background-ui-blur, 0px)); overflow: hidden; opacity: 0; visibility: hidden; transition: opacity var(--dur) var(--ease), visibility 0s var(--dur); }
+.layout[data-workspace-open="true"] > .panel { opacity: 1; visibility: visible; transition-delay: 0s; }
 .panel[hidden], .pane[hidden] { display: none; }
 .overlay { position: absolute; inset: 0; width: 100% !important; z-index: 35; border-left: 0; }
 .head { display: flex; align-items: center; gap: 4px; padding: 9px 12px; border-bottom: 1px solid var(--border-subtle); min-height: 46px; }

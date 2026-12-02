@@ -22,9 +22,9 @@
   --bg-sidebar: color-mix(in srgb, var(--background-solid-sidebar) var(--background-ui-opacity, 94%), transparent);
   --bg-inset: color-mix(in srgb, var(--background-solid-inset) var(--background-ui-opacity, 94%), transparent);
   /* Rebind the production aliases here, not at :root where they resolve as opaque. */
-  --surface: var(--bg-surface); --surface-2: var(--bg-inset);
+  --surface: var(--bg-surface); --surface-2: var(--bg-raised);
   --surface-elevated: var(--bg-raised); --surface-soft: var(--bg-sunken);
-  --surface-3: var(--bg-sunken); --module-surface: var(--bg-surface);
+  --surface-3: var(--bg-inset); --module-surface: var(--bg-surface);
   --module-surface-soft: var(--bg-inset);
 }
 .app-shell[data-background="on"] > .app-main { background: transparent; }

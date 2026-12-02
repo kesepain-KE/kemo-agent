@@ -131,7 +131,7 @@
 .send-btn {
   transition:
     background var(--dur-fast) var(--ease),
-    transform var(--dur-fast) var(--ease-out),
+    transform var(--dur) var(--ease-pop),
     box-shadow var(--dur-fast) var(--ease);
 }
 .send-btn:hover:not(:disabled) {
@@ -139,7 +139,8 @@
   box-shadow: 0 6px 16px color-mix(in srgb, var(--accent) 26%, transparent);
 }
 .send-btn:active:not(:disabled) {
-  transform: translateY(0);
+  transform: scale(.96);
+  transition-duration: var(--dur-fast);
   box-shadow: none;
 }
 

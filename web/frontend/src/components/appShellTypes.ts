@@ -71,6 +71,7 @@ export interface ChatRunSnapshot {
   historyUserMessages: number
   nextTurnQueue: PendingNextTurnMessage[]
   recovered?: boolean
+  snapshotRevision?: number
   historyBefore?: number
   connectionNotice?: string
   historyUpdatedAfter?: number

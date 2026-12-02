@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Bot, File, ListChecks, Maximize2, Minimize2, NotebookPen, PanelRight, PanelRightClose, Pin, Terminal, X } from 'lucide-react'
 import { t, useLanguage } from '../../i18n'
 import { openWorkspaceAgents, openWorkspaceBlank, openWorkspaceJobs, useWorkspaceStore, type WorkspaceTab } from '../../store/workspace'
@@ -76,7 +76,8 @@ export function WorkspaceLayout({ user, sessionId, children }: { user: string; s
     useWorkspaceStore.getState().select(user, tabs[next].id)
     panel.current?.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus()
   }
-  return <div ref={root} className={styles.layout} data-workspace-open={open} data-workspace-overlay={overlay}>
+  return <div ref={root} className={styles.layout} data-workspace-open={open} data-workspace-overlay={overlay}
+    data-workspace-dragging={dragging} style={{ '--workspace-width': `${width}px` } as CSSProperties}>
     <div className={styles.main} inert={overlay}>{children}</div>
     {open && !overlay && <div className={styles.resize} role="separator" aria-label={t('调整工作面板宽度')} aria-orientation="vertical"
       aria-valuemin={360} aria-valuemax={maxWidth} aria-valuenow={Math.round(width)} tabIndex={0} style={{ right: width - 4 }}
@@ -91,7 +92,7 @@ export function WorkspaceLayout({ user, sessionId, children }: { user: string; s
           resize(event.key === 'Home' ? 360 : event.key === 'End' ? maxWidth : width + (event.key === 'ArrowLeft' ? 24 : -24))
         }
       }} />}
-    <aside ref={panel} className={`${styles.panel} ${overlay ? styles.overlay : ''}`} style={{ width }} hidden={!open}
+    <aside ref={panel} className={`${styles.panel} ${overlay ? styles.overlay : ''}`} style={{ width }} inert={!open} aria-hidden={!open}
       role={overlay ? 'dialog' : 'complementary'} aria-label={t('工作面板')} aria-modal={overlay || undefined}
       onKeyDown={event => {
         if (event.key === 'Escape') { event.stopPropagation(); useWorkspaceStore.getState().patch(user, { open: false }) }

@@ -132,8 +132,9 @@ describe('ChatPageView streaming render boundaries', () => {
 
   it('keeps the entire historical DOM and expanded tool state across real page deltas', async () => {
     let items = createChatStreamItems()
-    const view = render(<ChatStreamFixture items={items} />)
+    const view = render(<ChatStreamFixture items={items} reveal />)
     await waitFor(() => expect(view.container.querySelectorAll('.markdown-body')).toHaveLength(21))
+    expect(view.container.querySelector('.stream-text-reveal')).not.toBeNull()
     const articles = Array.from(view.container.querySelectorAll('.msg.is-assistant'))
     fireEvent.click(within(articles[0] as HTMLElement).getByRole('button', { name: '展开处理过程' }))
     const firstTool = articles[0].querySelector<HTMLButtonElement>('.tool-call-head')!
@@ -150,7 +151,7 @@ describe('ChatPageView streaming render boundaries', () => {
     for (let index = 0; index < 10; index += 1) {
       items = items.map((item) => item.id === 'answer-live' && item.kind === 'message'
         ? { ...item, content: `${item.content}，增量 ${index}` } : item)
-      view.rerender(<ChatStreamFixture items={items} tick={index} />)
+      view.rerender(<ChatStreamFixture items={items} tick={index} reveal />)
     }
     await Promise.resolve()
     observer.disconnect()
@@ -163,19 +164,19 @@ describe('ChatPageView streaming render boundaries', () => {
     expect(firstTool).toHaveAttribute('aria-expanded', 'true')
     expect(view.container.querySelector('.composer-dock')).not.toBeNull()
     expect(view.container.querySelector('.user-message-navigator')).toBeDefined()
-    expect(screen.getByText(/增量 9/)).toBeInTheDocument()
+    expect(view.container.querySelectorAll('.markdown-body')[20]).toHaveTextContent('增量 9')
   })
 
   it('keeps measured React render calls below 50ms during 10 full conversation-delta renders', async () => {
     let items = createChatStreamItems()
-    const view = render(<ChatStreamFixture items={items} />)
+    const view = render(<ChatStreamFixture items={items} reveal />)
     await waitFor(() => expect(view.container.querySelectorAll('.markdown-body')).toHaveLength(21))
     const samples: number[] = []
     for (let index = 0; index < 10; index += 1) {
       items = items.map((item) => item.id === 'answer-live' && item.kind === 'message'
         ? { ...item, content: `${item.content}，计时 ${index}` } : item)
       const started = performance.now()
-      view.rerender(<ChatStreamFixture items={items} tick={index} />)
+      view.rerender(<ChatStreamFixture items={items} tick={index} reveal />)
       samples.push(performance.now() - started)
     }
     expect(Math.max(...samples)).toBeLessThan(50)
@@ -277,6 +278,43 @@ describe('ChatPageView streaming render boundaries', () => {
     expect(screen.queryByRole('button', { name: '展开处理过程' })).not.toBeInTheDocument()
   })
 
+  it('工具出现即结束思考的动效，合并后的思考只对新段做动效，正文到来时收起', () => {
+    const first = '先定位需要检查的项目'
+    const second = '再核对工具返回的内容'
+    let items = reduceRunEvent([], { type: 'reasoning_delta', content: first, response_id: 'resp-1', item_id: 'reason' })
+    const view = render(<ChatStreamFixture items={items} reveal />)
+    const pre = view.container.querySelector('.trace pre')!
+    expect(pre.querySelector('.stream-text-reveal')).not.toBeNull()
+
+    items = reduceRunEvent(items, { type: 'tool_call_start', tool_call_id: 'read-1', tool_name: 'file' })
+    view.rerender(<ChatStreamFixture items={items} reveal />)
+    expect(screen.getByRole('button', { name: /file/ })).toBeVisible()
+    expect(screen.getByRole('button', { name: '正在思考' })).toHaveAttribute('aria-expanded', 'true')
+    expect(pre.textContent).toBe(first)
+    expect(pre.querySelector('.stream-text-reveal')).toBeNull()
+    const batched = render(<ChatStreamFixture items={items} reveal />)
+    expect(batched.container.querySelector('.trace pre')?.textContent).toBe(first)
+    expect(batched.container.querySelector('.trace .stream-text-reveal')).toBeNull()
+    batched.unmount()
+
+    items = reduceRunEvent(items, { type: 'reasoning_delta', content: second, response_id: 'resp-2', item_id: 'reason' })
+    view.rerender(<ChatStreamFixture items={items} reveal />)
+    expect(view.container.querySelectorAll('.trace')).toHaveLength(1)
+    expect(view.container.querySelector('.trace pre')).toBe(pre)
+    expect(pre.textContent).toBe(first + '\n\n' + second)
+    expect(Array.from(pre.querySelectorAll('.stream-text-reveal'), node => node.textContent).join('')).toBe(second)
+
+    const answer = '这里是正文。'
+    items = reduceRunEvent(items, { type: 'text_delta', content: answer, response_id: 'resp-2', item_id: 'reply' })
+    view.rerender(<ChatStreamFixture items={items} reveal />)
+    expect(view.container.querySelector('.assistant-response')).toHaveTextContent(answer)
+    expect(screen.getByRole('button', { name: '思考过程' })).toHaveAttribute('aria-expanded', 'false')
+    expect(pre.querySelector('.stream-text-reveal')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '思考过程' }))
+    expect(pre.textContent).toBe(first + '\n\n' + second)
+    expect(pre.querySelector('.stream-text-reveal')).toBeNull()
+  })
+
   it('流式最终正文出现时保留过程，收到 completed 后由头像收起', () => {
     const events = [
       { type: 'reasoning_delta', content: '本轮分析' },
@@ -293,7 +331,9 @@ describe('ChatPageView streaming render boundaries', () => {
     const tool = screen.getByRole('button', { name: /file/ })
     fireEvent.click(tool)
     expect(tool).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByText('检查完成')).toBeVisible()
+    const paragraphs = view.container.querySelectorAll('.markdown-body')
+    expect(paragraphs[paragraphs.length - 1]).toHaveTextContent('检查完成')
+    expect(paragraphs[paragraphs.length - 1]).toBeVisible()
     expect(screen.queryByRole('button', { name: '展开处理过程' })).not.toBeInTheDocument()
 
     const completed = reduceRunEvent(items, { type: 'done',
@@ -489,6 +529,38 @@ describe('ChatPageView streaming render boundaries', () => {
     expect(Array.from(process.children, (element) => element.classList[0])).toEqual([
       'trace', 'tool-call', 'assistant-response', 'trace', 'assistant-response',
     ])
+  })
+
+  it('does not replay visible text when the final item moves out of the processing group', async () => {
+    const id = { response_id: 'r', item_id: 'a' }
+    const first = '已经展示的正文'
+    const last = '最后一小句'
+    const events = [
+      { type: 'reasoning_delta', content: '核对' },
+      { type: 'text_delta', content: first, ...id },
+    ] as const
+    const items = events.reduce<ChatItem[]>(reduceRunEvent, [])
+    const callbacks = {
+      copyMessage: vi.fn(), resolvePlan: (plan: PlanSummary) => plan, revealPlan: vi.fn(),
+      regenerateLastResponse: vi.fn(), handleWidgetAction: vi.fn(),
+    }
+    const show = (items: ChatItem[]) => <AssistantTurn {...callbacks}
+      block={{ id: 'same-turn', kind: 'assistant', items }}
+      user="alice" sessionId="session-1" running={false}
+      revealItems={items.filter(item => item.kind === 'message' && item.role === 'assistant'
+        && Boolean(item.streaming))} conversationBusy=""
+      lastUserMessage={{ id: 'q', kind: 'message', role: 'user', content: '检查一下' }} copiedItem="" />
+    const view = render(show(items))
+    await waitFor(() => expect(view.container.querySelector('.assistant-processing .stream-text-reveal')).not.toBeNull())
+    const completed = reduceRunEvent(reduceRunEvent(items, { type: 'text_delta', content: last, ...id }), {
+      type: 'done', metadata: { status: 'completed', text: first + last, final_item_ids: ['a'] },
+    })
+    view.rerender(show(completed))
+    const answer = view.container.querySelector('.msg-body > .assistant-response')!
+    expect(answer).toHaveTextContent(first + last)
+    expect(answer.querySelector('.stream-text-reveal')).toBeNull()
+    expect(view.container.querySelector<HTMLDivElement>('.assistant-processing')?.hidden).toBe(true)
+    expect(screen.getByRole('button', { name: '重试智能体回复' })).toBeEnabled()
   })
 
   it.each(['partial', 'failed', 'cancelled', 'limited'])('非正常终态 %s 不把阶段正文藏成已完成过程', (status) => {

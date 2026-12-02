@@ -230,6 +230,9 @@ export function finalizeCurrentRoundItems(
     if (item.kind === 'tool' && item.status === 'running') {
       return { ...item, status: 'error' as const, result: { ok: false, error: toolError } }
     }
+    if (item.kind === 'guidance_handoff' && item.actions?.length) {
+      return { ...item, actions: undefined, content: '本轮已结束，此选择已关闭。' }
+    }
     if (item.kind === 'guidance') {
       const detail = item.guidanceId ? guidanceDetails.find(value => String(value.id || '') === item.guidanceId) : undefined
       return {
@@ -409,6 +412,7 @@ export function reduceRunEvent(items: ChatItem[], event: RunEvent): ChatItem[] {
         && item.streaming ? { ...item, streaming: false } : item),
       {
         id: eventId('tool'), kind: 'tool', callId: event.tool_call_id || eventId('call'),
+        executionId: typeof event.metadata?.execution_id === 'string' ? event.metadata.execution_id : undefined,
         name: event.tool_name || '未知工具', arguments: event.arguments, status: 'running',
       },
     ]
@@ -420,18 +424,22 @@ export function reduceRunEvent(items: ChatItem[], event: RunEvent): ChatItem[] {
     const stillRunning = backendStatus === 'timed_out_running' || resultError?.still_running === true || event.error?.still_running === true
     const executionLive = event.metadata?.execution_live === true
     const failed = Boolean(event.error) || backendStatus === 'failed' || result?.ok === false
-    const toolStatus = backendStatus === 'handed_off' ? 'handed_off' as const : stillRunning ? 'still_running' as const
-      : executionLive ? 'running' as const : failed ? 'error' as const : 'success' as const
+    const toolStatus: Extract<ChatItem, { kind: 'tool' }>['status'] =
+      backendStatus === 'handed_off' || backendStatus === 'cancelled'
+      || backendStatus === 'cancelling' || backendStatus === 'stop_exit_unconfirmed' ? backendStatus
+      : stillRunning ? 'still_running' as const : executionLive ? 'running' as const : failed ? 'error' as const : 'success' as const
     const elapsedMs = event.metadata?.elapsed_ms === undefined ? undefined : Number(event.metadata.elapsed_ms)
+    const executionId = typeof event.metadata?.execution_id === 'string' ? event.metadata.execution_id : undefined
     const toolIndex = findLastCurrentRoundItemIndex(
       items,
-      (item) => item.kind === 'tool' && item.callId === event.tool_call_id,
+      (item) => item.kind === 'tool' && (executionId && item.executionId
+        ? item.executionId === executionId : item.callId === event.tool_call_id),
     )
     const withTool = toolIndex >= 0 ? items.map((item, index) => index === toolIndex && item.kind === 'tool'
-      ? { ...item, name: event.tool_name || item.name, result: event.result, status: toolStatus, elapsedMs }
+      ? { ...item, executionId: executionId ?? item.executionId, name: event.tool_name || item.name, arguments: event.arguments ?? item.arguments, result: event.result, status: toolStatus, elapsedMs }
       : item) : insertCurrentRoundItem(
         items,
-        { id: eventId('tool'), kind: 'tool', callId: event.tool_call_id || eventId('call'), name: event.tool_name || '未知工具', result: event.result, status: toolStatus, elapsedMs },
+        { id: eventId('tool'), kind: 'tool', executionId, callId: event.tool_call_id || eventId('call'), name: event.tool_name || '未知工具', arguments: event.arguments, result: event.result, status: toolStatus, elapsedMs },
         (candidate) => candidate.kind === 'message' && candidate.role === 'assistant' || candidate.kind === 'usage' || candidate.kind === 'error',
       )
     const plan = extractPlanSummary(event.result)
@@ -463,15 +471,18 @@ export function reduceRunEvent(items: ChatItem[], event: RunEvent): ChatItem[] {
     )
   }
   if (event.type === 'guidance_handoff') {
-    const { guidance_id, execution_id, job_id } = event.metadata || {}
+    const { guidance_id, execution_id, run_id, status, actions } = event.metadata || {}
     if (typeof guidance_id !== 'string' || typeof execution_id !== 'string' || !event.content) return items
     const item: ChatItem = {
       id: `handoff_${guidance_id}_${execution_id}`, kind: 'guidance_handoff', guidanceId: guidance_id,
-      toolName: event.tool_name || '', content: event.content,
-      jobId: typeof job_id === 'string' ? job_id : undefined,
+      executionId: execution_id, runId: typeof run_id === 'string' ? run_id : undefined,
+      content: event.content,
+      actions: status === 'awaiting_confirmation' && Array.isArray(actions)
+        ? actions.filter(action => action === 'background' || action === 'stop' || action === 'wait') : undefined,
     }
     const index = findLastCurrentRoundItemIndex(items, (candidate) => candidate.id === item.id)
-    return index < 0 ? [...items, item] : items.map((old, position) => position === index ? item : old)
+    if (index >= 0) return items.map((old, position) => position === index ? item : old)
+    return [...items, item]
   }
   if (event.type === 'guidance_applied') {
     const pending = Array.isArray(event.metadata?.guidance)
@@ -532,7 +543,7 @@ export function reduceRunEvent(items: ChatItem[], event: RunEvent): ChatItem[] {
         ? { message: '工具调用因本轮工具循环未能正常收束而未执行', exception_type: 'ToolLoopIncomplete' }
         : { message: '工具调用因本轮工具循环达到最大次数而未执行', exception_type: 'ToolLoopLimitExceeded' }
     const terminalText = String(event.metadata?.text || (cancelled
-      ? '[本轮已由用户紧急停止]'
+      ? stopReason === 'stop_exit_unconfirmed' ? '[已请求停止，部分执行未确认退出]' : '[本轮已由用户紧急停止]'
       : '[本轮因运行保护限制而停止]'))
     const completed = items.map((item) => {
       if (item.kind === 'message') {
@@ -545,20 +556,25 @@ export function reduceRunEvent(items: ChatItem[], event: RunEvent): ChatItem[] {
         }
       }
       if (item.kind === 'reasoning') return { ...item, streaming: false }
-      if (item.kind === 'tool' && item.status === 'running' && liveCallIds.has(item.callId)) {
-        return { ...item, status: 'still_running' as const }
+      if (item.kind === 'tool' && ['running', 'cancelling'].includes(item.status) && liveCallIds.has(item.callId)) {
+        return { ...item, status: cancelled && stopReason === 'stop_exit_unconfirmed'
+          ? 'stop_exit_unconfirmed' as const : 'still_running' as const }
       }
       if (controlledStop && item.kind === 'tool' && item.status === 'running') {
         return {
           ...item,
-          status: 'error' as const,
+          status: cancelled ? 'cancelled' as const : 'error' as const,
           result: {
             ok: false,
+            ...(cancelled ? { incomplete: true } : {}),
             error: cancelled
               ? { message: '工具调用因用户紧急停止而取消', cancelled: true }
               : limitedToolError,
           },
         }
+      }
+      if (item.kind === 'guidance_handoff' && item.actions?.length) {
+        return { ...item, actions: undefined, content: '本轮已结束，此选择已关闭。' }
       }
       if (item.kind === 'guidance') {
         const detail = item.guidanceId ? guidanceDetails.find(value => String(value.id || '') === item.guidanceId) : undefined
@@ -627,17 +643,12 @@ export function dropLastLiveRound(items: ChatItem[]) {
   return items
 }
 
-export function createDeltaEventBatcher(
-  apply: (events: RunEvent[]) => void,
-  delayMs = 80,
-) {
+export function createDeltaEventBatcher(apply: (events: RunEvent[]) => void) {
   let pending: RunEvent[] = []
-  let timer: ReturnType<typeof setTimeout> | null = null
+  let frame: number | undefined
   const flush = () => {
-    if (timer !== null) {
-      clearTimeout(timer)
-      timer = null
-    }
+    if (frame !== undefined) window.cancelAnimationFrame(frame)
+    frame = undefined
     if (!pending.length) return
     const events = pending
     pending = []
@@ -645,9 +656,13 @@ export function createDeltaEventBatcher(
   }
   const push = (event: RunEvent) => {
     pending.push(event)
-    if (timer === null) timer = setTimeout(flush, Math.max(0, delayMs))
+    if (document.hidden) flush()
+    else frame ??= window.requestAnimationFrame(flush)
   }
+  const onVisibility = () => { if (document.hidden) flush() }
+  document.addEventListener('visibilitychange', onVisibility)
   const dispose = () => {
+    document.removeEventListener('visibilitychange', onVisibility)
     flush()
   }
   return { push, flush, dispose }

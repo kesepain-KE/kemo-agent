@@ -22,6 +22,7 @@ export function shouldPrefetchEarlierHistory(
 function historyToolStatus(status: string): Extract<ChatItem, { kind: 'tool' }>['status'] {
   if (status === 'timed_out_running') return 'still_running'
   if (status === 'running') return 'running'
+  if (status === 'cancelling' || status === 'cancelled' || status === 'stop_exit_unconfirmed') return status
   if (status === 'handed_off') return 'handed_off'
   if (status === 'completed' || status === 'success' || status === 'duplicate_reused') return 'success'
   return 'error'
@@ -154,7 +155,7 @@ export function buildHistoryItems(
     const tool = card.tool
     if (tool) {
       const id = `history_tool_${tool.execution_id}`
-      const item: ChatItem = { id, kind: 'tool', callId: tool.call_id, name: tool.name,
+      const item: ChatItem = { id, kind: 'tool', callId: tool.call_id, executionId: tool.execution_id, name: tool.name,
         status: historyToolStatus(tool.status), elapsedMs: tool.elapsed_ms,
         argumentsText: tool.arguments_text, argumentsTruncated: tool.arguments_truncated,
         resultText: tool.result_text, resultTruncated: tool.result_truncated, mediaInputs: tool.media_inputs }

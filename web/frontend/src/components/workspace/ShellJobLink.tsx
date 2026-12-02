@@ -19,15 +19,15 @@ export function shellJobId(value: unknown, depth = 0): string | undefined {
   }
   return undefined
 }
-export function ShellJobLink({ user, sessionId, name, result, resultText, showId = false }: {
-  user: string; sessionId: string; name?: string; result: unknown; resultText?: string; showId?: boolean
+export function ShellJobLink({ user, sessionId, name, result, resultText, handedOff = false }: {
+  user: string; sessionId: string; name?: string; result: unknown; resultText?: string; handedOff?: boolean
 }) {
   useLanguage()
-  if (!user || !/(?:^|[._/])shell$/.test(name || '')) return null
+  if (!user || !sessionId || (!handedOff && !/(?:^|[._/])shell$/.test(name || ''))) return null
   const jobId = shellJobId(result) || shellJobId(resultText)
   if (!jobId) return null
   return <div className={styles.toolbar}><button className={styles.button}
     onClick={() => openWorkspaceJob(user, { job_id: jobId, session_id: sessionId, source: 'web' })}>
-    <Terminal size={15} />{showId ? <code>{jobId}</code> : t('查看后台任务')}
+    <Terminal size={15} />{handedOff ? <code>{jobId}</code> : t('查看后台任务')}
   </button></div>
 }

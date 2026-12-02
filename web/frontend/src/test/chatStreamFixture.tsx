@@ -32,16 +32,18 @@ export function createChatStreamItems(rounds = 20): ChatItem[] {
   return items
 }
 
-export function ChatStreamFixture({ items, tick = 0 }: { items: ChatItem[]; tick?: number }) {
+export function ChatStreamFixture({ items, tick = 0, reveal = false }: { items: ChatItem[]; tick?: number; reveal?: boolean }) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const conversationBlocks = useMemo(() => groupConversationItems(items), [items])
   const userMessageMarkers = useMemo(() => buildUserMessageMarkers(items), [items])
   const liveItems = useMemo(() => items.slice(-2), [items])
+  const revealItems = useMemo(() => reveal ? new Set(liveItems) : undefined, [liveItems, reveal])
   return <QueryClientProvider client={client}>
     <div data-page-tick={tick}>
       <ChatPageView
         items={items}
         liveItems={liveItems}
+        revealItems={revealItems}
         conversationBlocks={conversationBlocks}
         userMessageMarkers={userMessageMarkers}
         recentTasks={[]}

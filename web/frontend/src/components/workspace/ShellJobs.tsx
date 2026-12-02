@@ -38,7 +38,7 @@ function ConversationShellJobs({ user, sessionId, active }: { user: string; sess
       <span className={styles.status}>{t('运行中')} {query.data?.active_count ?? '—'} · {t('全部')} {query.data?.total ?? '—'}</span>
       <button className={styles.icon} aria-label={t('刷新任务')} onClick={() => { if (bound) void query.refetch() }} disabled={!bound || query.isFetching}><RefreshCw size={15} className={query.isFetching ? 'spin' : undefined} /></button>
     </div>
-    <p className={styles.hint}>{t('仅显示当前对话空间的 Shell 后台作业；关闭标签不会停止任务。')}</p>
+    <p className={styles.hint}>{t('仅显示当前对话空间的后台作业；关闭标签不会停止任务。')}</p>
     {query.isError && <div className={styles.notice} role="alert">{query.error.message}<button className={styles.button} onClick={() => void query.refetch()}>{t('重试')}</button></div>}
     <div className={styles.list}>
       {query.isPending && active && bound ? <div className={styles.empty} role="status">{t('正在读取后台任务…')}</div> : null}

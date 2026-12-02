@@ -7,9 +7,9 @@ describe('SSE forward compatibility and reader lifetime', () => {
       run_id: 'run-1', user: 'alice', session_id: 's1', status: 'stopping',
     }), { headers: { 'Content-Type': 'application/json' } }))
     try {
-      await cancelRun('alice', 'run-1', 's1', 'web', true)
+      await cancelRun('alice', 'run-1', 's1', 'web')
       expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
-        cancel_subagents: true, session_id: 's1',
+        user: 'alice', source: 'web', session_id: 's1',
       })
     } finally {
       fetchMock.mockRestore()

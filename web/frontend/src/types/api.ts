@@ -1029,6 +1029,8 @@ export interface ApiErrorPayload {
   }
 }
 
+export type GuidanceHandoffAction = 'background' | 'stop' | 'wait'
+
 export type ChatItem =
   | { id: string; kind: 'subagent_progress'; callId: string; agent: string; status: string; iteration: number; toolName: string; toolCount: number; nextAttempt: number; heartbeatSeconds?: number }
   | { id: string; kind: 'message'; role: 'user' | 'assistant'; content: string; level?: 'initial' | 'guidance' | 'interim' | 'final'; providerItemId?: string; providerResponseId?: string; integrationNumber?: number; attachments?: InputAttachment[]; streaming?: boolean; edited?: boolean; originalContent?: string }
@@ -1041,6 +1043,7 @@ export type ChatItem =
       id: string
       kind: 'tool'
       callId: string
+      executionId?: string
       name: string
       arguments?: Record<string, unknown>
       argumentsText?: string
@@ -1048,12 +1051,15 @@ export type ChatItem =
       result?: unknown
       resultText?: string
       resultTruncated?: boolean
-      status: 'running' | 'still_running' | 'handed_off' | 'success' | 'error'
+      status: 'running' | 'still_running' | 'cancelling' | 'cancelled' | 'stop_exit_unconfirmed' | 'handed_off' | 'success' | 'error'
       elapsedMs?: number
       mediaInputs?: NativeMediaInput[]
     }
   | { id: string; kind: 'usage'; integrationId?: string; usage: Record<string, unknown>; elapsedMs?: number; round?: number; toolCalls?: number; providerRequestCount?: number }
   | { id: string; kind: 'task_plan'; plan: PlanSummary; presentation?: 'record' | 'reference' }
   | { id: string; kind: 'guidance'; content: string; status: 'submitting' | 'queued' | 'accepted' | 'completed' | 'not_applied' | 'error'; guidanceId?: string; mode?: GuidanceMode; attachments?: InputAttachment[]; finalized?: boolean }
-  | { id: string; kind: 'guidance_handoff'; guidanceId: string; toolName: string; content: string; jobId?: string }
+  | {
+      id: string; kind: 'guidance_handoff'; guidanceId: string; executionId: string; runId?: string;
+      content: string; actions?: GuidanceHandoffAction[];
+    }
   | { id: string; kind: 'error'; content: string }

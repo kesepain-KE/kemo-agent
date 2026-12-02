@@ -29,7 +29,6 @@ export interface AgentComposerProps {
   onSubmit: () => void
   onGuide?: (mode: GuidanceMode) => void
   onStop?: () => void
-  onStopAndCancelSubagents?: () => void
 }
 
 export function AgentComposer({
@@ -53,7 +52,6 @@ export function AgentComposer({
   onSubmit,
   onGuide,
   onStop,
-  onStopAndCancelSubagents,
 }: AgentComposerProps) {
   useLanguage()
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -241,8 +239,9 @@ export function AgentComposer({
           {contextUsage}
 
           {running ? (
-            onStop ? <button type="button" className="send-btn is-stop" onClick={onStopAndCancelSubagents || onStop}
-              aria-label={tr("停止生成")} title={tr("停止生成")} disabled={stopping}>
+            onStop ? <button type="button" className="send-btn is-stop" onClick={onStop}
+              aria-label={stopping ? tr("正在停止") : tr("停止生成")}
+              title={stopping ? tr("正在停止") : tr("停止生成")} disabled={stopping}>
               <Square aria-hidden="true" />
               <span className="sr-only">{stopping ? tr('正在停止…') : tr('停止')}</span>
             </button> : null

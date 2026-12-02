@@ -161,7 +161,8 @@ export function useChatRunRegistry(user: string, sessionId: string) {
     const control = chatRunControlsRef.current.get(key)
     if (control && control.runId !== value.runId) return
     setChatRuns(current => ({
-      ...current, [key]: { ...value, nextTurnQueue: current[key]?.nextTurnQueue ?? [] },
+      ...current, [key]: { ...value, snapshotRevision: (current[key]?.snapshotRevision ?? 0) + 1,
+        nextTurnQueue: current[key]?.nextTurnQueue ?? [] },
     }))
   }, [])
 
