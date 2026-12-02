@@ -1,0 +1,87 @@
+"""Track consecutive identical calls and failures within one tool loop."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+
+def tool_call_signature(name: str, arguments: dict[str, Any]) -> str:
+    """Return a stable identity for one tool name and its complete arguments."""
+
+    normalized = json.dumps(
+        arguments,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return f"{name}:{normalized}"
+
+
+@dataclass(slots=True)
+class ConsecutiveIdenticalToolCallTracker:
+    """Track uninterrupted requests with the same tool name and arguments."""
+
+    limit: int
+    signature: str = ""
+    count: int = 0
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.limit, bool)
+            or not isinstance(self.limit, int)
+            or self.limit < 1
+        ):
+            raise ValueError("tools.consecutive_identical_call_limit 必须是正整数")
+
+    def record(self, name: str, arguments: dict[str, Any]) -> int:
+        signature = tool_call_signature(name, arguments)
+        if signature == self.signature:
+            self.count += 1
+        else:
+            self.signature = signature
+            self.count = 1
+        return self.count
+
+    def is_blocked(self, count: int) -> bool:
+        return count > self.limit
+
+    def next_count(self, name: str, arguments: dict[str, Any]) -> int:
+        """Peek before execution; rejected/deduplicated calls must not mutate count."""
+        return self.count + 1 if tool_call_signature(name, arguments) == self.signature else 1
+
+
+@dataclass(slots=True)
+class ConsecutiveToolFailureTracker:
+    """Track only an uninterrupted failure streak for the same tool."""
+
+    limit: int
+    tool_name: str = ""
+    count: int = 0
+    unavailable: set[str] = field(default_factory=set)
+
+    def __post_init__(self) -> None:
+        if isinstance(self.limit, bool) or self.limit < 1:
+            raise ValueError("consecutive_tool_fail_limit 必须是正整数")
+
+    def is_unavailable(self, name: str) -> bool:
+        return name in self.unavailable
+
+    def record(self, name: str, *, succeeded: bool) -> int:
+        if succeeded:
+            self.tool_name = ""
+            self.count = 0
+            return 0
+        if name == self.tool_name:
+            self.count += 1
+        else:
+            self.tool_name = name
+            self.count = 1
+        if self.count >= self.limit:
+            self.unavailable.add(name)
+        return self.count
+
+    def record_capacity_limited(self, name: str) -> int:
+        """Leave the business-failure streak unchanged for an unstarted call."""
+        return self.count if name == self.tool_name else 0

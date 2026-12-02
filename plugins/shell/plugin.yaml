@@ -1,5 +1,5 @@
 name: shell
-description: 执行本地系统命令。支持同步执行与受管理后台作业；有限后台任务由框架等待结果，常驻服务显式 detached。作业可按 job_id 查询、续等或取消。
+description: 执行本地系统命令。支持同步执行、托管后台和独立后台；托管作业可按 job_id 查询、续等或取消。
 input_schema:
   type: object
   properties:
@@ -17,7 +17,7 @@ input_schema:
     background:
       type: boolean
       default: false
-      description: action=run 时是否创建受管理后台作业；后台模式不支持 stdin
+      description: action=run 时是否在后台运行；后台模式不支持 stdin
     label:
       type: string
       maxLength: 160
@@ -28,7 +28,14 @@ input_schema:
       - required
       - detached
       default: required
-      description: required=有限后台任务，等待并处理完成结果后交付；detached=常驻服务，验证就绪后可交付，退出只通知，不追加工具结果卡。两者均受 timeout 约束
+      description: 托管后台默认 required，本轮必须等到结果并处理后才结束；detached 只是不等完成，仍由 Kemo 管且最多一小时。托管长任务必须用 required；独立后台不等待。
+    lifetime:
+      type: string
+      enum:
+      - managed
+      - independent
+      default: managed
+      description: managed=托管；independent=真正独立后台，由宿主接管，不跟随本轮或 Kemo 的退出，不发心跳
     show_terminal:
       type: boolean
       default: false
@@ -46,8 +53,12 @@ input_schema:
     timeout:
       type: integer
       minimum: 1
-      maximum: 3600
-      description: run 的超时秒数默认来自 global_config.yaml → tools.timeout；status 且 wait=true 时为本次查询的等待上限（1..60 秒，默认 30），不改变作业期限
+      maximum: 86400
+      description: run 省略时仍用 tools.timeout，最多 3600 秒；显式后台可申请到 86400 秒，超过一小时的托管作业必须等结果并发心跳。status 且 wait=true 时只控制本次查询等待（1..60 秒，默认 30）
+    no_timeout:
+      type: boolean
+      default: false
+      description: 仅后台 run，显式取消作业截止时间，与 timeout 互斥。托管作业须等结果并发心跳；独立后台不发心跳。
     stdin:
       type: string
       description: 标准输入文本

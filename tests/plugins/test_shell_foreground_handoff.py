@@ -188,7 +188,10 @@ def test_handoff_then_immediate_exit_keeps_one_receipt_and_bounded_result(shell,
     path, = _records(case)
     assert sorted(item.name for item in path.parent.iterdir()) == [path.name]
     assert path.stat().st_size < jobs.MAX_BACKGROUND_JOB_RECORD_BYTES
-    assert job_detail(case.backend, "alice", job_id)["streams"] == {}
+    streams = job_detail(case.backend, "alice", job_id)["streams"]
+    assert streams["stdout"]["text"] == final["output"]
+    assert streams["stdout"]["truncated"] is True
+    assert streams["stderr"]["text"] == ""
     assert _result(case).raw_payload["result"] == receipt
     _wait_until(lambda: case.runtime.shell_execution(case.execution_id) is None)
     assert _handoff(case) == receipt  # Durable idempotency even after the owner exits.
@@ -304,7 +307,7 @@ def test_postcommit_error_is_routed_by_the_original_receipt(shell, monkeypatch, 
 def test_closed_integration_rejects_commit_without_leaving_a_job(shell):
     case = shell()
     case.integration.finish("partial")
-    with pytest.raises(CardConflictError, match="拒绝 Shell 移交"):
+    with pytest.raises(CardConflictError, match="拒绝工具移交"):
         case.runtime.handoff_shell(case.execution_id)
     assert _records(case) == [] and all(_alive(record) for record in case.processes)
     _foreground_result(case)

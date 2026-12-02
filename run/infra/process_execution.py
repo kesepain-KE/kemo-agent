@@ -22,6 +22,7 @@ from typing import Any, Callable
 
 from run.infra.async_utils import run_awaitable
 from run.infra.runtime_diagnostics import diagnostic_text
+from run.infra.windows_job import WindowsJob
 
 
 def _windows_pythonw_executable() -> str | None:
@@ -143,9 +144,12 @@ def _isolated_worker(
     connection: _ConnectionBase,
     own_shell_group: bool,
     report_shell_command_started: bool = False,
+    startup_gate: Any = None,
 ) -> None:
     _ensure_worker_stdio()
     try:
+        if startup_gate is not None and not startup_gate.wait(15):
+            raise RuntimeError("未确认隔离进程的 Windows 作业归属")
         if os.name != "nt":
             try:
                 os.setsid()
@@ -163,6 +167,9 @@ def _isolated_worker(
         invocation_context["_shell_owner_group"] = own_shell_group
         if report_shell_command_started:
             invocation_context["_report_shell_command_started"] = connection.send
+        invocation_context["_report_tool_snapshot"] = lambda snapshot: connection.send({
+            "kind": "tool_snapshot", "snapshot": snapshot,
+        })
         kwargs = dict(arguments)
         if "context" in inspect.signature(function).parameters:
             kwargs["context"] = invocation_context
@@ -190,6 +197,12 @@ class IsolatedProcessCall:
     cancel_event: Any
     _shell_group: int | None = None
     _on_shell_command_started: Callable[[dict[str, Any]], None] | None = None
+    _windows_job: WindowsJob | None = None
+    snapshot: dict[str, Any] | None = None
+
+    @property
+    def group_start_unread(self) -> bool:
+        return isinstance(self.process, _ShellGroupProcess) and self._shell_group is None
 
     def receive(self, timeout: float) -> dict[str, Any] | None:
         deadline = time.monotonic() + max(0.0, timeout)
@@ -197,6 +210,9 @@ class IsolatedProcessCall:
             # Reclassify every frame without restarting the caller's wait budget.
             value = self._receive_payload(deadline - time.monotonic())
             if self._accept_group_notice(value):
+                continue
+            if value is not None and value.get("kind") == "tool_snapshot":
+                self.snapshot = value["snapshot"]
                 continue
             if value is None or value.get("kind") != "shell_command_started":
                 return value
@@ -257,13 +273,15 @@ class IsolatedProcessCall:
         self.process.join(max(0.0, timeout))
         return not self.process.is_alive()
 
-    def terminate(self) -> None:
+    def terminate(self) -> bool:
+        if self._windows_job is not None:
+            terminated = self._windows_job.terminate()
+            return self.wait(1) and terminated
         if isinstance(self.process, _ShellGroupProcess):
-            self._terminate_shell_group()
-            return
+            return self._terminate_shell_group()
         if not self.process.is_alive():
             self.process.join(timeout=0)
-            return
+            return True
         pid = self.process.pid
         if pid and os.name == "nt":
             creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -289,8 +307,9 @@ class IsolatedProcessCall:
         if self.process.is_alive():
             self.process.kill()
             self.process.join(timeout=1)
+        return not self.process.is_alive()
 
-    def _terminate_shell_group(self) -> None:
+    def _terminate_shell_group(self) -> bool:
         if self._shell_group is None:
             self._accept_group_notice(self._receive_payload(0))
         if self._shell_group is None:
@@ -302,7 +321,7 @@ class IsolatedProcessCall:
             self._accept_group_notice(self._receive_payload(0))
         pid = self._shell_group
         if pid is None:
-            return
+            return self.wait(1)
         try:
             os.killpg(pid, signal.SIGTERM)  # pyright: ignore[reportAttributeAccessIssue]
             self.wait(1)
@@ -311,9 +330,11 @@ class IsolatedProcessCall:
             os.killpg(pid, signal.SIGKILL)  # pyright: ignore[reportAttributeAccessIssue]
         except ProcessLookupError:
             pass
-        self.wait(1)
+        return self.wait(1)
 
     def close(self) -> None:
+        if self._windows_job is not None:
+            self._windows_job.close()
         self.connection.close()
         if isinstance(self.process, _ShellGroupProcess):
             self._shell_group = None
@@ -336,6 +357,7 @@ def start_isolated_tool(
     own_shell_group: bool = False,
     on_shell_command_started: Callable[[dict[str, Any]], None] | None = None,
 ) -> IsolatedProcessCall:
+    startup_gate = _PROCESS_CONTEXT.Event() if own_shell_group and os.name == "nt" else None
     own_shell_group = own_shell_group and os.name == "posix"
     # A SIGCHLD handler or SIG_IGN can bypass PinnedPopen and reap the PID.
     if own_shell_group and signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:  # pyright: ignore[reportAttributeAccessIssue]
@@ -363,16 +385,28 @@ def start_isolated_tool(
             child,
             own_shell_group,
             on_shell_command_started is not None,
+            startup_gate,
         ),
         name=f"kemo-tool-{module_path.parent.name}",
     )
+    job = None
     try:
         process.start()
+        if startup_gate is not None:
+            assert process.pid is not None
+            job = WindowsJob(process.pid)
+            startup_gate.set()
     except BaseException:
+        if job is not None:
+            job.close()
+        if process.pid is not None:
+            if process.is_alive():
+                process.kill()
+            process.join(timeout=1)
         parent.close()
         child.close()
         raise
     child.close()
     return IsolatedProcessCall(
-        process, parent, cancel_event, _on_shell_command_started=on_shell_command_started,
+        process, parent, cancel_event, _on_shell_command_started=on_shell_command_started, _windows_job=job,
     )

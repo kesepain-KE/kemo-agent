@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-import threading
 import time
 from typing import Any, Callable
 
@@ -38,6 +37,8 @@ def run_job_operation(
     scope = str(context.get("session_id") or context.get("task_id") or "")
     wait_outcome = None
     while True:
+        if cancel_event is not None and cancel_event.is_set():
+            raise ToolCancelledError("工具调用因用户紧急停止而取消")
         current = read_background_job(root, user, job_id)
         assert_background_job_access(current, source=source, session_id=scope)
         current = operate(root, user, job_id)
@@ -51,7 +52,7 @@ def run_job_operation(
             wait_outcome = "timeout"
             break
         interval = min(5.0, remaining)
-        if isinstance(cancel_event, threading.Event):
+        if cancel_event is not None:
             if cancel_event.wait(interval):
                 raise ToolCancelledError("工具调用因用户紧急停止而取消")
         else:

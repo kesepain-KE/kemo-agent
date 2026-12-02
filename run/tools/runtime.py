@@ -1,8 +1,8 @@
 """Execution IDs and late-result routing independent of context visibility."""
 from __future__ import annotations
 
-from concurrent.futures import CancelledError
 import copy
+from contextlib import nullcontext
 import logging
 from multiprocessing.util import Finalize, is_exiting
 import queue
@@ -18,32 +18,44 @@ from run.tools import (
     ToolCancelledError, ToolTimeoutError, _CancellationSignal, _is_foreground_shell_run,
     execute_tool, tool_result_payload,
 )
+from run.tools.errors import STOP_CLEANUP_SECONDS
 
 if TYPE_CHECKING:
     from run.tools.foreground_handoff import ForegroundHandoff
 
 
-class _ShellExecution:
-    """Control and terminal reply for a foreground Shell driven by one tool thread."""
+class _ToolExecution:
+    """The original execution thread remains the sole owner after handoff."""
 
     def __init__(self, run_cancel: _CancellationSignal, runtime_changed: threading.Event,
-                 publish_recovered_handoff: Callable[[Card], None]):
+                 publish_recovered_handoff: Callable[[Card], None], *,
+                 name: str, permission: str, transform=None):
         self._run_cancel = run_cancel
         self._publish_recovered_handoff = publish_recovered_handoff
         self._runtime_changed = runtime_changed
         self._cancel = threading.Event()
         self._changed = threading.Condition()
         self._command_started: dict[str, Any] | None = None
+        self.name = name
+        self.requires_confirmation = permission != "read"
+        self.handoff_blocked = transform is not None
+        self.guidance_cancelled = False
         self._terminal_claimed = False
         self._preparing_handoff = False
         self._handoff_job: ForegroundHandoff | None = None
         self._handoff_card: Card | None = None
         self._next_cancel_poll = 0.0
         self._reply: tuple[Any, BaseException | None] | None = None
+        self.root_task_id = ""
 
     def command_started(self, notice: dict[str, Any]) -> None:
         with self._changed:
             self._command_started = notice
+            self._runtime_changed.set()
+
+    def block_handoff(self) -> None:
+        with self._changed:
+            self.handoff_blocked = True
             self._runtime_changed.set()
 
     def claim_terminal(self) -> None:
@@ -58,7 +70,7 @@ class _ShellExecution:
             job = self._handoff_job
             if job is None:
                 return self._run_cancel.is_set()
-            # Once committed (or unresolved), the original Run cannot stop this job.
+            # A committed background job is stopped through its own record.
             now = time.monotonic()
             if now < self._next_cancel_poll:
                 return False
@@ -71,6 +83,14 @@ class _ShellExecution:
     def request_cancel(self) -> None:
         with self._changed:
             self._cancel.set()
+
+    def stop_for_guidance(self) -> bool:
+        with self._changed:
+            if self._terminal_claimed or self._handoff_job is not None:
+                return False
+            self.guidance_cancelled = True
+            self._cancel.set()
+            return True
 
     def _has_handoff_job(self) -> bool:
         with self._changed:
@@ -114,12 +134,12 @@ class _ShellExecution:
                     # Preserve the terminal snapshot behind the same visibility
                     # gate. A failed read is not proof that we can publish anew.
                     job.finish(value, error)
-                    raise ShellHandoffUncertain("无法核对原 Shell 移交回执") from exc
+                    raise ShellHandoffUncertain("无法核对原工具移交回执") from exc
                 if card is None:
                     try:
                         job.discard()
                     except OSError:
-                        logging.getLogger(__name__).exception("未提交的 Shell 移交记录无法撤销")
+                        logging.getLogger(__name__).exception("未提交的工具移交记录无法撤销")
                     job = None
             if job is not None:
                 job.finish(value, error)
@@ -151,8 +171,12 @@ class _ShellExecution:
             shutdown.cancel()
 
 
+class _ShellExecution(_ToolExecution):
+    """Shell readiness is signalled by the command, not just its worker."""
+
+
 class _ShellReply:
-    def __init__(self, execution: _ShellExecution):
+    def __init__(self, execution: _ToolExecution):
         self._execution = execution
         self._subscribed = True
 
@@ -188,66 +212,111 @@ class ToolRuntime:
         self._events: queue.Queue[RunEvent | BaseException] = queue.Queue()
         self._publish_lock = threading.Lock()
         self.changed = threading.Event()
+        self._decision_lock = threading.Lock()
         self._decision_sequences: set[int] = set()
         self._has_decisions = False
-        self._shell_executions: dict[str, _ShellExecution] = {}
+        self._executions: dict[str, _ToolExecution] = {}
+
+    def tool_execution(self, execution_id: str) -> _ToolExecution | None:
+        with self._publish_lock:
+            return self._executions.get(execution_id)
 
     def shell_execution(self, execution_id: str) -> _ShellExecution | None:
-        """Find an in-flight Shell controller in this runtime, not a job record."""
-        with self._publish_lock:
-            return self._shell_executions.get(execution_id)
+        owner = self.tool_execution(execution_id)
+        return owner if isinstance(owner, _ShellExecution) else None
 
     def shell_handoff_state(self, execution_id: str) -> Literal["ready", "waiting"] | None:
-        """Schedule an attempt; only handoff_shell can authorize the commit."""
-        shell = self.shell_execution(execution_id)
-        if shell is None:
+        owner = self.shell_execution(execution_id)
+        if owner is None:
             return None
-        with shell._changed:
-            if (shell._command_started is None or shell._terminal_claimed
-                    or shell._preparing_handoff or shell._handoff_job is not None):
-                return "waiting"
-            return "ready"
+        return "ready" if self.guidance_handoff_state(execution_id) in {"ready", "confirm"} else "waiting"
 
     def handoff_shell(self, execution_id: str) -> dict[str, Any] | None:
-        """Commit a running Shell's receipt, or return None if it is not eligible."""
+        return self._commit_handoff(execution_id)
+
+    def guidance_handoff_state(self, execution_id: str) -> Literal["ready", "confirm", "waiting", "unavailable"]:
+        owner = self.tool_execution(execution_id)
+        if owner is None:
+            return "waiting" if self.has_events() else "unavailable"
+        with owner._changed:
+            if owner._terminal_claimed or owner._preparing_handoff or owner._handoff_job is not None:
+                return "waiting"
+            if owner.handoff_blocked:
+                return "unavailable"
+            if owner._command_started is None:
+                return "waiting"
+            return "confirm" if owner.requires_confirmation else "ready"
+
+    def handoff_tool(self, execution_id: str) -> dict[str, Any] | None:
+        if self.shell_execution(execution_id) is not None:
+            return self.handoff_shell(execution_id)
+        return self._commit_handoff(execution_id)
+
+    def handoff_in_progress(self, execution_id: str) -> bool:
+        owner = self.tool_execution(execution_id)
+        return owner is not None and owner._has_handoff_job()
+
+    def stop_for_guidance(self, execution_id: str) -> bool:
+        owner = self.tool_execution(execution_id)
+        if owner is not None:
+            return owner.stop_for_guidance()
+        from run.tools.user_decisions import DecisionClosedError, DecisionNotFoundError, DecisionStore
+
+        with self._decision_lock:
+            try:
+                DecisionStore(self.integration.store).settle(
+                    self.integration.source, self.integration.session_id, execution_id,
+                    integration_id=self.integration.id, status="cancelled",
+                    resolution="用户引导已关闭此问题",
+                )
+            except (DecisionClosedError, DecisionNotFoundError):
+                return False
+        self.changed.set()
+        return True
+
+    def _commit_handoff(self, execution_id: str) -> dict[str, Any] | None:
+        """Commit the original call's one foreground receipt, without replay."""
         from run.history import index_lock
         from run.tools.background_jobs import _jobs_dir, _reconcile_stale_jobs
         from run.tools.foreground_handoff import ForegroundHandoff, ShellHandoffUncertain, find_handoff_receipt
 
         integration = self.integration
         root, user = integration.store.root, integration.store.user
-        shell = self.shell_execution(execution_id)
-        if shell is None:
+        owner = self.tool_execution(execution_id)
+        if owner is None:
             card = find_handoff_receipt(
                 root, user, integration.source, integration.session_id, integration.id,
                 integration.generation, execution_id,
             )
             return card.raw_payload["result"] if card is not None else None
-        with shell._changed:
-            shell._changed.wait_for(lambda: not shell._preparing_handoff)
-            if shell._handoff_job is not None:
+        with owner._changed:
+            owner._changed.wait_for(lambda: not owner._preparing_handoff)
+            if owner._handoff_job is not None:
                 try:
-                    card = shell._recover_handoff_card(shell._handoff_job)
+                    card = owner._recover_handoff_card(owner._handoff_job)
                 except Exception as exc:
-                    raise ShellHandoffUncertain("无法核对原 Shell 移交回执") from exc
+                    raise ShellHandoffUncertain("无法核对原工具移交回执") from exc
                 return card.raw_payload["result"] if card is not None else None
-            notice = shell._command_started
-            if notice is None or shell._terminal_claimed or shell.is_set():
+            notice = owner._command_started
+            if notice is None or owner.handoff_blocked or owner._terminal_claimed or owner.is_set():
                 return None
-            shell._preparing_handoff = True
+            owner._preparing_handoff = True
 
         try:
             _reconcile_stale_jobs(root, user, _jobs_dir(root, user))
             with index_lock(root, user):
-                job = ForegroundHandoff.prepare(integration, execution_id, notice)
+                job = ForegroundHandoff.prepare(
+                    integration, execution_id, notice, root_task_id=owner.root_task_id,
+                    **({} if isinstance(owner, _ShellExecution) else {"tool_name": owner.name}),
+                )
                 keep_record = False
                 try:
-                    with shell._changed, self._publish_lock:
-                        if shell._command_started is not notice or shell._terminal_claimed or shell.is_set():
+                    with owner._changed, self._publish_lock:
+                        if owner._command_started is not notice or owner._terminal_claimed or owner.is_set():
                             return None
                         receipt = {
                             "ok": True, "status": "handed_off", "job_id": job.job_id,
-                            "message": "命令已转为后台作业，请查询或续等此 job_id，不要重新 run。",
+                            "message": "原工具调用已转为后台作业。请按新的用户引导继续，不要重复执行原调用。",
                             "next_action": {"name": "shell", "arguments": {
                                 "action": "status", "job_id": job.job_id,
                             }},
@@ -255,7 +324,7 @@ class ToolRuntime:
                         interrupted = None
                         try:
                             with integration.store.db(write=True) as db:
-                                if shell.is_set():
+                                if owner.is_set():
                                     return None
                                 card = integration.tool_result(
                                     execution_id, receipt, status="handed_off", execution_live=False,
@@ -268,16 +337,16 @@ class ToolRuntime:
                             try:
                                 card = job.receipt()
                             except Exception as exc:
-                                shell._handoff_job = job
+                                owner._handoff_job = job
                                 keep_record = True
                                 if not isinstance(error, Exception):
                                     raise error from exc
-                                raise ShellHandoffUncertain("无法核对原 Shell 移交回执") from exc
+                                raise ShellHandoffUncertain("无法核对原工具移交回执") from exc
                             if card is None:
                                 raise
                             if not isinstance(error, Exception):
                                 interrupted = error
-                        shell._handoff_job, shell._handoff_card = job, card
+                        owner._handoff_job, owner._handoff_card = job, card
                         keep_record = True
                         self._publish_card(card)
                         self.changed.set()
@@ -288,9 +357,9 @@ class ToolRuntime:
                     if not keep_record:
                         job.discard()
         finally:
-            with shell._changed:
-                shell._preparing_handoff = False
-                shell._changed.notify_all()
+            with owner._changed:
+                owner._preparing_handoff = False
+                owner._changed.notify_all()
 
     def _publish_recovered_handoff(self, card: Card) -> None:
         with self._publish_lock:
@@ -299,6 +368,14 @@ class ToolRuntime:
 
     def start(self, call, definition, *, context: dict[str, Any], timeout: float,
               transform=None) -> str:
+        is_question = call.name == "user_decision" and call.arguments.get("action") == "ask"
+        with (self._decision_lock if is_question else nullcontext()):
+            return self._start(call, definition, context=context, timeout=timeout, transform=transform)
+
+    def _start(self, call, definition, *, context: dict[str, Any], timeout: float,
+               transform=None) -> str:
+        if self.cancel_event.is_set():
+            raise ToolCancelledError("工具调用未派发：所属回合已停止")
         original = {"name": call.name, "arguments": copy.deepcopy(call.arguments)}
         execution, created = self.integration.register_tool(call.call_id, original)
         if created:
@@ -309,12 +386,13 @@ class ToolRuntime:
                     "cardstream_integration_id": self.integration.id,
                     "cardstream_generation": self.integration.generation,
                     "cardstream_meter_key": self.integration.store.meter.key,
+                    "original_execution_id": execution["execution_id"],
                     "original_call": original, "tool_call_id": call.call_id,
                 }
             with self._publish_lock:
                 self._events.put(RunEvent(
                     type="tool_call_start", tool_call_id=call.call_id,
-                    tool_name=call.name, arguments=copy.deepcopy(call.arguments),
+                    tool_name=call.name, arguments=call.arguments,
                     metadata={"execution_id": execution["execution_id"], "status": "running",
                               "execution_live": True},
                 ))
@@ -347,24 +425,25 @@ class ToolRuntime:
                     else:
                         self._publish(execution, value, "completed", started)
                 return execution["execution_id"]
-            shell = (
-                _ShellExecution(self.cancel_event, self.changed, self._publish_recovered_handoff)
-                if _is_foreground_shell_run(definition.name, original["arguments"]) else None
+            owner_type = (_ShellExecution if _is_foreground_shell_run(definition.name, original["arguments"])
+                          else _ToolExecution)
+            owner = owner_type(
+                self.cancel_event, self.changed, self._publish_recovered_handoff,
+                name=definition.name, permission=definition.permission, transform=transform,
             )
+            owner.root_task_id = (context.get("shell_ownership") or {}).get("root_task_id", "")
             thread = threading.Thread(
                 target=self._execute, daemon=True, name=f"card-tool-{execution['execution_id']}",
-                args=(execution, definition, original, dict(context), timeout, transform, shell),
+                args=(execution, definition, original, dict(context), timeout, transform, owner),
             )
-            if shell is not None:
-                with self._publish_lock:
-                    self._shell_executions[execution["execution_id"]] = shell
+            with self._publish_lock:
+                self._executions[execution["execution_id"]] = owner
             try:
                 thread.start()
             except BaseException as error:
-                if shell is not None:
-                    shell._settle(None, error)
-                    with self._publish_lock:
-                        self._shell_executions.pop(execution["execution_id"])
+                owner._settle(None, error)
+                with self._publish_lock:
+                    self._executions.pop(execution["execution_id"])
                 self._publish(execution, self._error(error), "failed", time.monotonic())
                 raise
         return execution["execution_id"]
@@ -383,6 +462,8 @@ class ToolRuntime:
 
     @staticmethod
     def _error(error: BaseException) -> dict[str, Any]:
+        if isinstance(error, ToolCancelledError):
+            return error.result_payload()
         detail: dict[str, Any] = {
             "exception_type": str(getattr(error, "remote_exception_type", "") or type(error).__name__),
             "message": diagnostic_text(str(error)),
@@ -440,13 +521,24 @@ class ToolRuntime:
     def restore_decisions(self) -> None:
         self._has_decisions = True
 
+    def cancel_decisions(self) -> None:
+        from run.tools.user_decisions import DecisionStore
+
+        with self._decision_lock:
+            if self._has_decisions:
+                DecisionStore(self.integration.store).cancel_integration(self.integration)
+                self.changed.set()
+
     def poll_decisions(self, *, cancel=False) -> bool:
+        if cancel:
+            self.cancel_decisions()
         if not self._has_decisions:
             return False
         from run.tools.user_decisions import DecisionStore
         decisions = DecisionStore(self.integration.store)
-        decisions.refresh(self.integration.source, self.integration.session_id,
-                          integration_id=self.integration.id, cancel=cancel)
+        if not cancel:
+            decisions.refresh(self.integration.source, self.integration.session_id,
+                              integration_id=self.integration.id)
         cards = decisions.result_cards(self.integration)
         with self._publish_lock:
             for card in cards:
@@ -500,7 +592,7 @@ class ToolRuntime:
             self.changed.wait(min(.05, remaining))
             self.changed.clear()
 
-    def _execute(self, execution, definition, original, context, timeout, transform, shell):
+    def _execute(self, execution, definition, original, context, timeout, transform, owner):
         started = time.monotonic()
         def finish_value(value):
             if transform is not None:
@@ -518,17 +610,16 @@ class ToolRuntime:
         def invoke():
             return execute_tool(
                 definition, original["arguments"], context=context, timeout=timeout,
-                cancel_event=shell if shell is not None else self.cancel_event, preserve_result=True,
-                shell_execution=shell,
+                cancel_event=owner, preserve_result=True, execution_owner=owner,
             )
 
         try:
             # The existing thread runs the entire isolated call, including its
             # receive loop, cleanup and any handed-off terminal record.
-            value = shell.drive(invoke) if shell is not None else invoke()
+            value = owner.drive(invoke)
         except BaseException as error:
-            if shell is not None and shell._has_handoff_job():
-                logging.getLogger(__name__).exception("Shell 移交作业收尾失败：%s", execution["execution_id"])
+            if owner._has_handoff_job():
+                logging.getLogger(__name__).exception("工具移交作业收尾失败：%s", execution["execution_id"])
                 return
             if isinstance(error, HOST_CONTROL_EXCEPTIONS):
                 self._publish(execution, self._error(error), "failed", started)
@@ -543,27 +634,32 @@ class ToolRuntime:
                 status = "cancelling" if isinstance(error, ToolCancelledError) else "timed_out_running"
                 self._publish(execution, self._error(error), status, started, live=True)
 
-                def exited(future):
+                def exited(future, error_snapshot=error):
+                    if isinstance(error_snapshot, ToolCancelledError):
+                        value = error_snapshot.result_payload()
+                        value["error"]["still_running"] = False
+                        self._publish(execution, value, "cancelled", started)
+                        return
                     try:
                         value = future.result()
                     except BaseException as late_error:
-                        status = "cancelled" if isinstance(late_error, CancelledError) else "failed"
-                        self._publish(execution, self._error(late_error), status, started)
+                        self._publish(execution, self._error(late_error), "failed", started)
                     else:
                         finish_value(value)
 
                 completion.add_done_callback(exited)
             else:
-                status = ("cancelled" if isinstance(error, ToolCancelledError) else
+                status = (("stop_exit_unconfirmed" if error.still_running else "cancelled")
+                          if isinstance(error, ToolCancelledError) else
                           "timed_out" if isinstance(error, ToolTimeoutError) else "failed")
-                self._publish(execution, self._error(error), status, started)
+                self._publish(execution, self._error(error), status, started,
+                              live=isinstance(error, ToolCancelledError) and error.still_running)
         else:
-            if shell is None or not shell._has_handoff_job():
+            if not owner._has_handoff_job():
                 finish_value(value)
         finally:
-            if shell is not None:
-                with self._publish_lock:
-                    self._shell_executions.pop(execution["execution_id"])
+            with self._publish_lock:
+                self._executions.pop(execution["execution_id"])
 
     def events(self) -> list[RunEvent]:
         with self._publish_lock:
@@ -584,3 +680,16 @@ class ToolRuntime:
 
     def wait(self, seconds: float = .1) -> None:
         self.changed.wait(seconds)
+
+    def drain_stop(self, *, deadline: float | None = None) -> list[RunEvent]:
+        """Wait for cancellation receipts without letting a stuck tool block forever."""
+        if deadline is None:
+            deadline = time.monotonic() + STOP_CLEANUP_SECONDS
+        while any(row["status"] not in {"cancelling", "stop_exit_unconfirmed"}
+                  for row in self.integration.live_executions()):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            self.changed.wait(min(.1, remaining))
+            self.changed.clear()
+        return self.events()

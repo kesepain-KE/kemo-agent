@@ -1,4 +1,4 @@
-"""Read-only, bounded views of user-owned managed Shell jobs and their logs."""
+"""Read-only, bounded views of user-owned managed jobs and their output."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -134,7 +134,12 @@ def job_detail(backend: Any, user: str, job_id: str, *, session_id: str = "",
             or (source and record.get("source") != source)):
         raise NotFoundError("后台作业不存在")
     streams = {}
-    for stream in (() if record.get("owner_kind") == FOREGROUND_HANDOFF else ("stdout", "stderr")):
+    for stream in ("stdout", "stderr"):
+        if record.get("owner_kind") == FOREGROUND_HANDOFF:
+            output = str(record.get("output") or "") if stream == "stdout" else ""
+            streams[stream] = {"text": output, "size": len(output.encode("utf-8")),
+                               "truncated": stream == "stdout" and record.get("output_truncated") is True, "error": ""}
+            continue
         try:
             data, size = _read_safe(directory / f"{job_id}.{stream}.log", LOG_TAIL_BYTES, tail=True)
             text = _decode_log(data, truncated=size > LOG_TAIL_BYTES,

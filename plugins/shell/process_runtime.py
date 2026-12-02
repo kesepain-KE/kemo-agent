@@ -8,9 +8,12 @@ import subprocess
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import partial
+import json
 from pathlib import Path
 import threading
 from typing import Any, Callable
+from run.infra import environment_delta
+from run.tools import OutputTail, long_shell_job, start_independent_shell
 
 @dataclass(frozen=True)
 class ProcessRuntimeDependencies:
@@ -64,6 +67,7 @@ def run_process(
     isolated: bool = False,
     own_shell_group: bool = False,
     report_command_started: Callable[[dict[str, Any]], None] | None = None,
+    report_snapshot: Callable[[dict[str, Any]], None] | None = None,
     deps: ProcessRuntimeDependencies,
 ) -> dict[str, Any]:
     process_command, use_shell, resolved_shell_type, environment = (
@@ -143,8 +147,50 @@ def run_process(
     cancelled = False
     timed_out = False
     stdout_data = stderr_data = None
+    capture = OutputTail() if report_snapshot is not None else None
+    output_pipes: list[tuple[threading.Thread, bytearray]] = []
+    last_snapshot = ""
+
+    def drain(stream, name: str, data: bytearray, tail: OutputTail) -> None:
+        try:
+            with stream:
+                for chunk in iter(lambda: stream.read1(32 * 1024), b""):
+                    # Keep enough UTF-8 bytes for the normal character-limited result.
+                    data.extend(chunk[:max(0, 400_004 - len(data))])
+                    tail.feed(name, chunk)
+                tail.feed(name, b"")
+        except OSError:
+            return
+
+    def write_input(stream, data: bytes) -> None:
+        try:
+            with stream:
+                stream.write(data)
+        except OSError:
+            return
+
+    def snapshot() -> None:
+        nonlocal last_snapshot
+        if report_snapshot is not None and capture is not None:
+            output = "\n".join(capture.snapshot())
+            if output and output != last_snapshot:
+                report_snapshot({
+                    "output": output, "shell_type": resolved_shell_type,
+                    "cwd": str(cwd), "output_tail_complete": capture.complete(),
+                })
+                last_snapshot = output
+
+    if capture is not None:
+        assert process.stdout is not None and process.stderr is not None
+        for name, stream in (("stdout", process.stdout), ("stderr", process.stderr)):
+            data = bytearray()
+            reader = threading.Thread(target=drain, args=(stream, name, data, capture), daemon=True)
+            output_pipes.append((reader, data))
+            reader.start()
+        if process.stdin is not None and input_data is not None:
+            threading.Thread(target=write_input, args=(process.stdin, input_data), daemon=True).start()
     # Preserve subprocess.run's pipe close and direct-child reap for isolation.
-    with process if isolated else nullcontext():
+    with process if isolated and capture is None else nullcontext():
         try:
             if report_command_started is not None:
                 report_command_started({
@@ -156,6 +202,8 @@ def run_process(
                     "deadline_at": deadline,
                 })
             while True:
+                if capture is not None:
+                    snapshot()
                 if is_cancelled():
                     cancelled = True
                     if own_shell_group:
@@ -163,14 +211,16 @@ def run_process(
                         # for EOF from descendants still holding the pipes.
                         process.kill()
                         break
-                    # Windows isolation keeps the existing host tree cleanup.
                     if not isolated:
                         deps.terminate_process_tree(process)
+                    # The isolated Windows worker stays inside the host Job.
+                    # Publish available output without waiting for descendant EOF.
+                    break
                 remaining = deadline - deps.time.monotonic()
                 if remaining <= 0 and isolated:
                     timed_out = True
                     process.kill()
-                    if not own_shell_group:
+                    if not own_shell_group and capture is None:
                         # Windows subprocess.run collects output after killing.
                         stdout_data, stderr_data = process.communicate()
                     break
@@ -180,6 +230,11 @@ def run_process(
                 interval = min(0.1, remaining)
                 if not isolated:
                     interval = max(0.01, interval)
+                if capture is not None:
+                    if process.poll() is not None and not any(thread.is_alive() for thread, _ in output_pipes):
+                        break
+                    deps.time.sleep(interval)
+                    continue
                 try:
                     stdout_data, stderr_data = process.communicate(input=input_data, timeout=interval)
                     break
@@ -191,6 +246,13 @@ def run_process(
             if isolated:
                 process.kill()
             raise
+        finally:
+            if capture is not None:
+                snapshot()
+        if cancelled and isolated and not own_shell_group and process.poll() is None:
+            process.kill()
+    if capture is not None:
+        stdout_data, stderr_data = (bytes(data) for _, data in output_pipes)
     if cancelled or timed_out:
         stdout = decode_output(stdout_data or b"")
         stderr = decode_output(stderr_data or b"")
@@ -235,8 +297,9 @@ def start_background(
     environment: dict[str, str],
     shell_type: str,
     context: dict[str, Any],
-    timeout: float,
-    cancel_event: threading.Event | None,
+    timeout: float | None,
+    cancel_event: Any,
+    lifetime: str = "managed",
     show_terminal: bool = False,
     deps: ProcessRuntimeDependencies,
     source_root: Path,
@@ -245,7 +308,7 @@ def start_background(
     user = str(context.get("user") or "").strip()
     if not user:
         raise ValueError("后台模式需要工具上下文 user")
-    process_command, use_shell, resolved_shell_type, worker_environment = (
+    process_command, use_shell, resolved_shell_type, target_environment = (
         deps.prepare_process_command(
             command,
             shell_type,
@@ -253,6 +316,11 @@ def start_background(
             cwd=cwd,
         )
     )
+    if lifetime == "independent":
+        return start_independent_shell(
+            process_command, cwd=cwd, environment=target_environment,
+            timeout=timeout, show_terminal=show_terminal, cancel_event=cancel_event,
+        )
     record, paths = deps.prepare_background_job(
         root,
         user,
@@ -265,6 +333,7 @@ def start_background(
         ownership=context.get("shell_ownership"),
         completion_mode=str(context.get("_shell_completion_mode") or "required"),
         label=str(context.get("_shell_label") or ""),
+        heartbeat=long_shell_job(timeout),
     )
     request = {
         "schema_version": 1,
@@ -275,44 +344,44 @@ def start_background(
         "process_command": process_command,
         "use_shell": use_shell,
         "show_terminal": show_terminal,
-        "deadline_at": record.get("deadline_at"),
     }
     worker: subprocess.Popen[Any] | None = None
     try:
         deps.write_job_request(paths["request"], request)
-        worker = deps.subprocess.Popen(
+        running_worker: subprocess.Popen[bytes] = deps.subprocess.Popen(
             [
                 deps.sys.executable,
                 "-m",
                 "run.tools.background_worker",
                 str(paths["request"]),
+                "--command-env",
             ],
             cwd=str(source_root),
-            env=worker_environment,
-            stdin=deps.subprocess.DEVNULL,
+            stdin=deps.subprocess.PIPE,
             stdout=deps.subprocess.DEVNULL,
             stderr=deps.subprocess.DEVNULL,
             **deps.detached_subprocess_kwargs(),
         )
-        assert worker is not None
-        running_worker = worker
-        worker_snapshot = deps.process_snapshot(running_worker.pid)
-        if (
-            running_worker.poll() is None
-            and worker_snapshot.get("exists")
-            and not str(worker_snapshot.get("process_started_at") or "").strip()
-        ):
-            raise RuntimeError("后台 Worker 进程身份无法确认")
+        worker = running_worker
+        assert running_worker.stdin is not None
+        with running_worker.stdin as stream:
+            worker_snapshot = deps.process_snapshot(running_worker.pid)
+            if (
+                running_worker.poll() is None
+                and worker_snapshot.get("exists")
+                and not str(worker_snapshot.get("process_started_at") or "").strip()
+            ):
+                raise RuntimeError("后台 Worker 进程身份无法确认")
 
-        def mark_worker(current: dict[str, Any]) -> dict[str, Any]:
-            current["worker_pid"] = running_worker.pid
-            current["worker_started_at"] = str(
-                worker_snapshot.get("process_started_at") or ""
-            )
-            current["worker_name"] = str(worker_snapshot.get("process_name") or "")
-            return current
+            def mark_worker(current: dict[str, Any]) -> dict[str, Any]:
+                current["worker_pid"] = running_worker.pid
+                current["worker_started_at"] = str(worker_snapshot.get("process_started_at") or "")
+                current["worker_name"] = str(worker_snapshot.get("process_name") or "")
+                return current
 
-        deps.update_background_job(root, user, record["job_id"], mark_worker)
+            # The worker cannot launch the command until its identity is saved.
+            deps.update_background_job(root, user, record["job_id"], mark_worker)
+            stream.write(json.dumps(environment_delta(target_environment)).encode("utf-8"))
     except BaseException as exc:
         if worker is not None and worker.poll() is None:
             deps.terminate_process_tree(worker)
@@ -346,7 +415,7 @@ def start_background(
             **deps.public_background_job(failed, root=root),
         }
 
-    deadline = deps.time.monotonic() + min(max(0.2, timeout), 5.0)
+    deadline = deps.time.monotonic() + min(timeout or 5.0, 5.0)
     current = deps.read_background_job(root, user, record["job_id"])
     while current.get("status") == "starting" and deps.time.monotonic() < deadline:
         if cancel_event is not None and cancel_event.is_set():

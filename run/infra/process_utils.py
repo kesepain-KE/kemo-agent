@@ -10,6 +10,21 @@ import time
 from typing import Any
 
 
+def environment_delta(environment: dict[str, str]) -> dict[str, Any]:
+    """Send command-only overrides without putting the host environment on disk."""
+    inherited = dict(os.environ)
+    return {
+        "set": {key: value for key, value in environment.items() if inherited.get(key) != value},
+        "unset": [key for key in inherited if key not in environment],
+    }
+
+
+def command_environment(delta: dict[str, Any]) -> dict[str, str]:
+    environment = {key: value for key, value in os.environ.items() if key not in delta["unset"]}
+    environment.update(delta["set"])
+    return environment
+
+
 def hidden_subprocess_kwargs() -> dict[str, Any]:
     """Return options that prevent background children from opening a Windows console.
 
@@ -117,14 +132,14 @@ def terminate_process_tree(process: subprocess.Popen[Any], *, grace_seconds: flo
         os.killpg(process.pid, signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
         process.terminate()
-    deadline = time.monotonic() + max(0.0, grace_seconds)
-    while process.poll() is None and time.monotonic() < deadline:
-        time.sleep(0.02)
-    if process.poll() is None:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            process.kill()
+    # Keep the group leader's PID reserved until after escalation. Reaping
+    # the leader on SIGTERM can leave children that ignore it running.
+    time.sleep(max(0.0, grace_seconds))
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        process.kill()
+    process.wait(timeout=max(0.1, grace_seconds))
 
 
 def terminate_pid_tree(
@@ -133,6 +148,7 @@ def terminate_pid_tree(
     grace_seconds: float = 0.5,
     expected_process_started_at: str = "",
     expected_process_name: str = "",
+    force: bool = False,
 ) -> bool:
     """Best-effort termination for a persisted process-tree root PID.
 
@@ -174,14 +190,18 @@ def terminate_pid_tree(
     if sys.platform == "win32":
         if identity_state() != "match":
             return False
-        completed = subprocess.run(
-            ["taskkill", "/PID", str(pid), "/T", "/F"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-            **hidden_subprocess_kwargs(),
-        )
+        try:
+            completed = subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                **({"timeout": 2} if force else {}),
+                **hidden_subprocess_kwargs(),
+            )
+        except subprocess.TimeoutExpired:
+            return False
         if completed.returncode != 0:
             state = identity_state()
             if state == "gone":
@@ -196,27 +216,28 @@ def terminate_pid_tree(
         return True
     if identity_state() != "match":
         return False
-    try:
-        os.killpg(pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
-        state = identity_state()
-        if state == "gone":
-            return True
-        if state != "match":
-            return False
+    if not force:
         try:
-            os.kill(pid, signal.SIGTERM)
+            os.killpg(pid, signal.SIGTERM)
         except (ProcessLookupError, PermissionError):
-            return False
-    deadline = time.monotonic() + max(0.0, grace_seconds)
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        except PermissionError:
-            break
-        time.sleep(0.02)
+            state = identity_state()
+            if state == "gone":
+                return True
+            if state != "match":
+                return False
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):
+                return False
+        deadline = time.monotonic() + max(0.0, grace_seconds)
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            except PermissionError:
+                break
+            time.sleep(0.02)
     state = identity_state()
     if state == "gone":
         return True

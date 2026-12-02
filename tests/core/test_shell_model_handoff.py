@@ -9,7 +9,7 @@ from provider.schema import ChatResponse, ToolCall
 from provider.protocol.models import ToolCallItem, ToolResultItem
 from run.agents import AgentRunner
 from run.engine import iter_request_events
-from run.tools.background_jobs import prepare_background_job, read_background_job
+from run.tools.background_jobs import prepare_background_job, read_background_job, update_background_job
 from run.tools.background_worker import _finish
 from tests.media_input_support import make_root, MediaProvider
 from tests.agents.test_general_worker import OUTPUT, workspace  # noqa: F401
@@ -18,19 +18,24 @@ from tests.agents.test_subagent_continuation import Provider
 STARTED = {}
 
 
-def spawn(context):
+def spawn(context, *, heartbeat=False):
     root = Path(context["root"])
     record, _ = prepare_background_job(
         root, context["user"], source=context["source"], session_id=context["session_id"],
         working_dir=str(root), shell_type="auto", command_digest="not-stored-command",
         ownership=context["shell_ownership"],
+        heartbeat=heartbeat, timeout_seconds=86400 if heartbeat else None,
     )
+    if heartbeat:
+        update_background_job(root, context["user"], record["job_id"], lambda current: {
+            **current, "status": "running", "last_heartbeat_at": current["updated_at"],
+        })
     STARTED[str(root)] = record["job_id"]
     (root / "test-shell-job.json").write_text(json.dumps({"job_id": record["job_id"]}), "utf-8")
     return {"ok": True, "job_id": record["job_id"], "status": "starting"}
 
 
-def plugin(root):
+def plugin(root, *, heartbeat=False):
     directory = root / "plugins/shell"
     directory.mkdir(parents=True)
     manifest = {
@@ -42,7 +47,7 @@ def plugin(root):
     (directory / 'plugin.yaml').write_text(json.dumps(manifest), 'utf-8')
     (directory / "tool.py").write_text(
         "from tests.core.test_shell_model_handoff import spawn\n"
-        "def run(*, context): return spawn(context)\n", "utf-8")
+        f"def run(*, context): return spawn(context, heartbeat={heartbeat!r})\n", "utf-8")
 
 
 def eventually(predicate):
@@ -67,9 +72,10 @@ def job_id(root) -> str:
     return json.loads(path.read_text("utf-8"))["job_id"] if path.exists() else ""
 
 
-def test_main_loop_waits_then_processes_receipt_without_replaying_tool(tmp_path):
+@pytest.mark.parametrize("heartbeat", [False, True])
+def test_main_loop_waits_then_processes_receipt_without_replaying_tool(tmp_path, heartbeat):
     make_root(tmp_path)
-    plugin(tmp_path)
+    plugin(tmp_path, heartbeat=heartbeat)
     provider = MediaProvider([
         ChatResponse(text="", tool_calls=[ToolCall(id="call_shell", name="shell", arguments={})]),
         ChatResponse(text="preliminary"),
@@ -96,6 +102,15 @@ def test_main_loop_waits_then_processes_receipt_without_replaying_tool(tmp_path)
         requests_before_finish = len(provider.requests)
         assert thread.is_alive() and 2 <= requests_before_finish <= 3
         assert not any(e.type == "done" for e in events)
+        if heartbeat:
+            jid = job_id(tmp_path)
+            before = read_background_job(tmp_path, "alice", jid)
+            beat = update_background_job(tmp_path, "alice", jid, lambda current: {
+                **current, "last_heartbeat_at": current["updated_at"],
+            })
+            assert beat["last_heartbeat_at"] != before["last_heartbeat_at"]
+            assert beat["deadline_at"] == before["deadline_at"]
+            assert thread.is_alive() and not any(e.type == "done" for e in events)
     finally:
         jid = finish(tmp_path)
     thread.join(8)

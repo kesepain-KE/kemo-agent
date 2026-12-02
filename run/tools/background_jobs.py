@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-import json
 import logging
-import os
 from pathlib import Path
-import stat
 import time
 from typing import Any, Callable
 import uuid
@@ -16,93 +12,39 @@ from run.history import index_lock
 from run.infra import (
     process_identity_matches,
     process_snapshot,
-    replace_with_retry,
     terminate_pid_tree,
 )
 from run.tools.background_job_files import (
-    _JOB_ID_RE,
+    BACKGROUND_JOB_RETENTION_SECONDS,
+    JOB_ACTIVE_STATUSES,
+    JOB_SCHEMA_VERSION as JOB_SCHEMA_VERSION,
+    JOB_TERMINAL_STATUSES,
+    MAX_BACKGROUND_JOB_RECORDS_PER_USER,
+    _atomic_json,
+    _cleanup_background_jobs,
+    _exit_unverified,
+    _iter_job_records,
     _jobs_dir,
-    _remove_job_artifacts,
+    _legacy_web_binding,
+    _now,
+    _parse_timestamp,
+    _read_record,
     _storage_bytes,
     _validate_job_id,
     job_paths,
+    required_shell_state as required_shell_state,
 )
+from run.tools.shell_policy import SHELL_BACKGROUND_CAP, SHELL_DEFAULT_CAP, SHELL_HEARTBEAT_INTERVAL
 
 
-JOB_SCHEMA_VERSION = 1
 FOREGROUND_HANDOFF = "foreground_handoff"
 MAX_BACKGROUND_JOB_RECORD_BYTES = 128 * 1024
-JOB_TERMINAL_STATUSES = frozenset(
-    {"completed", "failed", "cancelled", "interrupted"}
-)
-JOB_ACTIVE_STATUSES = frozenset({"starting", "running", "cancelling"})
-_UNKNOWN_EXIT = {"background_identity_unknown", "background_timeout_identity_unknown"}
 MAX_ACTIVE_BACKGROUND_JOBS_PER_USER = 8
-MAX_BACKGROUND_JOB_RECORDS_PER_USER = 256
 MAX_BACKGROUND_JOB_STORAGE_BYTES = 256 * 1024 * 1024
-BACKGROUND_JOB_RETENTION_SECONDS = 7 * 24 * 60 * 60
 BACKGROUND_JOB_RECONCILE_GRACE_SECONDS = 30.0
+_RUN_STOP_ESCALATION_SECONDS = 1.0
 MAX_BACKGROUND_JOB_LOG_BYTES = 16 * 1024 * 1024
-_RECORD_READ_RETRY_DELAYS = (0.02, 0.05, 0.1)
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-def _iter_job_records(directory: Path) -> list[tuple[Path, dict[str, Any]]]:
-    records: list[tuple[Path, dict[str, Any]]] = []
-    try:
-        candidates = tuple(directory.glob("job_*.json"))
-    except OSError:
-        return records
-    for path in candidates:
-        try:
-            info = os.lstat(path)
-        except OSError:
-            continue
-        if not stat.S_ISREG(info.st_mode) or not _JOB_ID_RE.fullmatch(path.stem):
-            continue
-        try:
-            records.append((path, _read_record(path)))
-        except (KeyError, OSError, RuntimeError, ValueError):
-            continue
-    return records
-
-
-def _parse_timestamp(value: Any) -> float | None:
-    text = str(value or "").strip()
-    if not text:
-        return None
-    try:
-        return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
-    except (TypeError, ValueError, OverflowError):
-        return None
-
-
-def required_shell_state(record: dict[str, Any], *, expects_receipt: bool = False) -> str:
-    if record.get("completion_mode") != "required":
-        return ""
-    if (record.get("source") == "web" and not record.get("execution_exit_confirmed")
-            and (record.get("stop_reason") in _UNKNOWN_EXIT or record.get("execution_exit_unverified"))):
-        return "owner_unknown"
-    if record.get("status") in JOB_ACTIVE_STATUSES:
-        return "required_shell"
-    if record.get("status") not in JOB_TERMINAL_STATUSES:
-        return "owner_unknown"
-    if (expects_receipt or record.get("cardstream_integration_id")) and not record.get("card_result_seq"):
-        return "result_pending"
-    return ""
-
-
-def _job_collectible(record: dict[str, Any]) -> bool:
-    return (record.get("status") in JOB_TERMINAL_STATUSES
-            and not required_shell_state(record, expects_receipt=_legacy_web_binding(record)))
-
-
-def _legacy_web_binding(record: dict[str, Any]) -> bool:
-    return bool(record.get("source") == "web" and record.get("notification_enabled")
-                and (record.get("owner_task_id") or record.get("root_task_id")))
+HEARTBEAT_LOST = "background_heartbeat_lost"
 
 
 def web_shell_sessions(root: Path, user: str) -> set[str]:
@@ -110,43 +52,6 @@ def web_shell_sessions(root: Path, user: str) -> set[str]:
             if record.get("source") == "web" and record.get("user") == user
             and record.get("session_id") and record.get("notification_enabled")
             and required_shell_state(record, expects_receipt=_legacy_web_binding(record))}
-
-
-def _cleanup_background_jobs(directory: Path, *, now: float | None = None) -> None:
-    current_time = time.time() if now is None else float(now)
-    records = _iter_job_records(directory)
-    cutoff = current_time - BACKGROUND_JOB_RETENTION_SECONDS
-    for _, record in records:
-        if not _job_collectible(record):
-            continue
-        finished_at = _parse_timestamp(record.get("finished_at"))
-        if finished_at is not None and finished_at <= cutoff:
-            try:
-                _remove_job_artifacts(directory, str(record.get("job_id") or ""))
-            except ValueError:
-                continue
-
-    records = _iter_job_records(directory)
-    if len(records) <= MAX_BACKGROUND_JOB_RECORDS_PER_USER:
-        return
-    terminal = [
-        item
-        for item in records
-        if _job_collectible(item[1])
-    ]
-    terminal.sort(
-        key=lambda item: (
-            _parse_timestamp(item[1].get("finished_at"))
-            or _parse_timestamp(item[1].get("updated_at"))
-            or 0.0
-        )
-    )
-    excess = len(records) - MAX_BACKGROUND_JOB_RECORDS_PER_USER
-    for _, record in terminal[:excess]:
-        try:
-            _remove_job_artifacts(directory, str(record.get("job_id") or ""))
-        except ValueError:
-            continue
 
 
 def _stale_active_job_ids(
@@ -167,59 +72,18 @@ def _stale_active_job_ids(
         if (record.get("owner_kind") == FOREGROUND_HANDOFF
                 or record.get("status") not in JOB_ACTIVE_STATUSES):
             continue
-        updated_at = _parse_timestamp(record.get("updated_at")) or _parse_timestamp(
-            record.get("started_at")
-        )
-        if updated_at is not None and updated_at > cutoff:
-            continue
+        if record.get("status") == "running" and record.get("heartbeat_interval_seconds"):
+            if not background_reconcile_due(record, now=current_time):
+                continue
+        else:
+            updated_at = _parse_timestamp(record.get("updated_at")) or _parse_timestamp(record.get("started_at"))
+            if updated_at is not None and updated_at > cutoff:
+                continue
         try:
             result.append(_validate_job_id(record.get("job_id")))
         except ValueError:
             continue
     return result
-
-
-def _job_json(payload: dict[str, Any]) -> str:
-    return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
-
-
-def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-    try:
-        temporary.write_text(_job_json(payload), "utf-8")
-        try:
-            os.chmod(temporary, 0o600)
-        except OSError:
-            pass
-        replace_with_retry(temporary, path)
-    finally:
-        try:
-            temporary.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-
-def _read_record(path: Path) -> dict[str, Any]:
-    attempt = 0
-    while True:
-        try:
-            value = json.loads(path.read_text("utf-8"))
-            break
-        except FileNotFoundError:
-            raise KeyError("后台作业不存在") from None
-        except PermissionError as exc:
-            # A Windows atomic replacement can briefly deny new read handles.
-            # Retry only access failures, never malformed JSON or missing jobs.
-            if attempt >= len(_RECORD_READ_RETRY_DELAYS):
-                raise RuntimeError("后台作业记录损坏或不可读") from exc
-            time.sleep(_RECORD_READ_RETRY_DELAYS[attempt])
-            attempt += 1
-        except (OSError, json.JSONDecodeError) as exc:
-            raise RuntimeError("后台作业记录损坏或不可读") from exc
-    if not isinstance(value, dict) or value.get("schema_version") != JOB_SCHEMA_VERSION:
-        raise RuntimeError("后台作业记录版本无效")
-    return value
 
 
 def _reconcile_stale_jobs(root: Path, user: str, directory: Path) -> None:
@@ -256,16 +120,22 @@ def prepare_background_job(
     ownership: dict[str, Any] | None = None,
     completion_mode: str = "required",
     label: str = "",
+    heartbeat: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Path]]:
     if completion_mode not in {"required", "detached"}:
         raise ValueError("completion_mode 必须是 required/detached")
+    if heartbeat and completion_mode != "required":
+        raise ValueError("带心跳的作业必须绑定当前回合等待结果")
     from run.infra import diagnostic_text
     ownership = dict(ownership or {})
+    if heartbeat and not (source and session_id and ownership.get("root_task_id")):
+        raise ValueError("托管长作业没有可等待的对话回合")
     job_id = f"job_{uuid.uuid4().hex}"
     paths = job_paths(root, user, job_id)
     now = _now()
+    limit = SHELL_BACKGROUND_CAP if heartbeat else SHELL_DEFAULT_CAP
     normalized_timeout = (
-        max(1.0, min(float(timeout_seconds), 3600.0))
+        max(1.0, min(float(timeout_seconds), limit))
         if timeout_seconds is not None
         else None
     )
@@ -306,9 +176,10 @@ def prepare_background_job(
         "notification_handled": False,
         "completion_mode": completion_mode,
         "label": diagnostic_text(label)[:160],
+        **({"heartbeat_interval_seconds": SHELL_HEARTBEAT_INTERVAL, "last_heartbeat_at": ""} if heartbeat else {}),
         **{key: ownership[key] for key in (
             "cardstream_integration_id", "cardstream_generation", "cardstream_meter_key",
-            "original_call", "tool_call_id",
+            "original_call", "tool_call_id", "original_execution_id",
         ) if key in ownership},
     }
     directory = paths["record"].parent
@@ -327,8 +198,16 @@ def prepare_background_job(
 def _bind_job_owner(root: Path, user: str, record: dict[str, Any]) -> None:
     """Runs under the same cross-process index lock as Web retirement."""
     source, sid, task_id = record["source"], record["session_id"], record["owner_task_id"]
+    root_task_id = record["root_task_id"]
     task = None
     web_required = source == "web" and record["completion_mode"] == "required"
+    if root_task_id:
+        from run.agents import TaskLedger
+        parent = TaskLedger(root, user).peek(root_task_id, source, sid)
+        if parent and (parent.get("status") == "cancelling" or
+                       parent.get("requested_finish_status") == "cancelled"):
+            from run.cards import CardConflictError
+            raise CardConflictError("所属回合已停止，不能登记新后台作业")
     if task_id and (not record.get("cardstream_integration_id") or web_required):
         from run.agents import TaskLedger
         task = TaskLedger(root, user).peek(task_id, source, sid)
@@ -423,10 +302,12 @@ def update_background_job(
 
 def publish_background_result(root: Path, user: str, record: dict[str, Any]) -> dict[str, Any]:
     if (record.get("status") not in JOB_TERMINAL_STATUSES
-            or record.get("completion_mode") == "detached"
+            or (record.get("completion_mode") == "detached" and not (
+                record.get("run_stop_requested")
+            ))
             or not record.get("cardstream_integration_id")
             or record.get("card_result_seq")
-            or required_shell_state(record) == "owner_unknown"):
+            or _exit_unverified(record)):
         return record
     from run.tools.background_notifications import persist_shell_result
     try:
@@ -508,11 +389,43 @@ def _deadline_expired(record: dict[str, Any], *, now: float | None = None) -> bo
     return current_time >= deadline
 
 
+def _heartbeat_expired(record: dict[str, Any], now: float) -> bool:
+    interval = record.get("heartbeat_interval_seconds")
+    if record.get("status") != "running" or not interval:
+        return False
+    stamp = _parse_timestamp(record.get("last_heartbeat_at")) or _parse_timestamp(record.get("started_at"))
+    return stamp is not None and now - stamp > interval + BACKGROUND_JOB_RECONCILE_GRACE_SECONDS
+
+
+def _heartbeat_recheck_due(record: dict[str, Any], now: float) -> bool:
+    checked = _parse_timestamp(record.get("heartbeat_probe_at"))
+    return checked is None or now - checked >= BACKGROUND_JOB_RECONCILE_GRACE_SECONDS
+
+
+def background_reconcile_due(record: dict[str, Any], *, now: float | None = None) -> bool:
+    now = time.time() if now is None else now
+    if _deadline_expired(record, now=now) or _run_stop_escalation_due(record, now):
+        return True
+    if record.get("status") == "running" and record.get("heartbeat_interval_seconds"):
+        return _heartbeat_expired(record, now) and _heartbeat_recheck_due(record, now)
+    updated = _parse_timestamp(record.get("updated_at"))
+    return updated is not None and now - updated > BACKGROUND_JOB_RECONCILE_GRACE_SECONDS
+
+
+def _run_stop_escalation_due(record: dict[str, Any], now: float) -> bool:
+    if (record.get("status") != "cancelling" or not record.get("run_stop_requested")
+            or record.get("stop_escalated") or record.get("owner_kind") == FOREGROUND_HANDOFF):
+        return False
+    updated = _parse_timestamp(record.get("updated_at"))
+    return updated is not None and now - updated >= _RUN_STOP_ESCALATION_SECONDS
+
+
 def _terminate_known_identity(
     record: dict[str, Any],
     snapshot: dict[str, Any],
     *,
     prefix: str = "",
+    force: bool = False,
 ) -> bool:
     if snapshot.get("identity_match") is not True:
         return False
@@ -533,6 +446,7 @@ def _terminate_known_identity(
                 pid,
                 expected_process_started_at=str(record.get(started_key) or ""),
                 expected_process_name=str(record.get(name_key) or ""),
+                **({"force": True} if force else {}),
             )
         )
     except (OSError, ValueError):
@@ -608,50 +522,72 @@ def reconcile_background_job(root: Path, user: str, job_id: str) -> dict[str, An
         return publish_background_result(root, user, current)
     process_alive, process = _identity_alive(current)
     worker_alive, worker = _identity_alive(current, prefix="worker_")
-    if _deadline_expired(current):
+    now = time.time()
+    timed_out = _deadline_expired(current, now=now)
+    if not timed_out and _heartbeat_expired(current, now):
+        if worker_alive:
+            if not current.get("heartbeat_probe_at"):
+                # Give an otherwise live worker time to publish after a
+                # host suspension or a clock jump, before stopping its job.
+                return update_background_job(
+                    root, user, job_id, lambda record: {**record, "heartbeat_probe_at": _now()},
+                    expected=current,
+                )
+            if not _heartbeat_recheck_due(current, now):
+                return current
+        # Recheck the persisted heartbeat before any signal. A new heartbeat,
+        # job exit or cancellation can win while identities are being checked.
+        current = update_background_job(
+            root, user, job_id,
+            lambda record: {**record, "status": "cancelling", "stop_reason": HEARTBEAT_LOST},
+            expected=current,
+        )
+        if current.get("stop_reason") != HEARTBEAT_LOST or current.get("status") != "cancelling":
+            return current
+    heartbeat_lost = current.get("stop_reason") == HEARTBEAT_LOST
+    if timed_out or heartbeat_lost:
+        reason = "background_timeout" if timed_out else HEARTBEAT_LOST
+        message = "后台作业超过截止时间" if timed_out else "后台管理进程未按期更新心跳"
         _terminate_known_identity(current, process)
         _terminate_known_identity(current, worker, prefix="worker_")
         process_alive, process = _identity_alive(current)
         worker_alive, worker = _identity_alive(current, prefix="worker_")
-        if process_alive or worker_alive:
-            def mark_timeout(record: dict[str, Any]) -> dict[str, Any]:
-                if record.get("status") in JOB_TERMINAL_STATUSES:
-                    return record
-                record["status"] = "cancelling"
-                record["timeout_requested"] = True
-                record["stop_reason"] = "background_timeout"
-                record["error"] = {
-                    "code": "background_timeout",
-                    "message": "后台作业已超过截止时间，正在终止",
-                }
-                return record
-
-            return update_background_job(root, user, job_id, mark_timeout)
-
-        if _identity_unknown(process) or _identity_unknown(worker):
+        still_live = process_alive or worker_alive
+        if not still_live and (_identity_unknown(process) or _identity_unknown(worker)):
             return update_background_job(
                 root,
                 user,
                 job_id,
-                lambda record: _settle_identity_unknown(record, timed_out=True),
+                lambda record: _settle_identity_unknown(record, timed_out=timed_out),
             )
 
-        def settle_timeout(record: dict[str, Any]) -> dict[str, Any]:
+        def settle_stop(record: dict[str, Any]) -> dict[str, Any]:
             if record.get("status") in JOB_TERMINAL_STATUSES:
                 return record
-            record["status"] = "failed"
-            record["finished_at"] = _now()
-            record["timeout_requested"] = True
-            record["stop_reason"] = "background_timeout"
-            record["error"] = {
-                "code": "background_timeout",
-                "message": "后台作业超过截止时间",
-            }
+            record["status"] = "cancelling" if still_live else "failed"
+            if not still_live:
+                record["finished_at"] = _now()
+            record["timeout_requested"] = timed_out
+            record["stop_reason"] = reason
+            record["error"] = {"code": reason, "message": message + ("，正在终止" if still_live else "")}
             return record
 
-        if _needs_web_exit_evidence(current, process, worker):
+        if not still_live and _needs_web_exit_evidence(current, process, worker):
             return current
-        return update_background_job(root, user, job_id, settle_timeout, expected=current)
+        return update_background_job(root, user, job_id, settle_stop, expected=current)
+    if process_alive and _run_stop_escalation_due(current, now):
+        escalate = False
+
+        def claim(record):
+            nonlocal escalate
+            escalate = True
+            return {**record, "stop_escalated": True}
+
+        current = update_background_job(root, user, job_id, claim, expected=current)
+        if escalate:
+            # Only the recorded command is targeted. Its manager can still save output.
+            _terminate_known_identity(current, process, force=True)
+        return current
     if process_alive or worker_alive:
         return {
             **current,
@@ -672,8 +608,10 @@ def reconcile_background_job(root: Path, user: str, job_id: str) -> dict[str, An
 
 
 def _needs_web_exit_evidence(record, *snapshots):
-    if not (record.get("source") == "web" and record.get("completion_mode") == "required"
-            and record.get("cardstream_integration_id")):
+    if not (record.get("run_stop_requested") or (
+        record.get("source") == "web" and record.get("completion_mode") == "required"
+        and record.get("cardstream_integration_id")
+    )):
         return False
     for snapshot, key in zip(snapshots, ("process_started_at", "worker_started_at")):
         if not record.get(key) or process_identity_matches(snapshot, process_started_at=record[key]) is not False:
@@ -681,7 +619,9 @@ def _needs_web_exit_evidence(record, *snapshots):
     return False
 
 
-def cancel_background_job(root: Path, user: str, job_id: str) -> dict[str, Any]:
+def cancel_background_job(
+    root: Path, user: str, job_id: str, *, request_only: bool = False, run_stop: bool = False,
+) -> dict[str, Any]:
     current = read_background_job(root, user, job_id)
     if current.get("status") in JOB_TERMINAL_STATUSES:
         return current
@@ -691,17 +631,23 @@ def cancel_background_job(root: Path, user: str, job_id: str) -> dict[str, Any]:
             record["status"] = "cancelling"
             record["cancel_requested"] = True
             record["stop_reason"] = "user_cancel"
+            if run_stop:
+                record["run_stop_requested"] = True
         return record
 
     if current.get("owner_kind") == FOREGROUND_HANDOFF:
         def request_owner_stop(record: dict[str, Any]) -> dict[str, Any]:
             if record.get("status") in JOB_ACTIVE_STATUSES:
                 record["cancel_requested"] = True
+                if run_stop:
+                    record.update(status="cancelling", run_stop_requested=True)
             return record
 
         return update_background_job(root, user, current["job_id"], request_owner_stop)
 
     current = update_background_job(root, user, job_id, request)
+    if request_only:
+        return current
     alive, snapshot = _identity_alive(current)
     if alive and snapshot.get("identity_match") is True:
         # Re-check immediately before the destructive PID operation.  A missing
@@ -751,6 +697,8 @@ def public_background_job(
         "shell_type",
         "timeout_seconds",
         "deadline_at",
+        "heartbeat_interval_seconds",
+        "last_heartbeat_at",
         "observation",
     )
     result = {key: record.get(key) for key in allowed if key in record}

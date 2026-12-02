@@ -24,7 +24,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from run.infra import (
     cancellable_subprocess_kwargs,
@@ -43,10 +43,12 @@ from plugins.shell.shell_detection import (
 )
 from run.tools import (
     cancel_background_job,
+    long_shell_job,
     prepare_background_job,
     public_background_job,
     read_background_job,
     reconcile_background_job,
+    shell_run_timeout,
     update_background_job,
     write_job_request,
 )
@@ -653,18 +655,23 @@ def run(
     job_id: str = "",
     show_terminal: bool = False,
     label: str = "",
-    completion_mode: str = "required",
+    completion_mode: str | None = None,
+    lifetime: str = "managed",
+    no_timeout: bool = False,
     *,
     wait: bool = False,
     context: dict[str, Any],
 ) -> dict[str, Any]:
     if action not in {"run", "status", "cancel"}:
         raise ValueError("action 必须是 run/status/cancel")
-    if completion_mode not in {"required", "detached"}:
+    if completion_mode is not None and completion_mode not in {"required", "detached"}:
         raise ValueError("completion_mode 必须是 required/detached")
+    if lifetime not in {"managed", "independent"}:
+        raise ValueError("lifetime 必须是 managed/independent")
+    if not isinstance(no_timeout, bool):
+        raise ValueError("no_timeout 必须是布尔值")
     if not isinstance(label, str) or len(label) > 160:
         raise ValueError("label 必须是不超过 160 字的字符串")
-    context = {**context, "_shell_completion_mode": completion_mode, "_shell_label": label}
     if not isinstance(background, bool):
         raise ValueError("background 必须是布尔值")
     if not isinstance(show_terminal, bool):
@@ -676,6 +683,8 @@ def run(
     root = Path(context.get("root") or Path.cwd()).resolve()
     user = str(context.get("user") or "").strip()
     if action in {"status", "cancel"}:
+        if no_timeout or lifetime != "managed":
+            raise ValueError("no_timeout 和 lifetime 仅用于启动后台作业")
         if not user:
             raise ValueError("后台作业操作需要工具上下文 user")
         if action == "status" and not isinstance(wait, bool):
@@ -688,11 +697,17 @@ def run(
         raise ValueError("action=run 时 command 不能为空")
     if background and stdin:
         raise ValueError("后台模式不支持 stdin；请改用文件或命令参数传入")
-    context_timeout = context.get("tool_timeout")
+    if lifetime == "independent" and (not background or completion_mode == "required"):
+        raise ValueError("独立作业必须用 background=true，且不能等待完成")
+    context_timeout = context.get("_shell_default_timeout", context.get("tool_timeout"))
     if context_timeout is None:
         raise ValueError("tool_timeout 未在上下文中提供，请检查配置链路")
-    effective_timeout = float(timeout or context_timeout)
-    effective_timeout = max(1.0, min(effective_timeout, 3600.0))
+    effective_timeout = shell_run_timeout(
+        timeout, context_timeout, background=background, no_timeout=no_timeout,
+    )
+    if lifetime == "managed" and long_shell_job(effective_timeout) and completion_mode == "detached":
+        raise ValueError("托管长作业必须用 completion_mode=required 等待结果")
+    context = {**context, "_shell_completion_mode": completion_mode or "required", "_shell_label": label}
     cancel_event = context.get("cancel_event")
     key = _session_key(context, root, session_id) if session_id else None
     if reset_session:
@@ -725,7 +740,8 @@ def run(
                 shell_type=shell_type,
                 context=context,
                 timeout=effective_timeout,
-                cancel_event=cancel_event if isinstance(cancel_event, threading.Event) else None,
+                cancel_event=cancel_event,
+                lifetime=lifetime,
                 show_terminal=show_terminal,
             )
             if background
@@ -734,7 +750,7 @@ def run(
                 cwd=cwd,
                 environment=environment,
                 stdin=stdin,
-                timeout=effective_timeout,
+                timeout=cast(float, effective_timeout),
                 cancel_event=cancel_event,
                 session=session,
                 shell_type=shell_type,
@@ -743,6 +759,7 @@ def run(
                 isolated=context.get("_tool_process_isolated") is True,
                 own_shell_group=context.get("_shell_owner_group") is True,
                 report_command_started=context.get("_report_shell_command_started"),
+                report_snapshot=context.get("_report_tool_snapshot"),
             )
         )
         hint = _failure_hint(

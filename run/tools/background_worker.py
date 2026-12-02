@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
-import os
+import math
 from pathlib import Path
 import subprocess
 import sys
@@ -15,9 +15,11 @@ from run.tools.background_output import OutputTail
 
 from run.infra import (
     cancellable_subprocess_kwargs,
+    command_environment,
     process_snapshot,
     terminate_process_tree,
 )
+from run.tools.background_jobs import HEARTBEAT_LOST
 from run.tools import (
     JOB_TERMINAL_STATUSES,
     MAX_BACKGROUND_JOB_LOG_BYTES,
@@ -127,11 +129,12 @@ def _finish(
             "background_timeout"
         )
         cancelled = bool(record.get("cancel_requested")) and not timeout_requested
+        failure = HEARTBEAT_LOST if record.get("stop_reason") == HEARTBEAT_LOST else error_code
         record["status"] = (
             "cancelled"
             if cancelled
             else "completed"
-            if exit_code == 0 and not error_code and not timeout_requested
+            if exit_code == 0 and not failure and not timeout_requested
             else "failed"
         )
         record["finished_at"] = datetime.now(timezone.utc).isoformat()
@@ -143,20 +146,13 @@ def _finish(
             if cancelled
             else "background_timeout"
             if timeout_requested
-            else "process_exit"
-            if not error_code
-            else error_code
+            else failure or "process_exit"
         )
         record["error"] = (
             None
             if record["status"] in {"completed", "cancelled"}
             else {
-                "code": error_code
-                or (
-                    "background_timeout"
-                    if timeout_requested
-                    else "background_process_failed"
-                ),
+                "code": "background_timeout" if timeout_requested else failure or "background_process_failed",
                 "message": "后台命令执行失败",
                 **(
                     {"exception_type": str(exception_type)[:160]}
@@ -170,7 +166,7 @@ def _finish(
     update_background_job(root, user, job_id, mutate)
 
 
-def run(request_path: Path) -> int:
+def run(request_path: Path, *, target_env: dict[str, str] | None = None) -> int:
     request = _load_request(request_path)
     if request.get("schema_version") != 1:
         raise ValueError("后台作业请求版本无效")
@@ -197,11 +193,16 @@ def run(request_path: Path) -> int:
     stdout_path = paths["stdout"]
     stderr_path = paths["stderr"]
     stdout_path.parent.mkdir(parents=True, exist_ok=True)
-    deadline_at = request.get("deadline_at")
+    deadline_at = current.get("deadline_at")
     try:
         deadline_at = float(deadline_at) if deadline_at is not None else None
+        if deadline_at is not None and not math.isfinite(deadline_at):
+            raise ValueError("非有限截止时间")
+        if current.get("timeout_seconds") is not None and deadline_at is None:
+            raise ValueError("限时作业缺少截止时间")
     except (TypeError, ValueError):
-        deadline_at = None
+        _finish(root, user, job_id, exit_code=None, error_code="background_deadline_invalid")
+        return 1
 
     if deadline_at is not None and time.time() >= deadline_at:
         _finish(root, user, job_id, exit_code=None, error_code="background_timeout")
@@ -210,12 +211,13 @@ def run(request_path: Path) -> int:
     process: subprocess.Popen[Any] | None = None
     capture_threads: list[threading.Thread] = []
     tail = OutputTail()
+    heartbeat_interval = current.get("heartbeat_interval_seconds") or 0
     try:
         process = subprocess.Popen(
             command,
             shell=bool(request.get("use_shell")),
             cwd=str(cwd),
-            env=os.environ.copy(),
+            env=target_env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -258,9 +260,12 @@ def run(request_path: Path) -> int:
                 record["status"] = "cancelling"
             else:
                 record["status"] = "running"
+                if heartbeat_interval:
+                    record["last_heartbeat_at"] = datetime.now(timezone.utc).isoformat()
             return record
 
         current = update_background_job(root, user, job_id, mark_running)
+        next_heartbeat = time.monotonic() + heartbeat_interval if heartbeat_interval else None
         if process.stdout is not None:
             stdout_thread = threading.Thread(
                 target=_capture_stream,
@@ -289,6 +294,15 @@ def run(request_path: Path) -> int:
             elif deadline_at is not None and time.time() >= deadline_at:
                 timed_out = True
                 terminate_process_tree(process)
+            elif next_heartbeat is not None and time.monotonic() >= next_heartbeat:
+                def beat(record: dict[str, Any]) -> dict[str, Any]:
+                    if record.get("status") == "running":
+                        record["last_heartbeat_at"] = datetime.now(timezone.utc).isoformat()
+                        record.pop("heartbeat_probe_at", None)
+                    return record
+
+                update_background_job(root, user, job_id, beat)
+                next_heartbeat = time.monotonic() + heartbeat_interval
             try:
                 process.wait(timeout=0.25)
             except subprocess.TimeoutExpired:
@@ -339,10 +353,11 @@ def main(argv: list[str] | None = None) -> int:
         from cron.collector import run_collector
 
         return run_collector(Path(values[1]).resolve(), values[2])
-    if len(values) != 1:
+    if len(values) != 1 and not (len(values) == 2 and values[1] == "--command-env"):
         return 2
     try:
-        return run(Path(values[0]).resolve())
+        target_env = command_environment(json.load(sys.stdin.buffer)) if len(values) == 2 else None
+        return run(Path(values[0]).resolve(), target_env=target_env)
     except BaseException:
         return 1
 

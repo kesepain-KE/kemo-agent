@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from run.tools import background_jobs as jobs
+from run.tools import background_job_files as jobs
 
 
 def test_record_read_retries_brief_access_denial_without_changing_data(tmp_path, monkeypatch):

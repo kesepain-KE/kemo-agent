@@ -1,4 +1,4 @@
-"""Metadata for an existing foreground Shell, without a second process owner."""
+"""Metadata for a live tool handed off without a second process owner."""
 
 from __future__ import annotations
 
@@ -15,18 +15,20 @@ from run.cards import Card, IntegrationStore, card_read_connection, session_key
 from run.history import index_lock
 from run.infra import diagnostic_text
 from run.tools import background_jobs
-from run.tools.background_jobs import (
-    FOREGROUND_HANDOFF,
+from run.tools.background_job_files import (
     JOB_SCHEMA_VERSION,
-    MAX_BACKGROUND_JOB_RECORD_BYTES,
     _atomic_json,
     _cleanup_background_jobs,
     _job_json,
     _now,
     _read_record,
-    _require_active_job_slot,
     _storage_bytes,
     job_paths,
+)
+from run.tools.background_jobs import (
+    FOREGROUND_HANDOFF,
+    MAX_BACKGROUND_JOB_RECORD_BYTES,
+    _require_active_job_slot,
     update_background_job,
 )
 from run.tools.errors import ToolCancelledError, ToolTimeoutError
@@ -101,7 +103,8 @@ class ForegroundHandoff:
         return self.record["job_id"]
 
     @classmethod
-    def prepare(cls, integration: IntegrationStore, execution_id: str, notice: dict[str, Any]):
+    def prepare(cls, integration: IntegrationStore, execution_id: str, notice: dict[str, Any],
+                *, root_task_id: str = "", tool_name: str = "shell"):
         """Reserve a regular JSON record. The caller holds the user's metadata lock."""
         root, user = integration.store.root, integration.store.user
         job_id = f"job_{uuid4().hex}"
@@ -111,12 +114,14 @@ class ForegroundHandoff:
             "schema_version": JOB_SCHEMA_VERSION,
             "owner_kind": FOREGROUND_HANDOFF,
             "job_id": job_id, "user": user, "source": integration.source,
+            "root_task_id": root_task_id,
             "session_id": integration.session_id,
             "cardstream_integration_id": integration.id,
             "cardstream_generation": integration.generation,
             "execution_id": execution_id,
-            "status": "running", "pid": notice["pid"],
-            "working_dir": notice["cwd"], "shell_type": notice["shell_type"],
+            "status": "running", "pid": notice["pid"], "tool_name": tool_name,
+            **({"working_dir": notice["cwd"], "shell_type": notice["shell_type"]}
+               if "shell_type" in notice else {"label": tool_name}),
             "started_at": datetime.fromtimestamp(wall_offset + notice["started_at"], timezone.utc).isoformat(),
             "updated_at": _now(), "finished_at": "",
             "deadline_at": wall_offset + notice["deadline_at"],
@@ -129,7 +134,7 @@ class ForegroundHandoff:
         rendered = _job_json(record)
         size = len(rendered.encode("utf-8")) + (rendered.count("\n") if os.name == "nt" else 0)
         if size + _TERMINAL_RECORD_RESERVE > MAX_BACKGROUND_JOB_RECORD_BYTES:
-            raise ValueError("Shell 移交记录超过大小上限")
+            raise ValueError("工具移交记录超过大小上限")
         if _storage_bytes(path.parent) + size + _TERMINAL_RECORD_RESERVE > background_jobs.MAX_BACKGROUND_JOB_STORAGE_BYTES:
             raise ValueError("后台作业存储空间已达到用户上限")
         try:
@@ -157,17 +162,30 @@ class ForegroundHandoff:
 
     def finish(self, value: Any, error: BaseException | None) -> None:
         """The execution thread calls this after process cleanup, before releasing waiters."""
-        result = value if isinstance(value, dict) else {}
+        result = value if isinstance(value, dict) else (
+            (error.snapshot or {}) if isinstance(error, ToolCancelledError) else {}
+        )
         exit_code = result.get("exit_code")
-        timed_out = isinstance(error, ToolTimeoutError) or result.get("timed_out") is True
-        cancelled = isinstance(error, ToolCancelledError) or result.get("cancelled") is True
+        is_shell = "shell_type" in self.record
+        timed_out = isinstance(error, ToolTimeoutError) or (
+            is_shell and (result.get("timed_out") is True or result.get("status") == "timeout")
+        )
+        cancelled = isinstance(error, ToolCancelledError) or (is_shell and result.get("cancelled") is True)
         error_type = getattr(error, "remote_exception_type", "") or type(error).__name__
-        summary, truncated = _bounded_text(str(result.get("output") or ""), _OUTPUT_BYTES)
-        if cancelled:
+        snapshot = value if error is None else result or None
+        output = str(result.get("output") or "") if is_shell else (
+            json.dumps(snapshot, ensure_ascii=False, indent=2, default=str) if snapshot is not None else ""
+        )
+        summary, truncated = _bounded_text(output, _OUTPUT_BYTES)
+        if isinstance(error, ToolCancelledError) and error.still_running:
+            status, reason, failure = "interrupted", "stop_exit_unconfirmed", {
+                "code": "stop_exit_unconfirmed", "message": "未确认工具执行已退出",
+            }
+        elif cancelled:
             status, reason, failure = "cancelled", "execution_cancelled", None
         elif timed_out:
             status, reason, failure = "failed", "execution_timeout", {
-                "code": "shell_timeout", "message": "Shell 命令超过原执行期限",
+                "code": "shell_timeout" if is_shell else "tool_timeout", "message": "工具超过原执行期限",
             }
         elif result.get("ok") is True and error is None:
             status, reason, failure = "completed", "", None
@@ -179,8 +197,8 @@ class ForegroundHandoff:
                 "code": error_type, "message": _bounded_text(diagnostic_text(error), _ERROR_BYTES)[0],
             }
         else:
-            status, reason, failure = "failed", "shell_exit", {
-                "code": "shell_exit", "message": "Shell 命令未成功退出",
+            status, reason, failure = "failed", "shell_exit" if is_shell else "tool_failed", {
+                "code": "shell_exit" if is_shell else "tool_failed", "message": "工具未成功完成",
             }
 
         def settle(record):
@@ -190,6 +208,7 @@ class ForegroundHandoff:
                 "stop_reason": "user_cancel" if cancelled and record["cancel_requested"] else reason,
                 "error": failure, "output": summary,
                 "output_truncated": truncated or result.get("truncated") is True,
+                **({"execution_exit_unverified": True} if reason == "stop_exit_unconfirmed" else {}),
             }
 
         update_background_job(self.root, self.user, self.job_id, settle)

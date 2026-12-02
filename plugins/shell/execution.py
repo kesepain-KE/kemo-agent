@@ -186,12 +186,14 @@ def _run_process(
     isolated: bool = False,
     own_shell_group: bool = False,
     report_command_started: Callable[[dict[str, Any]], None] | None = None,
+    report_snapshot: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     return run_process(
         command, cwd=cwd, env_extra=env_extra, stdin=stdin, timeout=timeout,
         is_cancelled=is_cancelled, shell_type=shell_type, show_terminal=show_terminal,
         isolated=isolated, own_shell_group=own_shell_group,
-        report_command_started=report_command_started, deps=_process_runtime_dependencies(),
+        report_command_started=report_command_started, report_snapshot=report_snapshot,
+        deps=_process_runtime_dependencies(),
     )
 
 
@@ -202,13 +204,14 @@ def _start_background(
     environment: dict[str, str],
     shell_type: str,
     context: dict[str, Any],
-    timeout: float,
+    timeout: float | None,
     cancel_event: threading.Event | None,
+    lifetime: str = "managed",
     show_terminal: bool = False,
 ) -> dict[str, Any]:
     return start_background(
         command, cwd=cwd, environment=environment, shell_type=shell_type,
-        context=context, timeout=timeout, cancel_event=cancel_event,
+        context=context, timeout=timeout, cancel_event=cancel_event, lifetime=lifetime,
         show_terminal=show_terminal, deps=_process_runtime_dependencies(),
         source_root=Path(__file__).resolve().parents[2],
     )
@@ -229,6 +232,7 @@ def _execute(
     isolated: bool = False,
     own_shell_group: bool = False,
     report_command_started: Callable[[dict[str, Any]], None] | None = None,
+    report_snapshot: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     commands: list[str] = []
     operators: list[str] = []
@@ -255,11 +259,11 @@ def _execute(
             isolated=isolated,
             own_shell_group=own_shell_group,
             report_command_started=report_command_started,
+            report_snapshot=report_snapshot,
         )
         return {**result, "cwd": str(cwd)}
 
-    if not isinstance(cancel_event, threading.Event):
-        cancel_event = None
+    is_cancelled = getattr(cancel_event, "is_set", None)
     deadline = time.monotonic() + timeout if chain_timeout_mode == "total" else None
     results: list[dict[str, Any]] = []
     current_cwd = cwd
@@ -271,7 +275,7 @@ def _execute(
     )
 
     for index, segment in enumerate(commands):
-        if cancel_event is not None and cancel_event.is_set():
+        if callable(is_cancelled) and is_cancelled():
             last = {
                 "ok": False,
                 "output": "命令因用户紧急停止而取消",

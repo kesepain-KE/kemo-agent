@@ -5,9 +5,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from run.tools.runtime import ToolRuntime as ToolRuntime, _ShellExecution
+    from run.tools.runtime import ToolRuntime as ToolRuntime, _ToolExecution
     from run.tools.foreground_handoff import ShellHandoffUncertain as ShellHandoffUncertain
     from run.tools.background_notifications import ShellInbox as ShellInbox
+    from run.tools.provider_tool_recovery import tool_argument_repair_hint as tool_argument_repair_hint
     from run.tools.background_jobs import (
         FOREGROUND_HANDOFF as FOREGROUND_HANDOFF,
         JOB_SCHEMA_VERSION as JOB_SCHEMA_VERSION,
@@ -30,7 +31,6 @@ import asyncio
 import copy
 import importlib.util
 import inspect
-import json
 import math
 import os
 import sys
@@ -44,6 +44,12 @@ from typing import Any, Callable, Protocol
 
 from plugins.manifest import TOOL_TIMEOUT_POLICIES, PluginManifest, PluginManifestError, discover_plugin_manifests
 from provider.request_scope import provider_request_scope
+from run.tools.background_output import OutputTail as OutputTail
+from run.tools.call_tracking import (
+    ConsecutiveIdenticalToolCallTracker as ConsecutiveIdenticalToolCallTracker,
+    ConsecutiveToolFailureTracker as ConsecutiveToolFailureTracker,
+    tool_call_signature as tool_call_signature,
+)
 from run.tools.execution_watchdog import (
     ExecutionCapacityError,
     abandon_execution,
@@ -51,10 +57,11 @@ from run.tools.execution_watchdog import (
     release_execution,
     reserve_execution,
 )
-from run.infra import run_awaitable, start_isolated_tool
+from run.infra import diagnostic_text, run_awaitable, start_isolated_tool
 from run.config import MainAgentSourcePolicy
 from run.retry import HOST_CONTROL_EXCEPTIONS
 from run.tools.errors import (
+    STOP_CLEANUP_SECONDS as STOP_CLEANUP_SECONDS,
     ToolCancelledError,
     ToolError,
     ToolExecutionCapacityError,
@@ -62,7 +69,9 @@ from run.tools.errors import (
     ToolResultTooLargeError,
     ToolTimeoutError,
     ToolValidationError,
+    stop_snapshot_arguments as stop_snapshot_arguments,
 )
+from run.tools.independent_shell import start_independent_shell as start_independent_shell
 from run.tools.result_limits import (
     MAX_TOOL_RESULT_CHARS,
     TOOL_RESULT_VIEW_VERSION,
@@ -71,6 +80,7 @@ from run.tools.result_limits import (
     project_tool_receipt,
     tool_result_card_view,
 )
+from run.tools.shell_policy import long_shell_job as long_shell_job, shell_run_timeout as shell_run_timeout
 
 
 _TOOL_PERMISSIONS = frozenset({"read", "write", "delete", "external"})
@@ -92,86 +102,6 @@ def _enforce_tool_result_limit(
     if preserve_result:
         return value
     return limit_tool_result(tool_name, arguments, value, context)
-
-
-def tool_call_signature(name: str, arguments: dict[str, Any]) -> str:
-    """Return a stable identity for one tool name and its complete arguments."""
-
-    normalized = json.dumps(
-        arguments,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    return f"{name}:{normalized}"
-
-
-@dataclass(slots=True)
-class ConsecutiveIdenticalToolCallTracker:
-    """Track uninterrupted requests with the same tool name and arguments."""
-
-    limit: int
-    signature: str = ""
-    count: int = 0
-
-    def __post_init__(self) -> None:
-        if (
-            isinstance(self.limit, bool)
-            or not isinstance(self.limit, int)
-            or self.limit < 1
-        ):
-            raise ValueError("tools.consecutive_identical_call_limit 必须是正整数")
-
-    def record(self, name: str, arguments: dict[str, Any]) -> int:
-        signature = tool_call_signature(name, arguments)
-        if signature == self.signature:
-            self.count += 1
-        else:
-            self.signature = signature
-            self.count = 1
-        return self.count
-
-    def is_blocked(self, count: int) -> bool:
-        return count > self.limit
-
-    def next_count(self, name: str, arguments: dict[str, Any]) -> int:
-        """Peek before execution; rejected/deduplicated calls must not mutate count."""
-        return self.count + 1 if tool_call_signature(name, arguments) == self.signature else 1
-
-
-@dataclass(slots=True)
-class ConsecutiveToolFailureTracker:
-    """Track only an uninterrupted failure streak for the same tool."""
-
-    limit: int
-    tool_name: str = ""
-    count: int = 0
-    unavailable: set[str] = field(default_factory=set)
-
-    def __post_init__(self) -> None:
-        if isinstance(self.limit, bool) or self.limit < 1:
-            raise ValueError("consecutive_tool_fail_limit 必须是正整数")
-
-    def is_unavailable(self, name: str) -> bool:
-        return name in self.unavailable
-
-    def record(self, name: str, *, succeeded: bool) -> int:
-        if succeeded:
-            self.tool_name = ""
-            self.count = 0
-            return 0
-        if name == self.tool_name:
-            self.count += 1
-        else:
-            self.tool_name = name
-            self.count = 1
-        if self.count >= self.limit:
-            self.unavailable.add(name)
-        return self.count
-
-    def record_capacity_limited(self, name: str) -> int:
-        """Leave the business-failure streak unchanged for an unstarted call."""
-        return self.count if name == self.tool_name else 0
 
 
 @dataclass(slots=True)
@@ -433,6 +363,13 @@ def resolve_tool_timeout(
             raise ToolValidationError(str(exc)) from exc
         # 预留执行启动、最后一次查状态和回传的时间，不延长查询本身的等待。
         return wait_seconds + 5.0
+    if tool.name == "shell" and action in (None, "run") and arguments.get("background") is True:
+        from run.tools.shell_policy import SHELL_DEFAULT_CAP
+        requested = arguments.get("timeout")
+        if (arguments.get("lifetime") == "independent" or arguments.get("no_timeout") is True
+                or type(requested) is int and requested > SHELL_DEFAULT_CAP):
+            # This watchdog owns submission, not the job's (possibly open-ended) execution budget.
+            return 10.0
     # user_decision 的 timeout 只属于上面的等待查询，其他操作仍用原默认期限。
     if tool.timeout_policy == "submission" or tool.name == "user_decision":
         return default
@@ -499,7 +436,7 @@ def _execute_tool_process(
     effective_timeout: float,
     cancel_event: _CancellationSignal | None,
     preserve_result: bool = False,
-    shell_execution: _ShellExecution | None = None,
+    execution_owner: _ToolExecution | None = None,
 ) -> Any:
     file_name, separator, function_name = tool.entrypoint.partition(":")
     if not separator or not file_name or not function_name:
@@ -509,35 +446,56 @@ def _execute_tool_process(
         from message.isolated_output import prepare_outbound
         snapshot, outbound_transport = prepare_outbound(context, str(arguments.get("platform") or ""))
         context = {**context, "_outbound_snapshot": snapshot}
-    own_shell_group = os.name == "posix" and _is_foreground_shell_run(tool.name, arguments)
+    foreground_shell = _is_foreground_shell_run(tool.name, arguments)
+    own_shell_group = foreground_shell and os.name == "posix"
     try:
         call = start_isolated_tool(
             module_path=tool.directory / file_name,
             function_name=function_name,
             arguments=arguments,
             context={**context, "tool_timeout": effective_timeout},
-            own_shell_group=own_shell_group,
+            own_shell_group=foreground_shell,
             on_shell_command_started=(
-                shell_execution.command_started if shell_execution is not None else None
+                execution_owner.command_started if foreground_shell and execution_owner is not None else None
             ),
         )
     except (OSError, RuntimeError, ValueError) as exc:
         raise ToolError(f"工具 {tool.name} 隔离进程启动失败：{exc}") from exc
-    deadline = time.monotonic() + effective_timeout
+    started = time.monotonic()
+    deadline = started + effective_timeout
     clean_shell_group = own_shell_group
     try:
+        if execution_owner is not None and not foreground_shell:
+            execution_owner.command_started({"pid": call.process.pid, "started_at": started, "deadline_at": deadline})
         while True:
             if cancel_event is not None and cancel_event.is_set():
-                if shell_execution is not None:
-                    shell_execution.claim_terminal()
+                if execution_owner is not None:
+                    execution_owner.claim_terminal()
                 call.request_cancel()
-                if not call.wait(_TOOL_CANCEL_CLEANUP_GRACE) and not own_shell_group:
-                    call.terminate()
-                raise ToolCancelledError("工具调用因用户紧急停止而取消")
+                grace = 0.3 if foreground_shell else _TOOL_CANCEL_CLEANUP_GRACE
+                reply = None
+                if not call.group_start_unread:
+                    reply = call.receive(grace)
+                call.wait(grace)
+                value = reply.get("value") if reply and reply.get("ok") is True else None
+                snapshot = call.snapshot
+                if snapshot is None and isinstance(value, dict) and isinstance(value.get("output"), str):
+                    snapshot = {**(snapshot or {}), "output": diagnostic_text(value["output"])[-4000:]}
+                if snapshot is None and isinstance(value, dict):
+                    snapshot = _enforce_tool_result_limit(
+                        tool.name, arguments, value, context=context, preserve_result=False,
+                    )
+                try:
+                    exited = call.terminate()
+                except OSError:
+                    exited = False
+                clean_shell_group = False
+                raise ToolCancelledError(_cancelled_message(execution_owner), snapshot=snapshot,
+                                         exit_confirmed=exited)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                if shell_execution is not None:
-                    shell_execution.claim_terminal()
+                if execution_owner is not None:
+                    execution_owner.claim_terminal()
                 call.request_cancel()
                 if not call.wait(_TOOL_TIMEOUT_CLEANUP_GRACE) and not own_shell_group:
                     call.terminate()
@@ -556,8 +514,8 @@ def _execute_tool_process(
                         })
                 else:
                     continue
-            if shell_execution is not None:
-                shell_execution.claim_terminal()
+            if execution_owner is not None:
+                execution_owner.claim_terminal()
             call.wait(1)
             if payload.get("ok") is True:
                 value = payload.get("value")
@@ -581,8 +539,8 @@ def _execute_tool_process(
             detail = payload.get("error")
             raise ToolProcessError(detail if isinstance(detail, dict) else {})
     except BaseException:
-        if shell_execution is not None:
-            shell_execution.claim_terminal()
+        if execution_owner is not None:
+            execution_owner.claim_terminal()
         raise
     finally:
         if own_shell_group:
@@ -594,9 +552,15 @@ def _execute_tool_process(
             finally:
                 call.close()
         else:
-            if call.process.is_alive():
-                call.terminate()
-            call.close()
+            try:
+                if call.process.is_alive():
+                    call.terminate()
+            finally:
+                call.close()
+
+
+def _cancelled_message(owner: _ToolExecution | None) -> str:
+    return "用户选择停止此工具调用并继续引导" if owner and owner.guidance_cancelled else "工具调用因用户紧急停止而取消"
 
 
 def _execute_tool_impl(
@@ -607,7 +571,7 @@ def _execute_tool_impl(
     timeout: float,
     cancel_event: _CancellationSignal | None = None,
     preserve_result: bool = False,
-    shell_execution: _ShellExecution | None = None,
+    execution_owner: _ToolExecution | None = None,
 ) -> Any:
     if tool.name == "file" and isinstance(arguments, dict):
         mode = arguments.get("mode")
@@ -627,7 +591,9 @@ def _execute_tool_impl(
             )
     validate_arguments(tool.input_schema, arguments)
     if cancel_event is not None and cancel_event.is_set():
-        raise ToolCancelledError("工具调用因用户紧急停止而取消")
+        raise ToolCancelledError(_cancelled_message(execution_owner))
+    if tool.name == "shell":
+        context = {**context, "_shell_default_timeout": timeout}
     effective_timeout = resolve_tool_timeout(
         tool,
         arguments,
@@ -644,8 +610,10 @@ def _execute_tool_impl(
             effective_timeout=effective_timeout,
             cancel_event=cancel_event,
             preserve_result=preserve_result,
-            shell_execution=shell_execution,
+            execution_owner=execution_owner,
         )
+    if execution_owner is not None:
+        execution_owner.block_handoff()
     tool_cancel_event = threading.Event()
     invocation_context = dict(context)
     invocation_context["tool_timeout"] = effective_timeout
@@ -669,9 +637,9 @@ def _execute_tool_impl(
                 cleanup_deadline = time.monotonic() + _TOOL_CANCEL_CLEANUP_GRACE
                 while not future.done() and time.monotonic() < cleanup_deadline:
                     time.sleep(0.05)
-                still_running = abandon_execution(execution_id)
+                abandon_execution(execution_id)
                 raise ToolCancelledError(
-                    "工具调用因用户紧急停止而取消",
+                    _cancelled_message(execution_owner),
                     completion_future=future,
                 )
             remaining = deadline - time.monotonic()
@@ -718,7 +686,7 @@ def execute_tool(
     timeout: float,
     cancel_event: _CancellationSignal | None = None,
     preserve_result: bool = False,
-    shell_execution: _ShellExecution | None = None,
+    execution_owner: _ToolExecution | None = None,
 ) -> Any:
     """Observe execution without copying arguments, output or exception messages."""
     started = time.monotonic()
@@ -726,7 +694,7 @@ def execute_tool(
     try:
         result = _execute_tool_impl(
             tool, arguments, context=context, timeout=timeout, cancel_event=cancel_event,
-            preserve_result=preserve_result, shell_execution=shell_execution,
+            preserve_result=preserve_result, execution_owner=execution_owner,
         )
         if isinstance(result, dict):
             reported = result.get("status")

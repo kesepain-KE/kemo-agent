@@ -6,14 +6,17 @@ from pathlib import Path
 import time
 from typing import Any
 
+from run.tools.background_job_files import (
+    JOB_ACTIVE_STATUSES, JOB_TERMINAL_STATUSES, _JOB_ID_RE, _exit_unverified, _jobs_dir, _read_record,
+)
 from run.tools.background_jobs import (
-    JOB_ACTIVE_STATUSES, JOB_TERMINAL_STATUSES, _jobs_dir, _read_record, _JOB_ID_RE,
-    cancel_background_job, publish_background_result, reconcile_background_job, update_background_job,
+    FOREGROUND_HANDOFF, background_job_visible, background_reconcile_due, cancel_background_job,
+    publish_background_result, reconcile_background_job, update_background_job,
 )
 
 
 def persist_shell_result(root: Path, user: str, record: dict[str, Any]) -> int:
-    """Commit one required-job receipt, including after its response closed."""
+    """Commit one owned job receipt, including after its response closed."""
     from run.cards import CardConflictError, CardMeter, CardStore, session_key
     from run.tools.background_jobs import public_background_job
 
@@ -22,14 +25,26 @@ def persist_shell_result(root: Path, user: str, record: dict[str, Any]) -> int:
     job_id = str(record["job_id"])
     call_id = str(record.get("tool_call_id") or f"shell_{job_id}")
     original = record.get("original_call")
+    original_execution_id = record.get("original_execution_id")
+    if record.get("owner_kind") == FOREGROUND_HANDOFF:
+        from run.tools.foreground_handoff import find_handoff_receipt
+        receipt = find_handoff_receipt(root, user, source, session_id, integration_id,
+                                       record["cardstream_generation"], record["execution_id"], job_id=job_id)
+        if receipt is not None:
+            original = receipt.raw_payload["original_call"]
+            call_id = receipt.tool_call_id or call_id
+            original_execution_id = record["execution_id"]
     if not isinstance(original, dict) or not {"name", "arguments"} <= original.keys():
         raise CardConflictError("后台 Shell 缺少完整原始调用，拒绝伪造结果卡")
     payload = {
         "tool_call_id": call_id, "execution_id": job_id, "original_call": original,
         "execution": {"status": record["status"], "execution_live": False,
+                      **({"original_execution_id": original_execution_id}
+                         if record.get("run_stop_requested") and original_execution_id else {}),
                       "started_at": record.get("started_at"), "finished_at": record.get("finished_at")},
         "result": {"ok": record["status"] == "completed",
                    **public_background_job(record, root=root),
+                   **({"incomplete": True} if record["status"] == "cancelled" else {}),
                    "output_tail": record.get("output_tail") or [],
                    "output_tail_complete": record.get("output_tail_complete") is True},
     }
@@ -78,7 +93,7 @@ class ShellInbox:
     def ownership(self) -> dict[str, str]:
         return {"root_task_id": self.root_task_id, "owner_task_id": self.owner_task_id}
 
-    def records(self) -> list[dict[str, Any]]:
+    def records(self, *, include_handoffs=False) -> list[dict[str, Any]]:
         if not self.source or not self.session_id:
             return []
         # Opening a conversation must not create a users tree or background worker.
@@ -100,16 +115,26 @@ class ShellInbox:
             except (FileNotFoundError, KeyError):
                 continue
             # Do not treat unreadable/corrupt records as a completed dependency.
-            if (record.get("notification_enabled")
-                    and record.get("user") == self.user
+            if (record.get("user") == self.user
                     and record.get("source") == self.source
                     and record.get("session_id") == self.session_id):
+                if not (record.get("notification_enabled") or (
+                    record.get("owner_kind") == FOREGROUND_HANDOFF and (
+                        record.get("run_stop_requested") or (
+                            include_handoffs and record.get("root_task_id") == self.root_task_id
+                        )
+                    )
+                    and background_job_visible(self.root, self.user, record)
+                )):
+                    continue
                 if record.get("job_id") != path.stem:
                     raise RuntimeError("后台作业标识不匹配")
                 records.append(record)
         return records
 
     def _recipient(self, record: dict[str, Any]) -> bool:
+        if not record.get("notification_enabled"):
+            return False
         owner = str(record.get("owner_task_id") or "")
         if self.owner_task_id:
             return owner == self.owner_task_id
@@ -126,7 +151,7 @@ class ShellInbox:
         } and not child.get("execution_live"))
 
     def _belongs_to_root(self, record):
-        if record.get("root_task_id") == self.root_task_id:
+        if self.root_task_id and record.get("root_task_id") == self.root_task_id:
             return True
         owner = str(record.get("owner_task_id") or "")
         if not owner:
@@ -149,8 +174,12 @@ class ShellInbox:
         return sorted(ready, key=lambda r: (str(r.get("finished_at") or ""), r["job_id"]))
 
     def required_records(self, *, owned_task_ids: set[str] | None = None):
-        for record in self.records():
-            if (record.get("completion_mode") != "required"
+        return self._owned_records(owned_task_ids=owned_task_ids)
+
+    def _owned_records(self, *, owned_task_ids: set[str] | None = None, include_detached=False):
+        for record in self.records(include_handoffs=include_detached):
+            if ((not include_detached and record.get("completion_mode") != "required"
+                 and not record.get("run_stop_requested"))
                     or (not self.owner_task_id and (
                         not self._belongs_to_root(record) if owned_task_ids is None else
                         record.get("root_task_id") != self.root_task_id
@@ -159,23 +188,36 @@ class ShellInbox:
                 continue
             yield record
 
-    def pending(self, *, owned_task_ids: set[str] | None = None) -> list[dict[str, Any]]:
+    def request_stop(self, *, include_detached=False) -> None:
+        for record in self._owned_records(include_detached=include_detached):
+            if record.get("status") in JOB_ACTIVE_STATUSES and not record.get("run_stop_requested"):
+                try:
+                    # Mark the whole batch before waiting on any process tree.
+                    cancel_background_job(self.root, self.user, record["job_id"],
+                                          request_only=True, run_stop=include_detached)
+                except FileNotFoundError:
+                    # Retention can only collect a terminal record.
+                    continue
+
+    def pending(self, *, owned_task_ids: set[str] | None = None,
+                include_detached=False) -> list[dict[str, Any]]:
         records = []
-        for record in self.required_records(owned_task_ids=owned_task_ids):
+        for record in self._owned_records(owned_task_ids=owned_task_ids, include_detached=include_detached):
             if record.get("status") in JOB_ACTIVE_STATUSES:
                 # Recover a lost worker/expired deadline; the existing reconciler
                 # owns process-identity and terminal-state truth.
-                from run.tools.background_jobs import _parse_timestamp
-                updated = _parse_timestamp(record.get("updated_at"))
-                if ((updated is not None and time.time() - updated > 30)
-                        or (record.get("deadline_at") and time.time() >= float(record["deadline_at"]))):
+                if background_reconcile_due(record):
                     record = reconcile_background_job(self.root, self.user, record["job_id"])
                 if record.get("status") in JOB_ACTIVE_STATUSES:
                     records.append(record)
                     continue
             if record.get("status") in JOB_TERMINAL_STATUSES:
                 record = publish_background_result(self.root, self.user, record)
-                if record.get("cardstream_integration_id") and not record.get("card_result_seq"):
+                if include_detached and _exit_unverified(record):
+                    records.append({**record, "status": "stop_exit_unconfirmed"})
+                elif (record.get("cardstream_integration_id") and not record.get("card_result_seq")
+                      and (record.get("completion_mode") == "required" or
+                           record.get("run_stop_requested"))):
                     records.append({**record, "status": "result_commit_pending"})
         return records
 
@@ -230,8 +272,7 @@ class ShellInbox:
     def wait(self, cancel_event=None, *, wrap_up=None) -> bool:
         while self.pending():
             if cancel_event is not None and cancel_event.is_set():
-                for record in self.pending():
-                    cancel_background_job(self.root, self.user, record["job_id"])
+                self.request_stop(include_detached=True)
                 return False
             if wrap_up is not None and wrap_up.is_set():
                 return True

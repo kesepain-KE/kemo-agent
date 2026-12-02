@@ -30,7 +30,9 @@ from run.infra.usage import (
 )
 from run.infra.process_utils import (
     cancellable_subprocess_kwargs,
+    command_environment,
     detached_subprocess_kwargs,
+    environment_delta,
     hidden_subprocess_kwargs,
     terminate_pid_tree,
     terminate_process_tree,
@@ -54,7 +56,9 @@ __all__ = [
     "record_provider_request",
     "usage_from_dict",
     "cancellable_subprocess_kwargs",
+    "command_environment",
     "detached_subprocess_kwargs",
+    "environment_delta",
     "handle_cli_request",
     "handle_cli_compress",
     "handle_cli_status",

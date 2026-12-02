@@ -24,7 +24,9 @@ from run.tools.foreground_handoff import ForegroundHandoff
 from run.tools.runtime import _ShellExecution
 from tests.core.test_preview_runtime_safety import tool
 from tests.media_input_support import MediaProvider, make_root
+from web.errors import ConflictError, NotFoundError
 from web.service import WebRunService
+from web.services.workspace_jobs import job_detail, list_jobs
 
 
 STARTUP = 35
@@ -100,7 +102,7 @@ def chat(tmp_path, monkeypatch):
             command, shell_type = shlex.join(argv), "sh"
         return ToolCall(label, "shell", {"command": command, "shell_type": shell_type, "timeout": 60})
 
-    def start(calls, *, before_handoff=None, before_first_response=None):
+    def start(calls, *, before_handoff=None, before_first_response=None, followup=None):
         nonlocal worker, observe_attempt
         observe_attempt = before_handoff
 
@@ -110,7 +112,7 @@ def chat(tmp_path, monkeypatch):
                     before_first_response()
                 return super().create(request)
 
-        provider = Provider([ChatResponse(text="", tool_calls=calls)])
+        provider = Provider([ChatResponse(text="", tool_calls=calls), *([followup] if followup else [])])
 
         def source(request, **kwargs):
             mailbox = request["_guidance_queue"]
@@ -152,8 +154,27 @@ def chat(tmp_path, monkeypatch):
             assert events[-1].type == "done", events[-1].error
             return events[-1]
 
+        def notices(status=None):
+            return [event for event in events if event.type == "guidance_handoff"
+                    and (status is None or event.metadata["status"] == status)]
+
+        def choose(notice, action, *, session_id=SESSION):
+            return service.choose_guidance_handoff(
+                "alice", RUN_ID, notice.metadata["guidance_id"], notice.metadata["execution_id"],
+                action, source="web", session_id=session_id,
+            )
+
+        def approve_shells(count=1):
+            eventually(lambda: len(notices("awaiting_confirmation")) >= count)
+            confirmations = notices("awaiting_confirmation")
+            assert len(confirmations) == count
+            for notice in confirmations:
+                assert notice.metadata["actions"] == ["background", "stop", "wait"]
+                assert choose(notice, "background") == {"ok": True}
+            return confirmations
+
         return SimpleNamespace(service=service, provider=provider, offer=offer, done=done,
-                               notices=lambda: [event for event in events if event.type == "guidance_handoff"])
+                               notices=notices, choose=choose, approve_shells=approve_shells)
 
     def process(label):
         path = tmp_path / f"{label}.pid"
@@ -189,9 +210,16 @@ def test_ctrl_wakes_a_blocked_run_and_continues_with_the_paired_receipt(chat):
     assert chat.waiting.wait(STARTUP)
     child = chat.process("live")
     run.offer()
+    eventually(lambda: run.notices("awaiting_confirmation"))
+    confirmation, = run.notices("awaiting_confirmation")
+    assert confirmation.metadata["reason"] == "side_effects"
+    assert not chat.attempts and len(run.provider.requests) == 1 and alive(child)
+    with pytest.raises(NotFoundError):
+        run.choose(confirmation, "background", session_id="another-chat")
+    run.approve_shells()
     terminal = run.done()  # The real subprocess has not been released yet.
     assert terminal.metadata["status"] == "completed" and alive(child)
-    notice, = run.notices()
+    notice, = run.notices("handed_off")
     assert notice.metadata["guidance_id"] == "guidance-test" and notice.metadata["status"] == "handed_off"
     assert RunEvent.from_dict(notice.to_dict()).type not in TERMINAL_EVENTS
     job_id = notice.metadata["job_id"]
@@ -201,6 +229,8 @@ def test_ctrl_wakes_a_blocked_run_and_continues_with_the_paired_receipt(chat):
     assert receipt.result["job_id"] == job_id and receipt.metadata["execution_live"] is False
     ack, = applied(chat)
     assert chat.events.index(receipt) < chat.events.index(notice) < chat.events.index(ack)
+    with pytest.raises(ConflictError):
+        run.choose(confirmation, "stop")
     assert len(run.provider.requests) == 2
     followup = run.provider.requests[1]
     calls = [item.call_id for item in followup.input if isinstance(item, ToolCallItem)]
@@ -233,8 +263,9 @@ def test_ctrl_before_confirmation_waits_without_resubmitting(chat, monkeypatch):
         assert not chat.attempts and not run.notices() and len(run.provider.requests) == 1
     finally:
         confirm.set()
+    run.approve_shells()
     assert run.done().metadata["status"] == "completed"
-    notice, = run.notices()
+    notice, = run.notices("handed_off")
     assert notice.metadata["status"] == "handed_off" and len(chat.attempts) == 1
     job_id = notice.metadata["job_id"]
     chat.release("early")
@@ -283,8 +314,12 @@ def test_ctrl_during_dispatch_leaves_the_later_call_in_the_same_batch_foreground
     finally:
         resume.set()
     later = chat.process("second")
-    eventually(run.notices)
-    notice, = run.notices()
+    confirmation, = run.approve_shells()
+    original, = [event for event in chat.events if event.type == "tool_call_start"
+                 and event.arguments == first.arguments]
+    assert confirmation.metadata["execution_id"] == original.metadata["execution_id"]
+    eventually(lambda: run.notices("handed_off"))
+    notice, = run.notices("handed_off")
     assert notice.metadata["status"] == "handed_off"
     assert len(chat.attempts) == 1 and len(run.provider.requests) == 1 and alive(later)
     chat.release("second")
@@ -309,9 +344,11 @@ def test_failed_handoff_keeps_the_foreground_and_the_guidance(chat, monkeypatch,
     assert chat.waiting.wait(STARTUP)
     child = chat.process("blocked")
     run.offer()
-    eventually(run.notices)
-    notice, = run.notices()
-    assert notice.metadata["reason"] == failure and "命令仍在前台运行" in notice.content
+    run.approve_shells()
+    eventually(lambda: len(run.notices("awaiting_confirmation")) == 2)
+    notice = run.notices("awaiting_confirmation")[-1]
+    assert notice.metadata["reason"] == failure and "此调用仍在前台运行" in notice.content
+    assert notice.metadata["actions"] == ["stop", "wait"]
     if failure == "quota_full":
         assert "名额已满" in notice.content
     assert alive(child) and len(run.provider.requests) == 1 and not applied(chat)
@@ -352,6 +389,11 @@ def test_untransferable_tool_waits_without_a_handoff_attempt(chat):
     eventually(run.notices)
     notice, = run.notices()
     assert notice.tool_name == "file" and notice.metadata["reason"] == "not_transferable"
+    assert notice.metadata["actions"] == ["stop", "wait"]
+    with pytest.raises(ConflictError):
+        run.choose(notice, "background")
+    assert run.choose(notice, "wait") == {"ok": True}
+    eventually(lambda: run.notices("waiting"))
     assert not chat.attempts and len(run.provider.requests) == 1 and not applied(chat)
     chat.release("file")
     assert run.done().metadata["status"] == "completed" and len(applied(chat)) == 1
@@ -366,8 +408,10 @@ def test_finished_command_wins_without_a_failure_notice(chat):
     assert chat.waiting.wait(STARTUP)
     child = chat.process("race")
     run.offer()
+    run.approve_shells()
     assert run.done().metadata["status"] == "completed"
-    assert not alive(child) and not run.notices() and len(chat.attempts) == 1
+    assert not alive(child) and len(chat.attempts) == 1
+    assert [event.metadata["status"] for event in run.notices()] == ["awaiting_confirmation", "settled"]
     wire = run.provider.requests[1].model_dump_json()
     assert f"finished race {child['pid']}" in wire and "go on with my revision" in wire
 
@@ -405,8 +449,9 @@ def test_uncertain_commit_waits_for_the_original_receipt_before_guiding(chat, mo
         assert chat.waiting.wait(STARTUP)
         child = chat.process("uncertain")
         run.offer()
-        eventually(run.notices)
-        notice, = run.notices()
+        run.approve_shells()
+        eventually(lambda: run.notices("unconfirmed"))
+        notice, = run.notices("unconfirmed")
         assert notice.metadata["status"] == "unconfirmed" and "job_id" not in notice.metadata
         checks = len(chat.wakes)
         eventually(lambda: len(chat.wakes) > checks or len(run.provider.requests) > 1)
@@ -415,7 +460,9 @@ def test_uncertain_commit_waits_for_the_original_receipt_before_guiding(chat, mo
         readable.set()
         chat.release("uncertain")
     assert run.done().metadata["status"] == "completed"
-    assert [event.metadata["status"] for event in run.notices()] == ["unconfirmed", "handed_off"]
+    assert [event.metadata["status"] for event in run.notices()] == [
+        "awaiting_confirmation", "unconfirmed", "handed_off",
+    ]
     job_id = run.notices()[-1].metadata["job_id"]
     assert chat.status(job_id)["output"] == f"finished uncertain {child['pid']}"
     assert len(chat.attempts) == 1 and len(applied(chat)) == 1 and not alive(child)
@@ -428,15 +475,16 @@ def test_mixed_batch_reports_each_call_without_releasing_other_blockers(chat, mo
     assert chat.waiting.wait(STARTUP)
     children = {label: chat.process(label) for label in ("first", "second")}
     run.offer()
-    eventually(lambda: len(run.notices()) == 2)
-    notices = {notice.metadata["status"]: notice for notice in run.notices()}
-    assert set(notices) == {"handed_off", "failed"}
-    assert notices["failed"].metadata["reason"] == "quota_full"
-    assert notices["failed"].tool_call_id != notices["handed_off"].tool_call_id
-    assert {notice.metadata["guidance_id"] for notice in notices.values()} == {"guidance-test"}
+    run.approve_shells(2)
+    eventually(lambda: len(run.notices()) == 4)
+    failed = run.notices("awaiting_confirmation")[-1]
+    handed_off, = run.notices("handed_off")
+    assert failed.metadata["reason"] == "quota_full"
+    assert failed.tool_call_id != handed_off.tool_call_id
+    assert {notice.metadata["guidance_id"] for notice in run.notices()} == {"guidance-test"}
     assert all(map(alive, children.values())) and len(run.provider.requests) == 1
-    job_id = notices["handed_off"].metadata["job_id"]
-    call_id = notices["failed"].tool_call_id
+    job_id = handed_off.metadata["job_id"]
+    call_id = failed.tool_call_id
     failed_call, = [event for event in chat.events if event.type == "tool_call_start" and event.tool_call_id == call_id]
     foreground = "first" if "first" in failed_call.arguments["command"] else "second"
     background = "second" if foreground == "first" else "first"
@@ -463,3 +511,85 @@ def test_alt_drains_once_and_does_not_spin_or_handoff(chat):
     chat.release("alt")
     assert run.done().metadata["status"] == "completed" and len(applied(chat)) == 1
     assert not alive(child)
+
+
+@pytest.mark.parametrize("cancel_job", [False, True])
+def test_ctrl_moves_the_real_wait_tool_without_waiting_or_replaying(chat, cancel_job):
+    from web.operation_contracts import WorkspaceJobDetailResponse
+    from run.tools import cancel_background_job
+    from run.tools.background_jobs import read_background_job
+
+    shutil.copytree(Path(__file__).resolve().parents[2] / "plugins/wait_for_condition",
+                    chat.root / "plugins/wait_for_condition", ignore=shutil.ignore_patterns("__pycache__"))
+    gate = chat.root / "wait.release"
+    args = {"condition": "path_exists", "path": gate.name, "timeout": 30, "check_interval": .1}
+    call = ToolCall("wait", "wait_for_condition", args)
+    duplicate = ToolCall("dup", call.name, args)
+    run = chat.start([call], followup=ChatResponse(text="", tool_calls=[duplicate]))
+    try:
+        assert chat.waiting.wait(STARTUP)
+        run.offer()
+        assert run.done().metadata["status"] == "completed"
+        assert not gate.exists() and not run.notices("awaiting_confirmation")
+        handed_off, = run.notices("handed_off")
+        job_id = handed_off.metadata["job_id"]
+        job = read_background_job(chat.root, "alice", job_id)
+        assert job["status"] == "running" and job["notification_enabled"] is False
+        assert job["tool_name"] == call.name
+        worker = process_snapshot(job["pid"])
+        assert worker["identity_available"] and alive(worker)
+        assert len(run.provider.requests) == 3
+        assert "go on with my revision" in run.provider.requests[1].model_dump_json()
+        assert job_id in run.provider.requests[1].model_dump_json()
+        blocked, = [event for event in chat.events if event.metadata.get("status") == "duplicate_blocked"]
+        assert blocked.result["error"]["execution_id"] == handed_off.metadata["execution_id"]
+        starts = [event for event in chat.events if event.type == "tool_call_start"]
+        assert [event.tool_call_id for event in starts] == [handed_off.tool_call_id]
+        jobs = list_jobs(run.service, "alice", source="web", session_id=SESSION)
+        assert jobs["active_count"] == 1 and [job["job_id"] for job in jobs["jobs"]] == [job_id]
+        with pytest.raises(NotFoundError):
+            job_detail(run.service, "alice", job_id, source="web", session_id="another-chat")
+        if cancel_job:
+            cancel_background_job(chat.root, "alice", job_id)
+            status = "cancelled"
+        else:
+            gate.touch()
+            status = "completed"
+        eventually(lambda: chat.status(job_id)["status"] == status)
+        detail = job_detail(run.service, "alice", job_id, source="web", session_id=SESSION)
+        WorkspaceJobDetailResponse.model_validate(detail)
+        assert detail["job"]["status"] == status
+        assert not alive(worker)
+        if cancel_job:
+            assert detail["job"]["cancel_requested"] is True
+        else:
+            assert "path_exists" in detail["streams"]["stdout"]["text"]
+        assert not detail["streams"]["stderr"]["text"]
+        assert len(run.provider.requests) == 3
+    finally:
+        gate.touch()
+
+
+def test_stop_one_of_two_shells_without_stopping_the_run_or_the_other_call(chat):
+    run = chat.start([chat.shell("stop-one"), chat.shell("keep-one")])
+    assert chat.waiting.wait(STARTUP)
+    stopped = chat.process("stop-one")
+    kept = chat.process("keep-one")
+    run.offer()
+    eventually(lambda: len(run.notices("awaiting_confirmation")) == 2)
+    prompts = {event.tool_call_id: event for event in run.notices("awaiting_confirmation")}
+    for event in chat.events:
+        if event.type != "tool_call_start":
+            continue
+        name = "stop" if "stop-one" in event.arguments["command"] else "wait"
+        assert run.choose(prompts[event.tool_call_id], name) == {"ok": True}
+    eventually(lambda: run.notices("stopped"))
+    assert not alive(stopped) and alive(kept)
+    assert len(run.provider.requests) == 1 and not applied(chat)
+    cancelled, = [event for event in chat.events if event.type == "tool_call_result"
+                  and event.metadata["status"] == "cancelled"]
+    assert cancelled.result["incomplete"] is True and cancelled.metadata["execution_live"] is False
+    chat.release("keep-one")
+    assert run.done().metadata["status"] == "completed"
+    assert chat.events.index(cancelled) < chat.events.index(applied(chat)[0])
+    assert not chat.attempts and not alive(kept)
