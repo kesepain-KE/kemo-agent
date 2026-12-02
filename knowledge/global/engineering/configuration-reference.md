@@ -263,12 +263,21 @@ kemo-agent 全局配置文件，位于 `config/global_config.yaml`。所有用�
 
 ### media_assets — 文件与媒体资源接续
 
-在 `config/global_config.yaml` 中配置，缺失时使用 120 秒：
+在 `config/global_config.yaml` 中配置。引用期限默认 120 秒，额外素材目录默认不开放：
 
 ```yaml
 media_assets:
   ttl_seconds: 120
+  local_path_roots:
+    alice:
+      - tmp/media-work
 ```
+
+Web 和本机 CLI 主会话的 `attach_media.paths` 与 `multimodal.paths` 可以直接使用当前任务所需的本机文件，
+不需要配置 `local_path_roots`，也不要求文件在安装目录内。这个选填项只供 App（含桥接）、外部消息、
+后台执行的计划步骤和子智能体免逐轮授权使用指定目录，仍只接受全局配置。
+路径可用本地绝对路径或相对安装根目录的路径。只登记允许交给所选模型的素材目录。
+跨用户文件、远程 URL、符号链接和目录联接仍被拒绝；不开放 Web 下载或外部消息的文件发送目录。
 
 `ttl_seconds` 必须是正整数，单位为秒。Web 与 Android App 提交到对话的上传附件、
 外部消息附件、运行中追加附件、`attach_media` / `multimodal` 装载的本地路径，以及
@@ -287,7 +296,7 @@ media_assets:
 引用过期只清理索引，不删除用户上传、下载或导入的消息附件副本；文件沿用用户文件管理生命周期。
 每次复用仍验证文件存在性、来源授权、校验和与模型能力。到期后可重新提交获准的 `paths`。
 只有网关 ID、没有已保存本地文件的资产仍使用网关自己的有效期，不能由本配置延长。
-配置变更对之后登记的资源生效；用户配置沿用普通框架段的覆盖规则。
+期限变更对之后登记的资源生效；除 `local_path_roots` 外，用户配置沿用普通框架段的覆盖规则。
 
 ### history — 对话历史
 

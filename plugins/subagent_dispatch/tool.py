@@ -17,7 +17,7 @@ from run.agents import (
 )
 from run.config import load_config
 from run.retry import HOST_CONTROL_EXCEPTIONS
-from run.tools import DEFAULT_QUERY_WAIT_SECONDS, query_wait_seconds
+from run.tools import DEFAULT_QUERY_WAIT_SECONDS, ToolCancelledError, query_wait_seconds
 
 
 _MAX_EXTERNAL_REQUEST_TIMEOUT_SECONDS = 3600.0
@@ -278,29 +278,37 @@ def run(
         snapshot = _scheduler_get(scheduler, task_id, source=source, session_id=session_id)
         if wait is not True:
             return delivery(snapshot)
+        cancel_event = context.get("cancel_event")
         seconds = query_wait_seconds(DEFAULT_QUERY_WAIT_SECONDS if timeout is None else timeout)
         deadline = time.monotonic() + seconds
         wait_outcome = "finished"
         if snapshot["status"] not in _STATUS_TERMINAL:
             try:
                 scheduler.wait(task_id, max(0.0, deadline - time.monotonic()),
-                               source=source, session_id=session_id)
+                               source=source, session_id=session_id, cancel_event=cancel_event)
             except AgentTaskWaitTimeout:
                 wait_outcome = "timeout"
             except AgentTaskNotFoundError:
                 # wait 只认本进程；每次仍按现有作用域查，真正缺失时让 get 抛错。
                 while True:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise ToolCancelledError("已取消等待；未取消所查询的子代理任务")
                     snapshot = _scheduler_get(scheduler, task_id, source=source, session_id=session_id)
                     if snapshot["status"] in _STATUS_TERMINAL:
                         return {**delivery(snapshot), "wait_outcome": "finished"}
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         return {**delivery(snapshot), "wait_outcome": "timeout"}
-                    time.sleep(min(2.0, remaining))
+                    if cancel_event is None:
+                        time.sleep(min(2.0, remaining))
+                    else:
+                        cancel_event.wait(min(2.0, remaining))
             except (AgentCancelledError, AgentQueueError):
                 # 等待已结束；成功与否仍由刷新后的任务状态和错误信息表达。
                 wait_outcome = "finished"
             snapshot = _scheduler_get(scheduler, task_id, source=source, session_id=session_id)
+        if cancel_event is not None and cancel_event.is_set():
+            raise ToolCancelledError("已取消等待；未取消所查询的子代理任务")
         return {**delivery(snapshot), "wait_outcome": wait_outcome}
     if action == "cancel":
         if not task_id:

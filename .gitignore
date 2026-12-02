@@ -55,6 +55,7 @@ web/node_modules/
 
 # Test & lint caches
 .playwright-cli/
+.playwright-mcp/
 .pytest_cache/
 .ruff_cache/
 output/
