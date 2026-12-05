@@ -16,6 +16,7 @@ export interface FileTreeSummary {
   total_files: number
   total_dirs: number
   total_size: number
+  truncated?: boolean
 }
 
 export interface FileListPagination {
@@ -33,6 +34,7 @@ export interface FileListResponseBase {
   entries: FileListEntry[]
   path: string
   search: string
+  search_truncated?: boolean
   sort_by?: FileSortBy
   sort_order?: FileSortOrder
   pagination: FileListPagination

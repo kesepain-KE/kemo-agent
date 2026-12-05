@@ -81,8 +81,12 @@ Token 合计|Total tokens|Tokens totales|Total des tokens|Tokens gesamt|Total de
 智能体产物|Agent outputs|Archivos del agente|Fichiers de l’agent|Agentenergebnisse|Arquivos do agente|Результаты агента|エージェントの成果物|에이전트 결과물
 全局临时区|Global temporary files|Archivos temporales globales|Fichiers temporaires globaux|Globale temporäre Dateien|Arquivos temporários globais|Общие временные файлы|グローバル一時領域|전역 임시 파일
 上传到当前目录|Upload to current folder|Subir a carpeta actual|Importer dans le dossier actuel|In aktuellen Ordner hochladen|Enviar à pasta atual|Загрузить в текущую папку|現在のフォルダーにアップロード|현재 폴더에 업로드
-搜索当前目录|Search current folder|Buscar en carpeta actual|Rechercher dans ce dossier|Aktuellen Ordner durchsuchen|Pesquisar pasta atual|Поиск в текущей папке|現在のフォルダーを検索|현재 폴더 검색
-按名称搜索当前目录…|Search this folder by name…|Buscar por nombre…|Rechercher par nom…|Nach Namen suchen…|Pesquisar por nome…|Поиск по имени…|現在のフォルダーを名前で検索…|현재 폴더에서 이름 검색…
+在此空间搜索文件或文件夹|Search this space for files or folders|Buscar archivos o carpetas en este espacio|Rechercher des fichiers ou des dossiers dans cet espace|In diesem Bereich nach Dateien oder Ordnern suchen|Pesquisar arquivos ou pastas neste espaço|Поиск файлов или папок в этой области|この領域のファイルやフォルダーを検索|이 공간의 파일 또는 폴더 검색
+搜索文件名、文件夹名或路径…|Search by file name, folder name, or path…|Buscar por nombre de archivo, carpeta o ruta…|Rechercher par nom de fichier, de dossier ou par chemin…|Nach Datei- oder Ordnername oder Pfad suchen…|Pesquisar por nome de arquivo, pasta ou caminho…|Поиск по имени файла, папки или пути…|ファイル名、フォルダー名、パスで検索…|파일 이름, 폴더 이름 또는 경로 검색…
+搜索结果|Search results|Resultados de búsqueda|Résultats de recherche|Suchergebnisse|Resultados da pesquisa|Результаты поиска|検索結果|검색 결과
+空间统计不完整|Space totals are incomplete|Totales del espacio incompletos|Totaux de l’espace incomplets|Bereichsstatistik unvollständig|Totais do espaço incompletos|Неполная статистика пространства|領域の集計は不完全です|공간 통계가 불완전합니다
+搜索未覆盖全部条目，结果可能不完整。|Not all items were scanned. Results may be incomplete.|No se revisaron todos los elementos. Los resultados pueden estar incompletos.|Tous les éléments n’ont pas été parcourus. Les résultats peuvent être incomplets.|Nicht alle Einträge wurden durchsucht. Die Ergebnisse können unvollständig sein.|Nem todos os itens foram examinados. Os resultados podem estar incompletos.|Проверены не все элементы. Результаты могут быть неполными.|すべての項目を検索できなかったため、結果が不完全な場合があります。|일부 항목을 검색하지 못해 결과가 불완전할 수 있습니다.
+已扫描的范围内未找到匹配项|No matches in the scanned items|No hubo coincidencias entre los elementos revisados|Aucun résultat dans les éléments parcourus|Keine Treffer in den durchsuchten Einträgen|Nenhuma correspondência nos itens examinados|Среди проверенных элементов совпадений нет|検索した範囲に一致する項目はありません|검색한 범위에 일치하는 항목이 없습니다
 文件排序|Sort files|Ordenar archivos|Trier les fichiers|Dateien sortieren|Ordenar arquivos|Сортировка файлов|ファイルの並べ替え|파일 정렬
 按大小|By size|Por tamaño|Par taille|Nach Größe|Por tamanho|По размеру|サイズ順|크기순
 升序|Ascending|Ascendente|Croissant|Aufsteigend|Crescente|По возрастанию|昇順|오름차순
@@ -95,7 +99,7 @@ Token 合计|Total tokens|Tokens totales|Total des tokens|Tokens gesamt|Total de
 当前目录|Current folder|Carpeta actual|Dossier actuel|Aktueller Ordner|Pasta atual|Текущая папка|現在のフォルダー|현재 폴더
 清空空间|Clear storage|Vaciar espacio|Vider l’espace|Speicher leeren|Limpar espaço|Очистить пространство|領域を空にする|공간 비우기
 正在读取目录…|Loading folder…|Cargando carpeta…|Chargement du dossier…|Ordner wird geladen…|Carregando pasta…|Загрузка папки…|フォルダーを読み込み中…|폴더 불러오는 중…
-没有匹配的文件|No matching files|Sin archivos coincidentes|Aucun fichier correspondant|Keine passenden Dateien|Nenhum arquivo correspondente|Нет подходящих файлов|一致するファイルなし|일치하는 파일 없음
+没有匹配的文件或文件夹|No matching files or folders|No hay archivos ni carpetas coincidentes|Aucun fichier ou dossier correspondant|Keine passenden Dateien oder Ordner|Nenhum arquivo ou pasta correspondente|Нет подходящих файлов или папок|一致するファイルやフォルダーはありません|일치하는 파일이나 폴더가 없습니다
 当前目录是空的|This folder is empty|Esta carpeta está vacía|Ce dossier est vide|Dieser Ordner ist leer|Esta pasta está vazia|Эта папка пуста|このフォルダーは空です|현재 폴더가 비어 있습니다
 选择一个文件|Select a file|Selecciona un archivo|Sélectionnez un fichier|Datei auswählen|Selecione um arquivo|Выберите файл|ファイルを選択|파일 선택
 重命名文件|Rename file|Renombrar archivo|Renommer le fichier|Datei umbenennen|Renomear arquivo|Переименовать файл|ファイル名を変更|파일 이름 변경

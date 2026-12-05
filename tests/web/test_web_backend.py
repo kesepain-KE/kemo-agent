@@ -670,30 +670,72 @@ class WebBackendTests(unittest.TestCase):
         self.assertEqual(page["summary"]["scanned_entries"], 5)
         self.assertTrue(page["summary"]["truncated"])
 
-    def test_recursive_file_search_has_a_hard_scan_budget(self) -> None:
+    def test_file_space_search_finds_files_and_folders_beyond_browse_budget(self) -> None:
         _, root = self.make_root()
-        upload_root = root / "users" / "alice" / "file_upload"
-        upload_root.mkdir(parents=True, exist_ok=True)
+        download_root = root / "users" / "alice" / "download"
+        early = download_root / "aaa"
+        early.mkdir(parents=True)
         for index in range(20):
-            (upload_root / f"target-{index}.txt").write_text("x", "utf-8")
-        service = WebRunService(root)
+            (early / f"item-{index}.txt").write_text("x", "utf-8")
+        (download_root / "研究笔记.md").write_text("x", "utf-8")
+        (download_root / "研究资料").mkdir()
+        (download_root / "研究资料" / "Straße.txt").write_text("test", "utf-8")
+        (download_root / ".ignore").write_text("研究笔记.md\n", "utf-8")
+        app = create_app(service=WebRunService(root))
+        endpoint = "/api/users/alice/files/download"
 
         with patch("web.services._paths._DIRECTORY_SCAN_MAX_ENTRIES", 5):
-            page = service.files(
-                "alice",
-                "file_upload",
-                search="target",
-                page=1,
-                page_size=100,
-            )
-            browse = service.files("alice", "file_upload", page=2)
+            browse = self.request(app, "GET", endpoint).json()
+            first = self.request(app, "GET", endpoint + "?path=aaa&search=研究&page_size=1")
+            last = self.request(app, "GET", endpoint + "?search=研究&page_size=1&page=3")
+            by_path = self.request(app, "GET", endpoint + "?search=研究资料/strasse")
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(last.status_code, 200, last.text)
+        self.assertEqual(by_path.status_code, 200, by_path.text)
+        page = first.json()
+        self.assertTrue(browse["summary"]["truncated"])
+        self.assertEqual(browse["pagination"]["total_items"], 3)
+        self.assertEqual(page["summary"], browse["summary"])
+        self.assertFalse(page["search_truncated"])
+        self.assertEqual(page["pagination"]["total_items"], 3)
+        self.assertEqual([(e["type"], e["name"], e["relative_path"], e["child_count"], e["size"]) for e in page["entries"]],
+                         [("directory", "研究资料", "研究资料", 1, 4)])
+        self.assertEqual([(e["type"], e["relative_path"]) for e in last.json()["entries"]],
+                         [("file", "研究笔记.md")])
+        self.assertEqual([e["relative_path"] for e in by_path.json()["entries"]], ["研究资料/Straße.txt"])
 
-        self.assertEqual(page["summary"]["scanned_entries"], 5)
-        self.assertTrue(page["summary"]["truncated"])
-        self.assertEqual(page["pagination"]["total_items"], 5)
-        self.assertEqual(browse["summary"], page["summary"])
-        self.assertEqual(browse["pagination"]["total_items"], 20)
-        self.assertEqual(len(browse["entries"]), 6)
+    def test_file_space_search_reports_its_own_entry_and_depth_limits(self) -> None:
+        _, root = self.make_root()
+        directory = root / "users/alice/download"
+        nested = directory / "first/second"
+        nested.mkdir(parents=True)
+        (nested / "目标.md").write_text("x", "utf-8")
+        service = WebRunService(root)
+
+        with patch.object(path_helpers, "_DIRECTORY_SEARCH_MAX_ENTRIES", 1):
+            limited = service.files("alice", "download", search="不存在")
+        self.assertFalse(limited["summary"]["truncated"])
+        self.assertTrue(limited["search_truncated"])
+        self.assertEqual(limited["entries"], [])
+        with patch.object(path_helpers, "_DIRECTORY_SCAN_MAX_DEPTH", 1):
+            shallow = service.files("alice", "download", search="目标", refresh=True)
+        self.assertTrue(shallow["search_truncated"])
+        self.assertEqual(shallow["entries"], [])
+        restored = service.files("alice", "download", search="目标", refresh=True)
+        self.assertFalse(restored["search_truncated"])
+        self.assertEqual([e["relative_path"] for e in restored["entries"]], ["first/second/目标.md"])
+
+    def test_file_space_cannot_mistake_missing_search_component_for_no_matches(self) -> None:
+        _, root = self.make_root()
+        (root / "users/alice/download").mkdir(parents=True)
+        app = create_app(service=WebRunService(root))
+        endpoint = "/api/users/alice/files/download"
+        with patch("run.infra.file_search._fd_binary", return_value=root / "missing-fd"):
+            search = self.request(app, "GET", endpoint + "?search=target")
+            browse = self.request(app, "GET", endpoint)
+        self.assertEqual(search.status_code, 500)
+        self.assertIn("内置文件搜索组件未能运行", search.text)
+        self.assertEqual(browse.status_code, 200)
 
     def test_file_summary_cache_is_reused_and_web_mutations_invalidate_it(self) -> None:
         _, root = self.make_root()
@@ -703,7 +745,7 @@ class WebBackendTests(unittest.TestCase):
         service = WebRunService(root)
 
         with (
-            patch.object(path_helpers, "_scan_directory_snapshot", wraps=path_helpers._scan_directory_snapshot) as scan_summary,
+            patch.object(path_helpers, "_scan_directory_summary", wraps=path_helpers._scan_directory_summary) as scan_summary,
             patch.object(path_helpers, "_scan_direct_children", wraps=path_helpers._scan_direct_children) as scan_direct,
         ):
             first = service.files("alice", "file_upload")
@@ -739,6 +781,7 @@ class WebBackendTests(unittest.TestCase):
                 first = self.request(app, "GET", endpoint)
                 self.assertEqual(first.status_code, 200, first.text)
                 self.assertEqual(first.json()["entries"], [])
+                self.assertEqual(self.request(app, "GET", endpoint + "?search=fresh").json()["entries"], [])
                 (area / "fresh.txt").write_text("fresh", "utf-8")
                 cached = self.request(app, "GET", endpoint + "?search=fresh")
                 self.assertEqual(cached.json()["entries"], [])
@@ -764,7 +807,7 @@ class WebBackendTests(unittest.TestCase):
     def test_file_space_cold_scan_does_not_block_auth_status(self) -> None:
         _, root = self.make_root()
         app = create_app(service=WebRunService(root))
-        scan = path_helpers._scan_directory_snapshot
+        scan = path_helpers._scan_directory_summary
 
         async def check(endpoint: str) -> None:
             loop = asyncio.get_running_loop()
@@ -777,7 +820,7 @@ class WebBackendTests(unittest.TestCase):
                 return scan(directory)
 
             transport = httpx.ASGITransport(app=app)
-            with patch.object(path_helpers, "_scan_directory_snapshot", paused_scan):
+            with patch.object(path_helpers, "_scan_directory_summary", paused_scan):
                 async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
                     listing = asyncio.create_task(client.get(endpoint))
                     try:
@@ -815,7 +858,8 @@ class WebBackendTests(unittest.TestCase):
         browse = service.files("alice", "download")
         self.assertEqual([item["name"] for item in browse["entries"]], ["plain.txt"])
         self.assertEqual(browse["summary"]["scanned_entries"], 1)
-        self.assertEqual(service.files("alice", "download", search="foreign")["entries"], [])
+        for query in ("linked", "foreign", "hidden", "__pycache__"):
+            self.assertEqual(service.files("alice", "download", search=query)["entries"], [])
 
         folder = directory / "folder"
         folder.mkdir()

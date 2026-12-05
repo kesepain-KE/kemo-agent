@@ -11,12 +11,13 @@ from typing import Any, Callable, NamedTuple
 import zipfile
 
 from web.constants import _WINDOWS_INVALID_PATH_CHARS, _WINDOWS_RESERVED_NAMES
-from web.errors import InvalidRequestError
-from run.infra import BoundedReadCache
+from web.errors import InvalidRequestError, WebServiceError
+from run.infra import BoundedReadCache, FileSearchError, enumerate_search_paths
 
 
 _DIRECTORY_SCAN_MAX_ENTRIES = 10_000
 _DIRECTORY_SCAN_MAX_DEPTH = 32
+_DIRECTORY_SEARCH_MAX_ENTRIES = 200_000
 # Only defined on Windows; None keeps the comparison false on other platforms,
 # where the tag attribute is absent and reads back as 0.
 _IO_REPARSE_TAG_MOUNT_POINT = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
@@ -79,7 +80,7 @@ def _scan_order(item: os.DirEntry[str]) -> tuple[bool, str, str]:
     return (not item.is_dir(follow_symlinks=False), item.name.casefold(), item.name)
 
 
-def _scan_directory_snapshot(directory: Path) -> tuple[dict[str, Any], list[_DirectoryItem]]:
+def _scan_directory_summary(directory: Path) -> dict[str, Any]:
     summary = {
         "total_files": 0,
         "total_dirs": 0,
@@ -87,15 +88,11 @@ def _scan_directory_snapshot(directory: Path) -> tuple[dict[str, Any], list[_Dir
         "scanned_entries": 0,
         "truncated": False,
     }
-    entries: list[_DirectoryItem] = []
-
-    def visit(current: str | Path, prefix: str, depth: int) -> tuple[int, float, int]:
+    def visit(current: str | Path, depth: int) -> None:
         if depth > _DIRECTORY_SCAN_MAX_DEPTH:
             summary["truncated"] = True
-            return 0, 0.0, 0
-        children = sorted(_scandir_children(current), key=_scan_order)
-        size, updated_at = 0, 0.0
-        for child in children:
+            return
+        for child in sorted(_scandir_children(current), key=_scan_order):
             if summary["scanned_entries"] >= _DIRECTORY_SCAN_MAX_ENTRIES:
                 summary["truncated"] = True
                 break
@@ -104,24 +101,55 @@ def _scan_directory_snapshot(directory: Path) -> tuple[dict[str, Any], list[_Dir
                 info = child.stat(follow_symlinks=False)
             except OSError:
                 continue
-            relative = prefix + child.name
             if stat.S_ISDIR(info.st_mode):
                 summary["total_dirs"] += 1
-                child_size, child_time, count = visit(child.path, relative + "/", depth + 1)
-                entry = _DirectoryItem(child.name, relative, True, child_size, child_time, count)
+                visit(child.path, depth + 1)
             elif stat.S_ISREG(info.st_mode):
                 summary["total_files"] += 1
                 summary["total_size"] += info.st_size
-                entry = _DirectoryItem(child.name, relative, False, info.st_size, info.st_mtime)
-            else:
-                continue
-            entries.append(entry)
-            size += entry.size
-            updated_at = max(updated_at, entry.updated_at)
-        return size, updated_at, len(children)
 
-    visit(directory, "", 0)
-    return summary, entries
+    visit(directory, 0)
+    return summary
+
+
+def _search_directory(directory: Path, query: str) -> tuple[list[_DirectoryItem], bool]:
+    try:
+        paths, partial = enumerate_search_paths(
+            directory, max_entries=_DIRECTORY_SEARCH_MAX_ENTRIES, max_depth=_DIRECTORY_SCAN_MAX_DEPTH + 1,
+        )
+    except FileSearchError as exc:
+        raise WebServiceError(str(exc)) from exc
+
+    entries: dict[str, _DirectoryItem] = {}
+    for rel in paths:
+        name = rel.rsplit("/", 1)[-1]
+        matches = query in f"{name} {rel}".casefold()
+        depth_limit = rel.count("/") == _DIRECTORY_SCAN_MAX_DEPTH
+        if not matches and not depth_limit:
+            continue
+        try:
+            info = (directory / rel).lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            partial = True
+            continue
+        if getattr(info, "st_reparse_tag", 0) == _IO_REPARSE_TAG_MOUNT_POINT:
+            continue
+        is_dir = stat.S_ISDIR(info.st_mode)
+        partial = partial or (is_dir and depth_limit)
+        if matches and (is_dir or stat.S_ISREG(info.st_mode)):
+            entries[rel] = _DirectoryItem(name, rel, is_dir, 0 if is_dir else info.st_size, 0.0 if is_dir else info.st_mtime)
+
+    # A matched folder's descendants also match by path; aggregate their metadata bottom-up.
+    for rel in sorted(entries, key=lambda path: path.count("/"), reverse=True):
+        parent = rel.rpartition("/")[0]
+        folder = entries.get(parent)
+        if folder is not None:
+            entry = entries[rel]
+            entries[parent] = folder._replace(size=folder.size + entry.size, child_count=folder.child_count + 1,
+                                               updated_at=max(folder.updated_at, entry.updated_at))
+    return list(entries.values()), partial
 
 
 def _scan_direct_children(directory: str, parent: str) -> tuple[list[_DirectoryItem], int, int, float]:
@@ -205,9 +233,10 @@ def _directory_listing(
         _, count, size, updated_at = load(entry.relative_path)
         return entry._replace(size=size, updated_at=max(entry.updated_at, updated_at), child_count=count)
 
-    summary, snapshot = cached("recursive", "", lambda: _scan_directory_snapshot(directory))
+    summary = cached("recursive", "", lambda: _scan_directory_summary(directory))
+    search_truncated = False
     if normalized_search:
-        entries = [entry for entry in snapshot if normalized_search in f"{entry.name} {entry.relative_path}".casefold()]
+        entries, search_truncated = cached("search", normalized_search, lambda: _search_directory(directory, normalized_search))
     elif sort_by == "name":
         entries = direct(parent)[0]
     else:
@@ -247,6 +276,7 @@ def _directory_listing(
         ],
         "path": normalized_path,
         "search": search.strip() if isinstance(search, str) else "",
+        "search_truncated": search_truncated,
         "sort_by": sort_by,
         "sort_order": sort_order,
         "pagination": {
