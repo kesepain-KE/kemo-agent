@@ -16,6 +16,7 @@ from core.common import DeployError, digest, json_bytes, no_links, read_json, re
 from core.policy import preserved_seed, protected, user_plugin_directories
 from core.yamllite import loads, dumps
 from core.source import parse_archive
+from vendor_fd import EXECUTABLES as FD_EXECUTABLES, REQUIRED as FD_FILES
 
 ROOT = Path(__file__).resolve().parent.parent
 DIRECTORIES = {'run', 'provider', 'plugins', 'agents', 'config', 'cron', 'message', 'knowledge', 'expand', 'sense', 'skills', 'template', 'tests', 'update', 'web', 'deploy'}
@@ -69,7 +70,8 @@ def write_bundle(files: dict[str, bytes], release_version: str, path: Path) -> N
         for name, content in sorted(files.items()):
             info = zipfile.ZipInfo('tree/' + relative(name), date_time=(2020, 1, 1, 0, 0, 0))
             info.create_system = 3
-            info.external_attr = (0o100755 if name.endswith('.sh') or name == 'deploy/deploy' else 0o100644) << 16
+            executable = name.endswith('.sh') or name == 'deploy/deploy' or name in FD_EXECUTABLES
+            info.external_attr = (0o100755 if executable else 0o100644) << 16
             info.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(info, content)
     data = path.read_bytes()
@@ -130,6 +132,9 @@ def main(argv=None):
         if missing := sorted(required_native - files.keys()):
             raise DeployError('Missing simple dependency files in release: ' + ', '.join(missing)
                               + '. Run python deploy/vendor_simple.py --all and include the files in Git.')
+        if missing := sorted(FD_FILES - files.keys()):
+            raise DeployError('Missing fd dependency files in release: ' + ', '.join(missing)
+                              + '. Run python deploy/vendor_fd.py and include the files in Git.')
         out = args.out.resolve() / release_version
         no_links(out)
         if out.exists():

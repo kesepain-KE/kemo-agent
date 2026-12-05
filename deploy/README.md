@@ -69,6 +69,12 @@ python -B deploy/pack.py
 Python SQLite 须支持 FTS5 和扩展加载。Windows 需对应架构的 Microsoft Visual C++ 2015–2022
 运行库；Linux 需 glibc 与 libstdc++6（非 Alpine/musl），x64 至少 GLIBC 2.32 / GLIBCXX 3.4.29，
 ARM64 至少 GLIBC 2.38 / GLIBCXX 3.4.32；随包 Dockerfile 安装 libstdc++6。
+
+### 文件空间搜索依赖
+
+`run/infra/fd_assets/` 随源码和 Release 携带 fd v10.5.2 和许可证。
+文件空间用它枚举当前空间内的文件和文件夹，不依赖系统 PATH，也不在运行时下载。
+用 `python -B deploy/vendor_fd.py` 可以按固定校验值复现组件；打包会校验文件齐全并给 Unix 程序设置执行位。
 macOS 需允许 SQLite 扩展加载的 Python 构建。目标平台尚须各自验收，不能把本机测试当成跨平台通过。
 Windows 词典路径按本地代码页及可用短路径传递；若路径无法表示且文件系统无可用短名称，会在进入原生分词器前明确报错，避免上游库直接终止进程。
 缺依赖明确报错，不静默改用其他分词器。升级后由正常存储初始化入口备份并迁移历史 schema v5、

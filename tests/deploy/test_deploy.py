@@ -368,6 +368,18 @@ def main(argv, *, on_ready):
         self.assertEqual(result.version, '1.3.0')
         self.assertEqual(result.checksum, digest(archive.read_bytes()))
 
+    def test_bundle_installs_the_bundled_fd_as_executable_on_unix(self):
+        unix = 'run/infra/fd_assets/linux-x64/fd'
+        win = 'run/infra/fd_assets/windows-x64/fd.exe'
+        extra = {name: (ROOT / name).read_bytes() for name in (unix, win)}
+        bundle = parse_archive(self.archive(extra=extra).read_bytes())
+        self.assertEqual(bundle.modes[unix], 0o755)
+        self.assertEqual(bundle.modes[win], 0o644)
+        self.install(bundle)
+        self.assertEqual((self.root / unix).read_bytes(), extra[unix])
+        if os.name != 'nt':
+            self.assertTrue(os.access(self.root / unix, os.X_OK))
+
     def test_target_version_mismatch_rejected(self):
         with self.assertRaises(DeployError):
             parse_archive(self.archive().read_bytes(), '1.3.1')
