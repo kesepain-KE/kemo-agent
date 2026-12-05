@@ -481,7 +481,7 @@ Kemo 网关已经提供类型化 `ToolCallItem`、明确响应状态和有序 SS
 
 ### Kemo 2.0 当前线协议硬边界
 
-当前 Agent 与 `kemo-adapter-api 1.0.0` 使用精确 `Kemo 2.0`，服务端只接受并输出
+当前 Agent 与 `kemo-adapter-api 2.1.0` 使用精确 `Kemo 2.0`，服务端只接受并输出
 `protocol_version="2.0"`；不提供 Kemo 1.x shim，也不按 `2.x` 前缀放行未来版本。所有公开端点
 通过 `X-Kemo-Protocol-Version: 2.0` 协商；有 JSON body 时 header 与 body 必须一致。
 

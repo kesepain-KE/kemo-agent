@@ -172,7 +172,7 @@ A genuinely long-term intelligent relationship should not depend on one impressi
 
 ## Current status
 
-Current version: `2.1.0`, compatible with Kemo gateway `1.0.0`.
+Current version: `2.1.0`, compatible with Kemo gateway `2.1.0`.
 
 2.0.0 is a breaking update: CardStream, YAML configuration and module hot loading, and path-based knowledge libraries.
 See [Releases](https://github.com/kesepain-KE/kemo-agent/releases)
@@ -185,7 +185,7 @@ and the [documentation site](https://kesepain-ke.github.io/kemo-agent-doc/) for 
 kemo-agent is not an island. Around it, several independently maintained projects cooperate through stable protocols to form the Kemo ecosystem:
 
 - [kemo-adapter-api](https://github.com/kesepain-KE/kemo-adapter-api)
-  Kemo Provider Gateway: the compatibility baseline is `1.0.0`, using the verified Kemo 2.0 wire protocol. It provides unified multi-provider model discovery, streaming responses, tool calls, capability declarations, multimodal assets, and token metering, giving kemo-agent a consistent model-service boundary.
+  Kemo Provider Gateway: the compatibility baseline is `2.1.0`, using the verified Kemo 2.0 wire protocol. It provides unified multi-provider model discovery, streaming responses, tool calls, capability declarations, multimodal assets, and token metering, giving kemo-agent a consistent model-service boundary.
 
 - [kemo-graph](https://github.com/kesepain-KE/kemo-graph)
   A knowledge-graph and RAG retrieval project that can be attached to kemo-agent as an external document station: after registering a document library, you query, sync, and maintain it on demand through `expand_call`, without replacing the framework's built-in knowledge base or memory.

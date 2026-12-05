@@ -3,7 +3,7 @@
 ## 范围与发布状态
 
 本文是 `deploy/` 独立部署系统的知识合同；源码业务更新器另见 `knowledge/global/release/version-and-update-modules.md`。
-当前源码定档版本为 **2.1.0**，配套 `kemo-adapter-api 1.0.0`，并与 `kemo-graph 1.6.0` 使用已核对的 Kemo 2.0 协议。
+当前源码定档版本为 **2.1.0**，配套 `kemo-adapter-api 2.1.0`，并与 `kemo-graph 1.6.0` 使用已核对的 Kemo 2.0 协议。
 版本唯一真值是根目录 `version.json.version`。Windows、Linux、npm、Docker 不另设部署版本。
 
 **安装入口实现不等于线上已发布。** 原生远程安装须先推送安装脚本，并上传对应 Release 资产；

@@ -1,6 +1,6 @@
 # Kemo · 个人智能操作手册
 
-当前稳定版本：`kemo-agent 2.1.0`（源码定档；配套 `kemo-adapter-api 1.0.0`）
+当前稳定版本：`kemo-agent 2.1.0`（源码定档；配套 `kemo-adapter-api 2.1.0`）
 
 2.1.0：托管且可取消的本地子智能体模型循环无总时限，工具上限 `0` 即不限，复用 CardStream 压缩。Web 会话保护见 `run/history/web_execution.py`；归档保留原 ID，可显式重开。
 

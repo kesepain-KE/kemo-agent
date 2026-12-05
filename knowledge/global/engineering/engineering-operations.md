@@ -1,6 +1,6 @@
 # 工程操作与运行机制（按需查阅）
 
-> 当前稳定版本：`kemo-agent 2.1.0`（源码定档），配套 `kemo-adapter-api 1.0.0`，使用 Kemo 2.0。2.0.0 收敛插件权限与工具合同；版本与完整更新说明见 `knowledge/global/overview/project-introduction.md`，各项机制仍按下表进入专题文档。Release、npm 与 GHCR 产物须另行构建和发布。
+> 当前稳定版本：`kemo-agent 2.1.0`（源码定档），配套 `kemo-adapter-api 2.1.0`，使用 Kemo 2.0。2.0.0 收敛插件权限与工具合同；版本与完整更新说明见 `knowledge/global/overview/project-introduction.md`，各项机制仍按下表进入专题文档。Release、npm 与 GHCR 产物须另行构建和发布。
 
 ## 0. 本手册怎么用
 
