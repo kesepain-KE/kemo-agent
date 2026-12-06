@@ -9,9 +9,12 @@ from run.context import estimate_text_tokens
 @pytest.mark.parametrize(("text", "tokens"), [
     ("", 0),
     ("hello world", 2),
-    ("\u4f60\u597d\uff0c\u4e16\u754c\uff01", 4),
+    ("你好，世界！", 4),
     ("def hello():\n    return 42\n", 8),
-    ("\U0001f642\U0001f680", 4),
+    ("🙂🚀", 4),
+    ("<image>", 1),
+    ("<｜image｜>", 1),
+    ("<table><tr><td>中</td></tr></table>", 7),
 ])
 def test_pinned_deepseek_counts(text, tokens):
     assert count_text(text) == estimate_tokens(text) == estimate_text_tokens(text) == tokens

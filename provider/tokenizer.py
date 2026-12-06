@@ -12,7 +12,7 @@ from tokenizers import Tokenizer
 
 
 _ARCHIVE = Path(__file__).with_name("assets") / "deepseek_v4_tokenizer.zip"
-_ARCHIVE_SHA256 = "e7310d1dafe0a86d8a5629fe78a7c763760f651db9b8682718a1781dcd6fe495"
+_ARCHIVE_SHA256 = "8f00112b1fe10cde2b5b04e117894853fc854134160b7196087a90e212257441"
 TOKENIZER_ID = "deepseek-v4-89085f12ef79460ac5f66d1119325ddf"
 _TOKENIZER_MEMBER = "deepseek_v4_tokenizer/tokenizer.json"
 
