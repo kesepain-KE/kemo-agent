@@ -3,6 +3,9 @@
 *.bat text eol=crlf
 *.cmd text eol=crlf
 
+# 第三方许可正文按上游原文逐字保存，尾部空白属于许可材料本身。
+web/frontend/public/licenses/texts/*.txt -whitespace
+
 # Kemo 共享契约 Fixture 按字节比对 SHA-256，必须排除跨平台换行转换。
 tests/contracts/kemo_v1/fixtures/*.json text eol=lf
 provider/protocol/spec/*.json text eol=lf

@@ -59,6 +59,35 @@ python -B deploy/pack.py
 纳入 Git，可以显式传入 `--include-untracked` 做本地验收；正式发布应从经过
 审核、已提交的工作树打包。打包器读取工作树内容，**不保证它与 HEAD 一致**。
 
+### 第三方许可快照
+
+第三方声明的源文件是 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+配置页从 `web/frontend/public/licenses/` 的构建副本读取清单；普通前端构建
+只复制文件，不联网收集许可。维护依赖或随包资产后，在仓库根目录按以下步骤更新。
+Python 参考环境为 Windows x64、CPython 3.13.15；从未安装额外依赖的新环境开始：
+
+```powershell
+Push-Location web/frontend
+npm ci
+npm run build
+Pop-Location
+python -m venv tmp/license-env
+./tmp/license-env/Scripts/python.exe -m pip install -r requirements.txt --report tmp/license-python.json
+./tmp/license-env/Scripts/python.exe -m pip check
+./tmp/license-env/Scripts/python.exe -B deploy/generate_license_assets.py --npm-root web/frontend --pip-report tmp/license-python.json --out tmp/license-new --npm-report tmp/license-npm.json
+python -B deploy/license_assets.py web/frontend/public/licenses --compare tmp/license-new
+```
+
+核对差异后更新源码快照，再重新构建前端。原始报告留在 `tmp/` 供审计，不随包分发。
+npm 按生产依赖和非可选 peer 的闭包收集；现有可选分支为 PDF.js 的 Node Canvas、
+平台二进制与类型声明，不进入浏览器产物。Python 无锁，清单只记录参考环境的解析
+版本；CI 会报告实际版本变化，需要复核后更新快照。补录的许可依据见
+[`deploy/license_sources/README.md`](license_sources/README.md)。
+
+`python -B deploy/pack.py --check-release` 检查所选文件、正文哈希及 dist 副本，不生成包。
+常规打包遇到待复核条目会在创建输出目录前失败，不允许导出未审核的 ZIP。
+ZIP、npm staging 和 Docker context 共用同一份发布树与第三方声明。
+
 ### simple 原生全文检索依赖
 
 `run/infra/sqlite_simple/` 随源码和 Release 携带 simple v0.7.1 动态库、分词词典及许可证，

@@ -125,8 +125,51 @@ jobs:
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.13"
-      - name: Validate release packaging with current frontend
+      - name: Validate the release tree with current frontend
         working-directory: .
         run: |
           python -m pip install "PyYAML>=6.0.0,<7.0.0"
-          python -B deploy/pack.py
+          python -B deploy/pack.py --check-release
+
+  license-assets:
+    name: Rebuild third-party license inventory
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Set up reference Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.13.15"
+          architecture: x64
+      - name: Set up Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/frontend/package-lock.json
+      - name: Install and build the locked frontend
+        working-directory: web/frontend
+        run: |
+          npm ci
+          npm run build
+      - name: Install runtime dependencies in an isolated environment
+        run: |
+          python -m venv tmp/license-ci-env
+          ./tmp/license-ci-env/Scripts/python.exe -m pip install -r requirements.txt --report tmp/license-ci-python.json
+          ./tmp/license-ci-env/Scripts/python.exe -m pip check
+      - name: Regenerate and compare the license inventory
+        run: |
+          ./tmp/license-ci-env/Scripts/python.exe -B deploy/generate_license_assets.py --npm-root web/frontend --pip-report tmp/license-ci-python.json --out tmp/license-ci-snapshot --npm-report tmp/license-ci-npm.json
+          python -B deploy/license_assets.py web/frontend/public/licenses --compare tmp/license-ci-snapshot
+      - name: Pack an eligible release
+        run: |
+          $manifest = Get-Content -Raw web/frontend/public/licenses/manifest.json | ConvertFrom-Json
+          if ($manifest.pending_review.Count -eq 0) {
+            ./tmp/license-ci-env/Scripts/python.exe -B deploy/pack.py
+          } else {
+            Write-Output "No release bundle: pending license review for $($manifest.pending_review -join ', ')"
+          }

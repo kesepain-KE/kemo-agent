@@ -1,0 +1,13 @@
+Component: requests
+Version: 2.34.2
+License: Apache-2.0
+Source: https://github.com/psf/requests
+
+================================================================
+NOTICE
+================================================================
+
+===== NOTICE =====
+Requests
+Copyright 2019 Kenneth Reitz
+
