@@ -152,6 +152,7 @@ class TaskServiceMixin(TaskCleanupServiceMixin):
             "description": str(plan.get("description") or ""),
             "status": str(plan.get("status") or "pending"),
             "auto_accept": bool(plan.get("auto_accept", False)),
+            **({"approval_deadline": plan["approval_deadline"]} if plan.get("approval_deadline") is not None else {}),
             "reminder": str(plan.get("reminder") or ""),
             "source": str(plan.get("source") or ""),
             "session_id": str(plan.get("session_id") or ""),

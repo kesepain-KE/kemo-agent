@@ -2544,6 +2544,27 @@ class WebBackendTests(unittest.TestCase):
         self.assertEqual(missing_api.headers["content-type"], "application/json")
         self.assertEqual(missing_api.json()["error"]["code"], "not_found")
 
+    def test_frontend_serves_license_index_and_unmodified_plain_text(self) -> None:
+        _, root = self.make_root()
+        dist = root / "web" / "frontend" / "dist"
+        licenses = dist / "licenses"
+        licenses.mkdir(parents=True)
+        (dist / "index.html").write_text("<!doctype html>", "utf-8")
+        (licenses / "manifest.json").write_text('{"schema_version": 1}', "utf-8")
+        text = "Copyright Example\n\n<example>literal text</example>\n"
+        (licenses / "project-license.txt").write_bytes(text.encode("utf-8"))
+        app = create_app(root=root, service=require_present(FakeService()))
+
+        index = self.request(app, "GET", "/licenses/manifest.json")
+        self.assertEqual(index.status_code, 200)
+        self.assertEqual(index.headers["content-type"], "application/json")
+        self.assertEqual(index.json(), {"schema_version": 1})
+        self.assertEqual(index.headers["cache-control"], "no-cache")
+        body = self.request(app, "GET", "/licenses/project-license.txt")
+        self.assertEqual(body.status_code, 200)
+        self.assertTrue(body.headers["content-type"].startswith("text/plain"))
+        self.assertEqual(body.text, text)
+
     def test_frontend_reports_when_build_is_missing(self) -> None:
         _, root = self.make_root()
         response = self.request(
@@ -2626,6 +2647,51 @@ class WebBackendTests(unittest.TestCase):
             before = pagination["next_before"]
         self.assertEqual([m["content"] for m in seen], texts)
         self.assertEqual(len({m["card_id"] for m in seen}), 90)
+
+    def test_plan_history_rolls_up_closed_runs_without_paging_back_to_creation(self):
+        _, root = self.make_root()
+        store = CardStore(root, "alice")
+        service = WebRunService(root)
+        plan_id = "plan_12345678"
+
+        def start(iid, text, metadata=None):
+            run = IntegrationStore(store, "web", "s1", iid)
+            run.start()
+            store.append("web", "s1", iid, "user_text", {"text": text, "metadata": metadata or {}},
+                         level="initial", event_key=f"{iid}:initial")
+            return run
+
+        def finish(run, tokens, *, status="completed", **metadata):
+            run.request_started()
+            run.request_finished(accepted_seq=store.snapshot("web", "s1").last_seq)
+            run.finish(status, final_payload={"text": run.id}, metadata={
+                "usage": {"prompt_tokens": tokens, "completion_tokens": 1,
+                          "cached_prompt_tokens": tokens // 2, "provider_request_count": 1},
+                "elapsed_ms": 20, **metadata,
+            })
+
+        finish(start("create", "先制定计划"), 20, status="limited",
+               stop_reason="task_plan_approval_required", task_plan_id=plan_id)
+        waiting = service.history("alice", "s1")["integrations"][-1]
+        self.assertEqual(waiting["task_plan_stage"], "creation")
+        self.assertNotIn("task_plan_total", waiting)
+        finish(start("ordinary", "独立提问"), 900)
+        finish(start("step1", f"【任务计划自动执行】\n计划 ID：{plan_id}\n当前步骤：step_1"), 40)
+        last = start("execute", "续跑提示", {"task_plan_id": plan_id})
+        history = service.history("alice", "s1")
+        self.assertFalse(any("task_plan_total" in item for item in history["integrations"]))
+        self.assertEqual([item["content"] for item in history["user_messages"]], ["先制定计划", "独立提问"])
+
+        finish(last, 60)
+        page = service.history("alice", "s1", limit=1)
+        self.assertEqual([card["integration_id"] for card in page["cards"]], ["execute"])
+        total = page["integrations"][0]["task_plan_total"]
+        self.assertEqual(total["elapsed_ms"], 60)
+        self.assertEqual(total["usage"]["prompt_tokens"], 120)
+        self.assertEqual(total["usage"]["completion_tokens"], 3)
+        self.assertEqual(total["usage"]["cached_prompt_tokens"], 60)
+        self.assertEqual(total["usage"]["cache_hit_rate"], .5)
+        self.assertEqual(total["usage"]["provider_request_count"], 3)
 
     def test_active_create_and_close_session_api_uses_durable_reservations(
         self,

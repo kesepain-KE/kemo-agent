@@ -5,11 +5,51 @@ import json
 from pathlib import Path
 from run.cards import card_read_connection, session_key
 from run.history import session_record
+from run.infra import merge_usage_dict
 from run.extensions import public_media_assets
+from run.tasks import PLAN_ID_RE
 from run.tools import stop_snapshot_arguments
 from web.errors import NotFoundError, WebServiceError
 from web.services._paths import _reject_link_path, _safe_relative_target
 from web.services.native_media import media_inputs
+
+
+def _plan_execution_id(text):
+    if not isinstance(text, str):
+        return None
+    lines = text.split("\n", 2)
+    if (len(lines) < 2 or lines[0] not in {"【任务计划连续执行】", "【任务计划自动执行】"}
+            or not lines[1].startswith("计划 ID：")):
+        return None
+    plan_id = lines[1].removeprefix("计划 ID：").strip()
+    return plan_id if PLAN_ID_RE.fullmatch(plan_id) else None
+
+
+def _plan_run_stats(integrations, saved_records):
+    """Join related runs by plan ID, independently of the RAW card page."""
+    by_integration, totals, latest = {}, {}, {}
+    keys = ("prompt_tokens", "completion_tokens", "input_tokens", "output_tokens", "total_tokens",
+            "cached_prompt_tokens", "cache_miss_tokens", "provider_request_count", "estimated")
+    for iid, row in integrations.items():
+        if saved_records[iid].get("withdrawn"):
+            continue
+        created = row["plan_creation_id"]
+        executing = row["plan_execution_id"] or _plan_execution_id(row["plan_prompt"])
+        if not (plan_id := created or executing):
+            continue
+        latest[plan_id] = iid
+        by_integration[iid] = {"task_plan_id": plan_id,
+                               "task_plan_stage": "creation" if created else "execution"}
+        if row["response_closed"]:
+            total = totals.setdefault(plan_id, {"usage": {}, "elapsed_ms": 0})
+            saved = saved_records[iid]
+            usage = saved.get("usage") or {}
+            merge_usage_dict(total["usage"], {key: usage[key] for key in keys if key in usage})
+            total["elapsed_ms"] += int(saved.get("elapsed_ms") or 0)
+    for plan_id, iid in latest.items():
+        if integrations[iid]["response_closed"] and by_integration[iid]["task_plan_stage"] == "execution":
+            by_integration[iid]["task_plan_total"] = totals[plan_id]
+    return by_integration
 
 
 def _tool_text_preview(value):
@@ -97,13 +137,22 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
         integrations = {row["integration_id"]: dict(row) for row in db.execute(
             "SELECT i.integration_id,i.status,i.response_closed,i.acknowledged_seq,"
             "m.value_json AS record_json,row_number() OVER(ORDER BY i.created_at,i.integration_id) AS ordinal,"
+            "CASE WHEN i.status IN ('limited','partial') AND "
+            "coalesce(json_extract(i.record_json,'$.requested_stop_reason'),json_extract(i.record_json,'$.stop_reason')) "
+            "IN ('task_plan_approval_required','task_plan_created') "
+            "THEN json_extract(i.record_json,'$.task_plan_id') END AS plan_creation_id,"
+            "json_extract(input.raw_payload,'$.metadata.task_plan_id') AS plan_execution_id,"
+            "substr(json_extract(input.raw_payload,'$.text'),1,64) AS plan_prompt,"
             "(SELECT max(seq) FROM context_cards c WHERE c.session_key=i.session_key "
             "AND c.integration_id=i.integration_id) AS last_seq "
             "FROM card_integrations i JOIN card_integration_metadata m USING(integration_id) "
-            "WHERE session_key=?", (key,))}
+            "LEFT JOIN context_cards input ON input.session_key=i.session_key "
+            "AND input.event_key=i.integration_id||':initial' "
+            "WHERE i.session_key=? ORDER BY ordinal", (key,))}
         saved_records = {iid: {key: value for key, value in json.loads(integration["record_json"]).items()
                               if value is not None}
                          for iid, integration in integrations.items()}
+        plan_runs = _plan_run_stats(integrations, saved_records)
         user_messages = []
         if before is None:
             inputs = db.execute(
@@ -113,7 +162,10 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
                 integration = integrations.get(row["integration_id"], {})
                 payload = json.loads(row["raw_payload"])
                 if (saved_records.get(row["integration_id"], {}).get("withdrawn")
-                        or str(payload.get("text") or "").startswith("【任务计划连续执行】")):
+                        or plan_runs.get(row["integration_id"], {}).get("task_plan_stage") == "execution"
+                        or _plan_execution_id(payload.get("text"))
+                        or str(payload.get("text") or "").startswith(
+                            ("【任务计划连续执行】", "【任务计划自动执行】"))):
                     continue
                 user_messages.append(_user_message(
                     service, name, row, integration.get("ordinal", 0), payload))
@@ -159,6 +211,7 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
                 "response_closed": bool(integration.get("response_closed")),
                 "last_seq": integration.get("last_seq") or 0,
                 "acknowledged_seq": integration.get("acknowledged_seq") or 0,
+                **plan_runs.get(iid, {}),
             }
         metric = metrics[iid]
         if iid in initial_cards and "initial_card" not in metric:
