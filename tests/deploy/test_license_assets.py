@@ -116,7 +116,7 @@ def test_source_inventory_includes_the_bundled_tokenizer_license():
         assert set(bundle.namelist()) == {member + 'tokenizer.json', member + 'LICENSE'}
         license_text = bundle.read(member + 'LICENSE')
     assert b'Copyright (c) 2023 DeepSeek' in license_text
-    assert license_text in source[tokenizer['license_text_file']]
+    assert lf(license_text) in source[tokenizer['license_text_file']]
 
 
 @pytest.mark.parametrize('pending', [False, True])

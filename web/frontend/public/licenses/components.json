@@ -7219,7 +7219,7 @@
       "review_reason": null,
       "id": "vendored-deepseek-v4-tokenizer",
       "license_text_file": "texts/vendored-deepseek-v4-tokenizer.txt",
-      "license_text_sha256": "sha256:0cb9ae4d4b72ece3004b439d5fbc346b7ea2fc94b5285f18db582cad8b197cf9",
+      "license_text_sha256": "sha256:1d3a3e31c4b76e66d84f81361c5292c13ab199761700960ff38e31406e978910",
       "notice_text_file": null,
       "notice_text_sha256": null
     },

@@ -210,7 +210,7 @@ def vendored_inventory(installed: Path):
     if checksum(archive.read_bytes()) != 'sha256:' + DEEPSEEK_SHA:
         raise DeployError('DeepSeek archive changed; review exact bytes before refreshing the notice')
     with ZipFile(archive) as tokenizer:
-        tokenizer_license = tokenizer.read('deepseek_v4_tokenizer/LICENSE')
+        tokenizer_license = lf(tokenizer.read('deepseek_v4_tokenizer/LICENSE'))
     if checksum((ROOT / LIBERATION_SOURCE).read_bytes()) != 'sha256:' + LIBERATION_SHA:
         raise DeployError('Liberation Sans source archive does not match the reviewed 1.07.4 source')
     yield add('fd', vendor_fd.VERSION, 'MIT OR Apache-2.0', 'https://github.com/sharkdp/fd',
