@@ -108,7 +108,7 @@ describe('真实路径知识库', () => {
     const root = await screen.findByRole('treeitem', { name: '用户' })
     fireEvent.contextMenu(root)
     let menu = screen.getByRole('menu', { name: '知识条目操作' })
-    expect(within(menu).getAllByRole('menuitem').map(item => item.textContent)).toEqual([
+    expect(within(menu).getAllByRole('menuitem').map(item => item.textContent?.trim())).toEqual([
       '重命名', '删除', '复制', '剪切', '粘贴', '复制相对路径', '复制绝对路径', '新建文件', '新建文件夹',
     ])
     for (const name of ['重命名', '删除', '复制', '剪切', '粘贴']) expect(within(menu).getByRole('menuitem', { name })).toBeDisabled()
