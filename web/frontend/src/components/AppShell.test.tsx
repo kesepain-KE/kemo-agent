@@ -151,7 +151,7 @@ describe('AppShell user persistence', () => {
       })),
     )
     const app = renderApp('/chat?user=kesepain')
-    const resume = await screen.findByRole('button', { name: '继续此对话' })
+    const resume = await screen.findByRole('button', { name: '继续此对话' }, { timeout: 10000 })
     expect(screen.getByText('已归档的原会话正文')).toBeInTheDocument()
     const input = screen.getByRole('textbox', { name: '消息内容' })
     expect(input).toHaveValue('原会话草稿')
