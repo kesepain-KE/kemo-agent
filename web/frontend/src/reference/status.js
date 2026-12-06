@@ -43,7 +43,7 @@ export function renderStatusPage(ctx) {
   const cards = cardDefs.map(c => {
     const value = h('div.stat-value', { style: c.smallValue ? { fontSize: 'var(--t-md)', letterSpacing: '-0.01em', marginTop: '8px' } : {} });
     const foot = h('div.stat-foot');
-    const card = h('button.stat', {
+    const card = h('button.stat.ki-trigger', {
       style: { textAlign: 'left', cursor: 'pointer' },
       onclick: () => ctx.selectStatusTab(c.tab),
     }, h('div.stat-label', h('span', { html: icon(c.icon, 'icon-sm') }), c.label), value, foot);
@@ -52,7 +52,7 @@ export function renderStatusPage(ctx) {
   });
   inner.appendChild(summaryCards);
 
-  const tabs = RUNTIME_TABS.map(t => h('button.tab', { onclick: () => ctx.selectStatusTab(t.key) },
+  const tabs = RUNTIME_TABS.map(t => h('button.tab.ki-trigger', { onclick: () => ctx.selectStatusTab(t.key) },
     h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
       h('span', { html: icon(t.icon, 'icon-sm') }), t.label)));
   const congestion = h('div', { hidden: true, style: { marginBottom: 'var(--s-5)' } });

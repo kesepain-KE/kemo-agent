@@ -1,9 +1,9 @@
 import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronDown, Search } from 'lucide-react'
 import type { SettingsModelOption } from './settingsSupport'
 import { useAnchoredPopover } from '../hooks/useAnchoredPopover'
+import { KemoIcon } from '../reference/ReferenceIcon'
 
 export function ModelSelectField({
   label,
@@ -101,7 +101,7 @@ export function ModelSelectField({
         aria-haspopup="listbox"
         onClick={() => { setQuery(''); setOpen((current) => !current) }}
       >
-        <span>选择模型</span><ChevronDown size={14} aria-hidden="true" />
+        <span>选择模型</span><KemoIcon name="chevronDown" size={14} />
       </button>
     </div>
     {open ? createPortal(<div ref={popoverRef} className="model-select-popover config-select-popover"
@@ -111,7 +111,7 @@ export function ModelSelectField({
         <em>{filteredModels.length} 个可用</em>
       </div>
       <div className="model-select-search">
-        <Search size={15} aria-hidden="true" />
+        <KemoIcon name="search" size={15} />
         <input ref={searchRef} aria-label={`${pickerLabel}筛选`} value={query} placeholder={tr("搜索模型…")}
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => {
@@ -141,7 +141,7 @@ export function ModelSelectField({
           onClick={() => { onChange(item.id); close(); setQuery('') }}
         >
           <span><strong>{item.id}</strong><small>{item.provider_id}{item.provider_model && item.provider_model !== item.id ? ` · ${item.provider_model}` : ''}</small></span>
-          {value === item.id ? <Check size={15} /> : <i aria-hidden="true" />}
+          {value === item.id ? <KemoIcon name="check" size={15} className="ki-on-show" /> : <i aria-hidden="true" />}
         </button>) : <div className="model-select-empty">没有匹配的模型；仍可直接输入模型名。</div>}
       </div>
     </div>, document.body) : null}

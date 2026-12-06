@@ -21,6 +21,13 @@ function renderComposer(overrides: Partial<ComponentProps<typeof AgentComposer>>
 }
 
 describe('AgentComposer', () => {
+  it('shows the matching send and stop glyphs without changing the accessible actions', () => {
+    const { rerender, props } = renderComposer({ value: '检查状态', onStop: vi.fn() })
+    expect(screen.getByRole('button', { name: '发送' }).querySelector('.ki-lift-arrow')).not.toBeNull()
+    rerender(<AgentComposer {...props} running />)
+    expect(screen.getByRole('button', { name: '停止生成' }).querySelector('.ki-punch-core')).not.toBeNull()
+  })
+
   it('uses the single stop action to stop the run and cancel subagents', () => {
     const onStop = vi.fn()
     renderComposer({ running: true, onStop })

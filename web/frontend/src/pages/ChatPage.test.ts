@@ -515,7 +515,7 @@ describe('reduceRunEvent', () => {
     expect(selectDockedPlan([plan('failed', 'failed')])).toBeUndefined()
   })
 
-  it('终态计划迁移到对应执行轮次并保持统计、计划、引导顺序', () => {
+  it('连续的计划创建、执行共用一轮，计划记录只归档一次', () => {
     const pendingPlan: PlanSummary = {
       plan_id: 'plan_12345678', title: '验收计划', description: '', status: 'pending', auto_accept: false, reminder: '', source: 'web', session_id: 's1',
       current_step: 'step_1', revision: 1, created_at: '', updated_at: '', progress: { completed: 0, total: 1, percent: 0 },
@@ -530,6 +530,7 @@ describe('reduceRunEvent', () => {
     }
     const items: ChatItem[] = [
       { id: 'user-create', kind: 'message', role: 'user', content: '创建计划' },
+      { id: 'created', kind: 'plan_creation', planId: pendingPlan.plan_id },
       { id: 'plan-create', kind: 'task_plan', plan: pendingPlan },
       { id: 'assistant-create', kind: 'message', role: 'assistant', content: '新计划已生成：完整步骤' },
       { id: 'usage-create', kind: 'usage', usage: { total_tokens: 10 } },
@@ -541,20 +542,28 @@ describe('reduceRunEvent', () => {
 
     const archived = archiveTerminalPlansInConversation(items, [pendingPlan, completedPlan])
     const blocks = groupConversationItems(archived)
-    const creationTurn = blocks[1]
-    const executionTurn = blocks[2]
-    expect(creationTurn.kind).toBe('assistant')
-    expect(executionTurn.kind).toBe('assistant')
-    if (creationTurn.kind !== 'assistant' || executionTurn.kind !== 'assistant') throw new Error('expected assistant turns')
-    expect(creationTurn.items.find((item) => item.kind === 'task_plan')).toMatchObject({ presentation: 'reference' })
-    expect(partitionAssistantTurnItems(creationTurn.items).planItems).toHaveLength(0)
-    expect(creationTurn.items.some((item) => item.kind === 'task_plan')).toBe(true)
-
+    expect(blocks).toHaveLength(2)
+    const executionTurn = blocks[1]
+    if (executionTurn.kind !== 'assistant') throw new Error('expected a single assistant turn')
+    expect(executionTurn.planId).toBe(pendingPlan.plan_id)
+    expect(executionTurn.items.find((item) => item.kind === 'task_plan')).toMatchObject({ presentation: 'reference' })
     const sections = partitionAssistantTurnItems(executionTurn.items)
-    expect(sections.usageItems.map((item) => item.id)).toEqual(['usage-result'])
+    expect(sections.usageItems.map((item) => item.id)).toEqual(['usage-create', 'usage-result'])
     expect(sections.planItems).toHaveLength(1)
     expect(sections.planItems[0]).toMatchObject({ plan: { plan_id: pendingPlan.plan_id, status: 'completed' }, presentation: 'record' })
     expect(sections.finalizedGuidance.map((item) => item.id)).toEqual(['guidance-result'])
+    expect(groupConversationItems(archived.slice(archived.findIndex(item => item.kind === 'execution_marker')))[0].id)
+      .toBe(executionTurn.id)
+
+    const insertion = archived.findIndex(item => item.kind === 'execution_marker')
+    const separated = groupConversationItems([
+      ...archived.slice(0, insertion),
+      { id: 'other-user', kind: 'message', role: 'user', content: '顺便问件别的事' },
+      ...archived.slice(insertion),
+    ])
+    expect(separated.map(block => block.kind)).toEqual(['user', 'assistant', 'user', 'assistant'])
+    expect(separated[1]).not.toHaveProperty('planTail')
+    expect(separated[3]).toMatchObject({ id: executionTurn.id, planTail: true })
   })
 
   it('消息流中的计划详情压缩为轻量确认文本', () => {
@@ -1345,7 +1354,7 @@ describe('reduceRunEvent', () => {
     expect(items.at(-1)).toMatchObject({ kind: 'error', content: 'failed' })
   })
 
-  it('任务计划批准边界按成功终态收束，并保留计划卡片和未执行工具结果', () => {
+  it.each([true, false])('待批准边界保留过程和未执行工具，不伪造最终正文（有临时正文：%s）', (withText) => {
     const planEvent = {
       type: 'tool_call_result' as const,
       tool_call_id: 'create-plan',
@@ -1374,15 +1383,12 @@ describe('reduceRunEvent', () => {
       result: { ok: false, error: { exception_type: 'TaskPlanCreationBoundary' } },
       metadata: { status: 'not_executed' },
     })
-    items = reduceRunEvent(items, {
-      type: 'text_delta',
-      content: '任务计划已创建并等待用户批准；当前运行已在计划边界停止。',
-    })
+    if (withText) items = reduceRunEvent(items, { type: 'text_delta', content: '先检查这张计划。' })
     items = reduceRunEvent(items, {
       type: 'done',
       metadata: {
         committed: true,
-        status: 'completed',
+        status: 'limited',
         stop_reason: 'task_plan_approval_required',
         awaiting_user_approval: true,
         plan_id: 'plan_12345678',
@@ -1391,7 +1397,10 @@ describe('reduceRunEvent', () => {
 
     expect(items.some((item) => item.kind === 'task_plan' && item.plan.plan_id === 'plan_12345678')).toBe(true)
     expect(items.find((item) => item.kind === 'tool' && item.callId === 'blocked-shell')).toMatchObject({ status: 'error' })
-    expect(items.find((item) => item.kind === 'message' && item.role === 'assistant')).toMatchObject({ streaming: false })
+    expect(items.find((item) => item.kind === 'plan_creation')).toMatchObject({ planId: 'plan_12345678' })
+    const message = items.find((item) => item.kind === 'message' && item.role === 'assistant')
+    if (withText) expect(message).toMatchObject({ streaming: false, level: 'interim', content: '先检查这张计划。' })
+    else expect(message).toBeUndefined()
   })
 
   it('紧急停止会固化部分正文并结束仍在运行的工具卡片', () => {

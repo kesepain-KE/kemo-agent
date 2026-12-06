@@ -1,6 +1,6 @@
 import { t as tr } from '../i18n'
 import { useEffect, useId, useState, type ReactNode } from 'react'
-import { ChevronDown, MessageSquareText } from 'lucide-react'
+import { KemoIcon } from '../reference/ReferenceIcon'
 import styles from './ComposerMessagePanel.module.css'
 
 export function ComposerMessagePanel({
@@ -42,7 +42,7 @@ export function ComposerMessagePanel({
   return (
     <section className={styles.panel} aria-label="跟进和引导消息栏">
       <div className={styles.header}>
-        <span className={styles.icon} aria-hidden="true"><MessageSquareText size={17} /></span>
+        <span className={styles.icon} aria-hidden="true"><KemoIcon name="messages" size={17} /></span>
         <span className={styles.copy}>
           <strong>跟进 / 引导消息栏</strong>
           <small>{summary}</small>
@@ -62,7 +62,7 @@ export function ComposerMessagePanel({
             onClick={() => setExpanded((value) => !value)}
           >
             <span>{expanded ? '收起' : '展开'}</span>
-            <ChevronDown className={expanded ? styles.chevronOpen : ''} size={16} aria-hidden="true" />
+            <KemoIcon name="chevronDown" />
           </button>
         ) : null}
       </div>

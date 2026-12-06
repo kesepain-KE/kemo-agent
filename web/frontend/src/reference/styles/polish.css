@@ -128,22 +128,6 @@
     0 0 0 4px color-mix(in srgb, var(--accent) 10%, transparent);
 }
 
-.send-btn {
-  transition:
-    background var(--dur-fast) var(--ease),
-    transform var(--dur) var(--ease-pop),
-    box-shadow var(--dur-fast) var(--ease);
-}
-.send-btn:hover:not(:disabled) {
-  transform: translateY(-1px);
-  box-shadow: 0 6px 16px color-mix(in srgb, var(--accent) 26%, transparent);
-}
-.send-btn:active:not(:disabled) {
-  transform: scale(.96);
-  transition-duration: var(--dur-fast);
-  box-shadow: none;
-}
-
 .context-usage-ring {
   transition: transform var(--dur-fast) var(--ease-out);
 }
@@ -177,14 +161,7 @@
   border-color: color-mix(in srgb, var(--border) 88%, transparent);
 }
 
-.tool-call-chevron,
-.trace-head > svg {
-  transition: transform var(--dur) var(--ease-out);
-}
 .tool-call.open .tool-call-chevron {
-  transform: rotate(180deg);
-}
-.trace.open .trace-head > svg {
   transform: rotate(180deg);
 }
 
@@ -414,7 +391,6 @@
   .drawer-backdrop {
     animation: none !important;
   }
-  .send-btn:hover:not(:disabled),
   .welcome-mark:hover,
   .recent-task:hover,
   .task-plan-record:hover,

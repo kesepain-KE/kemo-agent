@@ -68,7 +68,7 @@
 .dateFilterToggle small { color: var(--muted-2); font-size: .625rem; }
 .dateFilterActive { border-color: var(--brand-line); background: color-mix(in srgb, var(--brand-soft) 34%, var(--surface-elevated)); }
 .dateFilterChevronOpen { transform: rotate(180deg); }
-.dateFilterToggle > svg:last-child { transition: transform .16s ease; }
+.dateFilterToggle > svg:last-child { transition: transform var(--dur) var(--ease-out); }
 
 .calendar {
   position: fixed;
@@ -321,7 +321,7 @@
 }
 .loadMoreButton:hover:not(:disabled) { border-color: var(--brand-line); background: var(--brand-soft); }
 .loadMoreButton:disabled { cursor: wait; opacity: .65; }
-.spinning { animation: kemo-spin .85s linear infinite; }
+.spinning { animation: kemo-spin var(--dur-icon-spin) linear infinite; }
 
 .summaryTooltip {
   position: fixed;

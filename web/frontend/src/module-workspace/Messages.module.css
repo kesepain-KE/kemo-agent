@@ -70,7 +70,7 @@
 .exchangeMeta > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .exchangeMeta time { margin-inline-start: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .exchangeMeta svg { flex-shrink: 0; }
-.chevron { transition: transform .15s ease; }
+.chevron { transition: transform var(--dur) var(--ease-out); }
 .exchangeSummary[aria-expanded=true] .chevron { transform: rotate(180deg); }
 .exchangePreview { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; min-height: 37px; padding: 8px 12px; }
 .exchangePreview + .exchangePreview { border-top: 1px solid var(--border-subtle); }

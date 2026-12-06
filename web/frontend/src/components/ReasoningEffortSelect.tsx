@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronDown, Gauge } from 'lucide-react'
 import { useAnchoredPopover } from '../hooks/useAnchoredPopover'
+import { KemoIcon } from '../reference/ReferenceIcon'
 import {
   reasoningEffortOptions,
   type ReasoningEffort,
@@ -89,7 +89,7 @@ export function ReasoningEffortSelect({
         triggerRef.current?.focus({ preventScroll: true })
       }}>
       <span><strong>{option.title}</strong><small>{option.description}</small></span>
-      {option.value === value ? <Check size={15} /> : <i aria-hidden="true" />}
+      {option.value === value ? <KemoIcon name="check" size={15} className="ki-on-show" /> : <i aria-hidden="true" />}
     </button>)}
   </div> : null
 
@@ -112,9 +112,9 @@ export function ReasoningEffortSelect({
         }
       }}
     >
-      {variant === 'composer' ? <Gauge size={13} /> : null}
+      {variant === 'composer' ? <KemoIcon name="gauge" size={14} /> : null}
       <span>{variant === 'composer' ? '思考档位 · ' : ''}{selected ? (variant === 'settings' ? selected.settingsLabel : selected.label) : emptyLabel}</span>
-      <ChevronDown size={16} />
+      <KemoIcon name="chevronDown" size={variant === 'composer' ? 13 : 16} />
     </button>
     {popover ? createPortal(popover, document.body) : null}
   </div>

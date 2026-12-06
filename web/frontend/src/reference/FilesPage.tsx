@@ -121,7 +121,7 @@ export function FilesPage() {
       {searchPending || fileQuery.isLoading ? <div className="reference-loading"><span className="spinner" />{tr("正在读取目录…")}</div> : entries.length === 0 && !fileQuery.isError ? <div className="empty"><ReferenceIcon name="folder" /><div className="empty-title">{searchTruncated ? tr('已扫描的范围内未找到匹配项') : keyword ? tr('没有匹配的文件或文件夹') : tr('当前目录是空的')}</div></div> : <div className="list reference-file-list">
         {entries.map(file => <div className={`list-row ${selected.includes(file.relative_path) || preview?.relative_path === file.relative_path ? 'is-active' : ''}`} key={file.relative_path}>
           <input type="checkbox" aria-label={`选择 ${file.name}`} checked={selected.includes(file.relative_path)} onChange={() => setSelected(current => current.includes(file.relative_path) ? current.filter(value => value !== file.relative_path) : [...current, file.relative_path])} />
-          <button className="reference-file-main" onClick={() => file.type === 'directory' ? goPath(file.relative_path)
+          <button className="reference-file-main ki-trigger" onClick={() => file.type === 'directory' ? goPath(file.relative_path)
             : workspaceOpen ? openWorkspaceFile(user, area, file) : setPreview(file)}>
             <div className={`file-icon ${file.type === 'directory' ? 'is-dir' : `is-${kind(file)}`}`}><ReferenceIcon name={file.type === 'directory' ? 'folder' : ['text', 'document'].includes(kind(file)) ? 'fileText' : kind(file)} small /></div>
             <div className="reference-entry-copy"><div className="file-name">{file.name}</div><div className="file-path">{file.type === 'directory' ? `${file.child_count} 个子项` : file.relative_path}</div></div>

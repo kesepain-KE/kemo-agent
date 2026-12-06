@@ -5,7 +5,6 @@ import { AppBackground } from './AppBackground'
 import { WorkspaceLauncher, WorkspaceLayout } from './workspace/WorkspaceLayout'
 import { useIsMutating, useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import {
-  Activity,
   ArrowLeft,
   BookOpen,
   Bot,
@@ -13,26 +12,18 @@ import {
   ChevronDown,
   ChevronLeft,
   CircleGauge,
-  FileSearch,
-  FolderOpen,
-  Brain,
   History,
   RadioTower,
   ListChecks,
   Menu,
   MessageSquarePlus,
   Moon,
-  RotateCcw,
-  Save,
-  Search,
   Settings,
   Shapes,
   Slash,
   Sun,
-  Trash2,
   Wrench,
   X,
-  Zap,
 } from 'lucide-react'
 import { NavLink, Outlet, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import {
@@ -56,7 +47,8 @@ import {
   reopenSession,
   AVATAR_UPDATED_EVENT,
 } from '../api/client'
-import { ReferenceIcon } from '../reference/ReferenceIcon'
+import { KemoIcon, ReferenceIcon } from '../reference/ReferenceIcon'
+import { useIconReplay } from '../hooks/useIconReplay'
 import { HistorySearchDrawer } from './HistorySearchDrawer'
 import { RecentSessionList } from './RecentSessionList'
 import { useHistoryBrowser } from './useHistoryBrowser'
@@ -108,6 +100,23 @@ import {
 } from './appShellConfig'
 export * from './appShellConfig'
 export type * from './appShellTypes'
+
+function SidebarNavLink({ to, icon, label, collapsed, count }: {
+  to: string; icon: string; label: string; collapsed: boolean; count?: number
+}) {
+  const { iconKey, playing, replay } = useIconReplay()
+
+  return <NavLink to={to} aria-label={label} title={collapsed ? label : undefined}
+    className={({ isActive }) => `nav-item${isActive ? ' is-active' : ''}`}
+    data-icon-playing={playing || undefined}
+    onClick={event => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+      replay()
+    }}>
+    <ReferenceIcon key={iconKey} name={icon} /><span className="nav-label">{label}</span>
+    {count ? <span className="nav-count">{count}</span> : null}
+  </NavLink>
+}
 
 export function AppShell() {
   useLanguage()
@@ -708,26 +717,26 @@ export function AppShell() {
     window.dispatchEvent(new CustomEvent<ConversationCommandAction>(CONVERSATION_COMMAND_EVENT, { detail: action }))
   }
   const conversationCommands = useMemo(() => [
-    { id: 'new', label: tr('直接新建对话'), detail: tr('不等待保存或关闭，旧对话由后台空闲回收处理'), keywords: 'new conversation 直接 新建 多窗口', icon: MessageSquarePlus, action: () => dispatchConversationCommand('new') },
-    { id: 'save', label: '保存此对话，创建新对话', detail: '提取记忆、保存当前归档并开启新上下文', keywords: 'save new conversation 保存 新建', icon: Save, action: () => dispatchConversationCommand('save') },
-    { id: 'clear', label: '清空此对话', detail: '删除当前归档，然后创建一个新对话', keywords: 'clear delete conversation 清空 删除', icon: Trash2, tone: 'danger', action: () => dispatchConversationCommand('clear') },
-    { id: 'compress', label: '手动进行一次上下文压缩', detail: '按有效历史 Token 压缩，RAW 原文完整保留', keywords: 'compress context token 压缩 上下文', icon: Zap, action: () => dispatchConversationCommand('compress') },
-    { id: 'retry', label: '重新发送一次消息', detail: '撤销上一轮并重放原消息，不增加对话轮数', keywords: 'retry regenerate resend 重新发送 重新生成', icon: RotateCcw, action: () => dispatchConversationCommand('retry') },
+    { id: 'new', label: tr('直接新建对话'), detail: tr('不等待保存或关闭，旧对话由后台空闲回收处理'), keywords: 'new conversation 直接 新建 多窗口', icon: 'newChat', action: () => dispatchConversationCommand('new') },
+    { id: 'save', label: '保存此对话，创建新对话', detail: '提取记忆、保存当前归档并开启新上下文', keywords: 'save new conversation 保存 新建', icon: 'save', action: () => dispatchConversationCommand('save') },
+    { id: 'clear', label: '清空此对话', detail: '删除当前归档，然后创建一个新对话', keywords: 'clear delete conversation 清空 删除', icon: 'trash', tone: 'danger', action: () => dispatchConversationCommand('clear') },
+    { id: 'compress', label: '手动进行一次上下文压缩', detail: '按有效历史 Token 压缩，RAW 原文完整保留', keywords: 'compress context token 压缩 上下文', icon: 'compress', action: () => dispatchConversationCommand('compress') },
+    { id: 'retry', label: '重新发送一次消息', detail: '撤销上一轮并重放原消息，不增加对话轮数', keywords: 'retry regenerate resend 重新发送 重新生成', icon: 'refresh', action: () => dispatchConversationCommand('retry') },
   ], [])
   const navigationCommands = useMemo(() => [
-    { id: 'chat', label: '打开对话', detail: '回到当前聊天与消息输入界面', keywords: 'chat conversation 对话', icon: Bot, action: () => navigate(withContext('/chat')) },
-    { id: 'tasks', label: '查看任务中枢', detail: '计划、Cron 与执行记录', keywords: 'task plan cron 任务', icon: ListChecks, action: () => navigate(withContext('/tasks')) },
-    { id: 'knowledge', label: '查询文件知识库', detail: '用户、共享与全局知识文件', keywords: 'knowledge file search 知识库', icon: BookOpen, action: () => navigate(withContext('/knowledge')) },
-    { id: 'memory', label: '打开记忆管理', detail: '查看和管理全部记忆层级', keywords: 'memory improve 记忆', icon: Brain, action: () => navigate(withContext('/memory')) },
-    { id: 'agents', label: '查看子智能体', detail: '内置与用户子代理', keywords: 'agents subagent 子智能体', icon: Bot, action: () => navigate(withContext('/agents')) },
-    { id: 'skills', label: '查看工具与技能', detail: '工具与技能注册来源', keywords: 'skills tools 技能 工具', icon: Wrench, action: () => navigate(withContext('/skills')) },
-    { id: 'sense', label: '查看全局感知', detail: '感知来源与注入闸门', keywords: 'sense perception 感知', icon: BrainCircuit, action: () => navigate(withContext('/sense')) },
-    { id: 'expand', label: '查看拓展库存', detail: '用户、共享与全局拓展模块', keywords: 'expand extensions 拓展', icon: Shapes, action: () => navigate(withContext('/expand')) },
-    { id: 'files', label: '浏览文件空间', detail: '上传文件、生成产物与临时目录', keywords: 'files upload download tmp 文件', icon: FolderOpen, action: () => navigate(withContext('/files')) },
-    { id: 'messages', label: '查看外部消息', detail: '身份绑定与传输插件', keywords: 'message transport 外部消息', icon: RadioTower, action: () => navigate(withContext('/messages')) },
-    { id: 'status', label: '打开运行状态', detail: '上下文、Provider 与后台组件', keywords: 'runtime status context 运行状态', icon: Activity, action: () => navigate(withContext('/status')) },
-    { id: 'settings', label: '打开配置', detail: 'Provider、上下文、权限与运行限制', keywords: 'settings config provider 配置', icon: Settings, action: () => navigate(withContext('/settings')) },
-    { id: 'profile', label: '编辑用户资料', detail: '头像、用户人格与全局人格', keywords: 'profile avatar soul 身份 人格', icon: FileSearch, action: () => navigate(withContext('/profile')) },
+    { id: 'chat', label: '打开对话', detail: '回到当前聊天与消息输入界面', keywords: 'chat conversation 对话', action: () => navigate(withContext('/chat')) },
+    { id: 'tasks', label: '查看任务中枢', detail: '计划、Cron 与执行记录', keywords: 'task plan cron 任务', action: () => navigate(withContext('/tasks')) },
+    { id: 'knowledge', label: '查询文件知识库', detail: '用户、共享与全局知识文件', keywords: 'knowledge file search 知识库', action: () => navigate(withContext('/knowledge')) },
+    { id: 'memory', label: '打开记忆管理', detail: '查看和管理全部记忆层级', keywords: 'memory improve 记忆', action: () => navigate(withContext('/memory')) },
+    { id: 'agents', label: '查看子智能体', detail: '内置与用户子代理', keywords: 'agents subagent 子智能体', action: () => navigate(withContext('/agents')) },
+    { id: 'skills', label: '查看工具与技能', detail: '工具与技能注册来源', keywords: 'skills tools 技能 工具', action: () => navigate(withContext('/skills')) },
+    { id: 'sense', label: '查看全局感知', detail: '感知来源与注入闸门', keywords: 'sense perception 感知', action: () => navigate(withContext('/sense')) },
+    { id: 'expand', label: '查看拓展库存', detail: '用户、共享与全局拓展模块', keywords: 'expand extensions 拓展', action: () => navigate(withContext('/expand')) },
+    { id: 'files', label: '浏览文件空间', detail: '上传文件、生成产物与临时目录', keywords: 'files upload download tmp 文件', action: () => navigate(withContext('/files')) },
+    { id: 'messages', label: '查看外部消息', detail: '身份绑定与传输插件', keywords: 'message transport 外部消息', action: () => navigate(withContext('/messages')) },
+    { id: 'status', label: '打开运行状态', detail: '上下文、Provider 与后台组件', keywords: 'runtime status context 运行状态', action: () => navigate(withContext('/status')) },
+    { id: 'settings', label: '打开配置', detail: 'Provider、上下文、权限与运行限制', keywords: 'settings config provider 配置', action: () => navigate(withContext('/settings')) },
+    { id: 'profile', label: '编辑用户资料', detail: '头像、用户人格与全局人格', keywords: 'profile avatar soul 身份 人格', action: () => navigate(withContext('/profile')) },
   ], [navigate, sessionId, user])
   const normalizedCommandQuery = commandQuery.trim().toLocaleLowerCase()
   const matchesCommand = (command: { label: string; detail: string; keywords: string }) => (
@@ -834,11 +843,9 @@ export function AppShell() {
         <div className="sidebar-scroll">
           {navGroups.map(group => <div className="sidebar-group" key={group.label}>
             <div className="section-label nav-section-divider" role="separator" aria-label={group.label} />
-            {group.items.map(({ path, label }) => <NavLink key={path} to={withContext(path)} aria-label={tr(label)}
-              title={ui.sidebarCollapsed ? tr(label) : undefined} className={({ isActive }) => `nav-item ${isActive ? 'is-active' : ''}`}>
-              <ReferenceIcon name={path.slice(1)} /><span className="nav-label">{tr(label)}</span>
-              {path === '/tasks' && overview?.counts.active_tasks ? <span className="nav-count">{overview.counts.active_tasks}</span> : null}
-            </NavLink>)}
+            {group.items.map(({ path, label }) => <SidebarNavLink key={path} to={withContext(path)}
+              icon={path.slice(1)} label={tr(label)} collapsed={ui.sidebarCollapsed}
+              count={path === '/tasks' ? overview?.counts.active_tasks : undefined} />)}
           </div>)}
           {location.pathname === '/chat' && <div className="sidebar-group sidebar-recent-group">
             <div className="section-label">{tr("最近对话")}
@@ -1093,7 +1100,7 @@ export function AppShell() {
           <div className="command-search-row">
             {commandMode === 'slash'
               ? <button type="button" className="command-back" onClick={() => { setCommandMode('main'); setCommandQuery('') }} aria-label="返回快捷指令"><ArrowLeft size={18} /></button>
-              : <Search size={19} />}
+              : <KemoIcon name="search" size={19} /> }
             <input
               ref={commandInputRef}
               className="command-input"
@@ -1113,10 +1120,9 @@ export function AppShell() {
             {filteredConversationCommands.length > 0 && <section className="command-section" aria-labelledby="conversation-command-title">
               <h3 id="conversation-command-title">{tr("对话操作")}</h3>
               <div className="command-card-grid">{filteredConversationCommands.map((command) => {
-                const Icon = command.icon
                 return <button className={`command-item ${command.tone || ''}`} type="button" key={command.id}
                   disabled={chatRunning || location.pathname !== '/chat' || Boolean(sessionId && !sessionReady && command.id !== 'new')}
-                  onClick={() => runCommand(command.action)}><span className="command-item-icon"><Icon size={18} /></span><span><strong>{tr(command.label)}</strong><small>{location.pathname !== '/chat' ? '请先进入对话页面' : tr(command.detail)}</small></span></button>
+                  onClick={() => runCommand(command.action)}><span className="command-item-icon"><KemoIcon name={command.icon} size={18} /></span><span><strong>{tr(command.label)}</strong><small>{location.pathname !== '/chat' ? '请先进入对话页面' : tr(command.detail)}</small></span></button>
               })}</div>
             </section>}
             {showSlashCommand && <section className="command-section" aria-labelledby="slash-command-title">
@@ -1126,8 +1132,7 @@ export function AppShell() {
             {filteredNavigationCommands.length > 0 && <section className="command-section" aria-labelledby="navigation-command-title">
               <h3 id="navigation-command-title">侧边栏功能</h3>
               <div className="command-card-grid">{filteredNavigationCommands.map((command) => {
-                const Icon = command.icon
-                return <button className="command-item" type="button" key={command.id} onClick={() => runCommand(command.action)}><span className="command-item-icon"><Icon size={18} /></span><span><strong>{command.label}</strong><small>{command.detail}</small></span></button>
+                return <button className="command-item" type="button" key={command.id} onClick={() => runCommand(command.action)}><span className="command-item-icon"><KemoIcon name={command.id} size={18} /></span><span><strong>{command.label}</strong><small>{command.detail}</small></span></button>
               })}</div>
             </section>}
             {!filteredConversationCommands.length && !showSlashCommand && !filteredNavigationCommands.length && <div className="command-empty">没有匹配的快捷指令</div>}

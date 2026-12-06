@@ -13,8 +13,10 @@ const pages = [
   { path: 'settings', element: <SettingsPage /> },
 ]
 
-function renderPage(path: string) {
-  const router = createMemoryRouter([{ path: '/', element: <AppShell />, children: pages }], { initialEntries: [`/${path}?user=kesepain&session=s1`] })
+function renderPage(path: string, tab?: string) {
+  const params = new URLSearchParams({ user: 'kesepain', session: 's1' })
+  if (tab) params.set('tab', tab)
+  const router = createMemoryRouter([{ path: '/', element: <AppShell />, children: pages }], { initialEntries: [`/${path}?${params}`] })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>)
 }
@@ -121,7 +123,10 @@ describe('current settings and profile pages', () => {
 
     renderPage('settings')
     expect(await screen.findByText('运行结束音效')).toBeInTheDocument()
-    expect(screen.getByText('运行失败音效')).toBeInTheDocument()
+    const failure = within(screen.getByText('运行失败音效').closest('article')!)
+    expect(failure.getByRole('button', { name: '上传音效' }).querySelector('.ki-ul-arrow')).toBeInTheDocument()
+    expect(failure.getByRole('button', { name: '试听' })).toBeDisabled()
+    expect(failure.getByRole('button', { name: '清除' })).toBeDisabled()
     expect(screen.getByText('支持 Windows 桌面网页端；格式：MP3、WAV、Ogg、WebM；智能体成功完成运行后自动播放。')).toBeInTheDocument()
     expect(screen.queryByText('播放规则')).not.toBeInTheDocument()
     expect(screen.getAllByText('未设置')).toHaveLength(2)
@@ -151,7 +156,7 @@ describe('current settings and profile pages', () => {
     userAgent.mockRestore()
   })
 
-  it('配置页提供七个纵向栏目、结构化字段编辑和只读版本查看', async () => {
+  it('配置页保留原有八个栏目，并在末尾追加三个只读栏目', async () => {
     let savedChanges: Record<string, unknown> | undefined
     let modelDiscoveryCalls = 0
     server.use(http.patch('/api/users/kesepain/config', async ({ request }) => {
@@ -170,6 +175,16 @@ describe('current settings and profile pages', () => {
     }))
     renderPage('settings')
     expect(await screen.findByRole('heading', { name: '配置' })).toBeInTheDocument()
+    const nav = within(screen.getByRole('navigation', { name: '配置分类' }))
+    expect(nav.getAllByRole('button').map(button => button.textContent?.trim())).toEqual([
+      '外观与主题', '模型与 Provider', '用户切换', '记忆与上下文', '权限边界', '运行限制',
+      '高级配置', '版本查看', '关于 Kemo', '开源许可', '开发者介绍',
+    ])
+    expect(nav.getByRole('button', { name: '运行限制' }).querySelector('.ki-anim-sliders')).toBeInTheDocument()
+    expect(nav.getByRole('button', { name: '高级配置' }).querySelector('.ki-anim-wrench')).toBeInTheDocument()
+    const about = nav.getByRole('button', { name: '关于 Kemo' })
+    expect(about.querySelector('.ki-anim-info .ki-info-ring')).toBeInTheDocument()
+    expect(about.querySelector('.ki-anim-info .ki-info-dot')).toBeInTheDocument()
     expect(screen.queryByText('结构化配置与敏感字段保护')).not.toBeInTheDocument()
     expect(screen.getByText('界面主题')).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: '小' })).toBeInTheDocument()
@@ -297,12 +312,68 @@ describe('current settings and profile pages', () => {
     expect(screen.getByRole('switch', { name: '自动接受任务计划' })).toHaveAttribute('aria-checked', 'false')
     fireEvent.click(screen.getByRole('button', { name: '重启智能体' }))
     const restartDialog = screen.getByRole('alertdialog', { name: '确认重启智能体' })
-    expect(restartDialog).toBeInTheDocument()
+    expect(restartDialog.querySelector('.ki-on-show.ki-anim-shake')).toBeInTheDocument()
     expect(restartDialog.parentElement?.parentElement).toBe(document.body)
     expect(screen.getByText('您确定要重启吗？')).toBeInTheDocument()
     expect(screen.getByText(/智能体在执行任务时重启可能会出现故障/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '确认重启' }))
     expect(await screen.findByText(/重启请求已提交/)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['about', '关于 Kemo'],
+    ['licenses', '项目许可'],
+    ['developer', '开发者与维护者'],
+  ])('可直接打开只读栏目 %s，不检查版本或读写运行配置', async (tab, title) => {
+    const unexpected: string[] = []
+    server.use(
+      http.get('/api/version/check', () => {
+        unexpected.push('version check')
+        return new HttpResponse(null, { status: 500 })
+      }),
+      http.patch('/api/*', () => {
+        unexpected.push('configuration write')
+        return new HttpResponse(null, { status: 500 })
+      }),
+      ...['/api/global-config', '/api/users/kesepain/config/full', '/api/users/kesepain/settings'].map(path => http.get(path, () => {
+        unexpected.push(path)
+        return new HttpResponse(null, { status: 500 })
+      })),
+      http.get('/licenses/manifest.json', () => new HttpResponse(null, { status: 404 })),
+      http.get('/licenses/components.json', () => new HttpResponse(null, { status: 404 })),
+    )
+    renderPage('settings', tab)
+    expect(await screen.findByRole('heading', { name: title })).toBeInTheDocument()
+    const detail = within(screen.getByRole('heading', { name: title }).closest('section')!)
+    expect(screen.queryByRole('button', { name: /^保存/ })).not.toBeInTheDocument()
+    if (tab === 'about') {
+      const mark = detail.getByRole('img', { name: 'kemo-agent' })
+      expect(mark.getAttribute('src')).toMatch(/\/kemo-agent\.ico$/)
+      expect(mark).toHaveAttribute('width', '126')
+      expect(mark).toHaveAttribute('height', '126')
+      expect(screen.getByRole('link', { name: 'github.com/kesepain-KE/kemo-agent' })).toHaveAttribute('rel', 'noopener noreferrer')
+      expect(screen.getByRole('heading', { name: 'Kemo 生态' })).toBeInTheDocument()
+    } else if (tab === 'developer') {
+      const avatar = detail.getByRole('img', { name: 'kesepain' })
+      expect(avatar).toHaveAttribute('src', 'https://avatars.githubusercontent.com/u/157551852?v=4')
+      expect(avatar).toHaveAttribute('width', '126')
+      expect(avatar).toHaveAttribute('height', '126')
+      expect(screen.getByText('kesepain', { selector: '.settings-info strong' })).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'kesepain.com' })).toHaveAttribute('target', '_blank')
+      const publicLinks = within(screen.getByRole('heading', { name: '公开链接' }).closest('section')!)
+      expect(publicLinks.getByText('联系邮箱')).toBeInTheDocument()
+      expect(publicLinks.getByRole('link', { name: 'kesepain@kesepain.com' })).toHaveAttribute('href', 'mailto:kesepain@kesepain.com')
+    } else {
+      expect(await screen.findByRole('alert')).toHaveTextContent('许可清单未随此构建提供')
+    }
+    fireEvent.click(screen.getByRole('button', { name: '关于 Kemo' }))
+    expect(await screen.findByRole('heading', { name: '关于 Kemo' })).toBeInTheDocument()
+    expect(unexpected).toEqual([])
+  })
+
+  it('无效配置栏目仍回退到外观与主题', async () => {
+    renderPage('settings', 'unsupported')
+    expect(await screen.findByRole('radiogroup', { name: '界面主题' })).toBeInTheDocument()
   })
 
   it('chat 协议保存后不请求 Kemo 模型目录', async () => {
@@ -436,6 +507,8 @@ describe('current settings and profile pages', () => {
     fireEvent.click(screen.getByRole('button', { name: '编辑用户人格' }))
     const editor = await screen.findByLabelText('用户人格 Markdown')
     expect(editor).toHaveValue('# 用户人格')
+    expect(screen.getByRole('button', { name: '编辑用户人格' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: '编辑全局人格' })).toBeDisabled()
     fireEvent.change(editor, { target: { value: '# 更新后的用户人格' } })
     fireEvent.click(screen.getByRole('button', { name: '保存用户人格' }))
     expect(await screen.findByText('用户人格已原子写入。')).toBeInTheDocument()
@@ -443,7 +516,7 @@ describe('current settings and profile pages', () => {
     expect(screen.getByRole('button', { name: '下载用户人格' })).toBeInTheDocument()
     const userActions = screen.getByRole('button', { name: '下载用户人格' }).parentElement
     expect(userActions).toHaveClass('profile-editor-actions')
-    expect(within(userActions!).getAllByRole('button').map(button => button.getAttribute('aria-label') || button.textContent))
+    expect(within(userActions!).getAllByRole('button').map(button => button.getAttribute('aria-label') || button.textContent?.trim()))
       .toEqual(['下载用户人格', '保存用户人格'])
     fireEvent.click(screen.getByRole('button', { name: '预览用户人格' }))
     expect(screen.getByLabelText('用户人格 Markdown 预览')).toHaveTextContent('更新后的用户人格')

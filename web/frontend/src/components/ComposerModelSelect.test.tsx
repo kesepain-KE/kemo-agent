@@ -68,8 +68,11 @@ describe('输入框模型切换', () => {
 
   it('KEMO 使用内置目录，排除非 LLM、去重且刷新服务端缓存', async () => {
     const requests: string[] = []
-    server.use(http.get('/api/users/alice/provider/models', ({ request }) => {
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    server.use(http.get('/api/users/alice/provider/models', async ({ request }) => {
       requests.push(request.url)
+      if (new URL(request.url).searchParams.has('refresh')) await pending
       return HttpResponse.json({ protocol: 'kemo', data: [
         { id: 'kemo-llm', task: 'llm', provider_id: 'kemo' },
         { id: 'kemo-llm', task: 'llm', provider_id: 'kemo' },
@@ -81,8 +84,15 @@ describe('输入框模型切换', () => {
     expect(await screen.findByRole('option', { name: 'kemo-llm kemo' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getAllByRole('option')).toHaveLength(1)
     expect(screen.getByRole('dialog', { name: '切换对话模型' })).toHaveTextContent('KEMO · 内置模型目录')
-    fireEvent.click(screen.getByRole('button', { name: '刷新模型列表' }))
-    await waitFor(() => expect(requests.some((url) => url.endsWith('?refresh=true'))).toBe(true))
+    const refresh = screen.getByRole('button', { name: '刷新模型列表' })
+    try {
+      fireEvent.click(refresh)
+      await waitFor(() => expect(requests.some((url) => url.endsWith('?refresh=true'))).toBe(true))
+      expect(refresh).toBeDisabled()
+      expect(refresh).toHaveAttribute('aria-busy', 'true')
+    } finally { release() }
+    await waitFor(() => expect(refresh).toBeEnabled())
+    expect(refresh).not.toHaveAttribute('aria-busy')
   })
 
   it('获取失败不伪造列表，刷新恢复后保存失败保留原模型并允许重试', async () => {

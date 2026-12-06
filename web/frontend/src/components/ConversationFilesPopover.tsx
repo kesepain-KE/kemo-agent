@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Download, File, FileImage, FileMusic, FileVideo, FolderOpen, PanelRight, Quote, X } from 'lucide-react'
+import { Download, File, FileImage, FileMusic, FileVideo, PanelRight, Quote, X } from 'lucide-react'
 import { getHistory } from '../api/client'
 import { mediaArtifactUrl } from '../pages/chatPresentation'
 import { getUserAttachmentThumbnailUrl, getUserFileDownloadUrl } from '../api/client'
@@ -13,6 +13,7 @@ import { openWorkspacePath } from '../store/workspace'
 import { t, useLanguage } from '../i18n'
 import { nativeMediaStatus, parseNativeInputs, toolNativeInputs } from './nativeMedia'
 import { ConversationTaskRecords } from './ConversationTaskRecords'
+import { KemoIcon } from '../reference/ReferenceIcon'
 
 interface ConversationFilesPopoverProps {
   user: string
@@ -324,7 +325,7 @@ function ScopedConversationFilesPopover({ user, sessionId, liveRun }: Conversati
         title={t('当前对话文件历史')}
         onClick={() => setOpen((value) => !value)}
       >
-        <FolderOpen size={16} />
+        <KemoIcon name="folder" />
         {count > 0 && <span className={styles.count} aria-hidden="true">{count}</span>}
       </button>
       {open && createPortal(

@@ -1,4 +1,4 @@
-import { AlertCircle, BrainCircuit, Check } from 'lucide-react'
+import { KemoIcon } from '../reference/ReferenceIcon'
 import type { CompressionStatus } from '../store/compressionStatus'
 
 export function CompressionStatusIndicator({ status, className = '' }: { status: CompressionStatus; className?: string }) {
@@ -11,7 +11,7 @@ export function CompressionStatusIndicator({ status, className = '' }: { status:
   return (
     <div className={`compression-status ${status.status} ${className}`.trim()} role="status" aria-live="polite">
       <span className="compression-status-icon" aria-hidden="true">
-        {failed ? <AlertCircle size={13} /> : complete ? <Check size={13} /> : <BrainCircuit className="compression-status-spin" size={13} />}
+        <KemoIcon name={failed ? 'alert' : complete ? 'check' : 'spinner'} size={13} />
       </span>
       <span className="compression-status-label">{title}</span>
       <span className="compression-status-detail">{detail}</span>

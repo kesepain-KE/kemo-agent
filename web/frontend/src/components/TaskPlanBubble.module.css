@@ -159,7 +159,6 @@ summary.stepTitle::-webkit-details-marker { display: none; }
 .stepTitle > span { min-width: 0; flex: 1; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .stepTitle > svg { flex-shrink: 0; color: var(--muted); }
 details[open] > .stepTitle > span { -webkit-line-clamp: unset; }
-details[open] > .stepTitle > svg { transform: rotate(180deg); }
 .stepDescription { margin-top: 6px; color: var(--muted); font-size: 12px; line-height: 1.6; }
 .dependency { margin-top: 6px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 
@@ -253,7 +252,6 @@ details[open] > .stepTitle > svg { transform: rotate(180deg); }
 }
 .collapsedSummary strong { margin-left: auto; font-variant-numeric: tabular-nums; }
 
-.loadingIcon { animation: kemo-spin .85s linear infinite; }
 
 .bottomPointer {
   position: absolute;

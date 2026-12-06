@@ -50,7 +50,7 @@
 
 .icon { width: 14px; height: 14px; color: var(--brand); }
 .round { min-width: 0; overflow: hidden; color: var(--text-2); font-size: .5625rem; font-weight: 750; line-height: 1; text-overflow: ellipsis; white-space: nowrap; }
-.spinner { width: 14px; height: 14px; color: var(--brand); animation: kemo-spin .85s linear infinite; }
+.spinner { width: 14px; height: 14px; color: var(--brand); animation: kemo-spin var(--dur-icon-spin) linear infinite; }
 .spinnerPlaceholder { width: 14px; height: 14px; }
 
 

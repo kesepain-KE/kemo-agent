@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { ExternalLink, MoreHorizontal, Pencil, Pin, PinOff, Star, Trash2 } from 'lucide-react'
+import { MoreHorizontal, PinOff } from 'lucide-react'
+import { KemoIcon } from '../reference/ReferenceIcon'
 import type { SessionSummary } from '../types/api'
 import { t, useLanguage } from '../i18n'
 import { sessionDisplayName } from '../utils/sessionDisplayName'
@@ -154,21 +155,21 @@ export function SessionActions({
     {anchor && createPortal(<div ref={menuRef} className={styles.menu} style={position}
       role="menu" aria-label={`${t('对话操作')} ${name}`}>
       <button role="menuitem" disabled={pending || !onMark} onClick={() => void mark({ pinned: !session.pinned })}>
-        {session.pinned ? <PinOff size={16} /> : <Pin size={16} />}{session.pinned ? t('取消置顶') : t('置顶')}
+        {session.pinned ? <PinOff size={16} /> : <KemoIcon name="pin" />}{session.pinned ? t('取消置顶') : t('置顶')}
       </button>
       <button role="menuitem" disabled={pending || !onMark} onClick={() => void mark({ favorite: !session.favorite })}>
-        <Star size={16} fill={session.favorite ? 'currentColor' : 'none'} />{session.favorite ? t('取消收藏') : t('收藏')}
+        <KemoIcon name="star" filled={session.favorite} />{session.favorite ? t('取消收藏') : t('收藏')}
       </button>
       <div role="separator" />
       <button role="menuitem" disabled={!mutable || pending || !onRename} onClick={() => beginDialog('rename')}>
-        <Pencil size={16} />{t('重命名')}
+        <KemoIcon name="edit" />{t('重命名')}
       </button>
       <button role="menuitem" disabled={openDisabled || pending} onClick={() => { dismiss(); onOpen() }}>
-        <ExternalLink size={16} />{t('打开')}
+        <KemoIcon name="externalLink" />{t('打开')}
       </button>
       <div role="separator" />
       <button role="menuitem" className={styles.danger} disabled={!mutable || deleteDisabled || pending}
-        onClick={() => beginDialog('delete')}><Trash2 size={16} />{t('删除')}</button>
+        onClick={() => beginDialog('delete')}><KemoIcon name="trash" />{t('删除')}</button>
       {error && <span className={styles.error} role="alert">{error}</span>}
     </div>, document.body)}
     <GlobalConfirmDialog open={Boolean(dialog)}
@@ -183,7 +184,7 @@ export function SessionActions({
           }} />
         <small>{title.trim().length}/80</small>
       </label> : t('该对话及其完整历史将被永久删除，此操作无法撤销。')}
-      icon={dialog === 'rename' ? <Pencil size={21} /> : <Trash2 size={21} />}
+      icon={<KemoIcon name={dialog === 'rename' ? 'edit' : 'trash'} size={21} />}
       tone={dialog === 'rename' ? 'warning' : 'danger'} error={error}
       cancelLabel={t('取消')} confirmLabel={dialog === 'rename' ? t('保存名称') : t('确认删除')}
       confirmDisabled={dialog === 'rename' && !title.trim()}

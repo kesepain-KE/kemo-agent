@@ -105,9 +105,24 @@
   color: var(--text-primary);
   font-weight: 560;
 }
-.nav-item.is-active .icon { color: var(--accent); }
-.nav-item .icon { color: var(--text-faint); transition: color var(--dur-fast) var(--ease); }
-.nav-item:hover .icon { color: var(--text-secondary); }
+.nav-item::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 2.5px;
+  height: 0;
+  border-radius: var(--r-full);
+  background: var(--accent);
+  opacity: 0;
+  pointer-events: none;
+  transition: height var(--dur) var(--ease-out), opacity var(--dur) var(--ease);
+}
+.nav-item.is-active::before { height: 16px; opacity: 1; }
+.nav-item .icon { color: var(--accent); opacity: .8; transition: opacity var(--dur-fast) var(--ease); }
+.nav-item:is(:hover, :focus-visible, .is-active) .icon { opacity: 1; }
+.nav-item.is-active .ki-fill { fill-opacity: var(--icon-depth-hover); }
 .nav-item .nav-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav-item .nav-count {
   font-size: var(--t-2xs);

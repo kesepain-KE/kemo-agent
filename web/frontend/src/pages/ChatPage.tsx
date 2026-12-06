@@ -295,7 +295,12 @@ export function ChatPage() {
     queryKey: ['tasks', user, sessionId],
     queryFn: ({ signal }) => getTasks(user, sessionId, signal),
     enabled: Boolean(user && sessionId),
-    refetchInterval: (query) => query.state.data?.plans.some((plan) => ['approved', 'running'].includes(plan.status)) ? 1200 : false,
+    refetchInterval: (query) => {
+      const plans = query.state.data?.plans ?? []
+      if (plans.some((plan) => ['approved', 'running'].includes(plan.status))) return 1200
+      const deadline = Math.min(...plans.flatMap(plan => plan.status === 'pending' && plan.approval_deadline ? [plan.approval_deadline] : []))
+      return Number.isFinite(deadline) ? Math.max(5000, deadline * 1000 - Date.now()) : false
+    },
   })
   const runtimeTokensQuery = useQuery({
     queryKey: ['runtime-welcome-tokens', user, new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' })],

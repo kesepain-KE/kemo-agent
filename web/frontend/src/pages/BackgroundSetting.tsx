@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Image, RefreshCw, Trash2, Upload } from 'lucide-react'
 import { backgroundImageMaxBytes, backgroundVideoMaxBytes, backgroundUrl, defaultBackground, deleteBackground, uploadBackground } from '../api/background'
 import type { BackgroundSettings, BackgroundStatus } from '../api/background'
 import { patchUserConfig } from '../api/client'
 import { GlobalConfirmDialog } from '../components/GlobalConfirmDialog'
-import { formatBytes } from '../components/ModuleUi'
+import { formatBytes, RefreshActionButton } from '../components/ModuleUi'
 import { useBackground, useBackgroundPlayback } from '../hooks/useBackground'
 import { t, useLanguage } from '../i18n'
+import { KemoIcon } from '../reference/ReferenceIcon'
 
 export function BackgroundSetting({ user }: { user: string }) {
   useLanguage()
@@ -103,11 +103,11 @@ export function BackgroundSetting({ user }: { user: string }) {
           <button className="btn btn-primary" disabled={disabled || !changed}
             onClick={() => save.mutate(draft)}>{t('应用背景设置')}</button>
           <button className="btn" disabled={disabled} onClick={() => input.current?.click()}>
-            <Upload size={14} />{data?.available ? t('更换背景') : t('上传背景')}</button>
+            <KemoIcon name="upload" size={14} />{data?.available ? t('更换背景') : t('上传背景')}</button>
           <button className="btn" disabled={disabled || (!data?.available && !data?.error)}
-            onClick={() => setConfirm(true)}><Trash2 size={14} />{t('清除背景')}</button>
-          <button className="btn" disabled={pending || query.isFetching}
-            onClick={() => { setPreviewError(''); void query.refetch() }}><RefreshCw size={14} />{t('重新读取')}</button>
+            onClick={() => setConfirm(true)}><KemoIcon name="trash" size={14} />{t('清除背景')}</button>
+          <RefreshActionButton className="btn" iconSize={14} pending={query.isFetching} disabled={pending}
+            label={t('重新读取')} pendingLabel={t('读取中…')} onClick={() => { setPreviewError(''); void query.refetch() }} />
         </div>
         <input ref={input} type="file" className="sr-only" aria-label={t('上传背景')}
           accept=".jpg,.jpeg,.png,.webp,.mp4,.webm" disabled={disabled}
@@ -135,7 +135,7 @@ export function BackgroundSetting({ user }: { user: string }) {
                 onError={() => setPreviewError(source)} />}
             <span className="background-preview-shade" style={{ opacity: draft.overlay_opacity }} />
             <span className="background-preview-label">{data?.media_kind === 'video' ? t('动态背景') : t('静态背景')}</span>
-          </> : <div className="background-empty"><Image size={28} /><span>{t('未设置可用背景')}</span></div>}
+          </> : <div className="background-empty"><KemoIcon name="image" size={28} /><span>{t('未设置可用背景')}</span></div>}
         </div>
         {data?.available && <small className="background-file"><span>{data.filename}</span><span>{formatBytes(data.size)}</span></small>}
       </div>
@@ -144,7 +144,7 @@ export function BackgroundSetting({ user }: { user: string }) {
     {(failed || data?.error) && <div className="settings-inline-feedback" role="alert">{t('背景无法加载或播放，已回退原主题')}</div>}
     {(feedback || pending) && <div className="settings-inline-feedback" role={save.isError || upload.isError ? 'alert' : 'status'}>
       {pending ? t('保存中…') : feedback}</div>}
-    <GlobalConfirmDialog open={confirm} title={t('清除背景')} icon={<Trash2 size={20} />}
+    <GlobalConfirmDialog open={confirm} title={t('清除背景')} icon={<KemoIcon name="trash" size={20} className="ki-on-show" />}
       description={t('确定删除当前用户的背景文件？此操作不会修改其他用户或主题设置。')}
       confirmLabel={t('确认清除')} cancelLabel={t('取消')} pendingLabel={t('清除中…')} pending={clear.isPending}
       error={clear.isError ? t('背景清除失败，请重试') : undefined}

@@ -8,6 +8,7 @@ import { useUiStore } from '../store/ui'
  */
 import * as Api from '../api/client'
 import { copyText as writeClipboard } from '../utils/clipboard'
+import { copyFeedbackDuration } from '../utils/copyFeedback'
 import { icon } from './icons.js'
 export let Current;
 export const Store = {user:'', sessionId:'', running:false};
@@ -696,14 +697,22 @@ export function makeSearchBox(opts = {}) {
 
 /* ---------------------------- 复制按钮 ---------------------------- */
 export function makeCopyButton(text, label) {
+  const size = label ? 'icon-sm' : '';
+  const glyph = h('span', { html: icon('copy', size) });
   const btn = h('button.btn.btn-ghost' + (label ? '' : '.btn-icon'), { title: tr('复制') },
-    h('span', { html: icon('copy', label ? 'icon-sm' : '') }),
+    glyph,
     label || null,
   );
+  let timer;
   btn.addEventListener('click', async () => {
     if (!await copyText(typeof text === 'function' ? text() : text)) return;
-    btn.style.color = 'var(--success)';
-    setTimeout(() => { btn.style.color = ''; }, 1100);
+    glyph.innerHTML = icon('check', size);
+    btn.classList.add('copy-feedback');
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      glyph.innerHTML = icon('copy', size);
+      btn.classList.remove('copy-feedback');
+    }, copyFeedbackDuration());
   });
   return btn;
 }

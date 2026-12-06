@@ -55,7 +55,7 @@
 .error { padding: 9px 11px; border: 1px solid color-mix(in srgb, var(--red) 28%, var(--line)); border-radius: var(--radius-control-lg); color: var(--red); background: var(--red-soft); font-size: .68rem; }
 .loadMore { align-self: center; min-height: 34px; display: inline-flex; align-items: center; gap: 6px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; color: var(--brand); background: var(--surface-2); cursor: pointer; }
 .dialog footer { color: var(--muted-2); font-size: .63rem; text-align: center; }
-.spinning { animation: kemo-spin .85s linear infinite; }
+.spinning { animation: kemo-spin var(--dur-icon-spin) linear infinite; }
 
 
 @keyframes layerIn { from { opacity: 0; } }

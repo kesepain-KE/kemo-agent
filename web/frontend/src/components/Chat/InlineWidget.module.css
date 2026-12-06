@@ -312,7 +312,7 @@
   list-style: none;
 }
 .dataDetails summary::-webkit-details-marker, .contentDetails summary::-webkit-details-marker { display: none; }
-.dataDetails summary svg, .contentDetails summary svg { transition: transform .16s ease; }
+.dataDetails summary svg, .contentDetails summary svg { transition: transform var(--dur) var(--ease-out); }
 .dataDetails[open] summary svg, .contentDetails[open] summary svg { transform: rotate(180deg); }
 .dataDetails summary:focus-visible, .contentDetails summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 7px; }
 
@@ -360,7 +360,7 @@
 .accordionList { display: grid; gap: .45rem; }
 .accordionItem { overflow: hidden; border: 1px solid var(--line); border-radius: 11px; background: var(--surface-2); }
 .accordionItem > button { width: 100%; min-height: 42px; padding: .65rem .75rem; display: flex; align-items: center; justify-content: space-between; gap: .7rem; border: 0; background: transparent; color: var(--text-2); font: inherit; font-size: .72rem; font-weight: 750; text-align: left; cursor: pointer; }
-.accordionItem > button svg { flex: 0 0 auto; transition: transform .16s ease; }
+.accordionItem > button svg { flex: 0 0 auto; transition: transform var(--dur) var(--ease-out); }
 .accordionItem > button[aria-expanded="true"] svg { transform: rotate(180deg); }
 .accordionItem > p { margin: 0; padding: 0 .75rem .75rem; color: var(--text-2); font-size: .71rem; line-height: 1.65; white-space: pre-wrap; }
 
@@ -498,7 +498,7 @@
 .feedback p { margin: .35rem 0 0; color: var(--text-2); font-size: .72rem; line-height: 1.6; }
 .pending { border-color: color-mix(in srgb, var(--brand) 24%, var(--line)); background: color-mix(in srgb, var(--brand-soft) 34%, var(--surface-2)); color: var(--brand); }
 .invalid { border-color: color-mix(in srgb, var(--amber) 28%, var(--line)); background: color-mix(in srgb, var(--amber-soft) 34%, var(--surface-2)); color: var(--amber); }
-.spinner { animation: kemo-spin .85s linear infinite; }
+.spinner { animation: kemo-spin var(--dur-icon-spin) linear infinite; }
 
 .neutral { color: var(--text-2); }
 .brand { color: var(--brand); border-color: color-mix(in srgb, var(--brand) 24%, var(--line)); background-color: color-mix(in srgb, var(--brand-soft) 45%, var(--surface-2)); }

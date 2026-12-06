@@ -351,6 +351,9 @@ export interface HistoryIntegration {
   artifacts?: MediaArtifact[]
   media_inputs?: NativeMediaInput[]
   initial_card?: HistoryCard
+  task_plan_id?: string
+  task_plan_stage?: 'creation' | 'execution'
+  task_plan_total?: { usage: Record<string, unknown>; elapsed_ms: number }
 }
 
 export interface HistoryCard {
@@ -1035,6 +1038,7 @@ export type ChatItem =
   | { id: string; kind: 'subagent_progress'; callId: string; agent: string; status: string; iteration: number; toolName: string; toolCount: number; nextAttempt: number; heartbeatSeconds?: number }
   | { id: string; kind: 'message'; role: 'user' | 'assistant'; content: string; level?: 'initial' | 'guidance' | 'interim' | 'final'; providerItemId?: string; providerResponseId?: string; integrationNumber?: number; attachments?: InputAttachment[]; streaming?: boolean; edited?: boolean; originalContent?: string }
   | { id: string; kind: 'execution_marker'; planId: string; integrationNumber?: number }
+  | { id: string; kind: 'plan_creation'; planId: string }
   | { id: string; kind: 'context_compression'; runId: string; status: 'started' | 'ready' | 'failed'; trigger: string; historyTokensBefore: number; historyTokensAfter: number; absorbedCards: number; content: string }
   | { id: string; kind: 'retry_boundary'; attempt: number; phase: 'snapshot' | 'active' }
   | { id: string; kind: 'media'; artifact: MediaArtifact }
@@ -1055,7 +1059,7 @@ export type ChatItem =
       elapsedMs?: number
       mediaInputs?: NativeMediaInput[]
     }
-  | { id: string; kind: 'usage'; integrationId?: string; usage: Record<string, unknown>; elapsedMs?: number; round?: number; toolCalls?: number; providerRequestCount?: number }
+  | { id: string; kind: 'usage'; integrationId?: string; usage: Record<string, unknown>; elapsedMs?: number; round?: number; toolCalls?: number; providerRequestCount?: number; planTotal?: true }
   | { id: string; kind: 'task_plan'; plan: PlanSummary; presentation?: 'record' | 'reference' }
   | { id: string; kind: 'guidance'; content: string; status: 'submitting' | 'queued' | 'accepted' | 'completed' | 'not_applied' | 'error'; guidanceId?: string; mode?: GuidanceMode; attachments?: InputAttachment[]; finalized?: boolean }
   | {

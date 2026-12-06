@@ -2,7 +2,7 @@ import type { ChatItem, HistoryResponse, MediaArtifact } from '../types/api'
 import { extractPlanSummary } from './planSummary'
 
 const HISTORY_PAGE_SIZE = 20
-const PLAN_EXECUTION_PROMPT_PREFIX = '【任务计划连续执行】'
+const PLAN_EXECUTION_PROMPTS = new Set(['【任务计划连续执行】', '【任务计划自动执行】'])
 
 export const chatHistoryKey = (user: string, sessionId: string, before?: number) =>
   before === undefined ? ['history', user, sessionId] : ['history', user, sessionId, 'at', before]
@@ -82,12 +82,18 @@ export function buildHistoryItems(
         finalized: Boolean(selected?.response_closed),
       })
     } else if (message?.role === 'user') {
-      if (message.content.startsWith(PLAN_EXECUTION_PROMPT_PREFIX)) {
+      const [heading, planLine] = message.content.split('\n', 2)
+      const legacy = PLAN_EXECUTION_PROMPTS.has(heading) && /^计划 ID：(plan_[0-9a-f]{8})$/.exec(planLine || '')
+      const planId = selected?.task_plan_stage === 'execution' ? selected.task_plan_id : legacy && legacy[1]
+      if (planId) {
         result.push({ id: `history_execution_${round}`, kind: 'execution_marker', integrationNumber: round,
-          planId: message.content.split('\n')[1]?.replace('计划 ID：', '').trim() || '' })
+          planId })
       } else {
         result.push({ id: `history_${card.card_id}_user`, kind: 'message', role: 'user',
           integrationNumber: round, content: message.content, attachments: message.attachments })
+        if (selected?.task_plan_stage === 'creation' && selected.task_plan_id) {
+          result.push({ id: `plan_creation_${selected.task_plan_id}`, kind: 'plan_creation', planId: selected.task_plan_id })
+        }
       }
     } else if (message?.role === 'assistant') {
       // Prefer structured reasoning items when the backend projected them.
@@ -179,13 +185,15 @@ export function buildHistoryItems(
     }
     if (selected?.response_closed && selected.last_seq === card.seq && lastInPage.get(card.integration_id) === card.seq) {
       appendArtifacts(selected.artifacts, `history_media_${card.integration_id}`)
+      const total = selected.task_plan_total
+      const usage = total?.usage ?? selected.usage
       result.push({
-        id: `history_usage_${card.integration_id}`, kind: 'usage',
-        integrationId: card.integration_id, usage: selected.usage,
-        elapsedMs: selected.elapsed_ms, toolCalls: selected.tool_calls, round,
-        providerRequestCount: selected.usage.provider_request_count === undefined
+        id: `history_usage_${card.integration_id}`, kind: 'usage', planTotal: total ? true : undefined,
+        integrationId: card.integration_id, usage,
+        elapsedMs: total?.elapsed_ms ?? selected.elapsed_ms, toolCalls: selected.tool_calls, round,
+        providerRequestCount: usage.provider_request_count === undefined
           ? undefined
-          : Number(selected.usage.provider_request_count),
+          : Number(usage.provider_request_count),
       })
     }
   }

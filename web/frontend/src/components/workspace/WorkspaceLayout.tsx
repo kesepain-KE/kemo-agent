@@ -1,6 +1,8 @@
 import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Bot, File, ListChecks, Maximize2, Minimize2, NotebookPen, PanelRight, PanelRightClose, Pin, Terminal, X } from 'lucide-react'
+import { Bot, File, ListChecks, NotebookPen, Pin, Terminal, X } from 'lucide-react'
 import { t, useLanguage } from '../../i18n'
+import { useIconReplay } from '../../hooks/useIconReplay'
+import { KemoIcon } from '../../reference/ReferenceIcon'
 import { openWorkspaceAgents, openWorkspaceBlank, openWorkspaceJobs, useWorkspaceStore, type WorkspaceTab } from '../../store/workspace'
 import { FilePreview } from '../../reference/FilePreview'
 import { ShellJobs, ShellJobView } from './ShellJobs'
@@ -14,7 +16,7 @@ export function WorkspaceLauncher({ user }: { user: string }) {
   useLanguage()
   const current = useWorkspaceStore(state => state.users[user])
   return <button className="icon-btn" aria-label={t('工作面板')} title={t('工作面板')} aria-expanded={current?.open || false} disabled={!user}
-    onClick={() => current?.tabs.length ? useWorkspaceStore.getState().patch(user, { open: !current.open }) : openWorkspaceBlank(user)}><PanelRight size={17} /></button>
+    onClick={() => current?.tabs.length ? useWorkspaceStore.getState().patch(user, { open: !current.open }) : openWorkspaceBlank(user)}><KemoIcon name="panelRight" /></button>
 }
 
 function FilePane({ user, tab, active }: { user: string; tab: Extract<WorkspaceTab, { type: 'file' }>; active: boolean }) {
@@ -34,6 +36,8 @@ export function WorkspaceLayout({ user, sessionId, children }: { user: string; s
   const panel = useRef<HTMLElement>(null)
   const [size, setSize] = useState(0)
   const [dragging, setDragging] = useState(false)
+  const zoom = useIconReplay()
+  const zoomLabel = t(workspace?.maximized ? '还原面板' : '最大化面板')
   const open = Boolean(user && workspace?.open && workspace.tabs.length)
   const overlay = Boolean(open && (size < 1000 || workspace?.maximized))
   const maxWidth = Math.max(360, Math.min(800, size - 540))
@@ -104,11 +108,15 @@ export function WorkspaceLayout({ user, sessionId, children }: { user: string; s
       }}>
       <div className={styles.head}>
         <strong>{t('工作面板')}</strong>
-        <button className={styles.icon} aria-label={t('草稿本')} title={t('草稿本')} onClick={() => openWorkspaceBlank(user)}><NotebookPen size={16} /></button>
-        <button className={styles.icon} aria-label={t('智能体任务')} title={t('智能体任务')} onClick={() => openWorkspaceAgents(user)}><Bot size={16} /></button>
-        <button className={styles.icon} aria-label={t('Shell 后台任务')} title={t('Shell 后台任务')} onClick={() => openWorkspaceJobs(user)}><ListChecks size={16} /></button>
-        <button className={styles.icon} aria-label={workspace?.maximized ? t('还原面板') : t('最大化面板')} title={workspace?.maximized ? t('还原面板') : t('最大化面板')} onClick={() => useWorkspaceStore.getState().patch(user, { maximized: !workspace?.maximized })}>{workspace?.maximized ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</button>
-        <button className={styles.icon} aria-label={t('收起工作面板')} title={t('收起工作面板')} onClick={() => useWorkspaceStore.getState().patch(user, { open: false })}><PanelRightClose size={16} /></button>
+        <button className={styles.icon} aria-label={t('草稿本')} title={t('草稿本')} onClick={() => openWorkspaceBlank(user)}><KemoIcon name="notebookPen" /></button>
+        <button className={styles.icon} aria-label={t('智能体任务')} title={t('智能体任务')} onClick={() => openWorkspaceAgents(user)}><KemoIcon name="bot" /></button>
+        <button className={styles.icon} aria-label={t('Shell 后台任务')} title={t('Shell 后台任务')} onClick={() => openWorkspaceJobs(user)}><KemoIcon name="tasks" /></button>
+        <button className={styles.icon} aria-label={zoomLabel} title={zoomLabel} data-icon-playing={zoom.playing || undefined}
+          onClick={() => {
+            useWorkspaceStore.getState().patch(user, { maximized: !workspace?.maximized })
+            zoom.replay()
+          }}><KemoIcon key={zoom.iconKey} name={workspace?.maximized ? 'minimize2' : 'maximize2'} /></button>
+        <button className={styles.icon} aria-label={t('收起工作面板')} title={t('收起工作面板')} onClick={() => useWorkspaceStore.getState().patch(user, { open: false })}><KemoIcon name="panelRightClose" /></button>
       </div>
       <div className={styles.tabs} role="tablist" aria-label={t('工作面板标签')}>
         {tabs.map((tab, index) => <div className={styles.tab} key={tab.id} data-active={tab.id === workspace?.activeId}>

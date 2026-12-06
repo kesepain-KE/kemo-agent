@@ -91,14 +91,15 @@
   display: flex; align-items: center; gap: var(--s-3);
   padding: 9px 11px;
   border-radius: var(--r-sm);
+  text-align: start;
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease);
   min-width: 0;
 }
 .tier-item:hover { background: var(--bg-hover); }
-.tier-item.is-active { background: var(--bg-selected); }
-.tier-item.is-active .tier-name { font-weight: 580; color: var(--text-primary); }
-.tier-name { font-size: var(--t-sm); color: var(--text-secondary); flex: 1; min-width: 0; }
+.tier-item[aria-pressed="true"] { background: var(--bg-selected); }
+.tier-item[aria-pressed="true"] .tier-name { font-weight: 580; color: var(--text-primary); }
+.tier-name { display: block; font-size: var(--t-sm); color: var(--text-secondary); }
 .tier-count {
   font-size: var(--t-xs);
   font-variant-numeric: tabular-nums;
@@ -115,7 +116,7 @@
   background: var(--bg-inset);
   color: var(--text-tertiary);
 }
-.tier-item.is-active .tier-glyph { background: var(--accent-soft); color: var(--accent-text); }
+.tier-item[aria-pressed="true"] .tier-glyph { background: var(--accent-soft); color: var(--accent-text); }
 
 /* 权重指示 */
 .weight-bars { display: inline-flex; gap: 2px; align-items: center; }
@@ -565,3 +566,41 @@
   flex: none;
 }
 .revision-item.is-active .revision-num { color: var(--accent-text); }
+
+.settings-info-portrait { display: block; justify-self: center; height: auto; aspect-ratio: 1; object-fit: contain; margin-block: var(--s-2); }
+.settings-info-portrait.is-avatar { border-radius: 50%; object-fit: cover; }
+.settings-info .setting-section-head h2 { font-size: var(--t-md); font-weight: 650; }
+.settings-info-body { padding: var(--s-5); display: grid; gap: var(--s-3); }
+.settings-info-body p { margin: 0; line-height: 1.6; }
+.settings-info-secondary { color: var(--text-tertiary); font-size: var(--t-xs); }
+.settings-info-row { gap: var(--s-3); flex-wrap: wrap; overflow-wrap: anywhere; }
+.settings-info-row > span { min-width: 0; color: var(--text-secondary); }
+.settings-info-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
+.settings-info-link { display: inline-flex; align-items: center; gap: var(--s-2); color: var(--accent-text); overflow-wrap: anywhere; }
+.settings-info-link > svg { flex: none; }
+.settings-info-link:hover { text-decoration: underline; }
+.license-counts { margin: 0; display: flex; flex-wrap: wrap; gap: var(--s-4) var(--s-6); }
+.license-counts dt { color: var(--text-tertiary); font-size: var(--t-xs); }
+.license-counts dd { margin: var(--s-1) 0 0; font-weight: 650; font-size: var(--t-lg); }
+.license-review { color: var(--text-primary); background: var(--warning-soft); border-inline-start: 2px solid var(--warning); padding-inline: var(--s-2); }
+.license-toolbar { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s-3); }
+.license-toolbar label { display: grid; gap: var(--s-1); font-size: var(--t-xs); min-width: 0; }
+.license-toolbar .config-field { min-width: 0; width: 100%; }
+.license-list { display: grid; gap: var(--s-2); min-width: 0; }
+.license-entry { border: 1px solid var(--border-subtle); border-radius: var(--r-sm); min-width: 0; }
+.license-entry summary { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, .7fr) auto; align-items: center; gap: var(--s-3); padding: var(--s-3); list-style: none; cursor: pointer; }
+.license-entry[open] summary > svg { transform: rotate(180deg); }
+.license-entry summary::-webkit-details-marker { display: none; }
+.license-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) var(--s-2); overflow-wrap: anywhere; }
+.license-expression { color: var(--text-secondary); font-size: var(--t-xs); overflow-wrap: anywhere; }
+.license-entry-body { display: grid; gap: var(--s-2); padding: var(--s-3); border-top: 1px solid var(--border-subtle); min-width: 0; }
+.license-paths { padding-inline-start: var(--s-5); overflow-wrap: anywhere; }
+.license-text { margin: 0; padding: var(--s-3); overflow: auto; max-block-size: 22rem; min-width: 0; background: var(--bg-inset); border-radius: var(--r-sm); font: var(--t-xs)/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  .license-toolbar { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 600px) {
+  .license-entry summary { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .license-entry summary > svg { grid-column: 3; grid-row: 1; }
+  .license-expression { grid-column: 1 / -1; }
+}

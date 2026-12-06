@@ -1,7 +1,7 @@
 import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Camera, Download, Eye, FilePenLine, Globe2, Pencil, Save, UserRound } from 'lucide-react'
+import { FilePenLine, Globe2, UserRound } from 'lucide-react'
 import { useOutletContext } from 'react-router-dom'
 import {
   ApiError,
@@ -14,6 +14,7 @@ import {
 import type { ShellOutletContext } from '../components/AppShell'
 import { formatBytes, formatDateTime, ModuleError, RefreshActionButton } from '../components/ModuleUi'
 import { DocumentMarkdown } from '../components/DocumentMarkdown'
+import { KemoIcon } from '../reference/ReferenceIcon'
 
 const MAX_SOUL_CHARS = 65_536
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024
@@ -119,7 +120,7 @@ export function ProfilePage() {
           <div className="faint mono" style={{ fontSize: 'var(--t-xs)', marginTop: 3 }}>users/{user}</div>
           <input hidden ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp" onChange={(event) => chooseAvatar(event.target.files?.[0])} />
           <div style={{ display: 'flex', gap: 'var(--s-2)', marginTop: 'var(--s-4)', flexWrap: 'wrap' }}>
-            <button type="button" className="btn btn-outline btn-sm" onClick={() => fileInputRef.current?.click()}><Camera size={15} />选择头像</button>
+            <button type="button" className="btn btn-outline btn-sm" onClick={() => fileInputRef.current?.click()}><KemoIcon name="camera" size={15} />选择头像</button>
             <button type="button" className="btn btn-outline btn-sm" disabled={!selectedAvatar || avatarMutation.isPending} onClick={() => selectedAvatar && avatarMutation.mutate(selectedAvatar)}>{avatarMutation.isPending ? '正在上传…' : '上传并覆盖'}</button>
           </div>
           <p className="faint" style={{ fontSize: 'var(--t-2xs)', marginTop: 'var(--s-3)' }}>{selectedAvatar ? `${selectedAvatar.name} · ${formatBytes(selectedAvatar.size)}` : 'PNG / JPEG / GIF / WebP，最大 5 MB'}</p>
@@ -192,8 +193,10 @@ function SoulEditor({
     <div className="editor-body">
       {!editable && <div className="banner banner-warning" style={{ marginBottom: 'var(--s-4)' }}>全局人格为所有用户共享的安全底线，界面不提供保存入口。</div>}
       <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--s-2)', marginBottom: 'var(--s-3)' }} aria-label={`${title}操作`}>
-        <div className="segments"><button type="button" className={`segment ${mode === 'preview' ? 'is-active' : ''}`} aria-label={`预览${title}`} onClick={() => setMode('preview')}><Eye size={14} />{tr("预览")}</button>
-          <button type="button" disabled={!editable} className={`segment ${mode === 'edit' ? 'is-active' : ''}`} aria-label={`编辑${title}`} onClick={() => setMode('edit')}><Pencil size={14} />{tr("编辑")}</button></div>
+        <div className="segments"><button type="button" className={`segment ${mode === 'preview' ? 'is-active' : ''}`} aria-label={`预览${title}`}
+          aria-pressed={mode === 'preview'} onClick={() => setMode('preview')}><KemoIcon name="eye" size={14} />{tr("预览")}</button>
+          <button type="button" disabled={!editable} className={`segment ${mode === 'edit' ? 'is-active' : ''}`} aria-label={`编辑${title}`}
+            aria-pressed={mode === 'edit'} onClick={() => setMode('edit')}><KemoIcon name="edit" size={14} />{tr("编辑")}</button></div>
         <div className="spacer" />{!editable && <span className="badge">{tr("只读")}</span>}
       </div>
     {editable && mode === 'edit'
@@ -202,8 +205,8 @@ function SoulEditor({
     </div><div className="editor-foot profile-editor-foot">
       <span className="profile-editor-meta"><FilePenLine size={13} />{draft.length.toLocaleString()} / {MAX_SOUL_CHARS.toLocaleString()} 字符 · {updatedAt ? `更新于 ${formatDateTime(updatedAt)}` : '尚无文件'}</span>
       <div className="profile-editor-actions">
-      <button className="btn btn-ghost btn-sm" type="button" aria-label={`下载${title}`} onClick={download}><Download size={14} />下载草稿</button>
-      {editable && <button type="button" className="btn btn-primary btn-sm" disabled={!changed || invalid || saving} onClick={onSave}><Save size={14} />{saving ? tr('正在保存…') : missing ? '创建人格文件' : '保存用户人格'}</button>}
+      <button className="btn btn-ghost btn-sm" type="button" aria-label={`下载${title}`} onClick={download}><KemoIcon name="download" size={14} />下载草稿</button>
+      {editable && <button type="button" className="btn btn-primary btn-sm" disabled={!changed || invalid || saving} onClick={onSave}><KemoIcon name="save" size={14} />{saving ? tr('正在保存…') : missing ? '创建人格文件' : '保存用户人格'}</button>}
       </div>
     </div>
   </article>

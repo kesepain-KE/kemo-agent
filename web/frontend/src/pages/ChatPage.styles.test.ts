@@ -162,11 +162,10 @@ describe('ChatPage guidance styles', () => {
   })
 
   it('keeps the 16px spacing next to guidance without leaving a collapsed gap', () => {
-    expect(production).toContain([
-      '.assistant-response + .guidance-message,',
-      '.guidance-message + .assistant-response { margin-top: 16px; }',
-      '.assistant-processing:has(+ .assistant-response) > :is(.assistant-response, .guidance-message):last-child { margin-bottom: 16px; }',
-    ].join('\n'))
+    const adjacentRule = production.match(/\.assistant-response \+ \.guidance-message,[^{]*\{[^}]*\}/)?.[0] ?? ''
+    expect(adjacentRule).toContain('.guidance-message + .assistant-response')
+    expect(adjacentRule).toContain('margin-top: 16px;')
+    expect(production).toContain('.assistant-processing:has(+ .assistant-response) > :is(.assistant-response, .guidance-message):last-child { margin-bottom: 16px; }')
   })
 })
 
@@ -240,5 +239,7 @@ describe('ChatPage active plan dock styles', () => {
     expect(recordRule).toContain('padding: 10px 12px')
     expect(mobileRule).toContain('padding: 9px 10px')
     expect(production).toContain('.task-plan-record-progress { display: none; }')
+    expect(production).toContain('.task-plan-record + .assistant-response,')
+    expect(production).toContain('.task-plan-record + .assistant-processing:not([hidden]) > .assistant-response:first-child { margin-top: 16px; }')
   })
 })

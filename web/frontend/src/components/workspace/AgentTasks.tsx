@@ -5,6 +5,7 @@ import { cancelAgentTask, getAgentTask, getAgentTasks, guideAgentTask, type Agen
 import { t, useLanguage } from '../../i18n'
 import { openWorkspaceAgentTask, openWorkspaceAgents, openWorkspacePath } from '../../store/workspace'
 import { formatDateTime } from '../ModuleUi'
+import { KemoIcon } from '../../reference/ReferenceIcon'
 import { GlobalConfirmDialog } from '../GlobalConfirmDialog'
 import { AgentTimeline } from './AgentTimeline'
 import { AgentTaskResult } from './AgentTaskResult'
@@ -33,16 +34,24 @@ function Badge({ task }: { task: AgentTask }) {
 export function AgentTasks({ user, sessionId, active }: { user: string; sessionId: string; active: boolean }) {
   useLanguage()
   const [page, setPage] = useState(1)
+  const [refreshing, setRefreshing] = useState(false)
   useEffect(() => setPage(1), [sessionId])
   const query = useQuery({
     queryKey: ['workspace-agents', user, sessionId, page],
     queryFn: () => getAgentTasks(user, sessionId, page), enabled: active && Boolean(user && sessionId),
     retry: false, refetchInterval: active ? 1500 : false,
   })
+  const refresh = async () => {
+    setRefreshing(true)
+    try { await query.refetch() } finally { setRefreshing(false) }
+  }
   return <>
     <div className={styles.toolbar}><Bot size={16} /><strong>{t('智能体任务')}</strong>
       <span className={styles.status}>{t('当前对话')} · {query.data?.total ?? 0}</span>
-      <button className={styles.icon} aria-label={t('刷新任务')} onClick={() => void query.refetch()} disabled={!sessionId || query.isFetching}><RefreshCw size={15} /></button>
+      <button type="button" className={styles.icon} aria-label={t('刷新任务')} title={t('刷新任务')}
+        aria-busy={refreshing && query.isFetching || undefined} onClick={() => void refresh()} disabled={!sessionId || query.isFetching}>
+        <KemoIcon name="refresh" />
+      </button>
     </div>
     <p className={styles.hint}>{t('后台提交不代表完成；必要子任务退出并由主智能体处理结果后，主任务才会结束。关闭标签不会停止任务。')}</p>
     {query.isError && <div className={styles.notice} role="alert">{query.error.message}</div>}

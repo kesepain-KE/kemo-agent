@@ -1,13 +1,13 @@
 import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { Check, ChevronDown, Save } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { useAnchoredPopover } from '../hooks/useAnchoredPopover'
+import { KemoIcon } from '../reference/ReferenceIcon'
 import type { KemoModelCapabilitiesResponse } from '../types/api'
 import { normalizeKemoReasoningEffort, normalizeReasoningEffort, type ReasoningEffort } from '../reasoningEffort'
 import { useUiStore } from '../store/ui'
 
-export type SettingsTab = 'appearance' | 'provider' | 'users' | 'memory' | 'permissions' | 'runtime' | 'advanced' | 'version'
+export type SettingsTab = 'appearance' | 'provider' | 'users' | 'memory' | 'permissions' | 'runtime' | 'advanced' | 'version' | 'about' | 'licenses' | 'developer'
 export type ProviderType = 'chat' | 'kemo'
 export type VisionRoutingMode = 'auto' | 'main' | 'dedicated'
 export type MultimodalKey = 'vision' | 'image_generation' | 'image_edit' | 'audio_transcription' | 'speech_generation' | 'speech_to_speech' | 'video_understanding' | 'video_generation' | 'file_understanding'
@@ -33,7 +33,7 @@ export interface UserConfigDraft {
   expand: { shared_whitelist: string[]; global_whitelist: string[]; prompt_injection: boolean }
   perception: { global_whitelist: string[]; prompt_injection: boolean }
   plugins: { whitelist: string[]; permissions: string[] }
-  task_plan: { auto_accept: boolean }
+  task_plan: { auto_accept: boolean; auto_accept_on_timeout: boolean }
   interactive_decisions: { enabled: boolean }
 }
 
@@ -57,15 +57,18 @@ export interface SaveRequest {
   providerDiscovery?: ProviderType
 }
 
-export const settingsTabs: Array<{ id: SettingsTab; label: string }> = [
-  { id: 'appearance', label: '外观与主题' },
-  { id: 'provider', label: '模型与 Provider' },
-  { id: 'users', label: '用户切换' },
-  { id: 'memory', label: '记忆与上下文' },
-  { id: 'permissions', label: '权限边界' },
-  { id: 'runtime', label: '运行限制' },
-  { id: 'advanced', label: '高级配置' },
-  { id: 'version', label: '版本查看' },
+export const settingsTabs: Array<{ id: SettingsTab; label: string; icon: string }> = [
+  { id: 'appearance', label: '外观与主题', icon: 'palette' },
+  { id: 'provider', label: '模型与 Provider', icon: 'cpu' },
+  { id: 'users', label: '用户切换', icon: 'users' },
+  { id: 'memory', label: '记忆与上下文', icon: 'archive' },
+  { id: 'permissions', label: '权限边界', icon: 'shieldCheck' },
+  { id: 'runtime', label: '运行限制', icon: 'sliders' },
+  { id: 'advanced', label: '高级配置', icon: 'wrench' },
+  { id: 'version', label: '版本查看', icon: 'package' },
+  { id: 'about', label: '关于 Kemo', icon: 'info' },
+  { id: 'licenses', label: '开源许可', icon: 'knowledge' },
+  { id: 'developer', label: '开发者介绍', icon: 'profile' },
 ]
 
 const settingsTabIds = new Set<SettingsTab>(settingsTabs.map((item) => item.id))
@@ -220,7 +223,10 @@ export function buildUserDraft(config: Record<string, unknown>, defaults: Record
         ? stringList(plugins.permissions)
         : ['read', 'write', 'delete', 'external'],
     },
-    task_plan: { auto_accept: booleanValue(taskPlan.auto_accept, false) },
+    task_plan: {
+      auto_accept: booleanValue(taskPlan.auto_accept, false),
+      auto_accept_on_timeout: booleanValue(taskPlan.auto_accept_on_timeout, false),
+    },
     interactive_decisions: { enabled: booleanValue(record(config.interactive_decisions).enabled, false) },
   }
 }
@@ -330,7 +336,7 @@ export function ProviderSelect({ value, onChange }: { value: ProviderType; onCha
       aria-haspopup="listbox"
       onClick={() => setOpen((current) => !current)}
     >
-      <span><strong>{value}</strong><small>{value === 'chat' ? 'OpenAI Chat 兼容' : 'Kemo 原生协议'}</small></span><ChevronDown size={16} />
+      <span><strong>{value}</strong><small>{value === 'chat' ? 'OpenAI Chat 兼容' : 'Kemo 原生协议'}</small></span><KemoIcon name="chevronDown" size={16} />
     </button>
     {open && createPortal(<div ref={popoverRef} style={{ ...position, zIndex: 85 }} className="config-select-popover" id="provider-type-options" role="listbox" aria-label="Provider 类型选项">
       {options.map((option) => <button
@@ -341,7 +347,8 @@ export function ProviderSelect({ value, onChange }: { value: ProviderType; onCha
         key={option.value}
         onClick={() => { onChange(option.value); setOpen(false) }}
       >
-        <span><strong>{option.label}</strong><small>{option.description}</small></span>{value === option.value ? <Check size={16} /> : <i />}
+        <span><strong>{option.label}</strong><small>{option.description}</small></span>
+        {value === option.value ? <KemoIcon name="check" size={16} className="ki-on-show" /> : <i aria-hidden="true" />}
       </button>)}
     </div>, document.body)}
   </div>
@@ -396,7 +403,7 @@ export function VisionRoutingSelect({ value, onChange }: { value: VisionRoutingM
         }
       }}
     >
-      <span><strong>{selected.label}</strong><small>{selected.description}</small></span><ChevronDown size={16} />
+      <span><strong>{selected.label}</strong><small>{selected.description}</small></span><KemoIcon name="chevronDown" size={16} />
     </button>
     {open ? createPortal(<div ref={popoverRef} style={{ ...position, zIndex: 85 }} className="config-select-popover vision-routing-popover" id={listboxId} role="listbox" aria-label="图片路由选项">
       {visionRoutingOptions.map((option) => <button
@@ -411,7 +418,7 @@ export function VisionRoutingSelect({ value, onChange }: { value: VisionRoutingM
         }}
       >
         <span><strong>{option.label}</strong><small>{option.description}</small></span>
-        {value === option.value ? <Check size={16} /> : <i aria-hidden="true" />}
+        {value === option.value ? <KemoIcon name="check" size={16} className="ki-on-show" /> : <i aria-hidden="true" />}
       </button>)}
     </div>, document.body) : null}
   </div>
@@ -433,7 +440,7 @@ export function TagInput({ label, value, onChange }: { label: string; value: str
     setDraft('')
   }
   return <div className="config-tag-input" role="group" aria-label={label}>
-    {value.map((item) => <span className="config-tag" key={item}>{item}<button type="button" aria-label={`移除 ${item}`} onClick={() => onChange(value.filter((entry) => entry !== item))}>×</button></span>)}
+    {value.map((item) => <span className="config-tag" key={item}>{item}<button type="button" aria-label={`移除 ${item}`} onClick={() => onChange(value.filter((entry) => entry !== item))}><KemoIcon name="close" size={12} className="config-tag-remove" /></button></span>)}
     <input
       aria-label={`${label}输入`}
       value={draft}
@@ -456,5 +463,10 @@ export function ConfigSaveBar({ label, description, pending, saved, onSave }: { 
   useLanguage()
   const localizedLabel = tr(label)
   const savedLabel = label.replace(/^保存/, '') + ' 已保存'
-  return <div className="settings-savebar"><span><strong>{saved ? tr(savedLabel) : localizedLabel}</strong><small>{tr(description)}</small></span><button className="module-btn primary" disabled={pending} onClick={onSave}><Save size={14} />{pending ? tr('保存中…') : localizedLabel}</button></div>
+  return <div className="settings-savebar">
+    <span><strong>{saved ? tr(savedLabel) : localizedLabel}</strong><small>{tr(description)}</small></span>
+    <button type="button" className="module-btn primary" disabled={pending} aria-busy={pending} onClick={onSave}>
+      <KemoIcon name={pending ? 'spinner' : 'save'} size={14} />{pending ? tr('保存中…') : localizedLabel}
+    </button>
+  </div>
 }

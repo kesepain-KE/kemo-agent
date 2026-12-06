@@ -1,7 +1,6 @@
-import { Pin, Star } from 'lucide-react'
 import type { SessionSummary } from '../types/api'
 import { t, useLanguage } from '../i18n'
-import { ReferenceIcon } from '../reference/ReferenceIcon'
+import { KemoIcon, ReferenceIcon } from '../reference/ReferenceIcon'
 import { SessionActions, type SessionActionCallbacks } from './SessionActions'
 import styles from './SessionActions.module.css'
 import { sessionDisplayName } from '../utils/sessionDisplayName'
@@ -26,8 +25,8 @@ export function RecentSessionList({ sessions, activeSessionId, switching, runnin
         onClick={() => onOpen(session.session_id)} disabled={switching || running}
         title={displayName}>
         <ReferenceIcon name="chat" small /><span className="si-title">{displayName || t('未命名对话')}</span>
-        {session.pinned && <Pin size={12} className={styles.badge} aria-label={t('已置顶')} />}
-        {session.favorite && <Star size={12} className={styles.badge} fill="currentColor" aria-label={t('已收藏')} />}
+        {session.pinned && <KemoIcon name="pin" size={12} className={styles.badge} label={t('已置顶')} />}
+        {session.favorite && <KemoIcon name="star" size={12} className={styles.badge} filled label={t('已收藏')} />}
         {session.summary_status === 'failed' && <span className="dot dot-warning" />}
         <span className="si-time">{session.integration_count || 0} 次整合</span>
       </button>{trigger}

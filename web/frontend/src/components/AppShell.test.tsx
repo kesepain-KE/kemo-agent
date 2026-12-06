@@ -960,6 +960,28 @@ describe('新建对话关键路径', () => {
 })
 
 describe('AppShell navigation', () => {
+  it('使用新版侧栏图标，选择或重复点击当前入口会重播图标而保留导航链接', async () => {
+    renderApp('/chat?user=kesepain&session=s1', <p>对话页</p>, <h1>配置页</h1>)
+    const nav = within(screen.getByLabelText('主导航'))
+    expect(nav.getAllByRole('link')).toHaveLength(13)
+    expect(nav.getByRole('link', { name: '任务中枢' }).querySelector('.ki-draw-2')).not.toBeNull()
+    expect(nav.getByRole('link', { name: '记忆' }).querySelector('.ki-mem-back')).not.toBeNull()
+    expect(nav.getByRole('link', { name: '外部消息' }).querySelector('.ki-message-bubble rect')).not.toBeNull()
+    expect(nav.getByRole('link', { name: '运行诊断' }).querySelector('.ki-ekg-path')).not.toBeNull()
+    expect(nav.getByRole('link', { name: '对话', current: 'page' })).toBeInTheDocument()
+
+    const settings = nav.getByRole('link', { name: '配置' })
+    const before = settings.querySelector('svg')
+    fireEvent.click(settings)
+    await screen.findByRole('heading', { name: '配置页' })
+    expect(nav.getByRole('link', { name: '配置', current: 'page' })).toBe(settings)
+    expect(settings).toHaveAttribute('data-icon-playing', 'true')
+    const first = settings.querySelector('svg')
+    expect(first).not.toBe(before)
+    fireEvent.click(settings)
+    expect(settings.querySelector('svg')).not.toBe(first)
+  })
+
   it('加载真实用户并展示空聊天入口', async () => {
     renderApp('/chat')
     await waitFor(() => expect(screen.getAllByText('kesepain').length).toBeGreaterThan(0))
@@ -3143,23 +3165,28 @@ describe('AppShell navigation', () => {
     server.use(
       http.get('/api/users/kesepain/tasks', () => HttpResponse.json({
         user: 'kesepain', summary: { active_plans: 1, waiting_plans: 0, enabled_crons: 0, completed_plans: 0 },
-        plans: [{ ...plan, status: started ? closed ? 'completed' : 'running' : status }],
+        plans: [{ ...plan, status: started ? closed ? 'completed' : 'running' : status,
+          revision: closed ? 4 : started ? 3 : plan.revision }],
         cron_tasks: [], executions: [],
       })),
       http.get('/api/users/kesepain/sessions/s1/history', () => HttpResponse.json(cardHistory({
         user: 'kesepain', source: 'web', session_id: 's1',
         messages: [
           { role: 'user', content: '创建验收计划' },
-          { role: 'assistant', content: '计划已经创建' },
+          { role: 'assistant', content: '计划已经创建', level: 'interim' },
           ...(started ? [
             { role: 'user' as const, content: `【任务计划连续执行】\n计划 ID：${plan.plan_id}` },
             { role: 'assistant' as const, content: closed ? '续跑已完成' : '', level: closed ? 'final' as const : 'interim' as const },
           ] : []),
         ],
         integrations: [
-          { integration_number: 1 },
+          { integration_number: 1, task_plan_id: plan.plan_id, task_plan_stage: 'creation',
+            usage: { prompt_tokens: 10, completion_tokens: 2 } },
           ...(started ? [{ integration_number: 2, response_closed: closed, tool_calls: 2,
-            usage: { input_tokens: 20, output_tokens: 10, provider_request_count: 3 } }] : []),
+            task_plan_id: plan.plan_id, task_plan_stage: 'execution' as const,
+            usage: { input_tokens: 20, output_tokens: 10, provider_request_count: 3 },
+            ...(closed ? { task_plan_total: { elapsed_ms: 100, usage: { prompt_tokens: 30, completion_tokens: 12, provider_request_count: 3 } } } : {}),
+          }] : []),
         ],
         integration_traces: started ? [{ integration_number: 2, reasoning: '续跑思考',
           tools: tools.map(tool => ({ ...tool, status: 'completed',
@@ -3180,6 +3207,8 @@ describe('AppShell navigation', () => {
 
     const app = renderApp('/chat?user=kesepain&session=s1')
     await screen.findByText('计划已经创建')
+    expect(screen.queryByRole('group', { name: /运行统计/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '复制智能体回复' })).not.toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: '消息内容' })).toHaveValue('')
     fireEvent.click(await screen.findByRole('button', { name: status === 'paused' ? '继续执行' : '批准执行' }))
     await waitFor(() => expect(requests).toHaveLength(1))
@@ -3205,7 +3234,9 @@ describe('AppShell navigation', () => {
       )?.pages[0].pagination.integration_count).toBe(2))
       expect(screen.getAllByText('get_current_time', { exact: true })).toHaveLength(1)
       expect(screen.getAllByText('task_plan', { exact: true })).toHaveLength(1)
-      await waitFor(() => expect(screen.getAllByText(reasoningText('续跑思考'))).toHaveLength(1))
+      const reasoning = await screen.findByText(reasoningText('续跑思考'))
+      expect(reasoning.closest('.msg.is-assistant')).toBe(screen.getByText('计划已经创建').closest('.msg.is-assistant'))
+      expect(screen.queryByRole('group', { name: /运行统计/ })).not.toBeInTheDocument()
       expect(screen.queryByText(/【任务计划连续执行】/)).not.toBeInTheDocument()
     } finally {
       closed = true
@@ -3220,7 +3251,10 @@ describe('AppShell navigation', () => {
       expect(screen.getByText(assistantText('续跑已完成'))).toBeInTheDocument()
       expect(screen.getAllByText('get_current_time', { exact: true })).toHaveLength(1)
       expect(screen.getAllByText('task_plan', { exact: true })).toHaveLength(1)
-      expect(screen.getAllByRole('group', { name: '第 2 轮运行统计' })).toHaveLength(1)
+      expect(screen.getAllByRole('group', { name: /运行统计/ })).toHaveLength(1)
+      const usage = screen.getByRole('group', { name: '任务计划运行统计' })
+      expect(within(usage).getByText('30')).toBeInTheDocument()
+      expect(screen.getAllByRole('button', { name: '复制智能体回复' })).toHaveLength(1)
     })
     expect(requests).toHaveLength(1)
   })
@@ -3247,13 +3281,16 @@ describe('AppShell navigation', () => {
         user: 'kesepain', source: 'web', session_id: 's1',
         messages: [
           { role: 'user', content: '创建任务计划' },
-          { role: 'assistant', content: '新计划已生成：完整步骤' },
+          { role: 'assistant', content: '新计划已生成：完整步骤', level: 'interim' },
           { role: 'user', content: '【任务计划连续执行】\n计划 ID：plan_12345678\n起始步骤：step_1' },
           { role: 'assistant', content: '任务计划执行完成。' },
         ],
         integrations: [
-          { integration_number: 1, usage: { prompt_tokens: 10, completion_tokens: 2 }, elapsed_ms: 10, tool_calls: 1, guidance: [] },
-          { integration_number: 2, usage: { prompt_tokens: 20, completion_tokens: 4 }, elapsed_ms: 20, tool_calls: 1, guidance: ['执行时补充说明'] },
+          { integration_number: 1, task_plan_id: pendingPlan.plan_id, task_plan_stage: 'creation',
+            usage: { prompt_tokens: 10, completion_tokens: 2 }, elapsed_ms: 10, tool_calls: 1, guidance: [] },
+          { integration_number: 2, task_plan_id: pendingPlan.plan_id, task_plan_stage: 'execution',
+            usage: { prompt_tokens: 20, completion_tokens: 4 }, elapsed_ms: 20, tool_calls: 1, guidance: ['执行时补充说明'],
+            task_plan_total: { usage: { prompt_tokens: 30, completion_tokens: 6 }, elapsed_ms: 30 } },
         ],
         integration_traces: [{
           integration_number: 1, reasoning: '', tools: [{
@@ -3273,7 +3310,8 @@ describe('AppShell navigation', () => {
     const executionTurn = screen.getByText('任务计划执行完成。').closest('.msg.is-assistant')
     expect(executionTurn).not.toBeNull()
     expect(executionTurn).toContainElement(planCard)
-    const usage = within(executionTurn as HTMLElement).getByRole('group', { name: '第 2 轮运行统计' })
+    const usage = within(executionTurn as HTMLElement).getByRole('group', { name: '任务计划运行统计' })
+    expect(screen.getAllByRole('group', { name: /运行统计/ })).toHaveLength(1)
     const guidance = within(executionTurn as HTMLElement).getByText('执行时补充说明').closest<HTMLElement>('.guidance-message')
     if (!guidance) throw new Error('expected archived guidance card')
     const body = executionTurn!.querySelector('.msg-body')!
@@ -4386,8 +4424,13 @@ describe('AppShell navigation', () => {
   })
 
   it('运行限制展示并保存多层并发与反压配置', async () => {
-    const captured: { globalChanges?: Record<string, unknown> } = {}
+    const captured: { globalChanges?: Record<string, unknown>; userChanges?: Record<string, unknown> } = {}
     server.use(
+      http.patch('/api/users/kesepain/config', async ({ request }) => {
+        const payload = await request.json() as { changes: Record<string, unknown> }
+        captured.userChanges = payload.changes
+        return HttpResponse.json({ user: 'kesepain', config: payload.changes, redacted_paths: [], updated: true })
+      }),
       http.patch('/api/global-config', async ({ request }) => {
         const payload = await request.json() as { changes: Record<string, unknown> }
         captured.globalChanges = payload.changes
@@ -4407,7 +4450,10 @@ describe('AppShell navigation', () => {
     expect(screen.getByRole('spinbutton', { name: '定时任务历史保留天数' })).toHaveValue(7)
     expect(screen.getByRole('switch', { name: 'Cron 自动退避' })).toBeChecked()
     expect(screen.getByRole('slider', { name: '退避触发阈值' })).toHaveValue('0.2')
+    const timedApproval = screen.getByRole('switch', { name: '审批超时后继续执行' })
+    expect(timedApproval).not.toBeChecked()
 
+    fireEvent.click(timedApproval)
     fireEvent.change(screen.getByRole('spinbutton', { name: '最大并发请求数' }), { target: { value: '12' } })
     fireEvent.change(screen.getByRole('spinbutton', { name: 'Web 排队槽位上限' }), { target: { value: '7' } })
     fireEvent.change(screen.getByRole('spinbutton', { name: '单个工具最大连续使用上限' }), { target: { value: '9' } })
@@ -4426,6 +4472,8 @@ describe('AppShell navigation', () => {
     expect(tools.invalid_tool_arguments_retries).toBe(3)
     const cron = captured.globalChanges?.cron as Record<string, unknown>
     expect(cron.history_retention_days).toBe(14)
+    expect(captured.userChanges?.task_plan).toMatchObject({ auto_accept: false, auto_accept_on_timeout: true })
+    expect(captured.globalChanges?.task_plan).not.toHaveProperty('auto_accept_on_timeout')
   })
 
   it('拓展与感知仅配置注入闸门，不暴露旧的实时注入选项', async () => {

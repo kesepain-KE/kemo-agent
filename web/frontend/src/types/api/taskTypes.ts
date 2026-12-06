@@ -19,6 +19,7 @@ export interface PlanSummary {
   description: string
   status: string
   auto_accept: boolean
+  approval_deadline?: number
   reminder: string
   source: string
   session_id: string

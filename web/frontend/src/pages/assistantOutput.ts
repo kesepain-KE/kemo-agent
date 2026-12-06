@@ -1,5 +1,64 @@
 import type { ChatItem } from '../types/api'
 
+export type ConversationBlock =
+  | { id: string; kind: 'user'; item: Extract<ChatItem, { kind: 'message' }> }
+  | { id: string; kind: 'assistant'; items: ChatItem[]; planId?: string; planTail?: true }
+
+export function groupConversationItems(items: ChatItem[]): ConversationBlock[] {
+  const blocks: ConversationBlock[] = []
+  let activeAssistant: Extract<ConversationBlock, { kind: 'assistant' }> | null = null
+  let currentUserId = 'opening'
+  let assistantSequence = 0
+
+  const flushAssistant = () => {
+    if (activeAssistant?.items.some(item => item.kind !== 'execution_marker')) blocks.push(activeAssistant)
+    activeAssistant = null
+  }
+
+  const assistant = () => {
+    if (!activeAssistant) {
+      assistantSequence += 1
+      activeAssistant = { id: `assistant_turn_${currentUserId}_${assistantSequence}`, kind: 'assistant', items: [] }
+    }
+    return activeAssistant
+  }
+  const continuesPlan = (id: string) => id && activeAssistant?.planId === id
+
+  for (const item of items) {
+    if (item.kind === 'execution_marker') {
+      if (!continuesPlan(item.planId)) {
+        flushAssistant()
+        currentUserId = item.id
+        assistantSequence = 0
+      }
+      const block = assistant()
+      block.planId = item.planId
+      block.items.push(item)
+      continue
+    }
+    if (item.kind === 'message' && item.role === 'user') {
+      flushAssistant()
+      currentUserId = item.id
+      assistantSequence = 0
+      blocks.push({ id: item.id, kind: 'user', item })
+      continue
+    }
+    const block = assistant()
+    if (item.kind === 'plan_creation') block.planId = item.planId
+    block.items.push(item)
+  }
+  flushAssistant()
+  const shownPlans = new Set<string>()
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const block = blocks[i]
+    if (block.kind !== 'assistant' || !block.planId || shownPlans.has(block.planId)) continue
+    shownPlans.add(block.planId)
+    block.planTail = true
+    block.id = `assistant_plan_${block.planId}`
+  }
+  return blocks
+}
+
 export type OutputItem = { item: ChatItem; reveal: boolean; toolBoundary?: string }
 
 type OutputSection =
@@ -12,8 +71,12 @@ export function groupAssistantOutput(items: ChatItem[], finalMessage?: ChatItem,
   let reasoning: { items: OutputItem[]; index: number } | undefined
 
   for (const item of items) {
+    if (item.kind === 'execution_marker') {
+      reasoning = undefined
+      continue
+    }
     if (item.kind === 'usage' || item.kind === 'subagent_progress'
-      || item.kind === 'context_compression' || item.kind === 'execution_marker' || item.kind === 'guidance_handoff'
+      || item.kind === 'context_compression' || item.kind === 'plan_creation' || item.kind === 'guidance_handoff'
       || item.kind === 'guidance' && !item.finalized
       || item.kind === 'task_plan' && item.presentation === 'reference') continue
     const reveal = revealItems?.includes(item) ?? false

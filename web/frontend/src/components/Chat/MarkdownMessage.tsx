@@ -1,6 +1,6 @@
 import { t as tr, useLanguage } from '../../i18n'
 import { createContext, type HTMLAttributes, type ReactNode, memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { Check, Copy, TriangleAlert } from 'lucide-react'
+import { KemoIcon } from '../../reference/ReferenceIcon'
 import ReactMarkdown, { type Components, type UrlTransform } from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
 import rehypeKatex from 'rehype-katex'
@@ -194,7 +194,7 @@ function CodeBlock({ code, children, preProps }: {
   }
 
   const label = copyState === 'copied' ? tr('已复制') : copyState === 'error' ? tr('复制失败') : tr('复制')
-  const Icon = copyState === 'copied' ? Check : copyState === 'error' ? TriangleAlert : Copy
+  const icon = copyState === 'copied' ? 'check' : copyState === 'error' ? 'alert' : 'copy'
 
   return (
     <div className={styles.codeBlockWrapper}>
@@ -206,7 +206,7 @@ function CodeBlock({ code, children, preProps }: {
         aria-label={label}
         title={label}
       >
-        <Icon size={14} aria-hidden="true" />
+        <KemoIcon name={icon} size={14} />
         <span aria-live="polite">{label}</span>
       </button>
       <pre {...preProps}>{children}</pre>

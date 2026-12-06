@@ -2,11 +2,11 @@ import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, ChevronDown, LoaderCircle, RefreshCw, Search } from 'lucide-react'
+import { Check, Search } from 'lucide-react'
 import { ApiError, getChatProviderModels, getKemoProviderModels } from '../api/client'
 import type { ProviderSummary } from '../types/api'
 import { providerSaveFilter, saveUserConfig } from '../providerConfigSave'
-import { ReferenceIcon } from '../reference/ReferenceIcon'
+import { KemoIcon } from '../reference/ReferenceIcon'
 import styles from './ComposerModelSelect.module.css'
 
 interface ComposerModelSelectProps {
@@ -149,8 +149,8 @@ export function ComposerModelSelect({ user, provider, disabled = false }: Compos
       onKeyDown={(event) => {
         if (event.key === 'ArrowDown' && !open && !blocked) { event.preventDefault(); openPicker() }
       }}>
-      <ReferenceIcon name="cpu" small /><span>{provider?.model || tr('尚未配置模型')}</span>
-      {pendingModel ? <LoaderCircle className={styles.spinner} size={13} /> : <ChevronDown size={13} />}
+      <KemoIcon name="cpu" size={14} /><span>{provider?.model || tr('尚未配置模型')}</span>
+      <KemoIcon name={pendingModel ? 'spinner' : 'chevronDown'} size={13} />
     </button>
     {pendingModel && <span className={styles.status} role="status">{tr('正在切换到 {model}', { model: pendingModel })}</span>}
     {save.isError && <span className={styles.error} role="alert">{tr('模型切换失败，已保留原模型，请重试。')}</span>}
@@ -159,9 +159,10 @@ export function ComposerModelSelect({ user, provider, disabled = false }: Compos
         role="dialog" aria-label={tr("切换对话模型")}>
         <header className={styles.header}>
           <div><strong>{tr("切换模型")}</strong><small>{protocol === 'kemo' ? tr('KEMO · 内置模型目录') : tr('Chat · 模型 API 列表')}</small></div>
-          <button type="button" aria-label={tr("刷新模型列表")} title={tr("刷新模型列表")}
-            disabled={modelsQuery.isFetching || configSaving} onClick={() => { void refreshModels() }}>
-            <RefreshCw size={15} className={modelsQuery.isFetching ? styles.spinner : ''} />
+          <button type="button" className={styles.refresh} aria-label={tr("刷新模型列表")} title={tr("刷新模型列表")}
+            aria-busy={modelsQuery.isFetching || undefined} disabled={modelsQuery.isFetching || configSaving}
+            onClick={() => { void refreshModels() }}>
+            <KemoIcon name="refresh" />
           </button>
         </header>
         <label className={styles.search}><Search size={15} />

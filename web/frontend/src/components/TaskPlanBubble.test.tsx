@@ -55,6 +55,18 @@ describe('TaskPlanBubble', () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   })
 
+  it('待批准卡片只显示服务端实际设置的超时，不由浏览器批准', () => {
+    const deadline = new Date('2026-12-06T01:30:00Z')
+    const onApprove = vi.fn()
+    const props = { title: '审批超时验收', status: 'pending' as const, steps: [], onApprove }
+    const { container, rerender } = render(<TaskPlanBubble {...props} />)
+    expect(container.querySelector('time')).toBeNull()
+    rerender(<TaskPlanBubble {...props} approvalDeadline={deadline.getTime() / 1000} />)
+    expect(container.querySelector('time')).toHaveAttribute('datetime', deadline.toISOString())
+    expect(screen.getByRole('button', { name: '拒绝' })).toBeInTheDocument()
+    expect(onApprove).not.toHaveBeenCalled()
+  })
+
   it('长计划保留全部步骤和卡片内的暂停入口', () => {
     render(<TaskPlanBubble
       title="长计划"

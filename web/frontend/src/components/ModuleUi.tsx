@@ -1,10 +1,12 @@
 import type { ReactNode } from 'react'
 import { t, useLanguage } from '../i18n'
 import { useUiStore } from '../store/ui'
-import { AlertCircle, Inbox, RefreshCw } from 'lucide-react'
+import { AlertCircle, Inbox } from 'lucide-react'
+import { KemoIcon } from '../reference/ReferenceIcon'
 
 export function RefreshActionButton({
   pending,
+  disabled = false,
   label,
   pendingLabel,
   onClick,
@@ -12,14 +14,15 @@ export function RefreshActionButton({
   iconSize = 15,
 }: {
   pending: boolean
+  disabled?: boolean
   label: string
   pendingLabel: string
   onClick: () => void
   className?: string
   iconSize?: number
 }) {
-  return <button type="button" className={className} disabled={pending} aria-busy={pending} onClick={onClick}>
-    <RefreshCw size={iconSize} className={pending ? 'spin' : ''} />
+  return <button type="button" className={className} disabled={pending || disabled} aria-busy={pending} onClick={onClick}>
+    <KemoIcon name="refresh" size={iconSize} />
     {pending ? pendingLabel : label}
   </button>
 }

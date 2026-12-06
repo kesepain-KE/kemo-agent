@@ -25,8 +25,6 @@
 .toggle { min-height: 30px; flex: 0 0 auto; padding: 0 9px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; border: 1px solid var(--line); border-radius: 9px; color: var(--text-2); background: var(--surface); font-size: .6875rem; font-weight: 720; cursor: pointer; }
 .toggle:hover { border-color: color-mix(in srgb, var(--brand) 38%, var(--line)); color: var(--brand); background: var(--brand-soft); }
 .toggle:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
-.toggle svg { transition: transform .16s ease; }
-.toggle .chevronOpen { transform: rotate(180deg); }
 .content { min-width: 0; min-height: 0; padding-top: 8px; display: grid; gap: var(--composer-aux-card-gap, .5rem); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; border-top: 1px solid color-mix(in srgb, var(--brand) 18%, var(--line)); }
 .followUps, .guidance { min-width: 0; }
 

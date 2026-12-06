@@ -59,7 +59,7 @@ hr { border: none; border-top: 1px solid var(--border-subtle); margin: var(--s-5
 .icon {
   width: 16px; height: 16px;
   flex: none;
-  stroke-width: 1.75;
+  stroke-width: var(--icon-stroke);
   stroke: currentColor;
   fill: none;
   stroke-linecap: round;
@@ -157,11 +157,6 @@ hr { border: none; border-top: 1px solid var(--border-subtle); margin: var(--s-5
   30% { transform: translateY(-4px); opacity: 1; }
 }
 
-@keyframes kemo-pop {
-  0% { transform: scale(0.6); }
-  70% { transform: scale(1.06); }
-  100% { transform: scale(1); }
-}
 @keyframes kemo-stream-text-reveal {
   from { opacity: 0; filter: blur(6px); }
   to { opacity: 1; filter: blur(0); }
@@ -169,7 +164,6 @@ hr { border: none; border-top: 1px solid var(--border-subtle); margin: var(--s-5
 .stream-text-reveal {
   animation: kemo-stream-text-reveal var(--dur-stream-text) var(--ease-out) both;
 }
-.copy-feedback > svg, .copy-feedback-icon { animation: kemo-pop var(--dur-pop) var(--ease-pop) both; }
 
 .anim-in { animation: kemo-rise var(--dur-slow) var(--ease-out) both; }
 .anim-fade { animation: kemo-fade-in var(--dur) var(--ease) both; }

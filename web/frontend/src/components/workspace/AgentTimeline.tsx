@@ -1,4 +1,5 @@
-import { AlertCircle, CheckCircle2, ChevronDown, CircleHelp, CircleSlash, LoaderCircle, Wrench } from 'lucide-react'
+import { AlertCircle, CheckCircle2, CircleHelp, CircleSlash, Wrench } from 'lucide-react'
+import { KemoIcon } from '../../reference/ReferenceIcon'
 import type { AgentTaskEvent } from '../../api/workspace'
 import { t , useLanguage } from '../../i18n'
 import { formatDateTime } from '../ModuleUi'
@@ -42,11 +43,11 @@ function ToolState({ event, label }: { event: AgentTaskEvent; label: string }) {
   const success = ['completed', 'success', 'duplicate_reused'].includes(state)
   const failed = ['failed', 'error', 'timed_out', 'timed_out_running', 'tool_limit', 'result_too_large',
     'temporarily_unavailable', 'retry_reuse_blocked', 'recovery_blocked'].includes(state)
-  const Icon = running ? LoaderCircle : success ? CheckCircle2 : failed ? AlertCircle
+  const Icon = success ? CheckCircle2 : failed ? AlertCircle
     : ['cancelled', 'interrupted'].includes(state) ? CircleSlash : CircleHelp
   return <span className={styles.actionStatus} data-state={running ? 'running' : success ? 'success' : failed ? 'error' : 'unknown'}
     role="img" aria-label={label} title={label}>
-    <Icon size={17} className={running ? 'spin' : undefined} aria-hidden="true" />
+    {running ? <KemoIcon name="spinner" size={17} /> : <Icon size={17} aria-hidden="true" />}
   </span>
 }
 
@@ -70,7 +71,7 @@ export function AgentTimeline({ events, statusLabel }: {
             <span className={styles.argumentSummary} title={argumentSummary}>{argumentSummary}</span>
             <span className={styles.actionMeta}>
               {event.elapsed_ms != null && <span className={styles.elapsed}>{elapsedLabel(event.elapsed_ms)}</span>}
-              <ChevronDown className={styles.chevron} size={15} aria-hidden="true" />
+              <KemoIcon name="chevronDown" size={15} className={styles.chevron} />
               <ToolState event={event} label={status} />
             </span>
           </summary>

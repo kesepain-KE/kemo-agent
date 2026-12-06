@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { afterEach, expect, it, vi } from 'vitest'
 import { server } from '../../test/server'
@@ -51,6 +51,40 @@ it.each([true, false])('keeps partial root activity tied to real execution: %s',
   render(<QueryClientProvider client={client}><AgentTasks user="alice" sessionId="s1" active /></QueryClientProvider>)
   const group = await screen.findByRole('region', { name: '主任务 · partial-root' })
   expect(within(group).getByText('部分完成')).toHaveAttribute('data-active', String(live))
+})
+
+it('shows refresh activity for a manual request but not a background fetch', async () => {
+  let pending: Promise<void> | undefined
+  const hold = () => {
+    let release!: () => void
+    pending = new Promise(resolve => { release = resolve })
+    return release
+  }
+  server.use(http.get('/api/users/alice/workspace/agents', async () => {
+    await pending
+    return HttpResponse.json({ tasks: [], total: 0, total_pages: 1 })
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+  render(<QueryClientProvider client={client}><AgentTasks user="alice" sessionId="s1" active /></QueryClientProvider>)
+  const refresh = screen.getByRole('button', { name: '刷新任务' })
+  await waitFor(() => expect(refresh).toBeEnabled())
+  const finishManual = hold()
+  try {
+    fireEvent.click(refresh)
+    await waitFor(() => expect(refresh).toHaveAttribute('aria-busy', 'true'))
+    expect(refresh).toBeDisabled()
+  } finally { finishManual() }
+  await waitFor(() => expect(refresh).toBeEnabled())
+  expect(refresh).not.toHaveAttribute('aria-busy')
+
+  const finishBackground = hold()
+  const background = client.refetchQueries({ queryKey: ['workspace-agents', 'alice', 's1'] })
+  try {
+    await waitFor(() => expect(refresh).toBeDisabled())
+    expect(refresh).not.toHaveAttribute('aria-busy')
+  } finally { finishBackground() }
+  await background
+  await waitFor(() => expect(refresh).toBeEnabled())
 })
 
 it('pairs only call IDs, preserves parameters on completion, and keeps simultaneous same-name calls distinct', () => {

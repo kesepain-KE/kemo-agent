@@ -1,7 +1,8 @@
 import { t as tr, useLanguage } from '../i18n'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { copyFeedbackDuration } from '../utils/copyFeedback'
-import { AlertCircle, ArrowDownRight, Check, CheckCircle2, ChevronDown, Clock, Copy, LoaderCircle, Square, Wrench } from 'lucide-react'
+import { AlertCircle, ArrowDownRight, CheckCircle2, Clock, Square, Wrench } from 'lucide-react'
+import { KemoIcon } from '../reference/ReferenceIcon'
 import { chooseGuidanceHandoff } from '../api/streamClient'
 import { ApiError } from '../api/transport'
 import type { ChatItem, GuidanceHandoffAction } from '../types/api'
@@ -179,7 +180,7 @@ export const ReasoningTrace = memo(function ReasoningTrace({ item, reveal = fals
   return (
     <article className={`trace ${streaming ? 'streaming' : 'complete'} ${open ? 'open' : ''}`}>
       <button className="trace-head" onClick={toggle} aria-expanded={open}>
-        <span>{streaming ? '正在思考' : '思考过程'}</span><ChevronDown size={15} />
+        <span>{streaming ? '正在思考' : '思考过程'}</span><KemoIcon name="chevronDown" size={15} />
       </button>
       <div className="trace-collapse" inert={!open} aria-hidden={!open}><div>
       <div
@@ -194,7 +195,7 @@ export const ReasoningTrace = memo(function ReasoningTrace({ item, reveal = fals
           {item.content ? <StreamText text={item.content} from={from} /> : '等待内容…'}
         </pre>
         <div className="trace-body-actions">
-          <button className={`event-copy-btn ${copied ? 'copy-feedback' : ''}`} onClick={() => void copy()} disabled={!item.content} aria-label="复制思考过程">{copied ? <Check size={13} /> : <Copy size={13} />}{copied ? tr('已复制') : tr('复制')}</button>
+          <button className={`event-copy-btn ${copied ? 'copy-feedback' : ''}`} onClick={() => void copy()} disabled={!item.content} aria-label="复制思考过程"><KemoIcon name={copied ? 'check' : 'copy'} size={13} />{copied ? tr('已复制') : tr('复制')}</button>
         </div>
       </div>
       </div></div>
@@ -247,15 +248,15 @@ export const ToolCallCard = memo(function ToolCallCard({ item, user = '', sessio
         <span className="tool-call-summary" title={argumentSummary}>{argumentSummary}</span>
         <span className="tool-call-meta">
           <span className="tool-elapsed">{elapsed}</span>
-          <ChevronDown className="tool-call-chevron" size={15} />
+          <KemoIcon name="chevronDown" className="tool-call-chevron" size={15} />
           <span className={`tool-call-status ${item.status}`} aria-label={statusLabel} title={statusLabel}>
-            {item.status === 'running' && <LoaderCircle className="spin tool-running-spinner" size={16} />}
+            {item.status === 'running' && <KemoIcon name="spinner" className="tool-running-spinner" />}
             {item.status === 'success' && <CheckCircle2 size={17} />}
             {item.status === 'handed_off' && statusLabel}
             {item.status === 'error' && <AlertCircle size={17} />}
             {item.status === 'still_running' && <AlertCircle size={17} />}
-            {item.status === 'cancelling' && <LoaderCircle className="spin tool-running-spinner" size={16} />}
-            {item.status === 'cancelled' && <Square size={14} />}
+            {item.status === 'cancelling' && <KemoIcon name="spinner" className="tool-running-spinner" />}
+            {item.status === 'cancelled' && <KemoIcon name="stop" size={14} />}
             {item.status === 'stop_exit_unconfirmed' && <AlertCircle size={17} />}
           </span>
         </span>
@@ -270,7 +271,7 @@ export const ToolCallCard = memo(function ToolCallCard({ item, user = '', sessio
           <div className={`tool-call-panel ${body.result === null ? 'waiting' : ''}`}>
             <label>{['cancelled', 'cancelling', 'stop_exit_unconfirmed'].includes(item.status) ? '结果快照（不完整）' : tr("返回结果")}</label>
             {body.result === null
-              ? <div className="tool-result-waiting"><LoaderCircle className="spin tool-running-spinner" size={14} />工具仍在运行，完成后显示结果</div>
+              ? <div className="tool-result-waiting"><KemoIcon name="spinner" className="tool-running-spinner" size={14} />工具仍在运行，完成后显示结果</div>
               : <pre>{body.result}</pre>}
           </div>
         </div>
@@ -350,7 +351,7 @@ export const UsageCard = memo(function UsageCard({ item }: { item: Extract<ChatI
   const completion = metric(item.usage.completion_tokens)
   const cached = item.usage.cached_prompt_tokens == null ? undefined : metric(item.usage.cached_prompt_tokens)
   const hitRate = item.usage.cache_hit_rate == null ? undefined : metric(item.usage.cache_hit_rate)
-  return <article className="usage-card" role="group" aria-label={`${item.round ? `第 ${item.round} 轮` : '本轮'}运行统计`}>
+  return <article className="usage-card" role="group" aria-label={item.planTotal ? '任务计划运行统计' : `${item.round ? `第 ${item.round} 轮` : '本轮'}运行统计`}>
     <div className="usage-card-head">
       <span className="usage-summary-chip"><small>输入</small><strong>{prompt.toLocaleString()}</strong></span>
       <span className="usage-summary-chip"><small>输出</small><strong>{completion.toLocaleString()}</strong></span>

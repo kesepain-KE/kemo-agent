@@ -521,20 +521,29 @@
 }
 button.model-pill:hover { background: var(--bg-hover); color: var(--text-secondary); border-color: var(--border); }
 
-/* 运行中发送按钮 → 停止 */
 .send-btn {
-  width: 32px; height: 32px;
-  border-radius: var(--r-sm);
-  display: flex; align-items: center; justify-content: center;
+  width: 40px; height: 40px;
+  border: 1px solid var(--accent);
+  border-radius: var(--r-md);
+  display: grid; place-items: center;
   background: var(--accent);
   color: var(--accent-contrast);
-  transition: background var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease);
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease),
+    transform var(--dur) var(--ease-pop), box-shadow var(--dur-fast) var(--ease);
   flex: none;
 }
-.send-btn:hover:not(:disabled) { background: var(--accent-hover); }
-.send-btn:disabled { background: var(--bg-active); color: var(--text-faint); cursor: not-allowed; }
-.send-btn.is-stop { background: var(--danger); }
-.send-btn.is-stop:hover { filter: brightness(1.08); }
+.send-btn:enabled:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+.send-btn:disabled { background: var(--bg-hover); border-color: var(--border-subtle); color: var(--text-faint); cursor: not-allowed; }
+.send-btn .ki-stop-ring { opacity: 0.45; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .send-btn:enabled:hover {
+    transform: translateY(-1px) scale(1.03);
+    box-shadow: 0 6px 16px color-mix(in srgb, var(--accent) 26%, transparent);
+  }
+  .send-btn:where(.is-stop):enabled:hover { transform: scale(1.04); }
+  .send-btn:enabled:active { transform: scale(0.94); box-shadow: none; }
+}
 
 /* 运行状态条（输入坞上方） */
 .run-bar {

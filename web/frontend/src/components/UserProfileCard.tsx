@@ -1,7 +1,7 @@
 import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, LogOut, Settings, UserRound, Users, ExternalLink } from 'lucide-react'
+import { KemoIcon } from '../reference/ReferenceIcon'
 import styles from './UserProfileCard.module.css'
 
 export interface UserProfileOption {
@@ -162,7 +162,7 @@ export function UserProfileCard({
           <span className={styles.userPath}>{userPath}</span>
         </span>
         <span className={`${styles.chevron} ${isOpen ? styles.chevronOpen : ''}`} aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6.5 9L12 14.5L17.5 9" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          <KemoIcon name="chevronDown" size={15} />
         </span>
       </button>
 
@@ -181,12 +181,12 @@ export function UserProfileCard({
         <div className={styles.menuIdentity}>
           <span className={styles.menuAvatar}><AvatarContent username={username} url={avatarUrl} /></span>
           <span><strong>{username}</strong><small>{userPath}</small></span>
-          <Check size={15} aria-hidden="true" />
+          <KemoIcon name="check" size={15} />
         </div>
-        <button type="button" className={styles.menuItem} role="menuitem" onClick={() => runAndClose(onOpenProfile)}><UserRound size={16} /><span>用户资料</span></button>
-        {newUserTabHref && <a className={styles.menuItem} role="menuitem" href={newUserTabHref} target="_blank" rel="noopener noreferrer" onClick={() => setIsOpen(false)}><ExternalLink size={16} /><span>新建此用户标签页</span></a>}
-        <button type="button" className={styles.menuItem} role="menuitem" onClick={() => runAndClose(onOpenUserSwitch)}><Users size={16} /><span>切换用户</span></button>
-        <button type="button" className={styles.menuItem} role="menuitem" onClick={() => runAndClose(onOpenSettings)}><Settings size={16} /><span>用户设置</span></button>
+        <button type="button" className={styles.menuItem} role="menuitem" onClick={() => runAndClose(onOpenProfile)}><KemoIcon name="profile" /><span>用户资料</span></button>
+        {newUserTabHref && <a className={styles.menuItem} role="menuitem" href={newUserTabHref} target="_blank" rel="noopener noreferrer" onClick={() => setIsOpen(false)}><KemoIcon name="externalLink" /><span>新建此用户标签页</span></a>}
+        <button type="button" className={styles.menuItem} role="menuitem" onClick={() => runAndClose(onOpenUserSwitch)}><KemoIcon name="users" /><span>切换用户</span></button>
+        <button type="button" className={styles.menuItem} role="menuitem" onClick={() => runAndClose(onOpenSettings)}><KemoIcon name="settings" /><span>用户设置</span></button>
 
         {switchableUsers.length > 0 && <>
           <div className={styles.divider} />
@@ -210,7 +210,7 @@ export function UserProfileCard({
 
         {onLogout && <>
           <div className={styles.divider} />
-          <button type="button" className={`${styles.menuItem} ${styles.dangerItem}`} role="menuitem" disabled={logoutPending} onClick={() => runAndClose(onLogout)}><LogOut size={16} /><span>{logoutPending ? '正在退出…' : tr('退出登录')}</span></button>
+          <button type="button" className={`${styles.menuItem} ${styles.dangerItem}`} role="menuitem" disabled={logoutPending} onClick={() => runAndClose(onLogout)}><KemoIcon name="logOut" /><span>{logoutPending ? '正在退出…' : tr('退出登录')}</span></button>
         </>}
       </div>, document.body)}
     </div>

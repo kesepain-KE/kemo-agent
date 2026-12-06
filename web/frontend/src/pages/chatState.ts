@@ -8,6 +8,7 @@ import type { ChatItem, HistoryResponse, InputAttachment, MediaArtifact, PlanSum
 import { extractPlanSummary } from './planSummary'
 export { extractPlanSummary } from './planSummary'
 export { buildHistoryItems, mergeHistoryPages } from './chatHistory'
+export { groupConversationItems, type ConversationBlock } from './assistantOutput'
 
 function eventId(prefix: string) {
   return `${prefix}_${randomUUID()}`
@@ -18,62 +19,6 @@ export function isNearScrollBottom(
   threshold = 96,
 ) {
   return metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight <= threshold
-}
-
-export type ConversationBlock =
-  | { id: string; kind: 'user'; item: Extract<ChatItem, { kind: 'message' }> }
-  | { id: string; kind: 'assistant'; items: ChatItem[] }
-
-export function groupConversationItems(items: ChatItem[]): ConversationBlock[] {
-  const blocks: ConversationBlock[] = []
-  let activeAssistant: Extract<ConversationBlock, { kind: 'assistant' }> | null = null
-  let currentUserId = 'opening'
-  let assistantSequence = 0
-
-  const flushAssistant = () => {
-    if (!activeAssistant?.items.length) return
-    blocks.push(activeAssistant)
-    activeAssistant = null
-  }
-
-  for (const item of items) {
-    if (item.kind === 'retry_boundary') {
-      if (!activeAssistant) {
-        assistantSequence += 1
-        activeAssistant = {
-          id: `assistant_turn_${currentUserId}_${assistantSequence}`,
-          kind: 'assistant',
-          items: [],
-        }
-      }
-      activeAssistant.items.push(item)
-      continue
-    }
-    if (item.kind === 'execution_marker') {
-      flushAssistant()
-      currentUserId = item.id
-      assistantSequence = 0
-      continue
-    }
-    if (item.kind === 'message' && item.role === 'user') {
-      flushAssistant()
-      currentUserId = item.id
-      assistantSequence = 0
-      blocks.push({ id: item.id, kind: 'user', item })
-      continue
-    }
-    if (!activeAssistant) {
-      assistantSequence += 1
-      activeAssistant = {
-        id: `assistant_turn_${currentUserId}_${assistantSequence}`,
-        kind: 'assistant',
-        items: [],
-      }
-    }
-    activeAssistant.items.push(item)
-  }
-  flushAssistant()
-  return blocks
 }
 
 export function buildUserMessageMarkers(
@@ -529,14 +474,18 @@ export function reduceRunEvent(items: ChatItem[], event: RunEvent): ChatItem[] {
       : []
     const terminalStatus = String(event.metadata?.status || '').toLowerCase()
     const cancelled = terminalStatus === 'cancelled' || event.metadata?.cancelled === true
-    const limited = terminalStatus === 'limited'
-    const controlledStop = cancelled || limited
+    const stopReason = String(event.metadata?.stop_reason || '')
+    const planId = event.metadata?.task_plan_id ?? event.metadata?.plan_id
+    const boundaryReason = event.metadata?.requested_stop_reason ?? stopReason
+    const planCreated = typeof planId === 'string'
+      && (boundaryReason === 'task_plan_approval_required' || boundaryReason === 'task_plan_created')
+    const controlledStop = cancelled || (terminalStatus === 'limited' && !planCreated)
+    const finalResponse = terminalStatus === 'completed' && !planCreated
     const unfinished = Array.isArray(event.metadata?.unfinished_tasks)
       ? event.metadata.unfinished_tasks.filter((value): value is Record<string, unknown> => Boolean(value) && typeof value === 'object')
       : []
     const liveCallIds = new Set(unfinished.filter((value) => value.execution_live === true)
       .map((value) => String(value.tool_call_id || '')))
-    const stopReason = String(event.metadata?.stop_reason || '')
     const limitedToolError = stopReason === 'tool_context_limit'
       ? { message: '工具调用因本轮达到上下文保护上限而未执行', exception_type: 'ToolContextLimitExceeded' }
       : stopReason === 'tool_loop_incomplete'
@@ -597,12 +546,12 @@ export function reduceRunEvent(items: ChatItem[], event: RunEvent): ChatItem[] {
     let lastAssistantIndex = -1
     for (let index = currentRoundStartIndex(withTerminalText); index < withTerminalText.length; index += 1) {
       const item = withTerminalText[index]
-      if (terminalStatus === 'completed' && item.kind === 'message' && item.role === 'assistant'
+      if (finalResponse && item.kind === 'message' && item.role === 'assistant'
         && item.content.trim() && (!finalItemIds.size || finalItemIds.has(item.providerItemId || ''))) {
         lastAssistantIndex = index
       }
     }
-    if (lastAssistantIndex < 0 && terminalStatus === 'completed'
+    if (lastAssistantIndex < 0 && finalResponse
       && typeof event.metadata?.text === 'string' && event.metadata.text.trim()) {
       lastAssistantIndex = withTerminalText.length
       withTerminalText = [...withTerminalText, {
@@ -618,13 +567,16 @@ export function reduceRunEvent(items: ChatItem[], event: RunEvent): ChatItem[] {
             ? event.metadata.text : item.content,
         }
       : item)
-    return event.usage ? [...finalized, {
+    const withPlan: ChatItem[] = planCreated
+      ? [...finalized, { id: `plan_creation_${planId}`, kind: 'plan_creation', planId }]
+      : finalized
+    return event.usage ? [...withPlan, {
       id: integrationId ? `usage_${integrationId}` : eventId('usage'),
       kind: 'usage', integrationId, usage: event.usage,
       elapsedMs: event.metadata?.elapsed_ms === undefined ? undefined : Number(event.metadata.elapsed_ms),
       toolCalls: event.metadata?.tool_calls === undefined ? undefined : Number(event.metadata.tool_calls),
       providerRequestCount: event.usage.provider_request_count === undefined ? undefined : Number(event.usage.provider_request_count),
-    }] : finalized
+    }] : withPlan
   }
   return items
 }
@@ -695,7 +647,7 @@ export async function executeStopRequest(
   }
 }
 
-const terminalPlanStatuses = new Set(['completed', 'failed', 'rejected', 'cancelled'])
+export const terminalPlanStatuses = new Set(['completed', 'failed', 'rejected', 'cancelled'])
 
 export function selectDockedPlan(plans: PlanSummary[]) {
   return [...plans].reverse().find((plan) => !terminalPlanStatuses.has(plan.status))

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronDown, ChevronUp, CircleHelp, Clock3 } from 'lucide-react'
+import { CircleHelp, Clock3 } from 'lucide-react'
+import { KemoIcon } from '../reference/ReferenceIcon'
 import { answerDecision, getDecisions, type UserDecision } from '../api/decisions'
 import { t, useLanguage } from '../i18n'
 import shared from './TaskPlanBubble.module.css'
@@ -50,7 +51,7 @@ export function UserDecisionCard({ decision, onAnswer }: {
       <span className={styles.mode}>{t(decision.mode === 'wait' ? '等待回答' : '异步提问')}</span>
       <button type="button" className={shared.iconButton} onClick={() => setCollapsed(value => !value)}
         aria-label={t(collapsed ? '展开决策卡片' : '收起决策卡片')} aria-expanded={!collapsed}>
-        {collapsed ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
+        <KemoIcon name="chevronDown" />
       </button>
     </div>
     <h3 className={styles.title}>{decision.title}</h3>

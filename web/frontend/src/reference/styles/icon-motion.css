@@ -1,0 +1,241 @@
+:where(.ki-icon) .ki-fill {
+  fill: currentColor;
+  fill-opacity: var(--icon-depth);
+  stroke: none;
+}
+.ki-icon .ki-outline { stroke: currentColor; }
+
+.ki-icon[data-icon-filled] .ki-toggle-fill { fill-opacity: 1; }
+
+:where(.ki-icon [class]) {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.ki-orbit-group, .ki-spin-arc, .ki-refresh-ring { transform-box: view-box; }
+
+:is([aria-expanded="true"], details[open] > summary) > .ki-anim-chevron-down { transform: rotate(180deg); }
+:is([aria-expanded="true"], details[open] > summary) > .ki-anim-chevron-right { transform: rotate(90deg); }
+
+@keyframes ki-dot-wave {
+  0%, 100% { transform: translateY(0); opacity: 0.9; }
+  45% { transform: translateY(-2.4px); opacity: 1; }
+}
+@keyframes ki-stroke-draw {
+  0% { stroke-dasharray: 1; stroke-dashoffset: 1; opacity: 0.3; }
+  100% { stroke-dasharray: 1; stroke-dashoffset: 0; opacity: 1; }
+}
+@keyframes ki-book-l { 0%,100%{transform:rotate(0)} 50%{transform:rotate(-5deg) translateX(-0.6px)} }
+@keyframes ki-book-r { 0%,100%{transform:rotate(0)} 50%{transform:rotate(5deg) translateX(0.6px)} }
+@keyframes ki-mem-front { 0%,100%{transform:translateY(0)} 45%{transform:translateY(-1.4px)} }
+@keyframes ki-mem-back { 0%,100%{transform:translateY(0)} 45%{transform:translateY(1px)} }
+@keyframes ki-orbit-turn { 0%{transform:rotate(0)} 100%{transform:rotate(120deg)} }
+@keyframes ki-twinkle { 0%,100%{transform:scale(1) rotate(0)} 45%{transform:scale(1.16) rotate(12deg)} }
+@keyframes ki-twinkle-sub { 0%,100%{transform:scale(1);opacity:1} 50%{transform:scale(0.6);opacity:0.35} }
+@keyframes ki-wave-pulse { 0%{opacity:0.2;transform:scale(0.86)} 55%{opacity:1;transform:scale(1.06)} 100%{opacity:1;transform:scale(1)} }
+@keyframes ki-c-tl { 0%,100%{transform:translate(0,0)} 45%{transform:translate(-1.5px,-1.5px)} }
+@keyframes ki-c-tr { 0%,100%{transform:translate(0,0)} 45%{transform:translate(1.5px,-1.5px)} }
+@keyframes ki-c-bl { 0%,100%{transform:translate(0,0)} 45%{transform:translate(-1.5px,1.5px)} }
+@keyframes ki-c-br { 0%,100%{transform:translate(0,0)} 45%{transform:translate(1.5px,1.5px)} }
+@keyframes ki-folder-lift { 0%,100%{transform:translateY(0) scaleY(1)} 50%{transform:translateY(0.8px) scaleY(0.92)} }
+@keyframes ki-message-drop { 0%{transform:translateY(-2.5px);opacity:0.4} 60%{transform:translateY(1.2px);opacity:1} 100%{transform:translateY(0);opacity:1} }
+@keyframes ki-ekg-draw { 0%{stroke-dasharray:1;stroke-dashoffset:1} 100%{stroke-dasharray:1;stroke-dashoffset:0} }
+@keyframes ki-head-nod { 0%,100%{transform:translateY(0)} 45%{transform:translateY(-1.6px)} }
+@keyframes ki-gear-turn { 0%{transform:rotate(0)} 100%{transform:rotate(90deg)} }
+@keyframes ki-pop-kf { 0%{transform:scale(0.7)} 65%{transform:scale(1.16)} 100%{transform:scale(1)} }
+@keyframes ki-nib-flick { 0%,100%{transform:translate(0,0)} 45%{transform:translate(1.2px,-1.2px)} }
+@keyframes ki-arrow-lift { 0%{transform:translateY(0)} 45%{transform:translateY(-2.6px)} 100%{transform:translateY(0)} }
+@keyframes ki-core-punch { 0%,100%{transform:scale(1)} 45%{transform:scale(0.8)} }
+@keyframes ki-stop-ring-pulse {
+  0%, 100% { opacity: 0.35; transform: scale(1); }
+  50% { opacity: 0.75; transform: scale(1.08); }
+}
+@keyframes ki-copy-slide { 0%,100%{transform:translate(0,0)} 50%{transform:translate(-1.3px,-1.3px)} }
+@keyframes ki-check-pop { 0%{stroke-dasharray:1;stroke-dashoffset:1;transform:scale(0.8)} 70%{stroke-dasharray:1;stroke-dashoffset:0;transform:scale(1.08)} 100%{stroke-dasharray:1;stroke-dashoffset:0;transform:scale(1)} }
+@keyframes ki-refresh-once { 0%{transform:rotate(0)} 100%{transform:rotate(360deg)} }
+@keyframes ki-search-tilt { 0%,100%{transform:rotate(0) scale(1)} 40%{transform:rotate(-10deg) scale(1.06)} 75%{transform:rotate(4deg) scale(1.02)} }
+@keyframes ki-hand-rewind { 0%{transform:rotate(0)} 100%{transform:rotate(-360deg)} }
+@keyframes ki-lid-open { 0%,100%{transform:translateY(0) rotate(0)} 45%{transform:translateY(-2px) rotate(-14deg)} }
+@keyframes ki-pen-write { 0%,100%{transform:rotate(0) translate(0,0)} 30%{transform:rotate(-7deg) translate(-1px,-0.8px)} 65%{transform:rotate(5deg) translate(1px,0.5px)} }
+@keyframes ki-pin-press { 0%,100%{transform:translate(0,0)} 45%{transform:translate(-1.6px,1.6px)} }
+@keyframes ki-wiggle-kf { 0%,100%{transform:rotate(0)} 30%{transform:rotate(-10deg)} 65%{transform:rotate(8deg)} }
+@keyframes ki-sq-top { 0%,100%{transform:translateY(0)} 50%{transform:translateY(2px)} }
+@keyframes ki-sq-bot { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-2px)} }
+@keyframes ki-shake-kf { 0%,100%{transform:translateX(0)} 22%{transform:translateX(-1.8px)} 45%{transform:translateX(1.8px)} 68%{transform:translateX(-1px)} 85%{transform:translateX(1px)} }
+@keyframes ki-wifi-blink { 0%{opacity:0.25} 55%{opacity:1} 100%{opacity:1} }
+@keyframes ki-fold-nudge { 0%,100%{transform:scale(1)} 50%{transform:scale(1.12)} }
+@keyframes ki-line-grow { 0%{transform:scaleX(0.35);opacity:0.4} 100%{transform:scaleX(1);opacity:1} }
+@keyframes ki-brk-l-kf { 0%,100%{transform:translateX(0)} 50%{transform:translateX(-1.5px)} }
+@keyframes ki-brk-r-kf { 0%,100%{transform:translateX(0)} 50%{transform:translateX(1.5px)} }
+@keyframes ki-sun-float { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-1.5px)} }
+@keyframes ki-eq-bar { 0%,100%{transform:scaleY(1)} 45%{transform:scaleY(0.42)} 75%{transform:scaleY(1.12)} }
+@keyframes ki-play-nudge { 0%,100%{transform:translateX(0)} 50%{transform:translateX(1.6px) scale(1.08)} }
+@keyframes ki-dl-glide { 0%,100%{transform:translateY(0)} 45%{transform:translateY(2.2px)} }
+@keyframes ki-ul-glide { 0%,100%{transform:translateY(0)} 45%{transform:translateY(-2.2px)} }
+@keyframes ki-panel-slide { 0%,100%{transform:translateX(0)} 50%{transform:translateX(var(--ki-panel-shift, -1.6px))} }
+@keyframes ki-sun-spin { 0%{transform:rotate(0) scale(1)} 50%{transform:rotate(25deg) scale(1.08)} 100%{transform:rotate(45deg) scale(1)} }
+@keyframes ki-moon-rock { 0%,100%{transform:rotate(0)} 35%{transform:rotate(-14deg)} 70%{transform:rotate(6deg)} }
+@keyframes ki-bell-swing { 0%,100%{transform:rotate(0)} 20%{transform:rotate(14deg)} 45%{transform:rotate(-12deg)} 70%{transform:rotate(6deg)} 88%{transform:rotate(-3deg)} }
+@keyframes ki-clapper-lag { 0%,100%{transform:translateX(0)} 25%{transform:translateX(1.6px)} 55%{transform:translateX(-1.4px)} 80%{transform:translateX(0.6px)} }
+@keyframes ki-cursor-blink { 0%,100%{opacity:1} 45%{opacity:0.1} 75%{opacity:1} }
+@keyframes ki-core-pulse { 0%,100%{transform:scale(1);opacity:1} 50%{transform:scale(1.22);opacity:0.55} }
+@keyframes ki-exit-slide { 0%,100%{transform:translateX(0)} 50%{transform:translateX(2.4px)} }
+@keyframes ki-ext-link { 0%,100%{transform:translate(0,0)} 45%{transform:translate(1.8px,-1.8px)} }
+@keyframes ki-user-slide { 0%,100%{transform:translateX(0)} 45%{transform:translateX(1.6px)} }
+@keyframes ki-gauge-sweep { 0%{transform:rotate(-28deg)} 60%{transform:rotate(14deg)} 100%{transform:rotate(0)} }
+@keyframes ki-mic-bounce { 0%,100%{transform:translateY(0) scaleY(1)} 45%{transform:translateY(-1.4px) scaleY(1.05)} }
+@keyframes ki-block-lift { 0%,100%{transform:translateY(0)} 45%{transform:translateY(-1.8px)} }
+@keyframes ki-type-widen { 0%,100%{transform:scaleX(1)} 45%{transform:scaleX(1.12)} }
+@keyframes ki-antenna-wiggle { 0%,100%{transform:rotate(0)} 35%{transform:rotate(-12deg)} 70%{transform:rotate(8deg)} }
+@keyframes ki-eye-blink { 0%,100%{transform:scaleY(1)} 50%{transform:scaleY(0.2)} }
+@keyframes ki-zoom-nudge {
+  0%, 100% { transform: translate(0, 0); }
+  45% { transform: translate(var(--ki-zoom-x), var(--ki-zoom-y)); }
+}
+@keyframes ki-zap-pop {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  35% { transform: scale(1.14) translateY(-0.8px); opacity: 0.75; }
+  70% { transform: scale(1.04); opacity: 1; }
+}
+@keyframes ki-camera-shutter { 0%,100%{transform:scale(1)} 45%{transform:scale(0.76)} }
+@keyframes ki-preview-blink { 0%,100%{transform:scaleY(1)} 45%{transform:scaleY(0.25)} }
+@keyframes ki-press { 0%,100%{transform:scale(1)} 45%{transform:scale(0.92) translateY(1px)} }
+@keyframes ki-lock-seat { from { transform: translateY(-2.4px); } }
+@keyframes ki-palette-rock { 0%,100%{transform:rotate(0)} 40%{transform:rotate(-10deg)} 75%{transform:rotate(6deg)} }
+@keyframes ki-slider-nudge { 0%,100%{transform:translateY(0)} 50%{transform:translateY(var(--ki-slider-shift, 2.4px))} }
+@keyframes ki-wrench-twist { 0%,100%{transform:rotate(0)} 35%{transform:rotate(-16deg)} 70%{transform:rotate(8deg)} }
+@keyframes ki-package-lift { 0%,100%{transform:translateY(0)} 45%{transform:translateY(-1.8px)} }
+@keyframes ki-cloud-float { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-1.6px)} }
+
+@media (prefers-reduced-motion: no-preference) {
+  .ki-icon .ki-fill { transition: fill-opacity var(--dur) var(--ease-out); }
+  .ki-spin-arc,
+  button[aria-busy="true"] > .ki-anim-refresh .ki-refresh-ring {
+    animation: kemo-spin var(--dur-icon-spin) linear infinite;
+  }
+  .ki-anim-chevron-down, .ki-anim-chevron-right { transition: transform var(--dur) var(--ease-out); }
+  .ki-anim-lock .ki-lock-shackle { transition: transform var(--dur-pop) var(--ease-pop); }
+  .copy-feedback .ki-check-stroke { animation: ki-check-pop var(--dur-pop) var(--ease-pop) both; }
+  .send-btn.is-stop:enabled .ki-stop-ring { animation: ki-stop-ring-pulse 1.4s ease-in-out infinite; }
+  .settings-user-lock .ki-lock-shackle { animation: ki-lock-seat var(--dur-pop) var(--ease-out) both; }
+  .settings-page .module-error > svg { animation: ki-shake-kf 420ms var(--ease-out) both; }
+}
+
+:where(
+  :is(button:enabled, a[href], summary):is(:hover, :focus-visible) > .ki-icon,
+  :is(button:enabled, a[href], summary):is(:hover, :focus-visible) > span > .ki-icon,
+  button.ki-trigger:enabled:is(:hover, :focus-visible) .ki-icon,
+  a[href][data-icon-playing] > span > .ki-icon,
+  button:enabled[data-icon-playing] > .ki-icon,
+  .ki-on-show,
+  .theme-choice[aria-checked="true"] .theme-choice-check,
+  .background-empty:hover > .ki-icon,
+  .model-select-search:focus-within > .ki-icon,
+  .settings-restart-card:has(> .settings-restart-button:enabled):hover > .settings-restart-icon > .ki-icon,
+  .settings-version-check-intro:hover .ki-anim-cloud
+) {
+  .ki-fill { fill-opacity: var(--icon-depth-hover); }
+
+  @media (prefers-reduced-motion: no-preference) {
+    &.ki-anim-chat .ki-dot-1 { animation: ki-dot-wave 480ms var(--ease-pop) 0ms both; }
+    &.ki-anim-chat .ki-dot-2 { animation: ki-dot-wave 480ms var(--ease-pop) 90ms both; }
+    &.ki-anim-chat .ki-dot-3 { animation: ki-dot-wave 480ms var(--ease-pop) 180ms both; }
+    &.ki-anim-draw .ki-draw { animation: ki-stroke-draw 380ms var(--ease-out) both; }
+    &.ki-anim-draw .ki-draw-2 { animation: ki-stroke-draw 380ms var(--ease-out) 140ms both; }
+    &.ki-anim-book .ki-left { transform-origin: right center; animation: ki-book-l 460ms var(--ease-out) both; }
+    &.ki-anim-book .ki-right { transform-origin: left center; animation: ki-book-r 460ms var(--ease-out) both; }
+    &.ki-anim-memory .ki-mem-front { animation: ki-mem-front 440ms var(--ease-pop) both; }
+    &.ki-anim-memory .ki-mem-back { animation: ki-mem-back 440ms var(--ease-out) both; }
+    &.ki-anim-orbit .ki-orbit-group { animation: ki-orbit-turn 560ms var(--ease-out) both; }
+    &.ki-anim-sparkle .ki-star-main { animation: ki-twinkle 480ms var(--ease-pop) both; }
+    &.ki-anim-sparkle .ki-star-sub { animation: ki-twinkle-sub 440ms var(--ease-out) 110ms both; }
+    &.ki-anim-radar .ki-wave-1 { animation: ki-wave-pulse 420ms var(--ease-out) 0ms both; }
+    &.ki-anim-radar .ki-wave-2 { animation: ki-wave-pulse 420ms var(--ease-out) 130ms both; }
+    &.ki-anim-expand .ki-corner-tl { animation: ki-c-tl 420ms var(--ease-pop) both; }
+    &.ki-anim-expand .ki-corner-tr { animation: ki-c-tr 420ms var(--ease-pop) both; }
+    &.ki-anim-expand .ki-corner-bl { animation: ki-c-bl 420ms var(--ease-pop) both; }
+    &.ki-anim-expand .ki-corner-br { animation: ki-c-br 420ms var(--ease-pop) both; }
+    &.ki-anim-folder .ki-folder-front { transform-origin: bottom center; animation: ki-folder-lift 420ms var(--ease-out) both; }
+    &.ki-anim-drop .ki-message-bubble { animation: ki-message-drop 440ms var(--ease-pop) both; }
+    &.ki-anim-ekg .ki-ekg-path { animation: ki-ekg-draw 560ms var(--ease-out) both; }
+    &.ki-anim-nod .ki-head { animation: ki-head-nod 420ms var(--ease-pop) both; }
+    &.ki-anim-gear .ki-gear { animation: ki-gear-turn 540ms var(--ease-out) both; }
+    &.ki-anim-newchat .ki-plus-pop { animation: ki-pop-kf 360ms var(--ease-pop) both; }
+    &.ki-anim-newchat .ki-nib { animation: ki-nib-flick 360ms var(--ease-pop) 60ms both; }
+    &.ki-anim-lift .ki-lift-arrow { animation: ki-arrow-lift 400ms var(--ease-pop) both; }
+    &.ki-anim-punch .ki-punch-core { animation: ki-core-punch 340ms var(--ease-out) both; }
+    &.ki-anim-copy .ki-copy-front { animation: ki-copy-slide 400ms var(--ease-out) both; }
+    &.ki-anim-check .ki-check-stroke { animation: ki-check-pop var(--dur-pop) var(--ease-pop) both; }
+    &.ki-anim-refresh .ki-refresh-ring { animation: ki-refresh-once 560ms var(--ease-out) both; }
+    &.ki-anim-search .ki-search-lens { animation: ki-search-tilt 480ms var(--ease-out) both; }
+    &.ki-anim-rewind .ki-clock-hand { transform-origin: 12px 12px; transform-box: view-box; animation: ki-hand-rewind 540ms var(--ease-out) both; }
+    &.ki-anim-trash .ki-trash-lid { transform-origin: left bottom; animation: ki-lid-open 460ms var(--ease-pop) both; }
+    &.ki-anim-write .ki-pen-body { transform-origin: bottom left; animation: ki-pen-write 480ms var(--ease-out) both; }
+    &.ki-anim-pin .ki-pin-body { animation: ki-pin-press 380ms var(--ease-pop) both; }
+    &.ki-anim-star .ki-star-poly { animation: ki-pop-kf 400ms var(--ease-pop) both; }
+    &.ki-anim-wiggle .ki-wiggle-path { animation: ki-wiggle-kf 460ms var(--ease-out) both; }
+    &.ki-anim-cmd .ki-cmd-path { animation: ki-pop-kf 380ms var(--ease-pop) both; }
+    &.ki-anim-compress .ki-comp-top { animation: ki-sq-top 440ms var(--ease-pop) both; }
+    &.ki-anim-compress .ki-comp-bot { animation: ki-sq-bot 440ms var(--ease-pop) both; }
+    &.ki-anim-shake .ki-shake-body { animation: ki-shake-kf 420ms var(--ease-out) both; }
+    &.ki-anim-wifi .ki-wifi-1 { animation: ki-wifi-blink 360ms ease 0ms both; }
+    &.ki-anim-wifi .ki-wifi-2 { animation: ki-wifi-blink 360ms ease 100ms both; }
+    &.ki-anim-wifi .ki-wifi-3 { animation: ki-wifi-blink 360ms ease 200ms both; }
+    &.ki-anim-file .ki-file-fold { transform-origin: bottom left; animation: ki-fold-nudge 380ms var(--ease-pop) both; }
+    &.ki-anim-lines .ki-line-1 { transform-origin: left center; animation: ki-line-grow 360ms var(--ease-out) 0ms both; }
+    &.ki-anim-lines .ki-line-2 { transform-origin: left center; animation: ki-line-grow 360ms var(--ease-out) 100ms both; }
+    &.ki-anim-brackets .ki-brk-l { animation: ki-brk-l-kf 400ms var(--ease-pop) both; }
+    &.ki-anim-brackets .ki-brk-r { animation: ki-brk-r-kf 400ms var(--ease-pop) both; }
+    &.ki-anim-image .ki-img-sun { animation: ki-sun-float 440ms var(--ease-out) both; }
+    &.ki-anim-eq .ki-eq-1 { animation: ki-eq-bar 480ms var(--ease-out) 0ms both; }
+    &.ki-anim-eq .ki-eq-2 { animation: ki-eq-bar 480ms var(--ease-out) 80ms both; }
+    &.ki-anim-eq .ki-eq-3 { animation: ki-eq-bar 480ms var(--ease-out) 160ms both; }
+    &.ki-anim-eq .ki-eq-4 { animation: ki-eq-bar 480ms var(--ease-out) 240ms both; }
+    &.ki-anim-play .ki-play-tri { animation: ki-play-nudge 400ms var(--ease-pop) both; }
+    &.ki-anim-download .ki-dl-arrow { animation: ki-dl-glide 420ms var(--ease-pop) both; }
+    &.ki-anim-upload .ki-ul-arrow { animation: ki-ul-glide 420ms var(--ease-pop) both; }
+    &.ki-anim-panel :is(.ki-panel-bar, .ki-panel-divider) { animation: ki-panel-slide 420ms var(--ease-out) both; }
+    &.ki-anim-sun .ki-sun-rays { animation: ki-sun-spin 520ms var(--ease-out) both; }
+    &.ki-anim-moon .ki-moon-body { animation: ki-moon-rock 520ms var(--ease-out) both; }
+    &.ki-anim-bell .ki-bell-body { transform-origin: top center; animation: ki-bell-swing 580ms var(--ease-out) both; }
+    &.ki-anim-bell .ki-bell-clapper { animation: ki-clapper-lag 580ms var(--ease-out) 40ms both; }
+    &.ki-anim-terminal .ki-term-cursor { animation: ki-cursor-blink 540ms steps(2, end) 2; }
+    &.ki-anim-cpu .ki-cpu-inner { animation: ki-core-pulse 460ms var(--ease-pop) both; }
+    &.ki-anim-logout .ki-logout-arrow { animation: ki-exit-slide 420ms var(--ease-pop) both; }
+    &.ki-anim-extlink .ki-ext-arrow { animation: ki-ext-link 420ms var(--ease-pop) both; }
+    &.ki-anim-users .ki-user-sub { animation: ki-user-slide 440ms var(--ease-out) both; }
+    &.ki-anim-gauge .ki-gauge-needle { transform-origin: 12px 14px; transform-box: view-box; animation: ki-gauge-sweep 520ms var(--ease-pop) both; }
+    &.ki-anim-mic .ki-mic-cap { animation: ki-mic-bounce 420ms var(--ease-pop) both; }
+    &.ki-anim-blocks .ki-blk-top { animation: ki-block-lift 440ms var(--ease-pop) both; }
+    &.ki-anim-type .ki-type-bar { animation: ki-type-widen 400ms var(--ease-pop) both; }
+    &.ki-anim-panel-r :is(.ki-panel-r-bar, .ki-panel-r-div) {
+      --ki-panel-shift: 1.6px;
+      animation: ki-panel-slide 420ms var(--ease-out) both;
+    }
+    &.ki-anim-panel-rc .ki-prc-arrow { --ki-panel-shift: 2.2px; animation: ki-panel-slide 420ms var(--ease-pop) both; }
+    &.ki-anim-bot .ki-bot-ant { transform-origin: 12px 7.5px; transform-box: view-box; animation: ki-antenna-wiggle 480ms var(--ease-out) both; }
+    &.ki-anim-bot .ki-bot-eye { animation: ki-eye-blink 260ms ease 80ms both; }
+    & :is(.ki-max-tr, .ki-min-bl) { --ki-zoom-x: 1.8px; --ki-zoom-y: -1.8px; }
+    & :is(.ki-max-bl, .ki-min-tr) { --ki-zoom-x: -1.8px; --ki-zoom-y: 1.8px; }
+    & :is(.ki-max-tr, .ki-max-bl, .ki-min-tr, .ki-min-bl) { animation: ki-zoom-nudge 420ms var(--ease-pop) both; }
+    &.ki-anim-clock .ki-clock-fwd { transform-origin: 12px 12px; transform-box: view-box; animation: ki-refresh-once 560ms var(--ease-out) both; }
+    &.ki-anim-archive .ki-arch-lid { animation: ki-block-lift 420ms var(--ease-pop) both; }
+    &.ki-anim-zap .ki-zap-bolt { animation: ki-zap-pop 420ms var(--ease-pop) both; }
+    &.ki-anim-route .ki-route-path { animation: ki-stroke-draw 520ms var(--ease-out) both; }
+    &.ki-anim-workflow .ki-wf-a { animation: ki-pop-kf 360ms var(--ease-pop) both; }
+    &.ki-anim-workflow .ki-wf-b { animation: ki-pop-kf 360ms var(--ease-pop) 120ms both; }
+    &.ki-anim-lock .ki-lock-shackle { transform: translateY(-2.4px); }
+    &.ki-anim-camera .ki-cam-lens { animation: ki-camera-shutter 380ms var(--ease-pop) both; }
+    &.ki-anim-eye .ki-eye-body { animation: ki-preview-blink 360ms var(--ease-out) both; }
+    &.ki-anim-save .ki-save-body, &.ki-anim-power .ki-power-stem { animation: ki-press 380ms var(--ease-pop) both; }
+    &.config-tag-remove { animation: ki-core-punch 340ms var(--ease-out) both; }
+    &.ki-anim-palette .ki-pal-body { animation: ki-palette-rock 480ms var(--ease-out) both; }
+    &.ki-anim-sliders :is(.ki-sl-1, .ki-sl-2, .ki-sl-3) { animation: ki-slider-nudge 420ms var(--ease-pop) both; }
+    &.ki-anim-sliders .ki-sl-2 { --ki-slider-shift: -2.4px; animation-delay: 70ms; }
+    &.ki-anim-sliders .ki-sl-3 { animation-delay: 140ms; }
+    &.ki-anim-wrench .ki-wrench-body { animation: ki-wrench-twist 480ms var(--ease-out) both; }
+    &.ki-anim-pkg .ki-pkg-box { animation: ki-package-lift 420ms var(--ease-pop) both; }
+    &.ki-anim-info .ki-info-ring { animation: ki-fold-nudge 420ms var(--ease-pop) both; }
+    &.ki-anim-info .ki-info-dot { animation: ki-arrow-lift 360ms var(--ease-pop) 60ms both; }
+    &.ki-anim-cloud .ki-cloud-body { animation: ki-cloud-float 520ms var(--ease-out) both; }
+  }
+}

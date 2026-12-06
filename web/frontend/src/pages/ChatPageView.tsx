@@ -1,7 +1,7 @@
 import { t as tr, useLanguage } from '../i18n'
 import { Fragment, Suspense, lazy, memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Check, ChevronDown, ChevronUp, Copy, ListChecks, Pencil, RotateCcw, Trash2 } from 'lucide-react'
-import { ReferenceIcon } from '../reference/ReferenceIcon'
+import { ChevronUp, ListChecks } from 'lucide-react'
+import { KemoIcon, ReferenceIcon } from '../reference/ReferenceIcon'
 import { AgentComposer } from '../components/AgentComposer'
 import { ComposerContextUsage } from '../components/ComposerContextUsage'
 import { KemoLogo } from '../components/KemoLogo'
@@ -25,6 +25,7 @@ import type { PendingUploadedFile } from '../store/chatDrafts'
 import {
   compactPlanAssistantText,
   partitionAssistantTurnItems,
+  terminalPlanStatuses,
   type ConversationBlock,
 } from './chatState'
 import {
@@ -92,6 +93,8 @@ export function assistantTurnPropsEqual(
   if (
     previous.user !== next.user
     || previous.block.id !== next.block.id
+    || previous.block.planId !== next.block.planId
+    || previous.block.planTail !== next.block.planTail
     || previous.sessionId !== next.sessionId
     || previous.dockedPlanId !== next.dockedPlanId
     || previous.running !== next.running
@@ -155,7 +158,7 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
   if (item.kind === 'media') return <MediaArtifactCard user={user} artifact={item.artifact} />
   if (item.kind === 'usage' || item.kind === 'task_plan' || item.kind === 'guidance' || item.kind === 'guidance_handoff') return null
   if (item.kind === 'error') return <div className="chat-error">{item.content}</div>
-  if (item.role !== 'assistant') return null
+  if (item.kind !== 'message' || item.role !== 'assistant') return null
   return (
     <AssistantResponse
       item={item}
@@ -219,10 +222,24 @@ export const AssistantTurn = memo(function AssistantTurn({
   handleWidgetAction,
 }: AssistantTurnProps) {
   useLanguage()
-  const { assistantMessages, finalAssistantMessage, usageItems } = useMemo(
+  const { assistantMessages, finalAssistantMessage: lastFinal, usageItems } = useMemo(
     () => partitionAssistantTurnItems(block.items),
     [block.items],
   )
+  const plan = block.planTail ? block.items.find(item => item.kind === 'task_plan' && item.plan.plan_id === block.planId) : undefined
+  const planStatus = plan?.kind === 'task_plan' ? resolvePlan(plan.plan).status : ''
+  const lastUsage = usageItems.at(-1)
+  const planUsage = lastUsage?.planTotal && !block.items.slice(block.items.lastIndexOf(lastUsage) + 1)
+    .some(item => item.kind === 'execution_marker') ? lastUsage : undefined
+  const footerUsage = block.planId
+    ? planUsage && terminalPlanStatuses.has(planStatus) ? [planUsage] : []
+    : usageItems
+  const finalAssistantMessage = block.planId
+    ? planStatus === 'completed' && planUsage && lastFinal && !block.items.slice(block.items.lastIndexOf(lastFinal) + 1)
+        .some(item => item.kind === 'execution_marker')
+      ? lastFinal : undefined
+    : lastFinal
+  const copyableMessages = block.planId ? finalAssistantMessage ? [finalAssistantMessage] : [] : assistantMessages
   const sections = useMemo(
     () => groupAssistantOutput(block.items, finalAssistantMessage, revealItems),
     [block.items, finalAssistantMessage, revealItems],
@@ -247,22 +264,22 @@ export const AssistantTurn = memo(function AssistantTurn({
   const processLabel = processOpen ? tr('折叠处理过程') : tr('展开处理过程')
   // Widget fallback parsing is only needed when copying. Do not reparse every
   // completed response (or the growing live response) on each streamed delta.
-  const hasAssistantText = assistantMessages.some((item) => Boolean(item.content))
+  const hasAssistantText = copyableMessages.some((item) => Boolean(item.content))
   const copyAssistantText = () => {
-    const text = assistantMessages.map((item) => copyableAssistantText(
+    const text = copyableMessages.map((item) => copyableAssistantText(
       item.level === 'final' ? stripBackendJudgmentAsides(item.content) : item.content,
     )).filter(Boolean).join('\n\n')
     return copyMessage(assistantCopyId, text)
   }
-  const assistantCopyId = assistantMessages.at(-1)?.id || block.id
+  const assistantCopyId = copyableMessages.at(-1)?.id || block.id
   const hasPlanBubble = useMemo(
     () => block.items.some((item) => item.kind === 'task_plan'),
     [block.items],
   )
-  const footer = (usageItems.length > 0 || assistantMessages.length > 0) && (
+  const footer = (footerUsage.length > 0 || copyableMessages.length > 0) && (
     <div className="assistant-turn-footer">
-      {usageItems.length > 0 && <div className="assistant-turn-usage">{usageItems.map((item) => <UsageCard key={item.id} item={item} />)}</div>}
-      {assistantMessages.length > 0 && (
+      {footerUsage.length > 0 && <div className="assistant-turn-usage">{footerUsage.map((item) => <UsageCard key={item.id} item={item} />)}</div>}
+      {copyableMessages.length > 0 && (
         <div className="assistant-turn-actions">
           <button
             type="button"
@@ -272,10 +289,10 @@ export const AssistantTurn = memo(function AssistantTurn({
             aria-label="重试智能体回复"
             title="重试智能体回复"
           >
-            <RotateCcw size={14} />
+            <KemoIcon name="refresh" size={14} />
           </button>
-          <button className="assistant-turn-copy" onClick={() => void copyAssistantText()} disabled={!hasAssistantText} aria-label="复制智能体回复">
-            {copiedItem === assistantCopyId ? <Check className="copy-feedback-icon" size={13} /> : <Copy size={13} />}{copiedItem === assistantCopyId ? tr('已复制') : tr('复制')}
+          <button className={`assistant-turn-copy ${copiedItem === assistantCopyId ? 'copy-feedback' : ''}`} onClick={() => void copyAssistantText()} disabled={!hasAssistantText} aria-label="复制智能体回复">
+            <KemoIcon name={copiedItem === assistantCopyId ? 'check' : 'copy'} size={13} />{copiedItem === assistantCopyId ? tr('已复制') : tr('复制')}
           </button>
         </div>
       )}
@@ -500,8 +517,8 @@ return (
                   <div className="user-message-actions">
                     {item.edited ? <span className="edited-label">{tr("编辑后重发")}</span> : null}
                     {editedSources.has(item.id) ? <span className="edited-label">{tr("已用于重发")}</span> : null}
-                    {sessionWritable && !running && item.content && lastUserMessage?.id === item.id ? <button type="button" onClick={() => void editAndResend(item.id, item.content)} disabled={Boolean(conversationBusy)} aria-label={tr("编辑后重发")}><Pencil size={12} />{conversationBusy === 'edit' ? tr('正在撤销…') : tr('编辑重发')}</button> : null}
-                    <button type="button" onClick={() => void copyMessage(item.id, item.content)} disabled={!item.content} aria-label={tr("复制消息")}>{copiedItem === item.id ? <Check size={12} /> : <Copy size={12} />}{copiedItem === item.id ? tr('已复制') : tr('复制')}</button>
+                    {sessionWritable && !running && item.content && lastUserMessage?.id === item.id ? <button type="button" onClick={() => void editAndResend(item.id, item.content)} disabled={Boolean(conversationBusy)} aria-label={tr("编辑后重发")}><KemoIcon name="edit" size={12} />{conversationBusy === 'edit' ? tr('正在撤销…') : tr('编辑重发')}</button> : null}
+                    <button type="button" className={copiedItem === item.id ? 'copy-feedback' : undefined} onClick={() => void copyMessage(item.id, item.content)} disabled={!item.content} aria-label={tr("复制消息")}><KemoIcon name={copiedItem === item.id ? 'check' : 'copy'} size={12} />{copiedItem === item.id ? tr('已复制') : tr('复制')}</button>
                   </div>
                 </article>
               </Fragment>
@@ -585,7 +602,7 @@ return (
       />
       </div>
       <div className="composer-input-anchor">
-      {showFollowOutput && items.length > 0 ? <button className="chat-follow-output" type="button" onClick={resumeFollowingOutput}><ChevronDown size={15} />{tr("继续跟随最新回复")}</button> : null}
+      {showFollowOutput && items.length > 0 ? <button className="chat-follow-output" type="button" onClick={resumeFollowingOutput}><KemoIcon name="chevronDown" size={15} />{tr("继续跟随最新回复")}</button> : null}
       <AgentComposer
         modelBar={<div className="composer-modelbar">
           <ComposerModelSelect key={`${user}:${overview?.provider?.type}:${overview?.provider?.base_url}`}

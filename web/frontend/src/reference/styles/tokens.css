@@ -134,6 +134,10 @@
   --dur-pop: 240ms;
   --ease-pop: cubic-bezier(0.34, 1.56, 0.64, 1);
   --dur-stream-text: 120ms;
+  --dur-icon-spin: 850ms;
+  --icon-stroke: 1.75;
+  --icon-depth: 0.10;
+  --icon-depth-hover: 0.18;
 
   /* ---- 布局 ---- */
   --sidebar-w: 268px;
@@ -149,6 +153,9 @@
 /* =========================== 深色 =========================== */
 [data-theme="dark"] {
   color-scheme: dark;
+  --icon-stroke: 1.68;
+  --icon-depth: 0.16;
+  --icon-depth-hover: 0.28;
 
   --wght-strong: 560;
   --wght-heading: 580;

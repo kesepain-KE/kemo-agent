@@ -2,7 +2,6 @@ import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Check, Cloud, Copy, LockKeyhole, Play, Power, RefreshCw, Trash2, Upload } from 'lucide-react'
 import { useOutletContext, useSearchParams } from 'react-router-dom'
 import {
   ApiError,
@@ -39,11 +38,14 @@ import { useUiStore } from '../store/ui'
 import { copyText } from '../utils/clipboard'
 import { playUserCompletionSound, playUserFailureSound } from '../utils/completionSound'
 import { isWindowsDesktop } from '../utils/platform'
-import { ReferenceIcon } from '../reference/ReferenceIcon'
+import { KemoIcon, ReferenceIcon } from '../reference/ReferenceIcon'
 import { scheduleRestartReturn } from './restartReturn'
 import { LanguageSetting } from './LanguageSetting'
 import { BackgroundSetting } from './BackgroundSetting'
 import { AdvancedSettings } from './AdvancedSettings'
+import { AboutSettings } from './AboutSettings'
+import { LicensesSettings } from './LicensesSettings'
+import { DeveloperSettings } from './DeveloperSettings'
 import { providerSaveFilter, saveUserConfig } from '../providerConfigSave'
 
 import {
@@ -103,10 +105,12 @@ function SettingsForm() {
   const windowsDesktop = isWindowsDesktop()
   const requestedTab = searchParams.get('tab')
   const [tab, setTab] = useState<SettingsTab>(() => isSettingsTab(requestedTab) ? requestedTab : 'appearance')
+  const infoTab = tab === 'about' || tab === 'licenses' || tab === 'developer'
+  const configEnabled = Boolean(user) && !infoTab
   const providerConfigSaving = useIsMutating(providerSaveFilter(user)) > 0
-  const settingsQuery = useQuery({ queryKey: ['settings', user], queryFn: ({ signal }) => getSettings(user, signal), enabled: Boolean(user) })
-  const userConfigQuery = useQuery({ queryKey: ['user-config', user], queryFn: ({ signal }) => getUserConfig(user, signal), enabled: Boolean(user) && !providerConfigSaving })
-  const globalConfigQuery = useQuery({ queryKey: ['global-config'], queryFn: ({ signal }) => getGlobalConfig(signal), enabled: Boolean(user) })
+  const settingsQuery = useQuery({ queryKey: ['settings', user], queryFn: ({ signal }) => getSettings(user, signal), enabled: configEnabled })
+  const userConfigQuery = useQuery({ queryKey: ['user-config', user], queryFn: ({ signal }) => getUserConfig(user, signal), enabled: configEnabled && !providerConfigSaving })
+  const globalConfigQuery = useQuery({ queryKey: ['global-config'], queryFn: ({ signal }) => getGlobalConfig(signal), enabled: configEnabled })
   const storedProviderType = record(userConfigQuery.data?.config.provider).type === 'kemo' ? 'kemo' : 'chat'
   const providerModelsQuery = useQuery({
     queryKey: ['provider-models', user, storedProviderType],
@@ -603,21 +607,23 @@ function SettingsForm() {
             : '请先选择当前密钥可用的 Kemo 模型；不会套用固定五档'
           : '控制主对话和子智能体的推理深度；不可关闭，缺省使用中度'
 
-  return <div className="page"><div className="page-inner wide">
+  return <div className="page settings-page"><div className="page-inner wide">
     <div className="page-head"><div className="page-head-copy"><h1 className="page-title">{tr("配置")}</h1>
-      <p className="page-desc">{tr('主题、语言与字号仅改变网页界面；其他分类分别保存运行配置。')}</p></div>
-      <div className="page-head-actions"><RefreshActionButton pending={settingsRefreshing} label={tr("重新读取")} pendingLabel={tr("读取中…")} onClick={refreshAll} /></div></div>
-    {settingsQuery.isError || userConfigQuery.isError || globalConfigQuery.isError ? <ModuleError message="配置读取失败，请检查配置文件格式或 Web API。" /> : null}
+      {!infoTab && <p className="page-desc">{tr('主题、语言与字号仅改变网页界面；其他分类分别保存运行配置。')}</p>}</div>
+      {!infoTab && <div className="page-head-actions"><RefreshActionButton pending={settingsRefreshing} label={tr("重新读取")} pendingLabel={tr("读取中…")} onClick={refreshAll} /></div>}</div>
+    {!infoTab && (settingsQuery.isError || userConfigQuery.isError || globalConfigQuery.isError) ? <ModuleError message="配置读取失败，请检查配置文件格式或 Web API。" /> : null}
     {tab === 'version' && versionQuery.isError ? <ModuleError message="版本信息读取失败，请检查 version.json。" /> : null}
-    {formError ? <ModuleError message={formError} /> : null}
-    {receipts.user?.status === 'failed' && <ModuleError message={`${tr('用户配置保存失败')}：${receipts.user.message}`} />}
-    {receipts.global?.status === 'failed' && <ModuleError message={`${tr('全局配置保存失败')}：${receipts.global.message}`} />}
-    {receipts.global && receipts.user?.status === 'saved' && <div role="status">{tr('用户配置已保存')}</div>}
-    {receipts.user && receipts.global?.status === 'saved' && <div role="status">{tr('全局配置已保存')}</div>}
+    {!infoTab && <>
+      {formError ? <ModuleError message={formError} /> : null}
+      {receipts.user?.status === 'failed' && <ModuleError message={`${tr('用户配置保存失败')}：${receipts.user.message}`} />}
+      {receipts.global?.status === 'failed' && <ModuleError message={`${tr('全局配置保存失败')}：${receipts.global.message}`} />}
+      {receipts.global && receipts.user?.status === 'saved' && <div role="status">{tr('用户配置已保存')}</div>}
+      {receipts.user && receipts.global?.status === 'saved' && <div role="status">{tr('全局配置已保存')}</div>}
+    </>}
     <div className="settings-layout">
       <nav className="settings-nav" aria-label={tr("配置分类")}>
-        {settingsTabs.map((item) => <button key={item.id} className={`settings-nav-item ${tab === item.id ? 'active is-active' : ''}`} onClick={() => switchTab(item.id)}>
-          <ReferenceIcon name={{ appearance: 'palette', provider: 'cpu', users: 'users', memory: 'memory', permissions: 'shieldCheck', runtime: 'sliders', advanced: 'sliders', version: 'package' }[item.id]} /><span>{tr(item.label)}</span></button>)}
+        {settingsTabs.map((item) => <button type="button" key={item.id} aria-current={tab === item.id ? 'page' : undefined} className={`settings-nav-item ${tab === item.id ? 'active is-active' : ''}`} onClick={() => switchTab(item.id)}>
+          <ReferenceIcon name={item.icon} /><span>{tr(item.label)}</span></button>)}
       </nav>
 
       <div className="settings-content">
@@ -628,8 +634,8 @@ function SettingsForm() {
             <div className="setting-row theme-setting-row">
               <span className="setting-copy"><strong>{tr("网页主题")}</strong><span>{tr("高级白与高级黑使用相同布局，可随时切换。")}</span></span>
               <div className="theme-choice-group" role="radiogroup" aria-label={tr("界面主题")}>
-                <button type="button" className={`theme-choice ${ui.theme === 'light' ? 'active' : ''}`} role="radio" aria-label={tr("高级白")} aria-checked={ui.theme === 'light'} onClick={() => { ui.setTheme('light'); saveAppearance({ theme: 'light' }) }}><span className="theme-preview light" data-theme="light" aria-hidden="true"><span className="tp-side" /><span className="tp-top" /><span className="tp-card" /><span className="tp-line" /></span><span className="theme-choice-copy"><span><strong>{tr("高级白")}</strong><span>{tr("中性白灰 · 清晰轻盈")}</span></span><i className="theme-choice-check" aria-hidden="true">✓</i></span></button>
-                <button type="button" className={`theme-choice ${ui.theme === 'dark' ? 'active' : ''}`} role="radio" aria-label={tr("高级黑")} aria-checked={ui.theme === 'dark'} onClick={() => { ui.setTheme('dark'); saveAppearance({ theme: 'dark' }) }}><span className="theme-preview dark" data-theme="dark" aria-hidden="true"><span className="tp-side" /><span className="tp-top" /><span className="tp-card" /><span className="tp-line" /></span><span className="theme-choice-copy"><span><strong>{tr("高级黑")}</strong><span>{tr("柔和黑灰 · 沉静专注")}</span></span><i className="theme-choice-check" aria-hidden="true">✓</i></span></button>
+                <button type="button" className={`theme-choice ${ui.theme === 'light' ? 'active' : ''}`} role="radio" aria-label={tr("高级白")} aria-checked={ui.theme === 'light'} onClick={() => { ui.setTheme('light'); saveAppearance({ theme: 'light' }) }}><span className="theme-preview light" data-theme="light" aria-hidden="true"><span className="tp-side" /><span className="tp-top" /><span className="tp-card" /><span className="tp-line" /></span><span className="theme-choice-copy"><span><strong>{tr("高级白")}</strong><span>{tr("中性白灰 · 清晰轻盈")}</span></span><KemoIcon name="check" className="theme-choice-check" size={14} /></span></button>
+                <button type="button" className={`theme-choice ${ui.theme === 'dark' ? 'active' : ''}`} role="radio" aria-label={tr("高级黑")} aria-checked={ui.theme === 'dark'} onClick={() => { ui.setTheme('dark'); saveAppearance({ theme: 'dark' }) }}><span className="theme-preview dark" data-theme="dark" aria-hidden="true"><span className="tp-side" /><span className="tp-top" /><span className="tp-card" /><span className="tp-line" /></span><span className="theme-choice-copy"><span><strong>{tr("高级黑")}</strong><span>{tr("柔和黑灰 · 沉静专注")}</span></span><KemoIcon name="check" className="theme-choice-check" size={14} /></span></button>
               </div>
             </div>
           </article>
@@ -654,9 +660,9 @@ function SettingsForm() {
                     event.target.value = ''
                   }}
                 />
-                <button type="button" className="module-btn" disabled={completionSoundUploadMutation.isPending} onClick={() => completionSoundInputRef.current?.click()}><Upload size={15} />{completionSoundUploadMutation.isPending ? tr('上传中…') : tr('上传音效')}</button>
-                <button type="button" className="module-btn" disabled={!completionSoundQuery.data?.available || completionSoundPreviewing} onClick={() => { void previewCompletionSound() }}><Play size={15} />{completionSoundPreviewing ? tr('试听中…') : tr('试听')}</button>
-                <button type="button" className="module-btn" disabled={!completionSoundQuery.data?.available || completionSoundDeleteMutation.isPending} onClick={() => completionSoundDeleteMutation.mutate()}><Trash2 size={15} />{tr("清除")}</button>
+                <button type="button" className="module-btn" disabled={completionSoundUploadMutation.isPending} onClick={() => completionSoundInputRef.current?.click()}><KemoIcon name="upload" size={15} />{completionSoundUploadMutation.isPending ? tr('上传中…') : tr('上传音效')}</button>
+                <button type="button" className="module-btn" disabled={!completionSoundQuery.data?.available || completionSoundPreviewing} onClick={() => { void previewCompletionSound() }}><KemoIcon name="play" size={15} />{completionSoundPreviewing ? tr('试听中…') : tr('试听')}</button>
+                <button type="button" className="module-btn" disabled={!completionSoundQuery.data?.available || completionSoundDeleteMutation.isPending} onClick={() => completionSoundDeleteMutation.mutate()}><KemoIcon name="trash" size={15} />{tr("清除")}</button>
               </div>
               {completionSoundFeedback ? <div className="settings-inline-feedback completion-sound-feedback" role="status">{completionSoundFeedback}</div> : null}
            </div>
@@ -677,9 +683,9 @@ function SettingsForm() {
                      event.target.value = ''
                    }}
                  />
-                 <button type="button" className="module-btn" disabled={failureSoundUploadMutation.isPending} onClick={() => failureSoundInputRef.current?.click()}><Upload size={15} />{failureSoundUploadMutation.isPending ? tr('上传中…') : tr('上传音效')}</button>
-                 <button type="button" className="module-btn" disabled={!failureSoundQuery.data?.available || failureSoundPreviewing} onClick={() => { void previewFailureSound() }}><Play size={15} />{failureSoundPreviewing ? tr('试听中…') : tr('试听')}</button>
-                 <button type="button" className="module-btn" disabled={!failureSoundQuery.data?.available || failureSoundDeleteMutation.isPending} onClick={() => failureSoundDeleteMutation.mutate()}><Trash2 size={15} />{tr("清除")}</button>
+                 <button type="button" className="module-btn" disabled={failureSoundUploadMutation.isPending} onClick={() => failureSoundInputRef.current?.click()}><KemoIcon name="upload" size={15} />{failureSoundUploadMutation.isPending ? tr('上传中…') : tr('上传音效')}</button>
+                 <button type="button" className="module-btn" disabled={!failureSoundQuery.data?.available || failureSoundPreviewing} onClick={() => { void previewFailureSound() }}><KemoIcon name="play" size={15} />{failureSoundPreviewing ? tr('试听中…') : tr('试听')}</button>
+                 <button type="button" className="module-btn" disabled={!failureSoundQuery.data?.available || failureSoundDeleteMutation.isPending} onClick={() => failureSoundDeleteMutation.mutate()}><KemoIcon name="trash" size={15} />{tr("清除")}</button>
                </div>
                {failureSoundFeedback ? <div className="settings-inline-feedback completion-sound-feedback" role="status">{failureSoundFeedback}</div> : null}
              </div>
@@ -778,7 +784,7 @@ function SettingsForm() {
           </article>
           <article className="setting-section">
             <div className="setting-section-head"><strong>可切换用户</strong><span>逐行选择目标用户；切换后会清空当前会话选择，并重新读取目标用户的运行配置。</span></div>
-            {chatRunning && <div className="settings-user-lock" role="status"><LockKeyhole size={17} /><span><strong>对话运行中，暂不可切换</strong><small>请等待本轮结束，或先在对话页停止运行。</small></span></div>}
+            {chatRunning && <div className="settings-user-lock" role="status"><KemoIcon name="lock" size={17} /><span><strong>对话运行中，暂不可切换</strong><small>请等待本轮结束，或先在对话页停止运行。</small></span></div>}
             <div className="settings-user-list" aria-label="可切换用户列表">
               {settingsQuery.data?.users.filter((name) => name !== user).map((name) => <button
                 type="button"
@@ -861,7 +867,8 @@ function SettingsForm() {
           </article>
           <article className="setting-section">
             <div className="setting-section-head"><strong>{tr("任务计划")}</strong><span>控制计划是否需要批准，以及单个计划的最大步骤数。</span></div>
-            <SettingRow title="自动接受任务计划" description="开启后跳过人工批准；只影响当前用户" source="user" control={<Toggle checked={userDraft.task_plan.auto_accept} label="自动接受任务计划" onChange={(value) => setUserDraft({ ...userDraft, task_plan: { auto_accept: value } })} />} />
+            <SettingRow title="自动接受任务计划" description="开启后跳过人工批准；只影响当前用户" source="user" control={<Toggle checked={userDraft.task_plan.auto_accept} label="自动接受任务计划" onChange={(value) => setUserDraft({ ...userDraft, task_plan: { ...userDraft.task_plan, auto_accept: value } })} />} />
+            <SettingRow title="审批超时后继续执行" description="仅对之后在 Web 聊天中新建且待批准的计划生效；30 分钟未回应会自动继续。" source="user" control={<Toggle checked={userDraft.task_plan.auto_accept_on_timeout} disabled={userDraft.task_plan.auto_accept} label="审批超时后继续执行" onChange={(value) => setUserDraft({ ...userDraft, task_plan: { ...userDraft.task_plan, auto_accept_on_timeout: value } })} />} />
             <SettingRow title="交互式决策" description="允许智能体在运行中提问，支持选项和自定义回复；30 分钟未回答时自主继续" source="user" control={<Toggle checked={userDraft.interactive_decisions.enabled} label="交互式决策" onChange={(value) => setUserDraft({ ...userDraft, interactive_decisions: { enabled: value } })} />} />
             <SettingRow title="任务计划最大步骤" description="单个计划允许生成的最大步骤数" source="global" control={<NumberInput label="任务计划最大步骤" value={globalDraft.task_plan.max_steps} min={1} onChange={(value) => setGlobalDraft({ ...globalDraft, task_plan: { max_steps: value } })} />} />
           </article>
@@ -892,7 +899,7 @@ function SettingsForm() {
             <SettingRow title="退避触发阈值" description={`Provider 可用槽位低于 ${Math.round(globalDraft.cron.congestion_threshold_ratio * 100)}% 时触发`} source="global" control={<div className="config-range"><input type="range" aria-label="退避触发阈值" min="0.05" max="1" step="0.05" value={globalDraft.cron.congestion_threshold_ratio} onChange={(event) => setGlobalDraft({ ...globalDraft, cron: { ...globalDraft.cron, congestion_threshold_ratio: Number(event.target.value) } })} /><b>{Math.round(globalDraft.cron.congestion_threshold_ratio * 100)}%</b></div>} />
           </article>
           <article className={`settings-restart-card ${restartState === 'waiting' || restartState === 'restarting' ? 'is-restarting' : ''}`}>
-            <span className="settings-restart-icon"><Power size={20} /></span>
+            <span className="settings-restart-icon"><KemoIcon name="power" size={20} /></span>
             <span className="settings-restart-copy">
               <strong>重启智能体</strong>
               <small>{chatRunning ? '当前对话正在运行，请结束或停止后再重启。' : '关闭当前 Web 与 RuntimeHost，并使用当前网页端口重新启动。'}</small>
@@ -902,15 +909,15 @@ function SettingsForm() {
               className="settings-restart-button"
               disabled={chatRunning || restartState === 'restarting' || restartState === 'waiting'}
               onClick={() => { setRestartMessage(''); setRestartCanForce(false); setRestartState('confirming') }}
-            ><Power size={15} />{restartState === 'failed' ? '重新尝试' : '重启智能体'}</button>
+            ><KemoIcon name="power" size={15} />{restartState === 'failed' ? '重新尝试' : '重启智能体'}</button>
             {restartMessage ? <div className={`settings-restart-status ${restartState === 'failed' ? 'error' : ''}`} role="status">
-              <span className="settings-restart-status-message">{restartState === 'restarting' || restartState === 'waiting' ? <RefreshCw className="spin" size={14} /> : null}{restartMessage}</span>
-              {restartCanForce ? <button type="button" className="settings-force-restart-button" onClick={() => setRestartState('confirming-force')}><Power size={13} />强制重启</button> : null}
+              <span className="settings-restart-status-message">{restartState === 'restarting' || restartState === 'waiting' ? <KemoIcon name="spinner" size={14} /> : null}{restartMessage}</span>
+              {restartCanForce ? <button type="button" className="settings-force-restart-button" onClick={() => setRestartState('confirming-force')}><KemoIcon name="power" size={13} />强制重启</button> : null}
             </div> : null}
           </article>
           {restartState === 'confirming' || restartState === 'confirming-force' ? createPortal(<div className="settings-restart-confirm-layer" onMouseDown={(event) => { if (event.target === event.currentTarget) closeRestartConfirmation() }}>
             <section className={`settings-restart-confirm ${restartState === 'confirming-force' ? 'force' : ''}`} role="alertdialog" aria-modal="true" aria-label={restartState === 'confirming-force' ? '确认强制重启智能体' : '确认重启智能体'}>
-              <span className="settings-restart-confirm-icon"><AlertTriangle size={23} /></span>
+              <span className="settings-restart-confirm-icon"><KemoIcon name="alert" size={23} className="ki-on-show" /></span>
               <span className="settings-restart-confirm-copy">
                 <strong>{restartState === 'confirming-force' ? '您确定要强制重启吗？' : '您确定要重启吗？'}</strong>
                 <small>{restartState === 'confirming-force' ? '后端仍报告存在运行中的对话。强制重启将绕过运行状态检查，未完成的回复或任务可能会被中断。' : '智能体在执行任务时重启可能会出现故障。请先确认当前任务已经结束，并保存尚未提交的配置。'}</small>
@@ -951,15 +958,15 @@ function SettingsForm() {
           <article className="setting-section settings-version-check-section">
             <div className="setting-section-head"><strong>云端版本检查</strong><span>只比较 GitHub 正式版本，不会下载文件、修改代码或执行更新。</span></div>
             <div className="settings-version-check-head">
-              <span className="settings-version-check-icon"><Cloud size={20} /></span>
-              <span className="settings-version-check-copy">
-                <strong>{versionChecking && !versionCheck ? '正在连接 GitHub…' : '检查是否存在新版本'}</strong>
-                <small>{versionCheck?.checked_at ? `上次检查：${versionCheckTime(versionCheck.checked_at)}` : '进入此栏目后自动检查，也可以随时手动重新检查。'}</small>
+              <span className="settings-version-check-intro">
+                <span className="settings-version-check-icon"><KemoIcon name="cloud" size={20} /></span>
+                <span className="settings-version-check-copy">
+                  <strong>{versionChecking && !versionCheck ? '正在连接 GitHub…' : '检查是否存在新版本'}</strong>
+                  <small>{versionCheck?.checked_at ? `上次检查：${versionCheckTime(versionCheck.checked_at)}` : '进入此栏目后自动检查，也可以随时手动重新检查。'}</small>
+                </span>
               </span>
-              <button type="button" className="module-btn" disabled={versionChecking} onClick={checkVersionNow}>
-                <RefreshCw className={versionChecking ? 'spin' : ''} size={14} />
-                {versionChecking ? '检查中…' : versionCheck ? '重新检查' : '检查新版本'}
-              </button>
+              <RefreshActionButton pending={versionChecking} label={versionCheck ? '重新检查' : '检查新版本'}
+                pendingLabel="检查中…" onClick={checkVersionNow} iconSize={14} />
             </div>
 
             {versionCheckQuery.isError || versionCheckMutation.isError ? <div className="settings-version-check-result error" role="status">
@@ -996,8 +1003,8 @@ function SettingsForm() {
               </div>
               {versionCheck.commands?.recommended ? <div className="settings-version-command">
                 <span><small>推荐：完整更新</small><code>{versionCheck.commands.recommended}</code></span>
-                <button type="button" className="module-btn" onClick={() => void copyVersionUpdateCommand()} aria-label="复制更新命令">
-                  {versionCopyState === 'copied' ? <Check size={14} /> : <Copy size={14} />}
+                <button type="button" className={versionCopyState === 'copied' ? 'module-btn copy-feedback' : 'module-btn'} onClick={() => void copyVersionUpdateCommand()} aria-label="复制更新命令">
+                  <KemoIcon name={versionCopyState === 'copied' ? 'check' : 'copy'} size={14} />
                   {versionCopyState === 'copied' ? tr('已复制') : '复制命令'}
                 </button>
                 {versionCopyState === 'failed' ? <small className="settings-version-copy-error">复制失败，请手动选择命令。</small> : null}
@@ -1006,8 +1013,12 @@ function SettingsForm() {
           </article>
         </> : null}
 
+        {tab === 'about' ? <AboutSettings /> : null}
+        {tab === 'licenses' ? <LicensesSettings /> : null}
+        {tab === 'developer' ? <DeveloperSettings /> : null}
+
         {versionQuery.isLoading && tab === 'version' ? <div className="settings-loading">正在读取版本信息…</div> : null}
-        {(userConfigQuery.isLoading || globalConfigQuery.isLoading) && tab !== 'appearance' && tab !== 'users' && tab !== 'version' ? <div className="settings-loading">正在读取结构化配置…</div> : null}
+        {!infoTab && (userConfigQuery.isLoading || globalConfigQuery.isLoading) && tab !== 'appearance' && tab !== 'users' && tab !== 'version' ? <div className="settings-loading">正在读取结构化配置…</div> : null}
       </div>
     </div>
   </div></div>

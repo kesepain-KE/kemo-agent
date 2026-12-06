@@ -58,28 +58,36 @@ export function renderMemoryPage(ctx) {
   const layout = h('div.split-narrow.memory-layout', tierPanel, listHost, editorHost);
 
   const drawTiers = () => {
-    fill(tierPanel);
     tierPanel.appendChild(h('div.editor-head',
       h('div.editor-title', tr('记忆分栏')),
       h('span.badge', String(LIVE_MEMORY.summary.total) + ' 片段'),
     ));
     const body = h('div', { style: { padding: 'var(--s-2)' } });
-    const tiers = h('div.memory-tiers');
-    MEMORY_TIERS.forEach((t) => {
+    const tierButtons = MEMORY_TIERS.map((t) => {
       const count = t.key === 'important' ? 1 : LIVE_MEMORY.summary[t.key] ?? 0;
-      const item = h('div.tier-item' + (t.key === activeTier ? '.is-active' : ''), {
-        onclick: () => { activeTier = t.key; ctx.viewState.memoryTier = t.key; selected = null; dirty = false; page = 1; drawTiers(); drawList(); drawEditor(); },
+      return h('button.tier-item', {
+        type: 'button',
+        'aria-pressed': String(t.key === activeTier),
+        onclick: () => {
+          activeTier = t.key;
+          ctx.viewState.memoryTier = t.key;
+          selected = null;
+          dirty = false;
+          page = 1;
+          tierButtons.forEach((button, i) => button.setAttribute('aria-pressed', String(MEMORY_TIERS[i].key === activeTier)));
+          drawList();
+          drawEditor();
+        },
       },
-        h('div.tier-glyph', h('span', { html: icon(t.icon, 'icon-sm') })),
-        h('div', { style: { flex: '1', minWidth: '0' } },
-          h('div.tier-name', tr(t.label)),
-          h('div', { style: { fontSize: 'var(--t-2xs)', color: 'var(--text-faint)' } }, t.hint),
+        h('span.tier-glyph', { html: icon(t.icon, 'icon-sm') }),
+        h('span', { style: { flex: '1', minWidth: '0' } },
+          h('span.tier-name', tr(t.label)),
+          h('span', { style: { fontSize: 'var(--t-2xs)', color: 'var(--text-faint)' } }, t.hint),
         ),
         h('span.tier-count' + (t.key === 'important' ? '.is-accent' : ''), count + (t.key === 'important' ? ' 文件' : '')),
       );
-      tiers.appendChild(item);
     });
-    body.appendChild(tiers);
+    body.appendChild(h('div.memory-tiers', tierButtons));
     tierPanel.appendChild(body);
 
   };

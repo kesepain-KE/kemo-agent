@@ -642,7 +642,7 @@ button.chip:hover { background: var(--bg-hover); color: var(--text-primary); bor
   border: 2px solid var(--border-strong);
   border-top-color: var(--accent);
   border-radius: 50%;
-  animation: kemo-spin 0.65s linear infinite;
+  animation: kemo-spin var(--dur-icon-spin) linear infinite;
   flex: none;
 }
 .spinner-sm { width: 11px; height: 11px; border-width: 1.5px; }

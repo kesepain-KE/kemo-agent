@@ -1,10 +1,9 @@
 import { t as tr, useLanguage } from '../i18n'
 import type { ChangeEvent, ClipboardEvent, KeyboardEvent, ReactNode } from 'react'
 import { useId, useRef, useState } from 'react'
-import { BookOpen, Boxes, Mic, Paperclip, Square } from 'lucide-react'
 import { useSpeechRecognition } from '../hooks/useSpeechRecognition'
 import { useComposerAutosize } from '../hooks/useComposerAutosize'
-import { ReferenceIcon } from '../reference/ReferenceIcon'
+import { KemoIcon } from '../reference/ReferenceIcon'
 import type { GuidanceMode } from '../types/api'
 import { composerSlashCommands, type ConversationCommandAction } from './appShellConfig'
 
@@ -186,7 +185,6 @@ export function AgentComposer({
         <div id={slashMenuId} className="composer-slash-menu" role="listbox" aria-label={tr('对话操作')}>
           <div className="composer-slash-menu-head">{tr('对话操作')}</div>
           {filteredSlashCommands.map((command, index) => {
-            const Icon = command.icon
             return (
               <button
                 id={`${slashMenuId}-option-${index}`}
@@ -200,7 +198,7 @@ export function AgentComposer({
                 onMouseEnter={() => setActiveSlashIndex(index)}
                 onClick={() => runSlashCommand(command.action)}
               >
-                <span className="composer-slash-option-icon"><Icon size={17} aria-hidden="true" /></span>
+                <span className="composer-slash-option-icon"><KemoIcon name={command.icon} size={17} /></span>
                 <span className="composer-slash-option-copy">
                   <strong>{tr(command.label)}</strong>
                   <small>{tr(command.description)}</small>
@@ -216,7 +214,7 @@ export function AgentComposer({
       <div className="composer-bar">
         <div className="reference-composer-tools">
           <ComposerIconButton label={tr("上传文件")} onClick={() => fileInputRef.current?.click()} disabled={disabled || uploading || !onUploadFiles}>
-            <Paperclip />
+            <KemoIcon name="paperclip" />
           </ComposerIconButton>
           {speech.supported ? <ComposerIconButton
             label={speech.listening ? tr('停止语音识别') : tr('语音识别')}
@@ -225,13 +223,13 @@ export function AgentComposer({
             disabled={disabled}
             active={speech.listening}
           >
-            <Mic />
+            <KemoIcon name="mic" />
           </ComposerIconButton> : null}
           <ComposerIconButton label={tr("打开知识库")} onClick={onOpenKnowledge} disabled={disabled}>
-            <BookOpen />
+            <KemoIcon name="knowledge" />
           </ComposerIconButton>
           <ComposerIconButton label={tr("打开能力引用")} title="引用拓展、技能或插件" onClick={onOpenCapabilities} disabled={disabled}>
-            <Boxes />
+            <KemoIcon name="blocks" />
           </ComposerIconButton>
         </div>
 
@@ -242,12 +240,12 @@ export function AgentComposer({
             onStop ? <button type="button" className="send-btn is-stop" onClick={onStop}
               aria-label={stopping ? tr("正在停止") : tr("停止生成")}
               title={stopping ? tr("正在停止") : tr("停止生成")} disabled={stopping}>
-              <Square aria-hidden="true" />
+              <KemoIcon name="stop" size={20} />
               <span className="sr-only">{stopping ? tr('正在停止…') : tr('停止')}</span>
             </button> : null
           ) : (
             <button type="button" className="send-btn" disabled={!canSubmit} onClick={handleSubmit}>
-              <ReferenceIcon name="arrowUp" />
+              <KemoIcon name="send" size={20} />
               <span className="sr-only">{tr('发送')}</span>
             </button>
           )}
