@@ -125,6 +125,19 @@ class ArtifactStore:
     def metadata(self, peer: PeerIdentity, grant_id: str, *, endpoint: str) -> dict:
         return _metadata(self.authorized(peer, grant_id, endpoint=endpoint))
 
+    def find_for_file(self, peer: PeerIdentity, path: Path, *, endpoint: str) -> str:
+        with self.peers.connection() as db:
+            row = db.execute(
+                "SELECT grant_id FROM artifact_grants WHERE peer_id=? AND file_path=? AND revoked_at IS NULL "
+                "ORDER BY created_at DESC LIMIT 1",
+                (peer.peer_id, str(path)),
+            ).fetchone()
+        if row is None:
+            self.peers.audit("artifact_denied", peer, endpoint=endpoint)
+            raise BridgeError(403, "artifact_not_granted")
+        self.content(peer, row["grant_id"], endpoint=endpoint)
+        return row["grant_id"]
+
     def content(self, peer: PeerIdentity, grant_id: str, *, endpoint: str):
         row = self.authorized(peer, grant_id, endpoint=endpoint)
         try:

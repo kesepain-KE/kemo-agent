@@ -1,6 +1,7 @@
 """One authentication and capability gate for the bridge's HTTP and WebSocket routes."""
 from __future__ import annotations
 
+import hashlib
 import hmac
 
 from fastapi import Request
@@ -28,6 +29,10 @@ def within(path: str, prefix: str) -> bool:
 
 def require_session(request: Request) -> PeerIdentity:
     return request.state.peer
+
+
+def device_lease_id(peer: PeerIdentity) -> str:
+    return "app_ws_" + hashlib.sha256(peer.peer_id.encode("utf-8")).hexdigest()[:24]
 
 
 class BranchRoutes:

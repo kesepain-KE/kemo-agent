@@ -2,8 +2,15 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
+from weakref import WeakValueDictionary
+
+import httpx
 
 from fastapi import Path as FastAPIPath
+from pydantic import BaseModel, ConfigDict, Field
+
+from bridge_auth import device_lease_id
+from upstream import UpstreamError
 
 if TYPE_CHECKING:
     from bridge_auth import BranchRoutes
@@ -24,7 +31,7 @@ if TYPE_CHECKING:
         SESSION_ID_MAX_LENGTH as SESSION_ID_MAX_LENGTH,
         StreamingResponse as StreamingResponse,
         UPSTREAM as UPSTREAM,
-        UndoLastRoundRequest as UndoLastRoundRequest,
+        WithdrawIntegrationRequest as WithdrawIntegrationRequest,
         VERSION as VERSION,
         _run_sse as _run_sse,
         asyncio as asyncio,
@@ -38,8 +45,21 @@ if TYPE_CHECKING:
     )
 
 
+class ConversationTitle(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    title: str = Field(min_length=1, max_length=80)
+
+
+def is_phone_session(session_id: str) -> bool:
+    return bool(session_id) and not session_id.startswith("kb_")
+
+
 def register_conversation_routes(routes: BranchRoutes, context: dict[str, Any]) -> None:
     globals().update(context)
+    session_locks = WeakValueDictionary()
+
+    def session_lock(peer, session_id):
+        return session_locks.setdefault((peer.username, session_id), asyncio.Lock())
 
     async def stream(peer, run_id, session_id, *, after: int, endpoint: str):
         logged = False
@@ -75,8 +95,15 @@ def register_conversation_routes(routes: BranchRoutes, context: dict[str, Any]) 
 
 
     @routes.route("GET", "/health", "status")
-    async def device_health() -> dict[str, str]:
-        return {"status": "ok", "service": SERVICE_ID, "version": VERSION}
+    async def device_health(session: PeerIdentity = Depends(require_session)) -> dict[str, str]:
+        try:
+            await asyncio.wait_for(UPSTREAM.ensure_authenticated(), timeout=4)
+            health = await asyncio.wait_for(UPSTREAM.health(), timeout=4)
+            online = isinstance(health, dict) and health.get("status") == "ok"
+        except (UpstreamError, httpx.RequestError, TimeoutError):
+            online = False
+        return {"status": "ok", "service": SERVICE_ID, "version": VERSION,
+                "upstream": "online" if online else "offline"}
 
 
     @routes.route("POST", "/chat", "chat")
@@ -84,6 +111,8 @@ def register_conversation_routes(routes: BranchRoutes, context: dict[str, Any]) 
         requested_session = str(body.session_id or "").strip()
         if not requested_session:
             raise HTTPException(400, "session_id_required")
+        if not is_phone_session(requested_session):
+            raise HTTPException(404, "conversation_not_found")
         # Older App clients did not send a run id.  Keep that compatibility
         # contract while ensuring the broker and the SSE subscriber use the same
         # durable identifier.
@@ -94,9 +123,11 @@ def register_conversation_routes(routes: BranchRoutes, context: dict[str, Any]) 
             "source": APP_SOURCE,
             "session_id": requested_session,
             "run_id": run_id,
+            "client_id": device_lease_id(session),
         }
         try:
-            record = await RUNS.start(session.username, payload)
+            async with session_lock(session, requested_session):
+                record = await RUNS.start(session.username, payload)
         except PermissionError as exc:
             raise HTTPException(403, str(exc)) from exc
         except ValueError as exc:
@@ -113,18 +144,16 @@ def register_conversation_routes(routes: BranchRoutes, context: dict[str, Any]) 
 
     @routes.route("GET", "/runs/active", "run_status")
     async def active_runs(
-        client_id: str = Query("", max_length=128),
         session_id: str = Query("", max_length=SESSION_ID_MAX_LENGTH),
         session: PeerIdentity = Depends(require_session),
     ) -> dict[str, Any]:
-        requested_client = str(client_id or "").strip()
         requested_session = str(session_id or "").strip()
-        if not requested_session and not requested_client:
-            raise HTTPException(400, "client_id_or_session_id_required")
+        if requested_session and not is_phone_session(requested_session):
+            raise HTTPException(404, "conversation_not_found")
         return {
             "runs": RUNS.active(
                 session.username,
-                client_id=requested_client,
+                client_id="" if requested_session else device_lease_id(session),
                 session_id=requested_session,
             ),
         }
@@ -138,8 +167,8 @@ def register_conversation_routes(routes: BranchRoutes, context: dict[str, Any]) 
         session: PeerIdentity = Depends(require_session),
     ) -> dict[str, Any]:
         requested_session = str(session_id or "").strip()
-        if not requested_session:
-            raise HTTPException(400, "session_id_required")
+        if not is_phone_session(requested_session):
+            raise HTTPException(404, "run_not_found")
         try:
             return RUNS.snapshot(
                 session.username,
@@ -159,8 +188,8 @@ def register_conversation_routes(routes: BranchRoutes, context: dict[str, Any]) 
         session: PeerIdentity = Depends(require_session),
     ) -> StreamingResponse:
         requested_session = str(session_id or "").strip()
-        if not requested_session:
-            raise HTTPException(400, "session_id_required")
+        if not is_phone_session(requested_session):
+            raise HTTPException(404, "run_not_found")
         try:
             RUNS.snapshot(
                 session.username,
@@ -190,7 +219,7 @@ def register_conversation_routes(routes: BranchRoutes, context: dict[str, Any]) 
             raise HTTPException(404, "run_not_found") from exc
         requested_session = str(body.session_id or "").strip()
         stored_session = str(scope.get("session_id") or "").strip()
-        if not requested_session or not stored_session or requested_session != stored_session:
+        if not is_phone_session(requested_session) or requested_session != stored_session:
             raise HTTPException(404, "run_not_found")
         result = await UPSTREAM.request_json(
             "POST",
@@ -215,8 +244,8 @@ def register_conversation_routes(routes: BranchRoutes, context: dict[str, Any]) 
         session: PeerIdentity = Depends(require_session),
     ) -> Any:
         requested_session = str(session_id or "").strip()
-        if not requested_session:
-            raise HTTPException(400, "session_id_required")
+        if not is_phone_session(requested_session):
+            raise HTTPException(404, "run_not_found")
         try:
             scope = RUNS.scope(session.username, run_id)
         except KeyError as exc:
@@ -248,76 +277,120 @@ def register_conversation_routes(routes: BranchRoutes, context: dict[str, Any]) 
         params = {"source": APP_SOURCE, "query": query, "limit": limit}
         if before:
             params["before"] = before
-        return await UPSTREAM.request_json("GET", f"/api/users/{quote(session.username, safe='')}/sessions", params=params)
+        result = await UPSTREAM.request_json("GET", f"/api/users/{quote(session.username, safe='')}/sessions", params=params)
+        return {**result, "sessions": [item for item in result["sessions"] if is_phone_session(item["session_id"])]}
 
 
     @routes.route("GET", "/conversations/active", "chat")
-    async def conversation_active(
-        client_id: str = Query("", max_length=128),
-        session: PeerIdentity = Depends(require_session),
-    ) -> Any:
+    async def conversation_active(session: PeerIdentity = Depends(require_session)) -> Any:
         return await UPSTREAM.request_json(
             "GET",
             f"/api/users/{quote(session.username, safe='')}/sessions/active",
-            params={"source": APP_SOURCE, "client_id": client_id},
+            params={"source": APP_SOURCE, "client_id": device_lease_id(session)},
         )
 
 
-    @routes.route("DELETE", "/conversations", "chat")
+    @routes.route("POST", "/conversations/bulk-delete", "chat")
     async def conversations_delete_all(session: PeerIdentity = Depends(require_session)) -> Any:
-        result = await UPSTREAM.request_json(
-            "DELETE",
-            f"/api/users/{quote(session.username, safe='')}/sessions",
-            params={"source": APP_SOURCE},
-        )
-        RUNS.delete_user(session.username)
-        return result
-
+        # Get the exact set first, so a failure to read a page cannot partially delete history.
+        sessions = []
+        cursor = ""
+        while True:
+            page = await conversations(source=APP_SOURCE, query="", limit=100, before=cursor, session=session)
+            sessions.extend(item["session_id"] for item in page["sessions"])
+            if not page["has_more"]:
+                break
+            next_cursor = page["next_cursor"]
+            if not next_cursor or next_cursor == cursor:
+                raise HTTPException(502, "invalid_conversation_page")
+            cursor = next_cursor
+        deleted, skipped, failed = [], 0, 0
+        for index, session_id in enumerate(sessions):
+            try:
+                await delete_one(session, session_id)
+                deleted.append(session_id)
+            except (HTTPException, UpstreamError) as exc:
+                status = exc.status_code if isinstance(exc, HTTPException) else exc.status
+                if status == 409:
+                    skipped += 1
+                else:
+                    failed = len(sessions) - index
+                    break
+            except httpx.RequestError:
+                failed = len(sessions) - index
+                break
+        return {"deleted_session_ids": deleted, "skipped_sessions": skipped, "failed_sessions": failed}
 
     @routes.route("GET", "/conversations/{session_id}/messages", "chat")
     async def conversation_messages(session_id: str = FastAPIPath(..., min_length=1, max_length=SESSION_ID_MAX_LENGTH), source: str = Query("app"), limit: int = Query(100, ge=1, le=100), before: int | None = Query(None), session: PeerIdentity = Depends(require_session)) -> Any:
+        if not is_phone_session(session_id):
+            raise HTTPException(404, "conversation_not_found")
         params: dict[str, Any] = {"source": APP_SOURCE, "limit": limit}
         if before is not None:
             params["before"] = before
         return await UPSTREAM.request_json("GET", f"/api/users/{quote(session.username, safe='')}/sessions/{quote(session_id, safe='')}/history", params=params)
 
 
+    async def delete_one(session: PeerIdentity, session_id: str) -> Any:
+        async with session_lock(session, session_id):
+            if RUNS.store.active(session.username, session_id=session_id):
+                raise HTTPException(409, "conversation_in_use")
+            try:
+                result = await UPSTREAM.request_json(
+                    "DELETE",
+                    f"/api/users/{quote(session.username, safe='')}/sessions/{quote(session_id, safe='')}",
+                    params={"source": APP_SOURCE, "client_id": device_lease_id(session)},
+                )
+            except UpstreamError as exc:
+                if exc.status != 404:
+                    raise
+                result = {"deleted": True, "session_id": session_id}
+            if not isinstance(result, dict) or result.get("deleted") is not True:
+                raise HTTPException(502, "conversation_delete_not_confirmed")
+            RUNS.delete_session(session.username, session_id)
+            return result
+
     @routes.route("DELETE", "/conversations/{session_id}", "chat")
     async def conversation_delete(
         session_id: str = FastAPIPath(..., min_length=1, max_length=SESSION_ID_MAX_LENGTH),
-        client_id: str = Query("", max_length=128),
         session: PeerIdentity = Depends(require_session),
     ) -> Any:
-        params = {"source": APP_SOURCE}
-        if client_id:
-            params["client_id"] = client_id
-        result = await UPSTREAM.request_json(
-            "DELETE",
-            f"/api/users/{quote(session.username, safe='')}/sessions/{quote(session_id, safe='')}",
-            params=params,
-        )
-        RUNS.delete_session(session.username, session_id)
-        return result
+        if not is_phone_session(session_id):
+            raise HTTPException(404, "conversation_not_found")
+        return await delete_one(session, session_id)
 
+    @routes.route("PATCH", "/conversations/{session_id}", "chat")
+    async def conversation_rename(
+        body: ConversationTitle,
+        session_id: str = FastAPIPath(..., min_length=1, max_length=SESSION_ID_MAX_LENGTH),
+        session: PeerIdentity = Depends(require_session),
+    ) -> Any:
+        if not is_phone_session(session_id):
+            raise HTTPException(404, "conversation_not_found")
+        return await UPSTREAM.request_json(
+            "PATCH",
+            f"/api/users/{quote(session.username, safe='')}/sessions/{quote(session_id, safe='')}",
+            params={"source": APP_SOURCE}, json_body=body.model_dump(),
+        )
 
     @routes.route("POST", "/conversations/{session_id}/close", "chat")
     async def conversation_close(
         session_id: str = FastAPIPath(..., min_length=1, max_length=SESSION_ID_MAX_LENGTH),
-        client_id: str = Query("", max_length=128),
         session: PeerIdentity = Depends(require_session),
     ) -> Any:
-        params = {"source": APP_SOURCE}
-        if client_id:
-            params["client_id"] = client_id
+        if not is_phone_session(session_id):
+            raise HTTPException(404, "conversation_not_found")
         return await UPSTREAM.request_json(
             "POST",
             f"/api/users/{quote(session.username, safe='')}/sessions/{quote(session_id, safe='')}/close",
-            params=params,
+            params={"source": APP_SOURCE, "client_id": device_lease_id(session)},
         )
 
 
     @routes.route("POST", "/conversations/{session_id}/compress", "chat")
     async def conversation_compress(session_id: str = FastAPIPath(..., min_length=1, max_length=SESSION_ID_MAX_LENGTH), session: PeerIdentity = Depends(require_session)) -> Any:
+        if not is_phone_session(session_id):
+            raise HTTPException(404, "conversation_not_found")
         return await UPSTREAM.request_json(
             "POST",
             f"/api/users/{quote(session.username, safe='')}/sessions/{quote(session_id, safe='')}/compress",
@@ -325,15 +398,20 @@ def register_conversation_routes(routes: BranchRoutes, context: dict[str, Any]) 
         )
 
 
-    @routes.route("POST", "/conversations/{session_id}/undo-last-round", "chat")
-    async def conversation_undo_last_round(
-        body: UndoLastRoundRequest,
+    @routes.route("POST", "/conversations/{session_id}/withdraw-integration", "chat")
+    async def conversation_withdraw_integration(
+        body: WithdrawIntegrationRequest,
         session_id: str = FastAPIPath(..., min_length=1, max_length=SESSION_ID_MAX_LENGTH),
         session: PeerIdentity = Depends(require_session),
     ) -> Any:
-        return await UPSTREAM.request_json(
-            "POST",
-            f"/api/users/{quote(session.username, safe='')}/sessions/{quote(session_id, safe='')}/undo-last-round",
-            params={"source": APP_SOURCE},
-            json_body=body.model_dump(),
-        )
+        if not is_phone_session(session_id):
+            raise HTTPException(404, "conversation_not_found")
+        async with session_lock(session, session_id):
+            if RUNS.store.active(session.username, session_id=session_id):
+                raise HTTPException(409, "conversation_in_use")
+            return await UPSTREAM.request_json(
+                "POST",
+                f"/api/users/{quote(session.username, safe='')}/sessions/{quote(session_id, safe='')}/withdraw-integration",
+                params={"source": APP_SOURCE},
+                json_body=body.model_dump(),
+            )

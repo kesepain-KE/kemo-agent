@@ -1,0 +1,204 @@
+from pathlib import Path
+from uuid import uuid4
+
+import httpx
+import pytest
+
+from conftest import peer_headers
+
+
+@pytest.fixture
+def framework(bridge, tmp_path, monkeypatch):
+    from web.app import create_app
+    from web.service import WebRunService
+
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "global_config.yaml").write_text("{}", encoding="utf-8")
+    service = WebRunService(tmp_path)
+    web = create_app(root=tmp_path, service=service)
+    upstream = httpx.AsyncClient(base_url="http://test", transport=httpx.ASGITransport(app=web))
+    monkeypatch.setattr(bridge[0].UPSTREAM, "client", upstream)
+    return service
+
+
+def test_phone_health_checks_upstream_not_just_device_auth(bridge, framework, monkeypatch):
+    module, client = bridge
+    headers = peer_headers(module.PEERS.create("device", "alice"))
+    agent = peer_headers(module.PEERS.create("agent", "alice"))
+    assert client.get("/v1/health", headers=agent).status_code == 403
+    assert client.get("/v1/health", headers=headers).json()["upstream"] == "online"
+
+    async def down():
+        raise httpx.ConnectError("synthetic network failure")
+
+    monkeypatch.setattr(module.UPSTREAM, "health", down)
+    assert client.get("/v1/health", headers=headers).json()["upstream"] == "offline"
+
+
+def test_history_rename_and_delete_with_real_cardstream_presence(bridge, framework, tmp_path):
+    from run.history import find_record
+    from run.history.web_lifecycle import active_session_lease_clients
+
+    module, client = bridge
+    phone = module.PEERS.create("device", "alice")
+    headers = peer_headers(phone)
+    another = peer_headers(module.PEERS.create("device", "alice"))
+    endpoint = "/v1/conversations/active"
+    active = client.get(endpoint, headers=headers).json()
+    sid = active["session"]["session_id"]
+    assert client.get(endpoint + "?client_id=forged_id", headers=headers).json()["session"]["session_id"] == sid
+    assert client.get(endpoint, headers=another).json()["session"]["session_id"] != sid
+    path = f"/v1/conversations/{sid}"
+    with client.websocket_connect(f"/v1/ws?session_id={sid}", headers=headers) as sock:
+        assert sock.receive_json()["type"] == "connected"
+        leases = active_session_lease_clients(tmp_path, "alice", "app", sid)
+        assert leases == [active["client_id"]]
+        assert client.patch(path, json={"title": "Phone QA"}, headers=headers).json()["session"]["title"] == "Phone QA"
+        assert client.patch(path, json={"title": "X", "pinned": True}, headers=headers).status_code == 422
+        assert client.delete(path, headers=another).status_code == 409
+        assert find_record(tmp_path, "alice", "app", sid) is not None
+        assert client.delete(path, headers=headers).json()["deleted"] is True
+    assert find_record(tmp_path, "alice", "app", sid) is None
+
+
+def test_bulk_delete_skips_live_phone_sessions_and_preserves_other_channels(bridge, framework, tmp_path):
+    from run.history import find_record, reserve_session
+
+    module, client = bridge
+    headers = peer_headers(module.PEERS.create("device", "alice"))
+    for source, sid in (("app", "idle-phone"), ("app", "running-phone"),
+                        ("app", "kb_external"), ("web", "web-stays")):
+        reserve_session(tmp_path, "alice", source, sid)
+    run_id = uuid4().hex
+    module.RUNS.store.create("alice", {"run_id": run_id, "session_id": "running-phone", "prompt": "synthetic"})
+    module.RUNS.store.create("alice", {"run_id": "completed-run", "session_id": "idle-phone", "prompt": "synthetic"})
+    module.RUNS.store.set_status("alice", "completed-run", "completed")
+    assert client.delete("/v1/conversations/running-phone", headers=headers).status_code == 409
+    assert client.delete("/v1/conversations/kb_external", headers=headers).status_code == 404
+    assert client.patch("/v1/conversations/kb_external", json={"title": "X"}, headers=headers).status_code == 404
+    assert client.post("/v1/conversations/kb_external/compress", headers=headers).status_code == 404
+    assert client.post("/v1/chat", json={"session_id": "kb_external", "prompt": "X"}, headers=headers).status_code == 404
+    assert {row["session_id"] for row in client.get("/v1/conversations", headers=headers).json()["sessions"]} == {
+        "idle-phone", "running-phone",
+    }
+    assert client.delete("/v1/conversations", headers=headers).status_code == 403
+    result = client.post("/v1/conversations/bulk-delete", headers=headers)
+    assert result.json() == {"deleted_session_ids": ["idle-phone"], "skipped_sessions": 1, "failed_sessions": 0}
+    assert module.RUNS.store.get("alice", run_id)["session_id"] == "running-phone"
+    with pytest.raises(KeyError):
+        module.RUNS.store.get("alice", "completed-run")
+    for source, sid in (("app", "running-phone"), ("app", "kb_external"), ("web", "web-stays")):
+        assert find_record(tmp_path, "alice", source, sid) is not None
+
+
+def test_file_copy_rename_trash_respects_device_grants(bridge, framework, tmp_path):
+    module, client = bridge
+    phone = module.PEERS.create("device", "alice")
+    headers = peer_headers(phone)
+    other_peer = module.PEERS.create("device", "alice")
+    another = peer_headers(other_peer)
+    agent = peer_headers(module.PEERS.create("agent", "alice"))
+    download = tmp_path / "users/alice/download"
+    download.mkdir()
+    (download / "QA.txt").write_bytes(b"synthetic data")
+    grant = module.GRANTS.register(phone["peer_id"], str(download / "QA.txt"), "file")["grant_id"]
+    change = "/v1/files/download/change"
+    lookup = "/v1/files/download/grant"
+    preview = "/v1/files/download/preview"
+    args = {"params": {"path": "QA.txt"}}
+    for path in (lookup, preview):
+        assert client.get(path, **args, headers=another).json()["error"] == "artifact_not_granted"
+        assert client.get(path, **args, headers=agent).status_code == 403
+    assert client.get(preview, **args, headers=headers).content == b"synthetic data"
+    assert client.get(lookup, **args, headers=headers).json()["grant_id"] == grant
+    stale = download / "copy.txt"
+    stale.write_bytes(b"previous synthetic file")
+    stale_grant = module.GRANTS.register(other_peer["peer_id"], str(stale), "file")["grant_id"]
+    stale.unlink()
+    copy = {"action": "copy", "name": "copy.txt"}
+    assert client.post(change, **args, json=copy, headers=another).status_code == 403
+    assert client.post(change, **args, json=copy, headers=headers).json()["path"] == "copy.txt"
+    assert client.post(change, **args, json=copy, headers=headers).status_code == 409
+    assert (download / "copy.txt").read_bytes() == b"synthetic data"
+    assert client.get(f"/v1/artifacts/{stale_grant}/content", headers=another).status_code == 403
+    copy_grant = client.get(lookup, params={"path": "copy.txt"}, headers=headers).json()["grant_id"]
+    assert client.get(f"/v1/artifacts/{copy_grant}/content", headers=another).status_code == 403
+    assert client.post(change, **args, json={"action": "rename", "name": "new.txt"}, headers=headers).status_code == 200
+    content = f"/v1/artifacts/{grant}/content"
+    assert client.get(content, headers=headers).content == b"synthetic data"
+    assert client.post(change, params={"path": "new.txt"}, json={"action": "trash"}, headers=headers).json()["trashed"]
+    assert not (download / "new.txt").exists()
+    assert next((download / ".mobile-trash").glob("*/new.txt")).read_bytes() == b"synthetic data"
+    (download / "new.txt").write_bytes(b"new file")
+    assert client.get(content, headers=headers).status_code == 403
+    assert client.get("/v1/files/download", **args, headers=headers).status_code == 403
+
+
+def test_knowledge_and_upload_are_bound_user_areas(bridge, framework, tmp_path):
+    module, client = bridge
+    headers = peer_headers(module.PEERS.create("device", "alice"))
+    other = peer_headers(module.PEERS.create("device", "bob"))
+    for root in ("users/alice/knowledge", "users/bob/knowledge", "knowledge/share", "knowledge/global"):
+        path = tmp_path / root
+        path.mkdir(parents=True)
+        (path / "notes.md").write_text(root, encoding="utf-8")
+    for scope, expected in (("user", "users/alice/knowledge"), ("shared", "knowledge/share"), ("global", "knowledge/global")):
+        path = f"/v1/knowledge/{scope}"
+        params = {"path": "notes.md", "user": "bob"}
+        assert client.get(path + "/download", params=params, headers=headers).text == expected
+        result = client.post(path + "/change", params=params, json={"action": "trash"}, headers=headers)
+        assert result.status_code == (200 if scope == "user" else 403)
+    (tmp_path / "users/alice/knowledge/kemo-graph-storage").mkdir()
+    (tmp_path / "users/alice/knowledge/kemo-graph-storage/internal.txt").write_text("internal", encoding="utf-8")
+    for path in ("../bob/knowledge/notes.md", ".mobile-trash", "kemo-graph-storage/internal.txt", "C:/notes.md"):
+        assert client.get("/v1/knowledge/user/preview", params={"path": path}, headers=headers).status_code == 400
+    uploaded = client.post("/v1/upload", files={"file": ("document.txt", b"phone")}, headers=headers).json()
+    assert uploaded["relative_path"] == "document.txt"
+    params = {"path": uploaded["relative_path"], "user": "bob"}
+    assert client.get("/v1/files/upload/preview", params=params, headers=headers).content == b"phone"
+    assert client.get("/v1/files/upload/content", params=params, headers=other).status_code == 404
+    assert (tmp_path / Path("users/bob/knowledge/notes.md")).read_text() == "users/bob/knowledge"
+
+
+def test_retry_uses_cardstream_integration_count_and_preserves_raw(bridge, framework, tmp_path):
+    from run.cards import CardStore, IntegrationStore
+
+    module, client = bridge
+    headers = peer_headers(module.PEERS.create("device", "alice"))
+    sid = client.get("/v1/conversations/active", headers=headers).json()["session"]["session_id"]
+    store = CardStore(tmp_path, "alice")
+    original = IntegrationStore(store, "app", sid, "qa-retry")
+    original.start()
+    prompt = "A synthetic prompt"
+    store.append("app", sid, original.id, "user_text", {"text": prompt}, level="initial")
+    original.finish("failed", final_payload={"text": "The original partial response"})
+    endpoint = f"/v1/conversations/{sid}/withdraw-integration"
+    assert client.post(endpoint, headers=headers, json={"expected_integration_count": 2, "prompt": prompt}).status_code == 409
+    assert client.post(endpoint, headers=headers, json={"expected_integration_count": 1, "prompt": "Wrong prompt"}).status_code == 409
+    result = client.post(endpoint, headers=headers, json={"expected_integration_count": 1, "prompt": prompt})
+    assert result.status_code == 200
+    assert result.json()["withdrawn"] is True and result.json()["raw_preserved"] is True
+    assert [card.raw_payload["text"] for card in store.raw_page("app", sid, limit=10)] == [
+        prompt, "The original partial response",
+    ]
+
+
+def test_active_run_discovery_uses_verified_device_and_can_recover_by_stored_session(bridge):
+    module, client = bridge
+    device = module.PEERS.create("device", "alice")
+    other = module.PEERS.create("device", "bob")
+    identity = module.PEERS.authenticate("Bearer " + device["secret"], device["peer_id"], endpoint="test")
+    module.RUNS.store.create("alice", {
+        "run_id": "active-mobile-run", "session_id": "current-session",
+        "client_id": module.device_lease_id(identity), "prompt": "synthetic",
+    })
+    module.RUNS.store.create("alice", {
+        "run_id": "older-mobile-run", "session_id": "old-session",
+        "client_id": "app_legacy-id", "prompt": "synthetic",
+    })
+    current = client.get("/v1/runs/active?client_id=app_legacy-id", headers=peer_headers(device)).json()
+    assert [row["run_id"] for row in current["runs"]] == ["active-mobile-run"]
+    restored = client.get("/v1/runs/active?session_id=old-session", headers=peer_headers(device)).json()
+    assert [row["run_id"] for row in restored["runs"]] == ["older-mobile-run"]
+    assert client.get("/v1/runs/active?session_id=old-session", headers=peer_headers(other)).json() == {"runs": []}

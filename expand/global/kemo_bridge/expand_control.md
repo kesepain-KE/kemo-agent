@@ -65,13 +65,17 @@ curl -fsSN "$BRIDGE_URL/peer/v1/chat" \
 
 ## 手机工作台分支：`/v1`
 
-- `/chat`、`/guidance`、`/conversations*`、`/runs*` 保留手机工作台的对话、回放、取消、压缩和撤销。WS `/v1/ws?session_id=...` 必须绑定会话；设备 ID 即已认证 peer UUID，客户端自报设备 ID 不参与授权。
+- `/chat`、`/guidance`、`/conversations*`、`/runs*` 保留手机工作台的对话、回放、取消、压缩和撤销。重新回复使用 `withdraw-integration`，校验当前整合数和原始输入，只移出对话视图，保留 RAW。WS `/v1/ws?session_id=...` 必须绑定会话；HTTP 对话和 WS 共用从设备绑定 UUID 派生的租约，客户端自报设备 ID 不参与授权。
+- `PATCH /v1/conversations/{session_id}` 只改标题。单删与 `POST /v1/conversations/bulk-delete` 只作用于手机对话；批量返回已删 ID、占用跳过数和未处理数。收藏和置顶完全由 App 保存。
 - `POST /v1/device-commands` 传 `action`、`arguments`、可选 `ttl_seconds`。只允许 `alarm.create`、`timer.start`、`calendar.event.create`、`todo.create`，进入队列且标记 `confirmation=system_ui`。手机通过 WS 的 `device.command.ack` 回传 `command_id` 与 `status`；提交回执不等于已执行。
-- `/cron` 和 `/task_plans` 可管理绑定用户的任务；`/knowledge*`、`/skills` 只读。技能可用 scope、enabled 筛选，仅返回元数据。
+- `/cron` 和 `/task_plans` 可管理绑定用户的任务；`GET /v1/cron/{task_id}` 读取任务详情。用户任务返回 `cron_task.prompt`，系统维护任务不回显内部指令。
+- `GET /v1/knowledge` 返回根、目录和文件索引；`GET /v1/knowledge/{scope}/preview?path=...` 使用绑定用户的知识库，以相对路径只读预览。Office 文档沿用框架主机 LibreOffice 转 PDF。`GET /v1/knowledge/{scope}/download` 下载原件。只有个人知识库提供 `POST /v1/knowledge/user/change`，支持同目录复制、重命名或移入隐藏回收目录。技能可用 scope、enabled 筛选，仅返回元数据。
 - 扩展只读：`GET /v1/expands` 读列表，`GET /v1/expands/data` 或 `GET /v1/expands/{scope}/{name}/data` 读实际注入的 Markdown。未注入则 `data: null`；不读取操作手册、运行状态、面板动作或采集原文作为回退。没有调用或切换拓展的 API。
+- `GET /v1/framework/version` 读取框架自己的发布、组件及适配器 API 兼容版本。 `GET /v1/version` 核验手机绑定；`GET /v1/health` 另返回框架是否可达（`upstream`）。
+- 感知只读：`GET /v1/senses` 返回已登记来源的信息、健康状态、更新时间、采集间隔、注入计数和实际注入的 Markdown，未注入时 `data: null`；不返回采集原文、配置或面板内容。关闭拓展或感知的注入策略后，相应项目仍在列表中，但不回显待选预览内容。
 - `GET /v1/token_usage` 读取已有 CardStream 数据，日期按上海时区且含起止日，未传起止取当天；`group_by=day|session|model`。存量记录没有可信历史模型归属，归入 `unknown`；没有已配置日额度时 `daily_limit: null`。
 - `GET/PATCH /v1/reasoning` 读当前模型声明的 `available`，只保存其中的档位到用户配置。如上游无能力声明，列表为空。 `GET/PATCH /v1/config` 脱敏后回显：已设敏感字段为 `"***"`，未设为 `null`，写入只接受整体字符串或清空，不接受占位符、子字段或对象补丁。
-- `GET /v1/files` 只列目录文件；`POST /v1/upload` 只落绑定用户上传目录。下载必须先由本机登记 grant，手机在 `GET /v1/artifacts` 列出自己的 grant；`GET /v1/artifacts/{grant_id}` 查元数据、后缀 `/content` 下载。手机可 `POST /v1/artifacts/{grant_id}/revoke` 撤销自己的授权。旧按目录路径直下的入口不可用。
+- `GET /v1/files` 只列目录文件；`POST /v1/upload` 只落绑定用户上传目录。下载必须先由本机登记 grant，手机在 `GET /v1/artifacts` 列出自己的 grant；`GET /v1/artifacts/{grant_id}` 查元数据、后缀 `/content` 下载。手机可 `POST /v1/artifacts/{grant_id}/revoke` 撤销自己的授权。上传区原件用 `/v1/files/upload/content`；生成区用 `/v1/files/download/grant` 查询自己已有的授权，再按 grant 下载。两个范围均有 `/v1/files/{scope}/preview` 和 `/v1/files/{scope}/change`，对生成文件使用前必须有对应授权。修改仅作用于单个文件；原 `/v1/files/download` 不恢复。
 
 ## 本机出站命令
 

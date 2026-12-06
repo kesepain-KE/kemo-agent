@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import os
@@ -12,11 +11,12 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import Path as PathParam
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -25,10 +25,11 @@ from starlette.concurrency import run_in_threadpool
 from agent_routes import public_event, register_agent_routes
 from artifact_routes import register_artifact_routes
 from artifact_store import ArtifactStore
-from bridge_auth import BranchRoutes, BridgeAuthentication, require_session
+from bridge_auth import BranchRoutes, BridgeAuthentication, device_lease_id, require_session
 from bridge_config import BASE_DIR, SERVICE_ID, SERVICE_NAME, USERS_DIR, VERSION, public_url
 from bridge_events import EventHub
 from device_commands import DeviceCommandStore
+from mobile_files import register_mobile_files
 from payload_tools import (
     search_json as _search_json,
     select as _select,
@@ -44,6 +45,7 @@ DEVICE_COMMAND_PATH = BASE_DIR / "_device_commands.json"
 RUN_STORE_PATH = BASE_DIR / "_bridge_runs.sqlite3"
 APP_SOURCE = "app"
 SESSION_ID_MAX_LENGTH = 128
+CronId = Annotated[str, PathParam(pattern=r"^[a-z][a-z0-9_]{1,63}$")]
 INSTANCE_ID = str(os.environ.get("KEMO_BRIDGE_INSTANCE_ID") or "").strip()
 
 
@@ -151,9 +153,9 @@ class ChatRequest(BaseModel):
     reasoning_effort: str = Field(default="", max_length=64)
 
 
-class UndoLastRoundRequest(BaseModel):
-    expected_round: int = Field(ge=1)
-    prompt: str = Field(min_length=1)
+class WithdrawIntegrationRequest(BaseModel):
+    expected_integration_count: int = Field(ge=1)
+    prompt: str = Field(min_length=1, max_length=1_000_000)
 
 
 class GuidanceRequest(BaseModel):
@@ -207,13 +209,14 @@ async def transport_error(_: Request, exc: httpx.HTTPError) -> JSONResponse:
     return JSONResponse(status_code=502, content={"error": "upstream_unavailable", "message": type(exc).__name__})
 
 
-from conversation_routes import register_conversation_routes
+from conversation_routes import is_phone_session, register_conversation_routes
 
 register_conversation_routes(device, globals())
 register_agent_routes(agent, PEERS, RUNS, UPSTREAM)
 register_workbench(device, PEERS, UPSTREAM)
 register_artifact_routes(app, device, agent, GRANTS, read_public_url=runtime_public_url,
                          upload_extensions=lambda: CONFIG.get("bridge", {}).get("upload_extensions"))
+register_mobile_files(device, GRANTS, UPSTREAM)
 
 @device.route("GET", "/avatar", "status")
 async def avatar(session: PeerIdentity = Depends(require_session)) -> Response:
@@ -237,6 +240,11 @@ def version_info(peer: PeerIdentity = Depends(require_session)) -> Any:
     if peer.channel == "agent":
         result["instance_uuid"] = PEERS.local_identity()["instance_uuid"]
     return result
+
+
+@device.route("GET", "/framework/version", "status")
+async def framework_version() -> Any:
+    return await UPSTREAM.request_json("GET", "/api/version")
 
 
 @device.route("GET", "/task_plans", "task_plan")
@@ -276,37 +284,41 @@ async def cron(session: PeerIdentity = Depends(require_session)) -> Any:
     return _select(data, "cron_tasks", "crons", "cron", "scheduled", default=[])
 
 
+@device.route("GET", "/cron/{task_id}", "cron")
+async def read_cron(task_id: CronId, session: PeerIdentity = Depends(require_session)) -> Any:
+    return await UPSTREAM.request_json(
+        "GET", f"/api/users/{quote(session.username, safe='')}/tasks/crons/{quote(task_id, safe='')}",
+    )
+
+
 @device.route("POST", "/cron", "cron")
 async def create_cron(body: dict[str, Any], session: PeerIdentity = Depends(require_session)) -> Any:
     return await UPSTREAM.request_json("POST", f"/api/users/{quote(session.username, safe='')}/tasks/crons", json_body=body)
 
 
 @device.route("PUT", "/cron/{task_id}", "cron")
-async def update_cron(task_id: str, body: dict[str, Any], session: PeerIdentity = Depends(require_session)) -> Any:
+async def update_cron(task_id: CronId, body: dict[str, Any], session: PeerIdentity = Depends(require_session)) -> Any:
     return await UPSTREAM.request_json("PUT", f"/api/users/{quote(session.username, safe='')}/tasks/crons/{quote(task_id, safe='')}", json_body=body)
 
 
 @device.route("DELETE", "/cron/{task_id}", "cron")
-async def delete_cron(task_id: str, session: PeerIdentity = Depends(require_session)) -> Any:
+async def delete_cron(task_id: CronId, session: PeerIdentity = Depends(require_session)) -> Any:
     return await UPSTREAM.request_json("DELETE", f"/api/users/{quote(session.username, safe='')}/tasks/crons/{quote(task_id, safe='')}")
 
 
 @device.route("GET", "/status", "status")
 async def status(
     session_id: str = Query("", max_length=SESSION_ID_MAX_LENGTH),
-    client_id: str = Query("", max_length=128),
     session: PeerIdentity = Depends(require_session),
 ) -> Any:
     user = quote(session.username, safe="")
     resolved_session_id = str(session_id or "").strip()
-    # An explicitly selected conversation is authoritative.  ``client_id``
-    # may only resolve the active conversation when the caller did not send
-    # a session id, otherwise status for session A could silently become B.
-    if client_id and not resolved_session_id:
+    # An explicit session always wins over the device's active binding.
+    if not resolved_session_id:
         active = await UPSTREAM.request_json(
             "GET",
             f"/api/users/{user}/sessions/active",
-            params={"source": APP_SOURCE, "client_id": client_id},
+            params={"source": APP_SOURCE, "client_id": device_lease_id(session)},
         )
         if isinstance(active, dict):
             active_session = active.get("session")
@@ -316,6 +328,8 @@ async def status(
                     resolved_session_id = active_id
     if not resolved_session_id:
         raise HTTPException(400, "session_id_required")
+    if not is_phone_session(resolved_session_id):
+        raise HTTPException(404, "conversation_not_found")
     params = {"source": APP_SOURCE, "session_id": resolved_session_id}
     health_value, overview, runtime = await asyncio.gather(
         UPSTREAM.health(),
@@ -341,6 +355,8 @@ async def _expand_projection(session: PeerIdentity, *, include_data: bool) -> di
         "GET", f"/api/users/{quote(session.username, safe='')}/expand", params={"include_files": False},
     )
     groups = payload.get("expands", []) if isinstance(payload, dict) else []
+    policy = payload.get("source_policy", {}) if isinstance(payload, dict) else {}
+    injection_enabled = policy.get("expand", {}).get("prompt_injection") is not False
     result = []
     for group in groups:
         items = []
@@ -352,7 +368,7 @@ async def _expand_projection(session: PeerIdentity, *, include_data: bool) -> di
             }
             if include_data:
                 # The upstream explicitly supplies the data-only injected fragment.
-                data = item.get("data_injected_markdown")
+                data = item.get("data_injected_markdown") if injection_enabled else None
                 projection["data"] = (data.strip() or None) if isinstance(data, str) else None
             items.append(projection)
         result.append({"scope": group.get("scope"), "items": items})
@@ -396,9 +412,31 @@ def _upstream_file_scope(scope: str) -> str:
 
 
 @device.route("GET", "/files", "file_list")
-async def files(scope: str = Query("download"), path: str = Query(""), search: str = Query(""), page: int = Query(1), page_size: int = Query(50), session: PeerIdentity = Depends(require_session)) -> Any:
+async def files(scope: str = Query("download"), path: str = Query(""), search: str = Query(""), page: int = Query(1), page_size: int = Query(50), refresh: bool = False, session: PeerIdentity = Depends(require_session)) -> Any:
     upstream_scope = _upstream_file_scope(scope)
-    return await UPSTREAM.request_json("GET", f"/api/users/{quote(session.username, safe='')}/files/{upstream_scope}", params={"path": path, "search": search, "page": page, "page_size": page_size})
+    return await UPSTREAM.request_json("GET", f"/api/users/{quote(session.username, safe='')}/files/{upstream_scope}", params={"path": path, "search": search, "page": page, "page_size": page_size, "refresh": str(refresh).lower()})
+
+
+@device.route("GET", "/senses", "expand_read")
+async def senses(session: PeerIdentity = Depends(require_session)) -> dict[str, Any]:
+    payload = await UPSTREAM.request_json("GET", f"/api/users/{quote(session.username, safe='')}/sense")
+    injection_enabled = payload.get("source_policy", {}).get("perception", {}).get("prompt_injection") is not False
+    sources = []
+    for item in payload.get("sources", []):
+        source = {
+            key: item[key]
+            for key in (
+                "id", "name", "display_name", "description", "status", "updated_at", "recent_update", "health",
+                "active_for_main_agent", "registered_items", "injected_items", "update_interval_seconds",
+            )
+            if key in item
+        }
+        markdown = item.get("injected_markdown") if injection_enabled else None
+        source["data"] = (markdown.strip() or None) if isinstance(markdown, str) else None
+        if "injected_items" in source and not injection_enabled:
+            source["injected_items"] = 0
+        sources.append(source)
+    return {"sources": sources}
 
 
 @device.route("GET", "/knowledge", "knowledge_ref")
@@ -496,13 +534,13 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     subscribed_session_id = str(
         websocket.query_params.get("session_id") or ""
     ).strip()
-    if not subscribed_session_id or len(subscribed_session_id) > SESSION_ID_MAX_LENGTH:
+    if not is_phone_session(subscribed_session_id) or len(subscribed_session_id) > SESSION_ID_MAX_LENGTH:
         # An unbound socket is a user-wide notification channel, not a valid
         # conversation stream.  Refuse it so a stale/legacy client cannot
         # accidentally observe another conversation after reconnecting.
         await websocket.close(code=4400, reason="session_id_required")
         return
-    lease_client_id = "app_ws_" + hashlib.sha256(device_id.encode("utf-8")).hexdigest()[:24]
+    lease_client_id = device_lease_id(session)
     lease_path = (
         f"/api/users/{quote(session.username, safe='')}/sessions/"
         f"{quote(subscribed_session_id, safe='')}/lease"

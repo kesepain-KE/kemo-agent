@@ -724,14 +724,27 @@ def test_expiring_before_post_is_retryable_and_fences_off_the_late_worker(bridge
     target = install()
     arrived, released, settled = threading.Event(), threading.Event(), threading.Event()
     claim = bridge_client._SendAttempt.claim
+    worker = bridge_client._worker
+    now = time.monotonic()
+    expired = False
     posts = []
+
+    def start_worker(function, target, deadline, **kwargs):
+        nonlocal now, expired
+        future = worker(function, target, deadline, **kwargs)
+        if kwargs.get("send") is not None and not expired:
+            assert arrived.wait(10), "first worker did not reach the pre-write hook"
+            # Expire the caller's real Future wait only after the first worker is blocked.
+            now = deadline
+            expired = True
+        return future
 
     def pause_first(attempt, deadline):
         if arrived.is_set():
             return claim(attempt, deadline)
         arrived.set()
         try:
-            assert released.wait(3)
+            assert released.wait(10)
             return claim(attempt, deadline)
         finally:
             settled.set()
@@ -741,6 +754,10 @@ def test_expiring_before_post_is_retryable_and_fences_off_the_late_worker(bridge
         posts.append(json.loads(request.content)["run_id"])
         return sse(posts[-1], 'data: {"type":"accepted"}\n\n')
 
+    monkeypatch.setattr(bridge_client, "time", SimpleNamespace(
+        monotonic=lambda: now, time=time.time, sleep=time.sleep,
+    ))
+    monkeypatch.setattr(bridge_client, "_worker", start_worker)
     monkeypatch.setattr(bridge_client._SendAttempt, "claim", pause_first)
     mock_http(monkeypatch, chat)
     args = dict(target_id=target, session_id="reserved-session", run_id="reserved-run", prompt="once only")
@@ -757,7 +774,7 @@ def test_expiring_before_post_is_retryable_and_fences_off_the_late_worker(bridge
             assert db.execute("SELECT send_state FROM submissions").fetchone() == ("reserved",)
     finally:
         released.set()
-    assert settled.wait(2) and posts == []
+    assert settled.wait(10) and posts == []
     assert call("peer_chat_submit", **args)["state"] == "running"
     assert posts == ["reserved-run"]
 

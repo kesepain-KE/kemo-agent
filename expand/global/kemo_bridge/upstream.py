@@ -205,21 +205,25 @@ class UpstreamClient:
         json_body: Any = None,
         params: dict[str, Any] | None = None,
         sse: bool = False,
+        read_timeout: float | None = None,
     ) -> httpx.Response:
         """Open a streamed response.
 
         ``sse=True`` is reserved for the chat SSE endpoint.  It disables only
         the per-read timeout (while retaining connect/write/pool timeouts),
         allowing upstream tools to remain quiet for longer than the regular
-        REST timeout.  File downloads and all other callers keep the normal
-        client timeout by default.
+        REST timeout. Other callers can opt into a longer bounded per-read timeout.
         """
+        timeout = self._sse_timeout if sse else (
+            httpx.Timeout(self.request_timeout, connect=5, read=read_timeout)
+            if read_timeout is not None else httpx.USE_CLIENT_DEFAULT
+        )
         attempt = 1
-        response = await self._open_stream_attempt(method, path, json_body, params, sse=sse, attempt=attempt)
+        response = await self._open_stream_attempt(method, path, json_body, params, sse=sse, timeout=timeout, attempt=attempt)
         if response.status_code == 401:
             await response.aclose()
             attempt = 2
-            response = await self._open_stream_attempt(method, path, json_body, params, sse=sse, attempt=attempt)
+            response = await self._open_stream_attempt(method, path, json_body, params, sse=sse, timeout=timeout, attempt=attempt)
         if response.status_code >= 400:
             try:
                 if sse:
@@ -238,13 +242,12 @@ class UpstreamClient:
         return response
 
     async def _open_stream_attempt(
-        self, method: str, path: str, json_body: Any, params: dict[str, Any] | None, *, sse: bool, attempt: int,
+        self, method: str, path: str, json_body: Any, params: dict[str, Any] | None, *, sse: bool, timeout, attempt: int,
     ) -> httpx.Response:
         phase = "auth"
         try:
             await self.ensure_authenticated(force=attempt > 1, attempt=attempt)
             phase = "request"
-            timeout = self._sse_timeout if sse else httpx.USE_CLIENT_DEFAULT
             request = self.client.build_request(method, path, json=json_body, params=params, timeout=timeout)
             return await self.client.send(request, stream=True)
         except httpx.RequestError as exc:

@@ -19,22 +19,24 @@ import unittest
 from unittest import mock
 from contextlib import ExitStack, contextmanager
 
+from fastapi.testclient import TestClient
+
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE_ROOT = ROOT / "expand" / "global" / "kemo_bridge"
 
 
 @contextmanager
-def _bridge_imports():
+def _bridge_imports(module_root=MODULE_ROOT):
     # The expansion entry points import siblings as top-level scripts. Do not
     # leave those names or their directory on the import path of other tests.
-    names = {path.stem for path in MODULE_ROOT.glob("*.py")}
+    names = {path.stem for path in module_root.glob("*.py")}
     saved = {name: sys.modules.pop(name) for name in names if name in sys.modules}
-    sys.path.insert(0, str(MODULE_ROOT))
+    sys.path.insert(0, str(module_root))
     try:
         yield
     finally:
-        sys.path.remove(str(MODULE_ROOT))
+        sys.path.remove(str(module_root))
         for name in names:
             sys.modules.pop(name, None)
         sys.modules.update(saved)
@@ -64,6 +66,29 @@ class KemoBridgeExpandTests(unittest.TestCase):
         scratch = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         stack.enter_context(mock.patch.object(bridge_start, "LIFECYCLE_LOCK_PATH", str(scratch / "_lifecycle.lock")))
         stack.enter_context(mock.patch.object(bridge_update, "write_status"))
+
+    @contextmanager
+    def phone_bridge(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base = root / "expand/global/kemo_bridge"
+            base.mkdir(parents=True)
+            for filename in MODULE_ROOT.glob("*.py"):
+                shutil.copyfile(filename, base / filename.name)
+            (base / "config.json").write_text('{"upstream": "http://framework.invalid"}', encoding="utf-8")
+            for user in ("alice", "bob"):
+                (root / "users" / user).mkdir(parents=True)
+            with _bridge_imports(base):
+                module = importlib.import_module("app")
+                device = module.PEERS.create("device", "alice")
+                headers = self.peer_headers(device)
+                peer = module.PEERS.authenticate(headers["Authorization"], device["peer_id"], endpoint="tests")
+                with TestClient(module.app, headers=headers) as client:
+                    yield module, client, module.device_lease_id(peer)
+
+    @staticmethod
+    def peer_headers(device: dict) -> dict[str, str]:
+        return {"Authorization": f"Bearer {device['secret']}", "X-Kemo-Peer-Id": device["peer_id"]}
 
     def test_lifecycle_is_native_panel_only(self) -> None:
         panel, error = load_module_panel(MODULE_ROOT, "expand")
@@ -138,13 +163,21 @@ class KemoBridgeExpandTests(unittest.TestCase):
         self.assertIn(bridge_config.VERSION, (MODULE_ROOT / "README.md").read_text("utf-8"))
 
     def test_bridge_keeps_android_conversations_in_app_partition(self) -> None:
-        source = "\n".join((MODULE_ROOT / name).read_text(encoding="utf-8") for name in ("app.py", "conversation_routes.py"))
-        self.assertIn('APP_SOURCE = "app"', source)
-        self.assertIn('"source": APP_SOURCE', source)
-        self.assertIn('params={"source": APP_SOURCE}', source)
-        self.assertIn('@routes.route("GET", "/conversations/active", "chat")', source)
-        self.assertIn('params={"source": APP_SOURCE, "client_id": client_id}', source)
-        self.assertNotIn('"web" if source == "app" else source', source)
+        with self.phone_bridge() as (module, client, lease_id):
+            with mock.patch.object(module.UPSTREAM, "request_json", return_value={"sessions": []}) as request:
+                self.assertEqual(client.get("/v1/conversations?source=web").status_code, 200)
+                request.assert_awaited_once_with("GET", "/api/users/alice/sessions",
+                                                params={"source": "app", "query": "", "limit": 50})
+
+                request.reset_mock()
+                self.assertEqual(client.get("/v1/conversations/active?client_id=legacy-id").status_code, 200)
+                request.assert_awaited_once_with("GET", "/api/users/alice/sessions/active",
+                                                params={"source": "app", "client_id": lease_id})
+
+                request.reset_mock()
+                self.assertEqual(client.get("/v1/conversations/app-session/messages?source=web").status_code, 200)
+                request.assert_awaited_once_with("GET", "/api/users/alice/sessions/app-session/history",
+                                                params={"source": "app", "limit": 100})
 
     def test_bridge_exposes_detached_run_snapshot_and_resume_routes(self) -> None:
         source = "\n".join((MODULE_ROOT / name).read_text(encoding="utf-8") for name in ("app.py", "conversation_routes.py"))
@@ -154,12 +187,20 @@ class KemoBridgeExpandTests(unittest.TestCase):
         self.assertIn("record = await RUNS.start(session.username, payload)", source)
         self.assertNotIn('UPSTREAM.open_stream("POST", "/api/chat"', source)
 
-    def test_active_runs_allows_device_only_recovery_scope(self) -> None:
-        source = "\n".join((MODULE_ROOT / name).read_text(encoding="utf-8") for name in ("app.py", "conversation_routes.py"))
-        self.assertIn('if not requested_session and not requested_client:', source)
-        self.assertIn('raise HTTPException(400, "client_id_or_session_id_required")', source)
-        self.assertIn('client_id=requested_client,', source)
-        self.assertIn('session_id=requested_session,', source)
+    def test_active_runs_default_to_verified_device_and_allow_session_recovery(self) -> None:
+        with self.phone_bridge() as (module, client, lease_id):
+            store = module.RUNS.store
+            store.create("alice", {"run_id": "current", "session_id": "phone-session", "client_id": lease_id})
+            store.create("alice", {"run_id": "older", "session_id": "older-session", "client_id": "legacy-id"})
+            endpoint = "/v1/runs/active"
+            for query, expected in (("", "current"), ("?client_id=legacy-id", "current"),
+                                    ("?session_id=older-session", "older")):
+                with self.subTest(query=query):
+                    result = client.get(endpoint + query)
+                    self.assertEqual(result.status_code, 200)
+                    self.assertEqual([run["run_id"] for run in result.json()["runs"]], [expected])
+            other = self.peer_headers(module.PEERS.create("device", "bob"))
+            self.assertEqual(client.get(endpoint + "?session_id=older-session", headers=other).json(), {"runs": []})
 
     def test_bridge_controls_forward_the_durable_run_session_scope(self) -> None:
         source = "\n".join((MODULE_ROOT / name).read_text(encoding="utf-8") for name in ("app.py", "conversation_routes.py"))
@@ -400,29 +441,49 @@ class KemoBridgeExpandTests(unittest.TestCase):
             restarted.close()
 
     def test_bridge_status_keeps_android_context_in_app_partition(self) -> None:
-        source = "\n".join((MODULE_ROOT / name).read_text(encoding="utf-8") for name in ("app.py", "conversation_routes.py"))
-        self.assertIn('params = {"source": APP_SOURCE}', source)
-        self.assertIn('f"/api/users/{user}/sessions/active"', source)
-        self.assertIn('params={"source": APP_SOURCE, "client_id": client_id}', source)
-        self.assertIn('f"/api/users/{user}/overview", params=params', source)
-        self.assertIn('f"/api/users/{user}/runtime/status", params=params', source)
+        async def upstream(_method, path, *, params):
+            if path.endswith("/sessions/active"):
+                return {"session": {"session_id": "bound-session"}}
+            return params
+
+        with self.phone_bridge() as (module, client, lease_id):
+            with mock.patch.object(module.UPSTREAM, "health", return_value={"status": "ok"}), \
+                 mock.patch.object(module.UPSTREAM, "request_json", side_effect=upstream) as request:
+                result = client.get("/v1/status?client_id=legacy-id&source=web")
+                self.assertEqual(result.status_code, 200)
+                params = {"source": "app", "session_id": "bound-session"}
+                self.assertEqual(result.json()["resolved_session_id"], "bound-session")
+                self.assertEqual(result.json()["overview"], params)
+                self.assertEqual(result.json()["runtime"], params)
+                request.assert_has_awaits([
+                    mock.call("GET", "/api/users/alice/sessions/active",
+                              params={"source": "app", "client_id": lease_id}),
+                    mock.call("GET", "/api/users/alice/overview", params=params),
+                    mock.call("GET", "/api/users/alice/runtime/status", params=params),
+                ], any_order=True)
+                self.assertEqual(request.await_count, 3)
 
     def test_bridge_task_and_status_routes_keep_explicit_session_scope(self) -> None:
-        source = "\n".join((MODULE_ROOT / name).read_text(encoding="utf-8") for name in ("app.py", "conversation_routes.py"))
-        events = (MODULE_ROOT / "bridge_events.py").read_text(encoding="utf-8")
-        self.assertIn(
-            'data = await _tasks(session.username, session_id=requested_session)',
-            source,
-        )
-        self.assertIn('if client_id and not resolved_session_id:', source)
-        self.assertIn(
-            'params = {"source": APP_SOURCE, "session_id": resolved_session_id}',
-            source,
-        )
-        self.assertIn(
-            'if target_session and connection_session != target_session:',
-            events,
-        )
+        with self.phone_bridge() as (module, client, _):
+            with mock.patch.object(module.UPSTREAM, "health", return_value={"status": "ok"}), \
+                 mock.patch.object(module.UPSTREAM, "request_json", return_value={"plans": [{"id": "plan-a"}]}) as request:
+                params = {"source": "app", "session_id": "selected-session"}
+                result = client.get("/v1/status?session_id=selected-session")
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(result.json()["resolved_session_id"], "selected-session")
+                request.assert_has_awaits([
+                    mock.call("GET", "/api/users/alice/overview", params=params),
+                    mock.call("GET", "/api/users/alice/runtime/status", params=params),
+                ], any_order=True)
+                self.assertEqual(request.await_count, 2)
+
+                request.reset_mock()
+                self.assertEqual(client.get("/v1/task_plans").status_code, 400)
+                request.assert_not_awaited()
+                result = client.get("/v1/task_plans?session_id=selected-session")
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(result.json(), [{"id": "plan-a"}])
+                request.assert_awaited_once_with("GET", "/api/users/alice/tasks", params=params)
 
     def test_event_hub_never_delivers_scoped_events_to_other_or_unbound_connections(self) -> None:
         async def scenario() -> None:
@@ -580,14 +641,30 @@ class KemoBridgeExpandTests(unittest.TestCase):
 
         asyncio.run(scenario())
 
-    def test_conversation_delete_and_close_forward_android_client_id(self) -> None:
-        source = "\n".join((MODULE_ROOT / name).read_text(encoding="utf-8") for name in ("app.py", "conversation_routes.py"))
-        self.assertIn('@routes.route("DELETE", "/conversations/{session_id}", "chat")', source)
-        self.assertIn('@routes.route("POST", "/conversations/{session_id}/close", "chat")', source)
-        self.assertGreaterEqual(source.count('client_id: str = Query("", max_length=128)'), 3)
-        self.assertGreaterEqual(source.count('params["client_id"] = client_id'), 2)
-        self.assertIn("RUNS.delete_user(session.username)", source)
-        self.assertIn("RUNS.delete_session(session.username, session_id)", source)
+    def test_conversation_delete_and_close_use_verified_android_identity(self) -> None:
+        with self.phone_bridge() as (module, client, lease_id):
+            store = module.RUNS.store
+            store.create("alice", {"run_id": "done", "session_id": "idle-session", "client_id": lease_id})
+            store.set_status("alice", "done", "completed")
+            store.create("alice", {"run_id": "running", "session_id": "live-session", "client_id": lease_id})
+            with mock.patch.object(module.UPSTREAM, "request_json", return_value={"closed": True}) as request:
+                result = client.post("/v1/conversations/idle-session/close?client_id=legacy-id")
+                self.assertEqual(result.status_code, 200)
+                params = {"source": "app", "client_id": lease_id}
+                request.assert_awaited_once_with("POST", "/api/users/alice/sessions/idle-session/close", params=params)
+                self.assertEqual(store.get("alice", "done")["status"], "completed")
+
+                request.reset_mock()
+                self.assertEqual(client.delete("/v1/conversations/live-session").status_code, 409)
+                request.assert_not_awaited()
+                request.return_value = {"deleted": True}
+                result = client.delete("/v1/conversations/idle-session?client_id=legacy-id")
+                self.assertEqual(result.status_code, 200)
+                self.assertTrue(result.json()["deleted"])
+                request.assert_awaited_once_with("DELETE", "/api/users/alice/sessions/idle-session", params=params)
+                with self.assertRaises(KeyError):
+                    store.get("alice", "done")
+                self.assertEqual(store.get("alice", "running")["session_id"], "live-session")
 
     def test_bridge_exposes_user_scoped_model_capabilities(self) -> None:
         source = "\n".join((MODULE_ROOT / name).read_text(encoding="utf-8") for name in ("app.py", "conversation_routes.py"))

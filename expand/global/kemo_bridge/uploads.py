@@ -65,5 +65,6 @@ def save_upload(peers: PeerStore, peer: PeerIdentity, stream: BinaryIO, filename
     except BaseException:
         path.unlink(missing_ok=True)
         raise
-    return {"file_id": file_id, "path": path.relative_to(peers.users_root.resolve().parent).as_posix(),
+    return {"file_id": file_id, "relative_path": path.name,
+            "path": path.relative_to(peers.users_root.resolve().parent).as_posix(),
             "size_bytes": size}

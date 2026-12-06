@@ -152,6 +152,7 @@ KEMO_BRIDGE_EXPAND_FILES = (
     "initialize_config.py",
     "lifecycle.py",
     "manage_user.py",
+    "mobile_files.py",
     "module/README.md",
     "module/panel.json",
     "module/workspace.json",
