@@ -243,8 +243,6 @@ class SettingsServiceMixin:
             patch = changes.get(section)
             if isinstance(patch, dict) and keys.intersection(patch):
                 raise InvalidRequestError("CardStream 已移除旧轮级上下文配置；请使用卡片/Token 设置")
-        if user is None and {"web_ui", "interactive_decisions"}.intersection(changes):
-            raise InvalidRequestError("web_ui 和 interactive_decisions 仅支持用户配置")
         if user is None and isinstance(changes.get("memory"), dict) and {
             "tiered_prompt_injection", "important_prompt_injection",
         }.intersection(changes["memory"]):
@@ -261,7 +259,7 @@ class SettingsServiceMixin:
             effective = merge_user_config(
                 read_yaml_object(self.root / "config/global_config.yaml"), updated,
             ) if user is not None else updated
-            validate_settings_patch(effective, changes)
+            validate_settings_patch(effective, changes, global_scope=user is None)
         except (ValueError, ConfigError, MemoryConfigError) as exc:
             raise InvalidRequestError(str(exc)) from None
         if user is not None:

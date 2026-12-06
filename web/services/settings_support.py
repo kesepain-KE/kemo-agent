@@ -150,7 +150,7 @@ def _redact_config(value: Any, path: tuple[str, ...] = ()) -> tuple[Any, list[st
 
 
 
-def validate_settings_patch(config: dict[str, Any], changes: dict[str, Any]) -> None:
+def validate_settings_patch(config: dict[str, Any], changes: dict[str, Any], *, global_scope: bool = False) -> None:
     """Validate editable configuration at the HTTP write boundary."""
     from run.config import validate_provider_security
     from run.memory import (
@@ -158,8 +158,14 @@ def validate_settings_patch(config: dict[str, Any], changes: dict[str, Any]) -> 
         memory_extraction_input_tokens, memory_extraction_mode, tier_rules,
     )
 
+    if global_scope:
+        if {"web_ui", "interactive_decisions"}.intersection(changes):
+            raise ValueError("web_ui 和 interactive_decisions 仅支持用户配置")
+        if isinstance(plan := changes.get("task_plan"), dict) and "auto_accept_on_timeout" in plan:
+            raise ValueError("task_plan.auto_accept_on_timeout 仅支持用户配置")
+
     boolean_fields = {
-        "tools.enabled", "task_plan.auto_retry_on_fix", "cron.enabled",
+        "tools.enabled", "task_plan.auto_retry_on_fix", "task_plan.auto_accept_on_timeout", "cron.enabled",
         "memory.history_read_enabled", "runtime_host.enable_background_scheduler",
         "memory.domain_rules.state.refresh_expiry_on_update",
     }
