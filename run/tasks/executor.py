@@ -40,6 +40,7 @@ def execute_plan(
     cancel_event: threading.Event | None = None,
     event_callback: Callable[[RunEvent], None] | None = None,
     agent_event_source: Callable[[dict[str, Any]], Iterator[RunEvent]] | None = None,
+    allow_expired_approval: bool = False,
 ) -> Iterator[RunEvent]:
     """Compatibility entry point delegated to the plan execution module."""
 
@@ -53,6 +54,7 @@ def execute_plan(
         cancel_event=cancel_event,
         event_callback=event_callback,
         agent_event_source=agent_event_source,
+        allow_expired_approval=allow_expired_approval,
     )
 
 def approve_plan(root: Path, user: str, plan_id: str) -> dict[str, Any]:

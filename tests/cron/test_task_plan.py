@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -122,6 +123,21 @@ def _make_plan(steps: list[dict], **kwargs) -> dict:
 class PlanStoreTests(unittest.TestCase):
     def test_schema_version_remains_one(self) -> None:
         self.assertEqual(task_plan_store_module.SCHEMA_VERSION, 1)
+
+    def test_approval_timeout_upgrade_keeps_existing_pending_plans_manual(self) -> None:
+        _, root = _make_root(["alice"])
+        store = PlanStore(root, "alice")
+        plan = store.create(_make_plan([{"step_id": "step_1", "title": "A", "description": "Step A"}]))
+        with closing(sqlite3.connect(store.path)) as database, database:
+            database.execute("DROP INDEX idx_task_plan_approval_deadline")
+            database.execute("ALTER TABLE task_plans DROP COLUMN approval_deadline")
+            database.execute("UPDATE task_plan_meta SET value='1' WHERE key='schema_version'")
+
+        with patch("run.tasks.store._READY_DATABASES", set()):
+            reopened = PlanStore(root, "alice")
+            self.assertEqual(reopened.read(plan["plan_id"]), plan)
+            self.assertIsNone(reopened.first_approved_plan_id(include_expired=True))
+        self.assertEqual(len(list(store.path.parent.glob("task_plans.sqlite3.bak.v1.*"))), 1)
 
     def test_create_read_list_update_delete(self) -> None:
         _, root = _make_root(["alice"])
@@ -1100,6 +1116,38 @@ class PlanExecutionTests(unittest.TestCase):
             [step["status"] for step in stored["steps"]],
             ["completed", "completed"],
         )
+
+    def test_timeout_only_dispatches_still_pending_unchanged_plans_once(self) -> None:
+        steps = [{"step_id": "step_1", "title": "A", "description": "A",
+                  "tool_name": None, "tool_arguments": {}, "critical": True}]
+        store = PlanStore(self.root, "alice")
+        plans = {name: self._plan_with_steps(steps)["plan_id"]
+                 for name in ("disabled", "ready", "rejected", "stopped", "edited")}
+        with patch("run.tasks.store.time", SimpleNamespace(time=lambda: 10000)):
+            for name, plan_id in plans.items():
+                if name != "disabled":
+                    store.arm_approval_timeout(plan_id, store.read(plan_id)["revision"], threading.Event())
+            cancel_plan(self.root, "alice", plans["rejected"])
+            store.disarm_approval_timeout(plans["stopped"])
+            store.update(plans["edited"], lambda plan: {**plan, "title": "修改后的计划"})
+            self.assertIsNone(store.first_approved_plan_id(include_expired=True))
+        self.assertEqual(store.read(plans["ready"])["approval_deadline"], 11800)
+
+        requests = []
+
+        def event_source(request, **_kwargs):
+            requests.append(request["_task_plan_id"])
+            yield RunEvent(type="done", metadata={"status": "completed", "committed": True})
+
+        scheduler = TaskPlanScheduler(self.root, event_source=event_source)
+        clock = SimpleNamespace(time=lambda: 11800)
+        with patch("run.tasks.store.time", clock), patch("run.tasks.plan_execution.time", clock):
+            self.assertEqual(scheduler.scan_once()["status"], "completed")
+            self.assertIsNone(scheduler.scan_once())
+        self.assertEqual(requests, [plans["ready"]])
+        self.assertEqual(store.read(plans["disabled"])["status"], "pending")
+        self.assertEqual(store.read(plans["rejected"])["status"], "cancelled")
+        self.assertNotIn("approval_deadline", store.read(plans["ready"]))
 
     def test_scheduler_keeps_each_plan_request_in_its_own_conversation_space(self) -> None:
         store = PlanStore(self.root, "alice")

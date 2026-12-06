@@ -71,6 +71,7 @@ class TaskPlanCreationBoundary:
     plan_id: str
     status: str
     auto_accept: bool
+    revision: int | None = None
 
     @property
     def awaiting_user_approval(self) -> bool:
@@ -124,5 +125,6 @@ def detect_task_plan_creation_boundary(
     if not plan_id or not isinstance(auto_accept, bool):
         return None
     if status in {"pending", "approved"}:
-        return TaskPlanCreationBoundary(plan_id, status, auto_accept)
+        revision = plan.get("revision")
+        return TaskPlanCreationBoundary(plan_id, status, auto_accept, revision if type(revision) is int else None)
     return None

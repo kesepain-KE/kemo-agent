@@ -333,6 +333,9 @@ def merge_user_config(
         for key, value in global_config.items()
         if key not in USER_ONLY_SECTIONS
     }
+    if isinstance(plan_defaults := global_defaults.get("task_plan"), dict):
+        global_defaults["task_plan"] = {key: value for key, value in plan_defaults.items()
+                                        if key != "auto_accept_on_timeout"}
     user_media = user_config.get("media_assets")
     if isinstance(user_media, dict) and "local_path_roots" in user_media:
         raise ConfigError("media_assets.local_path_roots 仅支持全局配置")
@@ -366,6 +369,7 @@ def merge_user_config(
 def validate_cardstream_settings(config: dict[str, Any]) -> None:
     import math
     interactive_decisions_enabled(config)
+    task_plan_auto_accept_on_timeout(config)
     agents = config.get("agents") or {}
     if not isinstance(agents, dict):
         raise ValueError("agents 必须是对象")
@@ -413,6 +417,14 @@ def interactive_decisions_enabled(config: dict[str, Any]) -> bool:
     if not isinstance(section, dict) or type(section.get("enabled", False)) is not bool:
         raise ConfigError("interactive_decisions.enabled 必须是布尔值")
     return section.get("enabled", False)
+
+
+def task_plan_auto_accept_on_timeout(config: dict[str, Any]) -> bool:
+    section = config.get("task_plan")
+    value = section.get("auto_accept_on_timeout", False) if isinstance(section, dict) else False
+    if type(value) is not bool:
+        raise ConfigError("task_plan.auto_accept_on_timeout 必须是布尔值")
+    return value
 
 
 def load_config(user: str, root: Path | None = None) -> dict[str, Any]:

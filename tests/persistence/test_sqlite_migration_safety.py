@@ -17,7 +17,8 @@ from run.tasks import store as tasks
 
 
 KINDS = ("cards", "tasks", "logs", "memory")
-VERSIONS = {"cards": cards.SCHEMA_VERSION, "tasks": 1, "logs": 3, "memory": memory.MEMORY_DB_SCHEMA_VERSION}
+VERSIONS = {"cards": cards.SCHEMA_VERSION, "tasks": tasks.TASK_PLAN_DB_SCHEMA_VERSION,
+            "logs": 3, "memory": memory.MEMORY_DB_SCHEMA_VERSION}
 META = {
     "tasks": "task_plan_meta", "memory": "memory_meta",
 }
@@ -165,7 +166,7 @@ def test_existing_plan_missing_revision_snapshot_is_backed_up_before_data_repair
         """)
     before, _ = snapshot(path)
     open_store(tmp_path, "tasks")
-    backup = next(path.parent.glob(path.name + ".bak.v1.*"))
+    backup = next(path.parent.glob(path.name + f".bak.v{VERSIONS['tasks']}.*"))
     assert snapshot(backup)[0] == before
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("SELECT plan_id FROM task_plan_revisions").fetchone()[0] == "old"

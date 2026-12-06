@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -39,12 +40,13 @@ def execute_plan(
     cancel_event: threading.Event | None = None,
     event_callback: Callable[[RunEvent], None] | None = None,
     agent_event_source: Callable[[dict[str, Any]], Iterator[RunEvent]] | None = None,
+    allow_expired_approval: bool = False,
 ) -> Iterator[RunEvent]:
     """Execute a plan step by step, yielding events.
 
-    The plan must be in ``approved`` or ``running`` status.  Each step is
-    persisted before and after execution.  Critical step failures pause the
-    plan; non-critical failures are recorded and execution continues.
+    Claim an approved plan or, when allowed by the scheduler, one whose
+    persisted approval deadline has passed. Each step is persisted before
+    and after execution. Critical failure pauses the plan.
 
     On process restart, ``recover_interrupted`` (called at startup) converts
     leftover ``running`` steps to ``pending`` and pauses the plan.
@@ -85,7 +87,13 @@ def execute_plan(
         }
         return rendered
 
-    if plan["status"] != "approved":
+    def dispatchable(value: dict[str, Any]) -> bool:
+        return value["status"] == "approved" or (
+            allow_expired_approval and value["status"] == "pending"
+            and (deadline := value.get("approval_deadline")) is not None and deadline <= time.time()
+        )
+
+    if not dispatchable(plan):
         yield scope_event(
             error_event(
                 PlanExecutionError(
@@ -96,12 +104,11 @@ def execute_plan(
         )
         return
 
-    # A new executor may only claim an approved plan.  Treating an existing
-    # ``running`` state as resumable lets the Web/App executor and background
-    # scheduler execute the same plan concurrently.
+    # Recheck under the write transaction: a manual claim, rejection or edit
+    # may have reached the store since the scheduler selected this plan.
     try:
         def _claim(p: dict[str, Any]) -> dict[str, Any]:
-            if p.get("status") != "approved":
+            if not dispatchable(p):
                 raise PlanExecutionError(
                     f"计划 {plan_id} 已被其他执行器领取或状态已变化"
                 )

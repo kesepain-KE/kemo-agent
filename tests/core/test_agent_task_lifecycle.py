@@ -5,6 +5,7 @@ import shutil
 import threading
 import time
 from concurrent.futures import Future
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +19,7 @@ from run.cards import CardStore
 from run.conversation import GuidanceMailbox
 from run.engine import iter_request_events
 from run.scheduler import CronStore
+from run.tasks import PlanStore, normalize_plan
 from tests.media_input_support import PROJECT, MediaProvider, make_root
 
 SCHEDULERS = {}
@@ -280,6 +282,47 @@ def test_task_plan_boundary_does_not_wait_for_a_time_draft(setup):
     assert terminal.type == 'done' and terminal.metadata['status'] == 'limited', terminal.to_dict()
     assert terminal.metadata['requested_stop_reason'] == 'task_plan_approval_required'
     assert terminal.metadata['plan_id'] == 'plan_ready'
+
+@pytest.mark.parametrize("mode", ["default", "enabled", "stopped"])
+def test_web_plan_wait_has_a_durable_timeout_only_by_user_opt_in(setup, mode):
+    root, _ = setup
+    path = root / "users/alice/user_config.yaml"
+    config = json.loads(path.read_text("utf-8"))
+    if mode == "default":
+        global_path = root / "config/global_config.yaml"
+        global_config = json.loads(global_path.read_text("utf-8"))
+        global_config["task_plan"] = {"auto_accept_on_timeout": True}
+        global_path.write_text(json.dumps(global_config), "utf-8")
+    else:
+        config["task_plan"] = {"auto_accept_on_timeout": True}
+        path.write_text(json.dumps(config), "utf-8")
+    store = PlanStore(root, "alice")
+    plan = store.create(normalize_plan(title="等待审批", description="验证超时规则",
+        user="alice", source="web", session_id="scope", steps=[
+            {"step_id": "step_1", "title": "执行", "description": "已授权的步骤"},
+        ]))
+    JOBS["task_plan"] = lambda cancel: AgentRunResult(
+        "task_plan", {"action": "create"}, "", {}, "fixture", metadata={"plan": plan},
+    )
+    provider = MediaProvider([ChatResponse(text="", tool_calls=[
+        ToolCall(id="plan", name="subagent_dispatch",
+                 arguments={"action": "call", "agent": "task_plan", "input": {"action": "create"}}),
+    ])])
+    cancel, stop_callbacks = threading.Event(), []
+    with closing(iter_request_events(
+        {"user": "alice", "source": "web", "session_id": "scope", "run_id": "run_test",
+         "prompt": "制定计划", "_bind_owned_stop": stop_callbacks.append},
+        root=root, provider_factory=lambda _: provider, cancel_event=cancel,
+    )) as events:
+        terminal = next(event for event in events if event.type == "done")
+        assert terminal.metadata["awaiting_user_approval"] is True
+        stored = store.read(plan["plan_id"])
+        assert stored["status"] == "pending"
+        assert ("approval_deadline" in stored) == (mode != "default")
+        if mode == "stopped":
+            cancel.set()
+            stop_callbacks[-1]()
+            assert "approval_deadline" not in store.read(plan["plan_id"])
 
 
 def test_background_final_is_blocked_then_result_resumes_with_paired_tools(setup):

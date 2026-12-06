@@ -1,4 +1,4 @@
-"""Background dispatcher for approved task plans.
+"""Background dispatcher for approved or explicitly timed task plans.
 
 The scheduler owns lifecycle and recovery.  The existing task-plan executor
 owns dependency ordering and durable step state, while each runnable step is
@@ -93,7 +93,7 @@ class TaskPlanScheduler:
         for user in list_users(self.root):
             if self._stop_event.is_set():
                 return None
-            plan_id = PlanStore(self.root, user).first_approved_plan_id()
+            plan_id = PlanStore(self.root, user).first_approved_plan_id(include_expired=True)
             if plan_id:
                 return self._execute(user, plan_id)
         return None
@@ -139,6 +139,7 @@ class TaskPlanScheduler:
                 plan_id=plan_id,
                 cancel_event=self._stop_event,
                 agent_event_source=agent_events,
+                allow_expired_approval=True,
             ):
                 if event.type == "done":
                     terminal = dict(event.metadata)

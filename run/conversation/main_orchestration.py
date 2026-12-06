@@ -26,7 +26,10 @@ from run.agents import TaskCoordinator, delivery
 from run.cards import (
     CardMeter, CardStore, IntegrationStore, estimate_request_tokens,
 )
-from run.config import build_prompt_bundle, load_config, read_dynamic_tail, refresh_memory_prompt_bundle
+from run.config import (
+    build_prompt_bundle, load_config, read_dynamic_tail, refresh_memory_prompt_bundle,
+    task_plan_auto_accept_on_timeout,
+)
 from run.extensions import (
     MediaInputHost, context_input_budget, model_output_token_limit, resolve_reasoning_selection,
 )
@@ -37,7 +40,7 @@ from run.retry import (
     HOST_CONTROL_EXCEPTIONS,
 )
 from run.tasks import (
-    delivered_time_plan_writes, detect_task_plan_creation_boundary,
+    PlanStore, delivered_time_plan_writes, detect_task_plan_creation_boundary,
     task_plan_creation_batch, time_plan_writes,
 )
 from run.tools import (
@@ -73,6 +76,7 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
     integration_id = resume_id or "integration_" + uuid4().hex
     channel = request.get("_guidance_queue")
     integration = tool_runtime = coordinator = shell = media = None
+    approval_timeout_plan_id = None
     finished = False
     cleanup_attempted = False
     request_inflight = False
@@ -205,9 +209,13 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
         if callable(bind_owned_stop):
             def stop_owned():
                 try:
-                    tool_runtime.cancel_decisions()
+                    try:
+                        tool_runtime.cancel_decisions()
+                    finally:
+                        coordinator.request_stop()
                 finally:
-                    coordinator.request_stop()
+                    if approval_timeout_plan_id is not None:
+                        PlanStore(root, user).disarm_approval_timeout(approval_timeout_plan_id)
 
             bind_owned_stop(stop_owned)
         shell = ShellInbox(root, user, source, session_id, root_task_id=coordinator.id)
@@ -236,7 +244,8 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                 "text": prompt, "content": [block.model_dump(mode="json", exclude_none=True)
                                               for block in prepared.durable_user_content_blocks],
                 "attachments": prepared.history_attachments,
-                "metadata": copy.deepcopy(request.get("_user_metadata") or {}),
+                "metadata": {**copy.deepcopy(request.get("_user_metadata") or {}),
+                             **({"task_plan_id": request["_task_plan_id"]} if request.get("_task_plan_id") else {})},
             }, level="initial", event_key=f"{integration_id}:initial",
                 expected_generation=integration.generation)
 
@@ -503,10 +512,18 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                     result_payload={"ok": record["status"] == "completed", "result": delivery(record)},
                 )
             if plan_boundary is not None:
+                if (source == "web" and plan_boundary.awaiting_user_approval
+                        and task_plan_auto_accept_on_timeout(config)):
+                    approval_timeout_plan_id = plan_boundary.plan_id
                 outcome = close_limited(
                     plan_boundary.stop_reason, task_plan_id=plan_boundary.plan_id, plan_id=plan_boundary.plan_id,
                     awaiting_user_approval=plan_boundary.awaiting_user_approval,
                 )
+                if (approval_timeout_plan_id is not None and outcome["status"] == "limited"
+                        and plan_boundary.revision is not None):
+                    PlanStore(root, user).arm_approval_timeout(
+                        approval_timeout_plan_id, plan_boundary.revision, cancel_event,
+                    )
                 yield RunEvent(type="done", metadata=outcome)
                 return
             yield from advance_queued_guidance(

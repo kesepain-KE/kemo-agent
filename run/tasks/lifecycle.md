@@ -120,6 +120,7 @@ pending → approved → running → completed
 
 **计划状态**:
 - `pending → approved`（用户批准）
+- 已启用审批超时的 `pending → running`（到期后由 TaskPlanScheduler 原子领取）
 - 新建计划在 `auto_accept=true` 时直接以 `approved` 状态持久化
 - `pending → cancelled`
 - `approved → running`（RuntimeHost 的 TaskPlanScheduler 原子领取）
@@ -132,9 +133,10 @@ pending → approved → running → completed
 
 ## 创建计划后的运行边界
 
-- `auto_accept=false`：新计划保存为 `pending`，等待用户明确批准。
+- `auto_accept=false`：新计划保存为 `pending`，默认等待明确批准，不会随时间流逝自动执行。
+- 当前用户显式启用 `task_plan.auto_accept_on_timeout` 后，Web 聊天的新计划在创建 Run 正常结束时记录 30 分钟截止时间。调度器到期只领取仍待批准且未修改的计划；拒绝、停止创建 Run、编辑或回滚都不会留下可触发的超时。存量计划不补设截止时间。
 - `auto_accept=true`：新计划保存为 `approved`，等待 TaskPlanScheduler 或明确的计划执行入口领取。
-- 两种模式下，负责创建计划的主智能体 Run 都在工具结果发布后立即成功收束；不得继续发起 Provider 请求或执行同批后续工具。
+- 负责创建计划的内部 Run 在工具结果发布后收束，不等同于用户看到的任务已完成；该 Run 不再发起 Provider 请求或执行同批后续工具。
 - 同批后续工具以 `TaskPlanCreationBoundary` 记录为 `not_executed`，保留完整历史协议但不产生副作用。
 - 收束状态只存在于当前 Run，不把计划写成 `paused`，也不设置用户级暂停标志。
 - Prompt 中的活跃计划按 `source + session_id` 过滤；同一用户的其他会话不会看到或继承当前会话计划。

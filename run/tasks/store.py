@@ -6,7 +6,9 @@ import copy
 import json
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
+from math import ceil
 from pathlib import Path
 from typing import Any, Callable
 
@@ -47,7 +49,8 @@ _STORE_LOCKS_GUARD = threading.Lock()
 _READY_DATABASES: set[str] = set()
 _READY_DATABASES_GUARD = threading.Lock()
 TASK_PLAN_DB_FILENAME = "task_plans.sqlite3"
-TASK_PLAN_DB_SCHEMA_VERSION = 1
+TASK_PLAN_DB_SCHEMA_VERSION = 2
+APPROVAL_WAIT_SECONDS = 30 * 60
 
 
 def _store_lock(root: Path, user: str) -> threading.RLock:
@@ -88,7 +91,7 @@ class PlanStore:
                 with schema_migration(
                     database, target=TASK_PLAN_DB_SCHEMA_VERSION, meta_table="task_plan_meta",
                     required={
-                        "task_plan_meta": (), "task_plans": ("reminder", "current_step"),
+                        "task_plan_meta": (), "task_plans": ("reminder", "current_step", "approval_deadline"),
                         "task_plan_steps": (), "task_plan_dependencies": (),
                         "task_plan_revisions": (), "task_plan_revision_blobs": (),
                     },
@@ -110,6 +113,7 @@ class PlanStore:
                         session_id TEXT NOT NULL,
                         status TEXT NOT NULL,
                         auto_accept INTEGER NOT NULL,
+                        approval_deadline INTEGER,
                         reminder TEXT NOT NULL DEFAULT '',
                         revision INTEGER NOT NULL,
                         created_at TEXT NOT NULL,
@@ -170,7 +174,13 @@ class PlanStore:
                     add_missing_columns(database, "task_plans", {
                         "reminder": "TEXT NOT NULL DEFAULT ''",
                         "current_step": "TEXT NOT NULL DEFAULT ''",
+                        "approval_deadline": "INTEGER",
                     })
+                    database.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_task_plan_approval_deadline "
+                        "ON task_plans(approval_deadline, plan_id) "
+                        "WHERE status='pending' AND approval_deadline IS NOT NULL"
+                    )
                     for row in database.execute(
                         """
                         SELECT plan_id FROM task_plans AS plans
@@ -214,14 +224,14 @@ class PlanStore:
             database.close()
 
     @staticmethod
-    def _save(database: sqlite3.Connection, plan: dict[str, Any]) -> None:
+    def _save(database: sqlite3.Connection, plan: dict[str, Any], *, approval_deadline: int | None = None) -> None:
         database.execute(
             """
             INSERT INTO task_plans(
                 plan_id, schema_version, title, description, user, source,
-                session_id, status, auto_accept, reminder, revision,
+                session_id, status, auto_accept, approval_deadline, reminder, revision,
                 created_at, updated_at, current_step
-            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(plan_id) DO UPDATE SET
                 schema_version=excluded.schema_version,
                 title=excluded.title,
@@ -231,6 +241,7 @@ class PlanStore:
                 session_id=excluded.session_id,
                 status=excluded.status,
                 auto_accept=excluded.auto_accept,
+                approval_deadline=excluded.approval_deadline,
                 reminder=excluded.reminder,
                 revision=excluded.revision,
                 created_at=excluded.created_at,
@@ -244,6 +255,7 @@ class PlanStore:
                 str(plan["user"]), str(plan.get("source") or "cli"),
                 str(plan.get("session_id") or "default"), plan["status"],
                 1 if plan["auto_accept"] else 0,
+                approval_deadline,
                 _redact_secret_text(str(plan.get("reminder") or "")),
                 int(plan["revision"]), str(plan.get("created_at") or ""),
                 str(plan.get("updated_at") or ""), str(plan.get("current_step") or ""),
@@ -372,6 +384,7 @@ class PlanStore:
             "session_id": str(row["session_id"]),
             "status": str(row["status"]),
             "auto_accept": bool(row["auto_accept"]),
+            **({"approval_deadline": row["approval_deadline"]} if row["approval_deadline"] is not None else {}),
             "reminder": str(row["reminder"] or ""),
             "revision": int(row["revision"]),
             "created_at": str(row["created_at"]),
@@ -445,7 +458,7 @@ class PlanStore:
             except sqlite3.Error as exc:
                 raise PlanError(f"任务计划数据库不可用：{exc}") from exc
 
-    def first_approved_plan_id(self) -> str | None:
+    def first_approved_plan_id(self, *, include_expired: bool = False) -> str | None:
         """Return only the next runnable id for the scheduler hot path."""
 
         with self._lock:
@@ -459,9 +472,37 @@ class PlanStore:
                         LIMIT 1
                         """
                     ).fetchone()
+                    if row is None and include_expired:
+                        row = database.execute(
+                            "SELECT plan_id FROM task_plans WHERE status='pending' AND approval_deadline<=? "
+                            "ORDER BY approval_deadline, plan_id LIMIT 1", (time.time(),),
+                        ).fetchone()
             except sqlite3.Error as exc:
                 raise PlanError(f"任务计划数据库不可用：{exc}") from exc
         return str(row["plan_id"]) if row is not None else None
+
+    def arm_approval_timeout(self, plan_id: str, revision: int, cancel_event: threading.Event) -> None:
+        def arm(plan):
+            if cancel_event.is_set() or plan["status"] != "pending" or plan["revision"] != revision:
+                raise PlanConflictError("计划已停止、修改或不再待批准")
+            return plan
+
+        try:
+            self.update(plan_id, arm, note="启用审批超时续跑",
+                        approval_deadline=ceil(time.time()) + APPROVAL_WAIT_SECONDS)
+        except (PlanConflictError, PlanNotFoundError):
+            return
+
+    def disarm_approval_timeout(self, plan_id: str) -> None:
+        def disarm(plan):
+            if not plan.get("approval_deadline"):
+                raise PlanConflictError("计划没有待执行的审批超时")
+            return plan
+
+        try:
+            self.update(plan_id, disarm, note="停止审批超时续跑")
+        except (PlanConflictError, PlanNotFoundError):
+            return
 
     def update(
         self,
@@ -469,6 +510,7 @@ class PlanStore:
         mutator: Callable[[dict[str, Any]], dict[str, Any]],
         *,
         note: str = "",
+        approval_deadline: int | None = None,
     ) -> dict[str, Any]:
         """Atomically read, mutate, validate and persist a plan."""
         with self._lock:
@@ -501,6 +543,9 @@ class PlanStore:
                         )
                     updated["revision"] = expected_revision + 1
                     updated["updated_at"] = _now()
+                    updated.pop("approval_deadline", None)
+                    if approval_deadline is not None:
+                        updated["approval_deadline"] = approval_deadline
                     _validate_plan(updated)
                     _validate_sensitive_argument_change(updated, current=original)
                     actual = database.execute(
@@ -508,7 +553,7 @@ class PlanStore:
                     ).fetchone()
                     if actual is None or int(actual["revision"]) != expected_revision:
                         raise PlanConflictError(f"计划版本冲突：{plan_id}")
-                    self._save(database, updated)
+                    self._save(database, updated, approval_deadline=approval_deadline)
                     self._save_revision(
                         database,
                         updated,

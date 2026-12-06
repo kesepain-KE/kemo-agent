@@ -743,7 +743,8 @@ Chat 兼容传输的重试与降级行为是内置的保守策略，不提供配
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `auto_accept` | bool | `false` | 是否自动批准任务计划。`true` 时计划创建即执行，`false` 时需手动批准 |
+| `auto_accept` | bool | `false` | 是否自动批准任务计划。`true` 时跳过等待，`false` 时默认需手动批准 |
+| `auto_accept_on_timeout` | bool | `false` | 当前用户的 Web 聊天新计划待批准满 30 分钟时，允许后台调度器领取。只对开启后新建的计划生效，不影响已存在的截止时间；拒绝或修改计划后不会自动执行 |
 | `auto_retry_on_fix` | bool | `false` | 修正 paused/failed 计划或重试 failed/cancelled 步骤后，是否自动恢复为 `approved` 并等待执行器原子领取；计划自身 `auto_accept=true` 时同样会自动恢复 |
 
 ---
@@ -969,7 +970,7 @@ memory:
 | `expand` | global_whitelist, shared_whitelist, prompt_injection |
 | `perception` | global_whitelist, prompt_injection |
 | `plugins` | whitelist |
-| `task_plan` | auto_accept, auto_retry_on_fix |
+| `task_plan` | auto_accept, auto_accept_on_timeout, auto_retry_on_fix |
 
 #### 框架覆盖段（按对象深合并）
 
