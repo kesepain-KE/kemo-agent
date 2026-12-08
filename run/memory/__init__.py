@@ -408,6 +408,7 @@ _DOMAIN_MODULES = (
     "extraction",
     "generated_skills",
     "skill_work",
+    "sources",
     "sqlite",
     "store",
     "work",

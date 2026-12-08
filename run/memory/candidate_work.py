@@ -4,7 +4,7 @@ from __future__ import annotations
 from run.memory.work import WorkLedger, digest
 
 
-def apply_candidate_work(store, candidates, source, operation_id=None):
+def apply_candidate_work(store, candidates, source, operation_id=None, *, history_sources=None):
     from run.memory import memory_extraction_candidate_limit
     from run.memory.evidence import contains_sensitive_payload
     if contains_sensitive_payload(source):
@@ -23,7 +23,7 @@ def apply_candidate_work(store, candidates, source, operation_id=None):
         if start < stop:
             result = store.upsert_candidates(
                 state["candidates"][start:stop], source=job["source"],
-                operation_id="work_" + digest([key, start, stop]))
+                operation_id="work_" + digest([key, start, stop]), history_sources=history_sources)
             state["results"].append(result)
         state["offset"] = stop
         ledger.save(key, state, completed=stop >= len(state["candidates"]))

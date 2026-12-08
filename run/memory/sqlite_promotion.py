@@ -17,6 +17,9 @@ import sqlite3
 from typing import Any
 
 from run.memory.store import connection, database_path
+from run.memory.sources import (
+    had_history_sources, inherit_source_archives, merge_history_sources, split_source_archives,
+)
 from run.memory.generated_skills import transfer_sources
 from run.memory.sqlite_support import (
     content_hash as _hash,
@@ -99,6 +102,7 @@ class PromotionStoreMixin:
             destination = [(int(target["id"]), target_name, _hash(content))]
             transfer_sources(database, int(target["id"]), target["content_hash"], destination)
             transfer_sources(database, int(row["id"]), row["content_hash"], destination)
+            merge_history_sources(database, row["id"], target["id"])
             database.execute(
                 "DELETE FROM memory_fragments WHERE id=?", (int(row["id"]),)
             )
@@ -247,6 +251,8 @@ class PromotionStoreMixin:
 
             # Delete only after every child has passed validation.  The
             # foreign-key cascade also removes the source's old weight events.
+            archives = split_source_archives(database, source_id)
+            had_sources = had_history_sources(database, source_id)
             database.execute("DELETE FROM memory_fragments WHERE id=?", (source_id,))
             targets = []
             for filename, content in prepared:
@@ -274,6 +280,7 @@ class PromotionStoreMixin:
                 )
                 if inserted.lastrowid is None:
                     raise RuntimeError("Memory promotion insert did not return an identifier")
+                inherit_source_archives(database, inserted.lastrowid, archives, had_sources=had_sources)
                 targets.append((inserted.lastrowid, filename, _hash(content)))
             transfer_sources(database, source_id, row["content_hash"], targets)
             return [filename for filename, _content in prepared]

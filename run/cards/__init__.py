@@ -18,6 +18,7 @@ from run.cards.execution import IntegrationStore
 from run.cards.schema import connection as card_connection
 from run.cards.schema import read_connection as card_read_connection
 from run.cards.schema import SCHEMA_VERSION as CARD_SCHEMA_VERSION
+from run.cards.schema import _safe_path as card_database_path
 
 __all__ = [
     "Card", "CardSnapshot", "CardStore", "CardMeter", "CompactionBatch",
@@ -32,4 +33,5 @@ __all__ = [
     "card_connection",
     "card_read_connection",
     "CARD_SCHEMA_VERSION",
+    "card_database_path",
 ]

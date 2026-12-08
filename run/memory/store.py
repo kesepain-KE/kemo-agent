@@ -6,18 +6,22 @@ memory remains a derived view and can be rebuilt from these tables.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
 import threading
 from typing import Iterator
 
 from run.config import user_dir
-from run.infra import enable_wal, execute_schema, load_simple, schema_migration
+from run.infra import (
+    SchemaMigrationError, backup_database, enable_wal, execute_schema, load_simple,
+    schema_migration, schema_needs_repair,
+)
 
 
 MEMORY_DB_FILENAME = "memory.sqlite3"
-MEMORY_DB_SCHEMA_VERSION = 4
+MEMORY_DB_SCHEMA_VERSION = 5
 _READY_DATABASES: set[str] = set()
 _READY_DATABASES_LOCK = threading.Lock()
 
@@ -36,7 +40,7 @@ def _configure(database: sqlite3.Connection, *, initialize: bool = False) -> Non
     database.execute("PRAGMA busy_timeout=5000")
 
 
-def _ensure_schema(database: sqlite3.Connection) -> None:
+def _base_schema_requirements() -> dict[str, tuple[str, ...]]:
     required: dict[str, tuple[str, ...]] = {name: () for name in (
         "memory_meta", "memory_fragments", "memory_operations", "memory_skill_sources",
         "memory_generated_skills", "memory_important_sources",
@@ -45,6 +49,14 @@ def _ensure_schema(database: sqlite3.Connection) -> None:
     required["memory_fragments"] = ("domain",)
     required["memory_text_fts"] = ("filename", "content")
     required["memory_work_items"] = ("lease_token", "lease_until")
+    return required
+
+
+def _ensure_schema(database: sqlite3.Connection) -> None:
+    required = {**_base_schema_requirements(),
+                "memory_source_state": ("fragment_id",),
+                "memory_source_archives": ("fragment_id", "generation", "unassigned"),
+                "memory_source_cards": ("fragment_id", "card_id", "seq", "raw_level")}
     with schema_migration(
         database, target=MEMORY_DB_SCHEMA_VERSION,
         meta_table="memory_meta", required=required,
@@ -164,6 +176,39 @@ def _initialize_schema(database: sqlite3.Connection) -> None:
             FOREIGN KEY (fragment_id) REFERENCES memory_fragments(id)
                 ON DELETE CASCADE
         );
+
+        CREATE TABLE IF NOT EXISTS memory_source_state (
+            fragment_id INTEGER PRIMARY KEY REFERENCES memory_fragments(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS memory_source_archives (
+            fragment_id INTEGER NOT NULL REFERENCES memory_fragments(id) ON DELETE CASCADE,
+            source TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            generation TEXT NOT NULL,
+            archive_date TEXT NOT NULL,
+            unassigned INTEGER NOT NULL DEFAULT 0 CHECK (unassigned IN (0, 1)),
+            PRIMARY KEY (fragment_id, source, session_id, generation)
+        );
+        CREATE INDEX IF NOT EXISTS idx_memory_source_archive_identity
+            ON memory_source_archives(source, session_id, generation);
+        CREATE TABLE IF NOT EXISTS memory_source_cards (
+            fragment_id INTEGER NOT NULL,
+            source TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            generation TEXT NOT NULL,
+            card_id TEXT NOT NULL,
+            seq INTEGER NOT NULL CHECK (seq > 0),
+            raw_kind TEXT NOT NULL,
+            raw_level TEXT NOT NULL,
+            evidence_date TEXT NOT NULL,
+            CHECK ((raw_kind='user_text' AND raw_level IN ('initial', 'guidance'))
+                OR (raw_kind='agent_text' AND raw_level IN ('interim', 'final'))),
+            PRIMARY KEY (fragment_id, source, session_id, generation, card_id),
+            FOREIGN KEY (fragment_id, source, session_id, generation)
+                REFERENCES memory_source_archives(fragment_id, source, session_id, generation) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_memory_source_card_order
+            ON memory_source_cards(fragment_id, source, session_id, generation, seq, card_id);
         """
     )
     # The migration guard already serializes introspection and ALTER across processes.
@@ -216,7 +261,7 @@ def connection(
 ) -> Iterator[sqlite3.Connection]:
     path = database_path(root, user)
     _ensure_database(path)
-    database = sqlite3.connect(path, timeout=5.0)
+    database = sqlite3.connect(path, timeout=5.0, uri=True)
     try:
         _configure(database)
         if write:
@@ -232,3 +277,21 @@ def connection(
         raise
     finally:
         database.close()
+
+
+def prepare_memory_v4(path: Path) -> Path:
+    """Offline rollback: v5 is additive; leave its dormant tables and new fragments intact."""
+    path = path.resolve(strict=True)
+    if path.name != MEMORY_DB_FILENAME or not path.is_file():
+        raise ValueError("请指定一个现有的 memory.sqlite3")
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=5.0)) as db:
+        _configure(db)
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT value FROM memory_meta WHERE key='schema_version'").fetchone()
+            if row is None or row[0] != "5" or schema_needs_repair(db, _base_schema_requirements()):
+                raise SchemaMigrationError("只有基础结构完整的 v5 记忆库可以准备回退到 v4")
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+            backup = backup_database(path, path.with_name(f"{path.name}.bak.before-v4.{stamp}"))
+            db.execute("UPDATE memory_meta SET value='4' WHERE key='schema_version'")
+    return backup

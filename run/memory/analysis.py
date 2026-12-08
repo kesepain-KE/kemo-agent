@@ -286,6 +286,7 @@ def persist_round_memory_analysis(
     config: dict[str, Any],
     analysis: dict[str, Any],
     operation_id: str | None = None,
+    history_sources=None,
 ) -> dict[str, Any]:
     """Persist a successful analysis after its owning cursor is validated."""
 
@@ -342,7 +343,7 @@ def persist_round_memory_analysis(
         persisted_candidates = [*deduplicated.values(), *unkeyed]
         from run.memory.candidate_work import apply_candidate_work
         work = apply_candidate_work(MemoryStore(root, user, config),
-                                    persisted_candidates, source, operation_id)
+                                     persisted_candidates, source, operation_id, history_sources=history_sources)
         if work["status"] != "completed":
             return work
         persisted = work["persisted"]
@@ -524,8 +525,11 @@ def extract_card_memory(*, root, user, source, session_id, config, agent_runner,
                     or state["memory_processed_seq"] != start - 1
                     or expires.tzinfo is None or expires <= datetime.now(timezone.utc)):
                 raise CardConflictError("记忆认领已经失效，未写入过期结果")
+            from run.memory.sources import capture_history_sources
+            history_sources = capture_history_sources(db, state, evidence, analysis["candidates"])
             result = persist_round_memory_analysis(root=root, user=user, config=config,
-                                                   analysis=analysis, operation_id=operation)
+                                                    analysis=analysis, operation_id=operation,
+                                                    history_sources=history_sources)
             error = result.get("error") if result.get("status") != "completed" else None
             finish = (defer_memory_claim
                       if error and (error.get("work_pending") or error.get("capacity_blocked"))

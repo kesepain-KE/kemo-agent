@@ -16,6 +16,7 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 
+from run.memory.sources import HistorySourceBatch, register_sources, registered_cards
 from run.memory.store import connection, database_path
 from run.memory.sqlite_support import (
     content_hash as _hash,
@@ -171,6 +172,7 @@ class CandidateStoreMixin:
         *,
         source: dict[str, Any] | None = None,
         operation_id: str | None = None,
+        history_sources: HistorySourceBatch | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
         source = source or {}
@@ -283,11 +285,17 @@ class CandidateStoreMixin:
                     rejected += 1
                     rejection_reasons.append({"filename": filename, "reason": "create_conflict"})
                     continue
+                cards = registered_cards(history_sources, candidate)
+                if cards is None:
+                    rejected += 1
+                    rejection_reasons.append({"filename": filename, "reason": "stale_history_evidence"})
+                    continue
                 if row is None:
                     tier = "permanent" if explicit and domain != "state" else "seven_days"
                     inserted = self._insert_fragment(
                         database, tier, filename, content, current, domain=domain
                     )
+                    register_sources(database, inserted["id"], history_sources, cards)
                     created.append(str(inserted["filename"]))
                     added, locked, skipped = self._weight_evidence(
                         database, inserted, candidate, source, current, created=True)
@@ -303,6 +311,7 @@ class CandidateStoreMixin:
                 if tier == "permanent" and not explicit:
                     skipped_permanent.append(filename)
                     continue
+                register_sources(database, row["id"], history_sources, cards)
                 if changed:
                     content_updated.append(filename)
                     database.execute(

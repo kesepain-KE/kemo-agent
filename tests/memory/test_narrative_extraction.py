@@ -28,7 +28,7 @@ def test_more_than_500_tool_cards_do_not_separate_user_guidance_and_final(root):
                            {"text": "我长期使用 Windows，希望你记住部署偏好。"}, level="initial")
     guidance = store.append("web", "s1", "narrative", "user_text",
                             {"text": "补充：喜欢先验证本地结果，再决定发布。"}, level="guidance")
-    store.append("web", "s1", "narrative", "agent_text",
+    interim = store.append("web", "s1", "narrative", "agent_text",
                  {"text": "正在处理，不是交付。"}, level="interim")
     store.append("web", "s1", "narrative", "agent_text",
                  {"text": "未完成重试残片", "incomplete": True, "retry_snapshot": True}, level="interim")
@@ -49,8 +49,9 @@ def test_more_than_500_tool_cards_do_not_separate_user_guidance_and_final(root):
                                       config=config, agent_runner=SimpleNamespace(config=config), claim=claim)
     assert outcome["status"] == "completed", outcome
     records = analyze.call_args.kwargs["rounds"]
-    assert [r["seq"] for r in records] == [initial.seq, guidance.seq, final.seq]
-    assert [r["level"] for r in records] == ["initial", "guidance", "final"]
+    assert [r["seq"] for r in records] == [initial.seq, guidance.seq, interim.seq, final.seq]
+    assert [r["level"] for r in records] == ["initial", "guidance", "interim", "final"]
+    assert [r["seq"] for r in records if r.get("context_only")] == [interim.seq]
     assert all(r["card_id"] and r["integration_id"] == "narrative" for r in records)
     found_record = store.session("web", "s1")
     assert found_record is not None

@@ -282,6 +282,51 @@ def test_schema_five_upgrade_indexes_absorption_and_preserves_compressed_history
     assert list(store.path.parent.glob("cards.sqlite3.bak.v5.*")) == backups
 
 
+def test_schema_seven_to_eight_adds_empty_tag_tables_without_rewriting_history(store):
+    from run.cards import CARD_SCHEMA_VERSION, IntegrationStore
+    from run.history import update_session_marks
+
+    integration = IntegrationStore(store, "web", "s1", "tag-upgrade")
+    integration.start()
+    integration.finish("cancelled", metadata={"status": "partial"})
+    raw = add(store, "原始正文")
+    update_session_marks(store.root, "alice", "web", "s1", favorite=True, pinned=True)
+    before = store.session("web", "s1")
+    with closing(sqlite3.connect(store.path)) as db, db:
+        db.execute("DROP TABLE history_tag_archives")
+        db.execute("DROP TABLE history_tags")
+        db.execute("PRAGMA user_version=7")
+    with store.db() as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == CARD_SCHEMA_VERSION == 8
+        assert db.execute("SELECT status FROM card_integrations").fetchone()[0] == "cancelled"
+        assert db.execute("SELECT count(*) FROM history_tags").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM history_tag_archives").fetchone()[0] == 0
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert store.raw_page("web", "s1") == (raw,)
+    assert store.session("web", "s1") == before
+    backup, = store.path.parent.glob("cards.sqlite3.bak.v7.*")
+    with closing(sqlite3.connect(backup)) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert db.execute("SELECT name FROM sqlite_master WHERE name='history_tags'").fetchone() is None
+
+
+def test_schema_seven_upgrade_failure_rolls_back_versions_and_new_tables(store):
+    from run.infra import SchemaMigrationError
+
+    raw = add(store, "不会丢失")
+    with closing(sqlite3.connect(store.path)) as db, db:
+        db.execute("DROP TABLE history_tag_archives")
+        db.execute("DROP TABLE history_tags")
+        db.execute("INSERT INTO card_bindings(binding_key,session_key) VALUES('invalid','missing')")
+        db.execute("PRAGMA user_version=7")
+    with pytest.raises(SchemaMigrationError, match="外键校验失败"), store.db():
+        pytest.fail("invalid temporary v7 database was accepted")
+    with closing(sqlite3.connect(store.path)) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert db.execute("SELECT name FROM sqlite_master WHERE name='history_tags'").fetchone() is None
+        assert db.execute("SELECT raw_payload FROM context_cards WHERE card_id=?", (raw.card_id,)).fetchone()[0] == raw.raw_payload_json
+
+
 def test_metadata_upgrade_backfills_and_tracks_writers_transactionally(store):
     from run.cards import IntegrationStore
     integration = IntegrationStore(store, "web", "s1", "metadata-upgrade")

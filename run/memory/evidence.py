@@ -88,7 +88,7 @@ def narrative_record(card) -> dict | None:
     payload = card.raw_payload
     if card.raw_kind == "user_text":
         role = "user"
-    elif card.raw_kind == "agent_text" and card.raw_level == "final":
+    elif card.raw_kind == "agent_text" and card.raw_level in {"interim", "final"}:
         role = "assistant"
     else:
         return None
@@ -97,9 +97,12 @@ def narrative_record(card) -> dict | None:
     body = safe_body(payload.get("text") or payload.get("content"), role=role)
     if not body:
         return None
-    return {"round": card.seq, "seq": card.seq, "card_id": card.card_id,
+    record = {"round": card.seq, "seq": card.seq, "card_id": card.card_id,
             "integration_id": card.integration_id, "level": card.raw_level,
             "committed_at": card.created_at, "messages": [{"role": role, "content": body}]}
+    if card.raw_level == "interim":
+        record["context_only"] = True
+    return record
 
 
 def narrative_rows(db, key, start, end):
