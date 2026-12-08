@@ -1,4 +1,5 @@
 import { nextLeaseSequence } from '../sessionClient'
+import type { MemorySourcesResponse } from './contracts'
 import type {
   AgentDeleteResponse,
   AgentsResponse,
@@ -98,13 +99,14 @@ export async function getSessions(user: string,
   before = '',
   source = 'all',
   archiveDate = '',
-  favoritesOnly = false, signal?: AbortSignal
+  favoritesOnly = false, signal?: AbortSignal, tagId?: number
 ): Promise<SessionsResponse> {
   const params = new URLSearchParams({ limit: String(limit), source })
   if (query.trim()) params.set('query', query.trim())
   if (before) params.set('before', before)
   if (archiveDate) params.set('date', archiveDate)
   if (favoritesOnly) params.set('favorites_only', 'true')
+  if (tagId !== undefined) params.set('tag_id', String(tagId))
   return requestJson(`/api/users/${encodeURIComponent(user)}/sessions?${params.toString()}`, { signal })
 }
 
@@ -643,6 +645,12 @@ export async function getMemorySummary(user: string, signal?: AbortSignal): Prom
 
 export async function getMemoryItem(user: string, tier: string, filename: string, signal?: AbortSignal): Promise<MemoryItemResponse> {
   return requestJson(`/api/users/${encodeURIComponent(user)}/memory/item?tier=${encodeURIComponent(tier)}&filename=${encodeURIComponent(filename)}`, { signal })
+}
+
+export function getMemorySources(user: string, memoryRef: string, { archiveId = '', offset = 0 } = {}, signal?: AbortSignal): Promise<MemorySourcesResponse> {
+  const query = new URLSearchParams({ memory_ref: memoryRef, offset: String(offset) })
+  if (archiveId) query.set('archive_id', archiveId)
+  return requestJson(`/api/users/${encodeURIComponent(user)}/memory/sources?${query}`, { signal, cache: 'no-store' })
 }
 
 export async function putMemory(user: string, filename: string, content: string, tier?: string): Promise<MemoryItemResponse> {

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { http, HttpResponse } from 'msw'
 import { server } from '../test/server'
+import { getSessionTags, setSessionTagAssignment } from './historyTags'
 import {
   AVATAR_UPDATED_EVENT,
   commandPlan,
@@ -89,18 +90,37 @@ describe('ordered document presence', () => {
 })
 
 describe('history marks client', () => {
-  it('combines server favorites, date, query and cursor before pagination', async () => {
+  it('combines server tag, favorites, date, query and cursor before pagination', async () => {
     let seen: URL | undefined
     server.use(http.get('/api/users/qa-user/sessions', ({ request }) => {
       seen = new URL(request.url)
       return HttpResponse.json({ user: 'qa-user', source: 'all', sessions: [], favorites_count: 105 })
     }))
-    const result = await getSessions('qa-user', '正文 keyword', 50, 'opaque-cursor', 'all', '2026-10-20', true)
+    const result = await getSessions('qa-user', '正文 keyword', 50, 'opaque-cursor', 'all', '2026-10-20', true, undefined, 7)
     expect(seen?.searchParams.get('favorites_only')).toBe('true')
     expect(seen?.searchParams.get('date')).toBe('2026-10-20')
     expect(seen?.searchParams.get('query')).toBe('正文 keyword')
     expect(seen?.searchParams.get('before')).toBe('opaque-cursor')
+    expect(seen?.searchParams.get('tag_id')).toBe('7')
     expect(result.favorites_count).toBe(105)
+  })
+
+  it('reads the exact archive and puts one desired assignment against its generation', async () => {
+    const archive = { source: 'message:sample', session_id: 'same' }
+    const state = { ...archive, user: 'qa-user', generation: 'g1', tags: [] }
+    server.use(
+      http.get('/api/users/qa-user/sessions/same/tags', ({ request }) => {
+        expect(new URL(request.url).searchParams.get('source')).toBe(archive.source)
+        return HttpResponse.json(state)
+      }),
+      http.put('/api/users/qa-user/history/tags/3/assignment', async ({ request }) => {
+        expect(request.headers.get('Content-Type')).toBe('application/json')
+        expect(await request.json()).toEqual({ ...archive, generation: 'g1', selected: false })
+        return HttpResponse.json({ ...state, selected: false })
+      }),
+    )
+    expect(await setSessionTagAssignment('qa-user', await getSessionTags('qa-user', archive), 3, false))
+      .toEqual({ ...state, selected: false })
   })
 
   it('mark uses exact source and explicit values; rename stays on its existing endpoint', async () => {
