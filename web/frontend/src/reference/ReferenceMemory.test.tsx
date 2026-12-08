@@ -34,6 +34,52 @@ function mockSearchableMemory() {
 }
 
 describe('生产记忆页面与接口合同', () => {
+  it('溯源按需加载和翻卡片，刷新可移除失效坐标，保留未保存草稿', async () => {
+    mockSearchableMemory()
+    const requests: Array<{ archiveId: string | null; offset: string | null }> = []
+    const scope = 'seven_days:search-0.md'
+    let deleted = false
+    server.use(
+      http.get('/api/users/kesepain/memory/item', () => HttpResponse.json({ content: '普通记忆正文' })),
+      http.get('/api/users/kesepain/memory/sources', ({ request }) => {
+        const params = new URL(request.url).searchParams
+        expect(params.get('memory_ref')).toBe(scope)
+        const archiveId = params.get('archive_id')
+        requests.push({ archiveId, offset: params.get('offset') })
+        return HttpResponse.json({ memory_ref: scope, tier: 'seven_days', filename: 'search-0.md',
+          status: deleted ? 'sources_unavailable' : 'available', has_sources: !deleted, total_archives: deleted ? 0 : 1,
+          next_offset: null, archives: deleted ? [] : [{
+            archive_id: 'archive-a', source: 'web', session_id: 'conv_a', archive_date: '2026-11-01',
+            card_attribution_unresolved: false, next_card_offset: archiveId ? null : 5,
+            cards: [{ card_id: archiveId ? 'card_6' : 'card_1', seq: archiveId ? 6 : 1, role: 'user',
+              raw_kind: 'user_text', raw_level: 'initial', evidence_date: '2026-11-02' }],
+          }],
+        })
+      }),
+    )
+    renderMemory()
+    fireEvent.click(await screen.findByText('search-0.md'))
+    await screen.findByText('普通记忆正文')
+    expect(requests).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+    fireEvent.input(document.querySelector('.memory-document-editor')!, { target: { value: '没有保存的草稿' } })
+    fireEvent.click(screen.getByRole('button', { name: '溯源' }))
+    const sources = screen.getByRole('region', { name: '溯源' })
+    expect(await within(sources).findByText('conv_a')).toBeInTheDocument()
+    expect(within(sources).getByText(/2026-11-01/)).toBeInTheDocument()
+    expect(within(sources).getByText(/#1.*2026-11-02/)).toBeInTheDocument()
+    expect(document.querySelector('.memory-document-preview')).not.toBeInTheDocument()
+    fireEvent.click(within(sources).getByRole('button', { name: '更多来源卡片' }))
+    expect(await within(sources).findByText(/#6.*2026-11-02/)).toBeInTheDocument()
+    expect(requests).toEqual([{ archiveId: null, offset: '0' }, { archiveId: 'archive-a', offset: '5' }])
+    deleted = true
+    fireEvent.click(within(sources).getByRole('button', { name: '刷新来源' }))
+    expect(await within(sources).findByText('来源已失效或暂不可用，记忆正文仍保留')).toBeInTheDocument()
+    expect(within(sources).queryByText('conv_a')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+    expect(document.querySelector('.memory-document-editor')).toHaveValue('没有保存的草稿')
+  })
+
   it('连续输入不匹配、不重建搜索框，点击右侧放大镜才筛选并回到第一页', async () => {
     mockSearchableMemory()
     const user = userEvent.setup()

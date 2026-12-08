@@ -64,6 +64,27 @@ export const knowledgeSchema = z.object({
     title: z.string(), size: number, updated_at: number, active_for_main_agent: z.boolean() }).passthrough()),
 }).passthrough()
 export const memorySchema = z.object({ user: z.string(), summary: counts, items: z.array(object) }).passthrough()
+const sourceOffset = z.number().int().nonnegative().nullable()
+const memorySourcesSchema = z.object({
+  memory_ref: z.string(),
+  filename: z.string(),
+  tier: z.enum(['seven_days', 'one_month', 'half_year', 'permanent']),
+  status: z.enum(['available', 'no_registration', 'sources_unavailable']),
+  has_sources: z.boolean(),
+  total_archives: z.number().int().nonnegative(),
+  next_offset: sourceOffset,
+  archives: z.array(z.object({
+    archive_id: z.string(), source: z.string(), session_id: z.string(), archive_date: z.string(),
+    card_attribution_unresolved: z.boolean(), next_card_offset: sourceOffset,
+    cards: z.array(z.object({
+      card_id: z.string(), seq: z.number().int().positive(), role: z.enum(['user', 'assistant']),
+      raw_kind: z.enum(['user_text', 'agent_text']), raw_level: z.enum(['initial', 'guidance', 'interim', 'final']),
+      evidence_date: z.string(),
+    }).strict()),
+  }).strict()),
+}).strict()
+
+export type MemorySourcesResponse = z.infer<typeof memorySourcesSchema>
 
 /** Endpoint contracts validate before a page can dereference response fields.
  * Unknown optional extension fields are preserved, never synthesized as data. */
@@ -73,6 +94,7 @@ export function validateApiResponse(path: string, value: unknown): unknown {
     : /\/users\/[^/]+\/tasks$/.test(pathname) ? tasksSchema
     : /\/users\/[^/]+\/knowledge$/.test(pathname) ? knowledgeSchema
     : pathname.endsWith('/memory/summary') ? memorySchema
+    : pathname.endsWith('/memory/sources') ? memorySourcesSchema
     : /\/sessions\/[^/]+\/decisions$/.test(pathname) ? decisionsSchema
     : /\/decisions\/[^/]+\/answer$/.test(pathname) ? z.object({ decision: userDecisionSchema })
     : undefined

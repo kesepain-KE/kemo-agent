@@ -967,6 +967,13 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
   overflow: auto;
 }
 .memory-document-preview { resize: none; }
+.memory-sources, .memory-source-archives, .memory-source-archive { display: grid; gap: var(--s-2); min-width: 0; }
+.memory-source-archive { padding: var(--s-3); border: 1px solid var(--border); border-radius: var(--r-sm); overflow-wrap: anywhere; }
+.memory-source-note, .memory-source-archive small { color: var(--text-tertiary); font-size: var(--t-xs); }
+.memory-source-note:empty, .memory-source-cards:empty { display: none; }
+.memory-sources button[hidden] { display: none; }
+.memory-source-cards { display: grid; padding: 0; list-style: none; gap: var(--s-1); }
+.memory-source-cards li, .memory-source-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-2); }
 .memory-layout {
   display: grid;
   grid-template-columns: 268px minmax(0, 1fr) minmax(0, 1fr);

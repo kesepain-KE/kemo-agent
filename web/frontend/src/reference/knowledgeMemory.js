@@ -1,5 +1,6 @@
 import { t as tr } from '../i18n'
 import { h, pageHead, mutate, Api, Store, icon, toast, append, fill, clamp, emptyState, readDetail, fmtBytes, fmtRelative, makePager, renderMarkdownWithWidgets, Overlay, LIVE_MEMORY, LIVE_IMPORTANT_MEMORY, statusBadge, statusText, refreshPage, closeOverlays } from './shared.js'
+import { mountMemorySources } from './memorySources.js'
 export { renderKnowledgePage, openKnowledgeZoom, SCOPE_LABEL } from './knowledge.js'
 
 /* ============================================================================
@@ -36,6 +37,8 @@ export function renderMemoryPage(ctx) {
   let sortBy = 'updated_at';
   let page = 1;
   let previewMode = 'preview';
+  let cancelSources;
+  ctx.registerCleanup(() => cancelSources?.());
   const PER_PAGE = 6;
 
   const pageEl = h('div.page', h('div.page-inner.wide'));
@@ -196,7 +199,7 @@ export function renderMemoryPage(ctx) {
         const isActive = selected && selected.filename === m.filename;
         const row = h('div.list-row' + (isActive ? '.is-active' : ''), {
           style: { alignItems: 'flex-start', padding: '10px var(--s-3)' },
-          onclick: () => { selected = m; draft = ''; dirty = false; previewMode = 'preview'; drawList(); drawEditor(); void readDetail(() => Api.getMemoryItem(Store.user, m.tier, m.filename), result => { if (selected === m) { selected = {...m, ...result}; draft = result.content; drawEditor(); } }); },
+          onclick: () => { selected = m; draft = ''; dirty = false; previewMode = 'preview'; drawList(); drawEditor(); void readDetail(() => Api.getMemoryItem(Store.user, m.tier, m.filename), result => { if (selected === m) { selected = {...m, ...result}; if (!dirty) draft = result.content; if (previewMode !== 'sources') drawEditor(); } }); },
         },
           h('div', { style: { flex: '1', minWidth: '0' } },
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 'var(--s-2)', marginBottom: '3px' } },
@@ -231,6 +234,8 @@ export function renderMemoryPage(ctx) {
   };
 
   const drawEditor = () => {
+    cancelSources?.();
+    cancelSources = undefined;
     fill(editorHost);
     if (activeTier === 'important') return;
     if (!selected) {
@@ -271,13 +276,30 @@ export function renderMemoryPage(ctx) {
 
     body.appendChild(h('div', { style: { display: 'flex', alignItems: 'center', gap: 'var(--s-2)', marginBottom: 'var(--s-3)' } },
       h('div.segments',
-        h('button.segment' + (previewMode === 'preview' ? '.is-active' : ''), { onclick: () => { previewMode = 'preview'; drawEditor(); } }, tr('预览')),
-        h('button.segment' + (previewMode === 'edit' ? '.is-active' : ''), { onclick: () => { previewMode = 'edit'; drawEditor(); } }, tr('编辑')),
+        [['preview', '预览'], ['edit', '编辑'], ['sources', '溯源']].map(([mode, label]) =>
+          h('button.segment' + (previewMode === mode ? '.is-active' : ''), {
+            type: 'button', 'aria-pressed': String(previewMode === mode),
+            onclick: (event) => {
+              if (previewMode === mode) return;
+              const focused = document.activeElement === event.currentTarget;
+              previewMode = mode;
+              drawEditor();
+              if (focused) editorHost.querySelector('.segment[aria-pressed="true"]')?.focus();
+            },
+          }, tr(label))),
       ),
       h('div.spacer'),
       h('span', { class: 'badge badge-warning', style: { display: dirty ? '' : 'none' } }, tr('有未保存修改')),
     ));
 
+    if (previewMode === 'sources') {
+      const sources = h('section.memory-sources', { 'aria-label': tr('溯源') });
+      body.appendChild(sources);
+      panel.appendChild(body);
+      editorHost.appendChild(panel);
+      cancelSources = mountMemorySources(sources, ctx.user, `${selected.tier}:${selected.filename}`, () => ctx.active);
+      return;
+    }
     if (previewMode === 'edit') {
       const ta = h('textarea.textarea.mono.editor-md.memory-document-editor', { spellcheck: 'false' });
       ta.value = draft;
