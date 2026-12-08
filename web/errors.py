@@ -42,6 +42,10 @@ class NotFoundError(WebServiceError):
     status = 404
 
 
+class HistoryTagNotFoundError(NotFoundError):
+    code = "history_tag_not_found"
+
+
 class SessionClosedError(NotFoundError):
     code = "session_closed"
 

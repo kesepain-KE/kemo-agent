@@ -8,9 +8,10 @@ from run.cards import CardConflictError, CardStore, card_read_connection, json_t
 from run.config import load_config
 from run.history.index_core import find_record, new_conversation_id, reserve_session, _now
 from run.history.registry_store import mutate_registry_record
-from run.history.session_listing import query_session_records
+from run.history.session_listing import query_session_page, query_session_records
 from run.history.session_ops import close_session, update_title
 from run.history.session_payload import session_payload
+from run.history.session_tags import unlink_session_tags
 
 HistoryError = CardConflictError
 
@@ -55,8 +56,8 @@ def list_sessions(root, user, source=None, **filters):
 
 
 def list_sessions_page(root, user, source=None, **filters):
-    records, more = query_session_records(root, user, source=source, **filters)
-    return [session_payload(record) for record in records], more
+    records, more, tag_name = query_session_page(root, user, source=source, **filters)
+    return [session_payload(record) for record in records], more, tag_name
 
 
 def rename_session(root, user, source, session_id, title):
@@ -65,6 +66,7 @@ def rename_session(root, user, source, session_id, title):
 
 def _hide(db, key):
     CardStore.require_idle(db, key)
+    unlink_session_tags(db, key)
     db.execute("UPDATE card_sessions SET lifecycle='deleted',updated_at=? WHERE session_key=?",
                (_now(), key))
     db.execute("DELETE FROM card_bindings WHERE session_key=?", (key,))
@@ -74,7 +76,8 @@ def _hide(db, key):
 def _purge(db, keys):
     """Erase history in the caller's write transaction, retaining empty tombstones."""
     if not keys:
-        return
+        return []
+    identities = []
     for key in keys:
         CardStore.require_idle(db, key)
     guard = db.execute(
@@ -84,6 +87,10 @@ def _purge(db, keys):
     # and this guard if any statement fails; context maintenance stays protected.
     db.execute("DROP TRIGGER cards_raw_no_delete")
     for key in keys:
+        identities.append(tuple(db.execute(
+            "SELECT source,session_id,generation FROM card_sessions WHERE session_key=?", (key,),
+        ).fetchone()))
+        unlink_session_tags(db, key)
         db.execute(
             "INSERT INTO card_text_fts(card_text_fts,rowid,text) "
             "SELECT 'delete',rowid,coalesce(json_extract(raw_payload,'$.text'),'') "
@@ -104,9 +111,11 @@ def _purge(db, keys):
             "record_json='{}',updated_at=? WHERE session_key=?", (uuid4().hex, _now(), key),
         )
     db.execute(guard)
+    return identities
 
 
 def delete_session(root, user, source, session_id):
+    from run.memory import revoke_purged_memory_sources
     store = CardStore(root, user)
     if not store.path.is_file():
         return 0
@@ -115,12 +124,14 @@ def delete_session(root, user, source, session_id):
         if not db.execute("SELECT 1 FROM card_sessions WHERE session_key=? AND " + _UNPURGED,
                           (key,)).fetchone():
             return 0
-        _purge(db, [key])
+        identities = _purge(db, [key])
+    revoke_purged_memory_sources(root, user, identities)
     return 1
 
 
 def delete_all_sessions(root, user, source=None, *, client_id=""):
     import time
+    from run.memory import revoke_purged_memory_sources
     store = CardStore(root, user)
     if not store.path.is_file():
         return 0, 0
@@ -135,9 +146,10 @@ def delete_all_sessions(root, user, source=None, *, client_id=""):
                                 "AND expires_at>? AND client_id!=?", (key, time.time(), client_id)).fetchone()
             if others:
                 raise HistoryError("仍有其他页面占用会话，未删除任何会话")
-        _purge(db, keys)
-        # The second count is for legacy files; user files are not removed.
-        return len(keys), 0
+        identities = _purge(db, keys)
+    revoke_purged_memory_sources(root, user, identities)
+    # The second count is for legacy files; user files are not removed.
+    return len(keys), 0
 
 
 def clear_session(root, user, source, session_id):

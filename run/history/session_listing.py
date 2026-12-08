@@ -5,18 +5,25 @@ import json
 from pathlib import Path
 
 from run.cards import CardStore, json_text
+from run.history.archive_query_common import VISIBLE
 from run.history.registry_store import session_record
+from run.history.session_tags import require_tag_name
 
 PIN = "coalesce(json_extract(s.record_json,'$.pinned_at'),'')"
 
 
-def query_session_records(root: Path, user: str, *, source: str | None = None,
-                          query: str = "", limit: int | None = None,
-                          before_updated_at: str = "", archive_date: str = "",
-                          favorites_only: bool = False) -> tuple[list[dict], bool]:
+def query_session_records(root: Path, user: str, **filters) -> tuple[list[dict], bool]:
+    records, more, _ = query_session_page(root, user, **filters)
+    return records, more
+
+
+def query_session_page(root: Path, user: str, *, source: str | None = None,
+                       query: str = "", limit: int | None = None,
+                       before_updated_at: str = "", archive_date: str = "",
+                       favorites_only: bool = False, tag_id: int | None = None) -> tuple[list[dict], bool, str | None]:
     store = CardStore(root, user)
     if not store.path.is_file():
-        return [], False
+        return [], False, require_tag_name(None, tag_id) if tag_id is not None else None
     clauses, args = ["s.lifecycle!='deleted'"], []
     if source is not None:
         clauses.append("s.source=?")
@@ -31,6 +38,11 @@ def query_session_records(root: Path, user: str, *, source: str | None = None,
     if archive_date:
         clauses.append("date(s.updated_at,'+8 hours')=?")
         args.append(archive_date)
+    if tag_id is not None:
+        clauses[0] = VISIBLE
+        clauses.append("EXISTS(SELECT 1 FROM history_tag_archives a WHERE a.tag_id=? "
+                       "AND (a.source,a.session_id,a.generation)=(s.source,s.session_id,s.generation))")
+        args.append(tag_id)
     if before_updated_at:
         try:
             cursor = json.loads(before_updated_at)
@@ -48,9 +60,10 @@ def query_session_records(root: Path, user: str, *, source: str | None = None,
         sql += " LIMIT ?"
         args.append(requested + 1)
     with store.db() as db:
+        tag_name = require_tag_name(db, tag_id) if tag_id is not None else None
         rows = db.execute(sql, args).fetchall()
         selected = rows if requested is None else rows[:requested]
-        return [session_record(db, row) for row in selected], requested is not None and len(rows) > requested
+        return [session_record(db, row) for row in selected], requested is not None and len(rows) > requested, tag_name
 
 
 def session_page_cursor(record: dict) -> str:

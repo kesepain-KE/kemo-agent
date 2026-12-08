@@ -189,6 +189,81 @@ class MemoryResponse(ResponseObject):
     items: list[dict[str, Any]]
 
 
+class ArchiveTagResponse(BaseModel):
+    id: int
+    name: str
+
+
+class HistoryTagSummaryResponse(ArchiveTagResponse):
+    archive_count: int
+
+
+class HistoryTagsResponse(BaseModel):
+    user: str
+    tags: list[HistoryTagSummaryResponse]
+    total: int
+    offset: int
+    next_offset: int | None
+    has_more: bool
+
+
+class HistoryTagResponse(BaseModel):
+    user: str
+    tag: HistoryTagSummaryResponse
+
+
+class DeleteHistoryTagResponse(BaseModel):
+    user: str
+    tag_id: int
+    deleted: bool
+    removed_links: int
+
+
+class SessionTagsResponse(BaseModel):
+    user: str
+    source: str
+    session_id: str
+    generation: str
+    tags: list[ArchiveTagResponse]
+
+
+class HistoryTagAssignmentResponse(SessionTagsResponse):
+    selected: bool
+
+
+class MemorySourceCardResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    card_id: str
+    seq: int
+    role: Literal["user", "assistant"]
+    raw_kind: Literal["user_text", "agent_text"]
+    raw_level: Literal["initial", "guidance", "interim", "final"]
+    evidence_date: str
+
+
+class MemorySourceArchiveResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    archive_id: str
+    source: str
+    session_id: str
+    archive_date: str
+    card_attribution_unresolved: bool
+    cards: list[MemorySourceCardResponse]
+    next_card_offset: int | None
+
+
+class MemorySourcesResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    memory_ref: str
+    tier: Literal["seven_days", "one_month", "half_year", "permanent"]
+    filename: str
+    status: Literal["available", "no_registration", "sources_unavailable"]
+    has_sources: bool
+    total_archives: int
+    archives: list[MemorySourceArchiveResponse]
+    next_offset: int | None
+
+
 class WriteBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 

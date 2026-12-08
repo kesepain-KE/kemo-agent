@@ -25,12 +25,21 @@ from uuid import uuid4
 
 from run.history import (
     HistoryError,
+    HistoryTagNotFound,
+    InvalidHistoryTagName,
+    TaggableArchiveNotFound,
+    create_history_tag,
+    delete_history_tag,
     delete_all_sessions as delete_all_history_sessions,
     delete_session as delete_history_session,
+    get_session_tags,
+    list_history_tags,
     list_sessions,
     list_sessions_page,
+    rename_history_tag,
     rename_session as rename_history_session,
     session_payload,
+    set_session_tag,
     withdraw_last_integration as withdraw_history_integration,
 )
 from run.history import (
@@ -43,11 +52,25 @@ from run.history import (
 from run.history import session_page_cursor
 from web.errors import (
     ConflictError,
+    HistoryTagNotFoundError,
     InvalidRequestError,
     NotFoundError,
 )
 from run.history import favorite_count, update_session_marks
 from web.services.history import history as _history_impl
+
+
+def _history_tag_operation(operation, *args, **kwargs):
+    try:
+        return operation(*args, **kwargs)
+    except HistoryTagNotFound as exc:
+        raise HistoryTagNotFoundError(str(exc)) from exc
+    except TaggableArchiveNotFound as exc:
+        raise NotFoundError(str(exc)) from exc
+    except InvalidHistoryTagName as exc:
+        raise InvalidRequestError(str(exc)) from exc
+    except HistoryError as exc:
+        raise ConflictError(str(exc)) from exc
 
 
 class SessionServiceMixin:
@@ -141,6 +164,7 @@ class SessionServiceMixin:
         before: Any = "",
         archive_date: Any = "",
         favorites_only: bool = False,
+        tag_id: int | None = None,
     ) -> dict[str, Any]:
         name = self.require_user(user)
         normalized_source = self.require_history_source(source, allow_all=True)
@@ -166,16 +190,20 @@ class SessionServiceMixin:
                 raise InvalidRequestError("date 不是有效的自然日") from exc
         if not isinstance(favorites_only, bool):
             raise InvalidRequestError("favorites_only 必须是布尔值")
-        sessions, has_more = list_sessions_page(
-            self.root,
-            name,
-            normalized_source,
-            query=query.strip(),
-            limit=limit,
-            before_updated_at=before.strip(),
-            archive_date=normalized_date,
-            favorites_only=favorites_only,
-        )
+        try:
+            sessions, has_more, tag_name = list_sessions_page(
+                self.root,
+                name,
+                normalized_source,
+                query=query.strip(),
+                limit=limit,
+                before_updated_at=before.strip(),
+                archive_date=normalized_date,
+                favorites_only=favorites_only,
+                tag_id=tag_id,
+            )
+        except HistoryTagNotFound as exc:
+            raise HistoryTagNotFoundError(str(exc)) from exc
         next_cursor = session_page_cursor(sessions[-1]) if has_more and sessions else ""
         return {
             "user": name,
@@ -184,6 +212,7 @@ class SessionServiceMixin:
             "date": normalized_date,
             "favorites_only": favorites_only,
             "favorites_count": favorite_count(self.root, name),
+            **({"tag_id": tag_id, "tag_name": tag_name} if tag_id is not None else {}),
             "sessions": sessions,
             "has_more": has_more,
             "next_cursor": next_cursor,
@@ -208,6 +237,39 @@ class SessionServiceMixin:
         if record is None:
             raise NotFoundError(f"会话不存在：{normalized_session}")
         return {"user": name, "source": normalized_source, "session": session_payload(record)}
+
+    def history_tags(self, user: str, *, query: str, limit: int, offset: int) -> dict[str, Any]:
+        return list_history_tags(self.root, self.require_user(user), query=query, limit=limit, offset=offset)
+
+    def create_history_tag(self, user: str, name: str) -> dict[str, Any]:
+        user = self.require_user(user)
+        tag = _history_tag_operation(create_history_tag, self.root, user, name)
+        return {"user": user, "tag": tag}
+
+    def rename_history_tag(self, user: str, tag_id: int, name: str) -> dict[str, Any]:
+        user = self.require_user(user)
+        tag = _history_tag_operation(rename_history_tag, self.root, user, tag_id, name)
+        return {"user": user, "tag": tag}
+
+    def delete_history_tag(self, user: str, tag_id: int) -> dict[str, Any]:
+        user = self.require_user(user)
+        removed = _history_tag_operation(delete_history_tag, self.root, user, tag_id)
+        return {"user": user, "tag_id": tag_id, "deleted": True, "removed_links": removed}
+
+    def session_tags(self, user: str, source: str, session_id: str) -> dict[str, Any]:
+        user = self.require_user(user)
+        source = self.require_history_source(source)
+        session_id = self.require_session_id(session_id)
+        return _history_tag_operation(get_session_tags, self.root, user, source, session_id)
+
+    def set_session_tag(self, user: str, tag_id: int, *, source: str, session_id: str,
+                        generation: str, selected: bool) -> dict[str, Any]:
+        user = self.require_user(user)
+        source = self.require_history_source(source)
+        session_id = self.require_session_id(session_id)
+        return _history_tag_operation(
+            set_session_tag, self.root, user, source, session_id, generation, tag_id, selected,
+        )
 
     @staticmethod
     def _interactive_active_key(

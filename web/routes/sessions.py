@@ -2,26 +2,35 @@
 
 from __future__ import annotations
 
-from web.api_contracts import RuntimeResponse
+from web.api_contracts import (
+    DeleteHistoryTagResponse, HistoryTagAssignmentResponse, HistoryTagResponse,
+    HistoryTagsResponse, RuntimeResponse, SessionTagsResponse,
+)
 from web.operation_contracts import DeleteSessionResponse, DeleteSessionsResponse
 
 import asyncio
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, Path, Query, Request, Response
 
 from web.schemas import (
+    HistoryTagAssignmentBody,
+    HistoryTagNameBody,
     SessionClientBody,
     SessionRenameBody,
     SessionMarksBody,
     SessionWithdrawIntegrationBody,
 )
+from web.errors import InvalidRequestError
 from web.service import WebRunService
+
+HistoryTagId = Annotated[int, Path(ge=1, le=9_007_199_254_740_991)]
 
 
 def register_session_routes(app: FastAPI, backend: WebRunService) -> None:
     @app.get("/api/users/{user}/sessions")
     async def sessions(
+        request: Request,
         user: str,
         source: str = Query(default="web"),
         query: str = Query(default=""),
@@ -29,7 +38,11 @@ def register_session_routes(app: FastAPI, backend: WebRunService) -> None:
         before: str = Query(default=""),
         archive_date: str = Query(default="", alias="date"),
         favorites_only: bool = Query(default=False),
+        tag_id: int | None = Query(default=None, ge=1, le=9_007_199_254_740_991),
     ) -> dict[str, Any]:
+        tag_ids = request.query_params.getlist("tag_id")
+        if tag_ids and (len(tag_ids) != 1 or not tag_ids[0].isascii() or not tag_ids[0].isdecimal()):
+            raise InvalidRequestError("tag_id 必须是单个正整数")
         return await asyncio.to_thread(
             backend.sessions,
             user,
@@ -39,7 +52,38 @@ def register_session_routes(app: FastAPI, backend: WebRunService) -> None:
             before=before,
             archive_date=archive_date,
             **({"favorites_only": True} if favorites_only else {}),
+            **({"tag_id": tag_id} if tag_id is not None else {}),
         )
+
+    @app.get("/api/users/{user}/history/tags", response_model=HistoryTagsResponse)
+    async def history_tags(user: str, response: Response, query: str = Query("", max_length=160),
+                           limit: int = Query(100, ge=1, le=200),
+                           offset: int = Query(0, ge=0, le=1_000_000)) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "private, no-store"
+        return await asyncio.to_thread(backend.history_tags, user, query=query, limit=limit, offset=offset)
+
+    @app.post("/api/users/{user}/history/tags", response_model=HistoryTagResponse)
+    async def create_history_tag(user: str, body: HistoryTagNameBody) -> dict[str, Any]:
+        return await asyncio.to_thread(backend.create_history_tag, user, body.name)
+
+    @app.patch("/api/users/{user}/history/tags/{tag_id}", response_model=HistoryTagResponse)
+    async def rename_history_tag(user: str, tag_id: HistoryTagId, body: HistoryTagNameBody) -> dict[str, Any]:
+        return await asyncio.to_thread(backend.rename_history_tag, user, tag_id, body.name)
+
+    @app.delete("/api/users/{user}/history/tags/{tag_id}", response_model=DeleteHistoryTagResponse)
+    async def delete_history_tag(user: str, tag_id: HistoryTagId) -> dict[str, Any]:
+        return await asyncio.to_thread(backend.delete_history_tag, user, tag_id)
+
+    @app.get("/api/users/{user}/sessions/{session_id}/tags", response_model=SessionTagsResponse)
+    async def session_tags(user: str, session_id: str, response: Response,
+                           source: str = Query("web")) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "private, no-store"
+        return await asyncio.to_thread(backend.session_tags, user, source, session_id)
+
+    @app.put("/api/users/{user}/history/tags/{tag_id}/assignment", response_model=HistoryTagAssignmentResponse)
+    async def assign_history_tag(user: str, tag_id: HistoryTagId,
+                                 body: HistoryTagAssignmentBody) -> dict[str, Any]:
+        return await asyncio.to_thread(backend.set_session_tag, user, tag_id, **body.model_dump())
 
     @app.delete("/api/users/{user}/sessions", response_model=DeleteSessionsResponse)
     async def delete_all_sessions(

@@ -101,6 +101,19 @@ class SessionMarksBody(BaseModel):
         return self
 
 
+class HistoryTagNameBody(BaseModel):
+    model_config = {"extra": "forbid"}
+    name: StrictStr = Field(max_length=400)
+
+
+class HistoryTagAssignmentBody(BaseModel):
+    model_config = {"extra": "forbid"}
+    source: StrictStr = Field(min_length=1, max_length=128)
+    session_id: StrictStr = Field(min_length=1, max_length=128)
+    generation: StrictStr = Field(min_length=1, max_length=128, pattern=r"^[^\s\x00-\x1f\x7f]+$")
+    selected: StrictBool
+
+
 class SessionClientBody(BaseModel):
     client_id: str = ""
     lease_sequence: int | None = Field(default=None, strict=True, ge=1, le=9_007_199_254_740_991)
