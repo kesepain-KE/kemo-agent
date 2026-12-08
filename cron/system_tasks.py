@@ -94,6 +94,7 @@ def execute_session_sweep(
     *,
     config: dict[str, Any],
 ) -> dict[str, Any]:
+    from run.memory import reconcile_memory_sources
     from run.scheduler import SESSION_IDLE_CLOSE_SECONDS, sweep_idle_sessions
 
     cron_config = (
@@ -109,9 +110,12 @@ def execute_session_sweep(
     except (TypeError, ValueError):
         idle_seconds = SESSION_IDLE_CLOSE_SECONDS
     result = sweep_idle_sessions(root, user, idle_seconds=idle_seconds)
+    reconciled = reconcile_memory_sources(root, user)
+    if reconciled:
+        result["pruned_memory_source_archives"] = reconciled
     result["data_changed"] = any(
         int(result.get(key) or 0) > 0
-        for key in ("closed", "requeued_closed", "queued_memory", "queued_summary")
+        for key in ("closed", "requeued_closed", "queued_memory", "queued_summary", "pruned_memory_source_archives")
     )
     return result
 
