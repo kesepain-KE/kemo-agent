@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from web.api_contracts import MemoryResponse
+from web.api_contracts import MemoryResponse, MemorySourcesResponse
 
 import asyncio
 from typing import Any
@@ -40,6 +40,21 @@ def register_setting_routes(
     @app.get("/api/users/{user}/memory/summary", response_model=MemoryResponse)
     async def memory_summary(user: str) -> dict[str, Any]:
         return backend.memory_summary(user)
+
+    @app.get("/api/users/{user}/memory/sources", response_model=MemorySourcesResponse)
+    async def memory_sources(
+        user: str,
+        response: Response,
+        memory_ref: str = Query("", max_length=180),
+        tier: str = Query("", max_length=32),
+        filename: str = Query("", max_length=180),
+        archive_id: str = Query("", max_length=4096),
+        limit: int = Query(20, ge=1, le=50),
+        offset: int = Query(0, ge=0, le=1_000_000),
+    ) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "private, no-store"
+        return await asyncio.to_thread(backend.memory_sources, user, memory_ref=memory_ref, tier=tier,
+                                       filename=filename, archive_id=archive_id, limit=limit, offset=offset)
 
     @app.get("/api/users/{user}/memory/item")
     async def memory_item(

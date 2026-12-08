@@ -20,6 +20,7 @@ from run.memory import (
     MemoryStore,
     contains_sensitive_credential,
     normalize_memory_filename,
+    read_memory_sources,
     utc_now,
 )
 from web.constants import IMPORTANT_MEMORY_MAX_HARD_CHARS
@@ -93,6 +94,16 @@ class MemoryServiceMixin:
             **item,
             **store.weight_status(item["tier"], item["filename"]),
         }
+
+    def memory_sources(self, user: str, **query: Any) -> dict[str, Any]:
+        name = self.require_user(user)
+        try:
+            result = read_memory_sources(self.root, name, **query)
+        except ValueError as exc:
+            raise InvalidRequestError(str(exc)) from None
+        if result is None:
+            raise NotFoundError("记忆不存在或引用已失效")
+        return result
 
     def put_memory(
         self,

@@ -15,6 +15,50 @@ from web.service import WebRunService
 
 
 class MemoryApiContractTests(unittest.TestCase):
+    def test_source_endpoint_is_explicit_user_scoped_and_does_not_return_text(self) -> None:
+        from run.cards import CardStore
+        from run.history import delete_session
+        from run.memory.sources import HistorySourceBatch
+
+        async def exercise(root: Path) -> None:
+            (root / "config").mkdir()
+            (root / "config/global_config.yaml").write_text("schema_version: 1\n", "utf-8")
+            for user in ("alice", "bob"):
+                (root / "users" / user).mkdir(parents=True)
+            history = CardStore(root, "alice")
+            state = history.ensure_session("web", "qa")
+            card = history.append("web", "qa", "round", "user_text", {"text": "仅历史读取原文"}, level="initial")
+            MemoryStore(root, "alice", {}).upsert_candidates([
+                {"filename": "定位.md", "content": "记忆的正文", "evidence_rounds": [card.seq]},
+            ], history_sources=HistorySourceBatch(("web", "qa", state["generation"]), "2026-11-01", {
+                card.seq: (card.card_id, card.seq, "user_text", "initial", "2026-11-02"),
+            }))
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service=WebRunService(root)), raise_app_exceptions=False),
+                base_url="http://test",
+            ) as client:
+                params = {"tier": "seven_days", "filename": "定位.md"}
+                prefix = "/api/users/alice/memory"
+                sourced = await client.get(prefix + "/sources", params=params)
+                assert sourced.status_code == 200, sourced.text
+                assert sourced.headers["Cache-Control"] == "private, no-store"
+                group = sourced.json()["archives"][0]
+                assert group["cards"][0]["card_id"] == card.card_id
+                assert "content" not in sourced.text and "仅历史读取原文" not in sourced.text
+                assert "记忆的正文" not in sourced.text and "title" not in group
+                assert (await client.get("/api/users/bob/memory/sources", params=params)).status_code == 404
+                assert (await client.get("/api/users/bob/memory/sources", params={
+                    **params, "archive_id": group["archive_id"],
+                })).status_code == 400
+                assert "archives" not in (await client.get(prefix + "/item", params=params)).json()
+                assert delete_session(root, "alice", "web", "qa") == 1
+                after = (await client.get(prefix + "/sources", params=params)).json()
+                assert after["status"] == "sources_unavailable" and after["archives"] == []
+                assert (await client.get(prefix + "/item", params=params)).json()["content"] == "记忆的正文"
+
+        with tempfile.TemporaryDirectory(prefix="kemo-memory-sources-contract-") as directory:
+            asyncio.run(exercise(Path(directory)))
+
     def test_four_tiers_read_update_delete_and_user_isolation(self) -> None:
         async def exercise(root: Path) -> None:
             (root / "config").mkdir()
