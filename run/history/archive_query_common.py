@@ -50,11 +50,14 @@ def archive_identity(root, user, token):
     return parts[2], parts[3], parts[4]
 
 
+def archive_token(root, user, source, session_id, generation):
+    return encode_token(["card-archive-v1", user_scope(root, user), source, session_id, generation])
+
+
 def metadata_entry(root, user, row):
     record = json.loads(row["record_json"])
     return {
-        "archive_id": encode_token(["card-archive-v1", user_scope(root, user),
-                                   row["source"], row["session_id"], row["generation"]]),
+        "archive_id": archive_token(root, user, row["source"], row["session_id"], row["generation"]),
         "source": row["source"], "session_id": row["session_id"],
         "title": str(record.get("title") or "")[:200],
         "summary": str(record.get("summary") or "")[:500],

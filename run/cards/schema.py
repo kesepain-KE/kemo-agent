@@ -14,7 +14,7 @@ from run.infra import (
 )
 
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 _LOCKS: dict[str, threading.RLock] = {}
 _LOCK_GUARD = threading.Lock()
 
@@ -172,6 +172,23 @@ CREATE TABLE IF NOT EXISTS card_integration_metadata (
     value_json TEXT NOT NULL CHECK(json_valid(value_json))
 );
 CREATE INDEX IF NOT EXISTS idx_integrations_updated ON card_integrations(updated_at);
+CREATE TABLE IF NOT EXISTS history_tags (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    name_key TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS history_tag_archives (
+    tag_id INTEGER NOT NULL REFERENCES history_tags(id) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    generation TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(tag_id, source, session_id, generation)
+);
+CREATE INDEX IF NOT EXISTS idx_history_tag_archives_identity
+    ON history_tag_archives(source, session_id, generation);
 """
 for _operation in ("INSERT", "UPDATE OF record_json"):
     _trigger = "insert" if _operation == "INSERT" else "update"
@@ -199,6 +216,8 @@ REQUIRED = {
         "model_request_inflight", "continuation_required", "response_closed",
         "owner_pid", "owner_token", "record_json", "created_at", "updated_at"),
     "card_integration_metadata": ("integration_id", "value_json"),
+    "history_tags": ("id", "name", "name_key", "created_at", "updated_at"),
+    "history_tag_archives": ("tag_id", "source", "session_id", "generation", "created_at"),
     "card_tool_executions": (
         "execution_id", "integration_id", "tool_call_id", "original_call", "status",
         "execution_live", "last_result_seq", "started_at", "finished_at"),
@@ -254,32 +273,33 @@ def connection(
                 # foreign keys. FK validation runs inside the backed-up migration.
                 db.execute("PRAGMA foreign_keys=OFF")
                 try:
-                    with schema_migration(db, target=SCHEMA_VERSION, meta_table=None, required=REQUIRED):
-                        definition = db.execute(
-                            "SELECT sql FROM sqlite_master WHERE type='table' AND name='card_integrations'",
-                        ).fetchone()
-                        if definition and "'partial'" not in definition[0]:
-                            start = SCHEMA.index("CREATE TABLE IF NOT EXISTS card_integrations")
-                            end = SCHEMA.index("CREATE INDEX IF NOT EXISTS idx_integrations_session")
-                            execute_schema(db, SCHEMA[start:end].replace(
-                                "card_integrations (", "card_integrations_new (", 1,
-                            ))
-                            db.execute("INSERT INTO card_integrations_new SELECT * FROM card_integrations")
-                            db.execute("DROP TABLE card_integrations")
-                            db.execute("ALTER TABLE card_integrations_new RENAME TO card_integrations")
+                    with schema_migration(db, target=SCHEMA_VERSION, meta_table=None, required=REQUIRED) as version:
+                        if version < 7:
+                            definition = db.execute(
+                                "SELECT sql FROM sqlite_master WHERE type='table' AND name='card_integrations'",
+                            ).fetchone()
+                            if definition and "'partial'" not in definition[0]:
+                                start = SCHEMA.index("CREATE TABLE IF NOT EXISTS card_integrations")
+                                end = SCHEMA.index("CREATE INDEX IF NOT EXISTS idx_integrations_session")
+                                execute_schema(db, SCHEMA[start:end].replace(
+                                    "card_integrations (", "card_integrations_new (", 1,
+                                ))
+                                db.execute("INSERT INTO card_integrations_new SELECT * FROM card_integrations")
+                                db.execute("DROP TABLE card_integrations")
+                                db.execute("ALTER TABLE card_integrations_new RENAME TO card_integrations")
                         execute_schema(db, SCHEMA)
-                        if current < 7:
+                        if version < 7:
                             db.execute(
                                 "INSERT OR REPLACE INTO card_integration_metadata "
                                 "SELECT integration_id," + _metadata_projection("record_json") +
                                 " FROM card_integrations"
                             )
-                        if current < 5:
+                            db.execute(
+                                "UPDATE card_integrations SET status=json_extract(record_json,'$.status') "
+                                "WHERE response_closed=1 AND json_extract(record_json,'$.status') IN ('limited','partial')",
+                            )
+                        if version < 5:
                             db.execute("INSERT INTO card_text_fts(card_text_fts) VALUES('rebuild')")
-                        db.execute(
-                            "UPDATE card_integrations SET status=json_extract(record_json,'$.status') "
-                            "WHERE response_closed=1 AND json_extract(record_json,'$.status') IN ('limited','partial')",
-                        )
                         if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
                             raise SchemaMigrationError("CardStream 迁移后外键校验失败")
                 finally:

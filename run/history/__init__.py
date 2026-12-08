@@ -17,12 +17,16 @@ from run.history.session_api import (
 )
 from run.history.session_payload import session_payload
 from run.history.session_marks import favorite_count, update_session_marks
+from run.history.session_tags import (
+    HistoryTagNotFound, InvalidHistoryTagName, TaggableArchiveNotFound,
+    create_history_tag, delete_history_tag, get_session_tags, list_history_tags, rename_history_tag, set_session_tag,
+)
 from run.history.registry_store import session_record
 from run.history.store import (
     connection, database_path, mutate_registry_record, read_registry_record,
     session_page_cursor, upsert_registry_record,
 )
-from run.history.archive_query_common import raw_search_rows, raw_text_context
+from run.history.archive_query_common import archive_identity, archive_token, raw_search_rows, raw_text_context
 from run.history.fulltext import search_rows as fulltext_search_rows
 
 if TYPE_CHECKING:
