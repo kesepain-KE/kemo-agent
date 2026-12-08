@@ -73,13 +73,65 @@ describe('ComposerContextUsage', () => {
     expect(screen.getByText('~1.2K')).toBeInTheDocument()
   })
 
+  it('uses a declared model window as the ruler for the fill and both runtime limits', () => {
+    render(<ComposerContextUsage snapshot={snapshot({
+      capacity_tokens: 500000, context_window_source: 'model', context_window_tokens: 1000000,
+      input_limit_source: 'max_input_tokens', input_limit_tokens: 990000, compression_threshold: 792000,
+    })} />)
+    fireEvent.click(screen.getByRole('button', { name: '查看上下文用量' }))
+
+    const dialog = screen.getByRole('dialog', { name: '上下文用量' })
+    expect(dialog).toHaveTextContent('模型声明窗口')
+    expect(dialog).toHaveTextContent('~277.5K / 1M')
+    expect(dialog).toHaveTextContent('上下文已用 27.8%')
+    expect(dialog.querySelector('[data-segment="history"]')).toHaveStyle({ width: '26.5%' })
+    expect(dialog.querySelector('[data-context-marker="compression"]')).toHaveStyle({ left: '79.2%' })
+    expect(dialog.querySelector('[data-context-marker="input"]')).toHaveStyle({ left: '99%' })
+    expect(dialog.querySelector('[data-context-limit="compression"]')).toHaveTextContent('压缩阈值792K')
+    expect(dialog.querySelector('[data-context-limit="input"]')).toHaveTextContent('有效输入上限990K')
+  })
+
+  it('uses an input-only declaration as the endpoint without adding a duplicate marker', () => {
+    render(<ComposerContextUsage snapshot={snapshot({
+      context_window_source: 'configuration', context_window_tokens: 1000000,
+      input_limit_source: 'max_input_tokens', input_limit_tokens: 400000, compression_threshold: 320000,
+    })} />)
+    fireEvent.click(screen.getByRole('button', { name: '查看上下文用量' }))
+
+    const dialog = screen.getByRole('dialog', { name: '上下文用量' })
+    expect(dialog).toHaveTextContent('~277.5K / 400K')
+    expect(dialog).toHaveTextContent('输入预算 · 总窗口未声明')
+    expect(dialog.querySelector('[data-context-marker="compression"]')).toHaveStyle({ left: '80%' })
+    expect(dialog.querySelector('[data-context-marker="input"]')).not.toBeInTheDocument()
+    expect(dialog.querySelector('[data-context-limit="input"]')).toHaveTextContent('有效输入上限400K')
+  })
+
+  it('labels a configured window as a fallback and keeps the server-provided thresholds', () => {
+    render(<ComposerContextUsage snapshot={snapshot({
+      context_window_source: 'configuration', context_window_tokens: 1000000,
+      input_limit_source: 'configuration', input_limit_tokens: 990000, compression_threshold: 780000,
+    })} />)
+    fireEvent.click(screen.getByRole('button', { name: '查看上下文用量' }))
+
+    const dialog = screen.getByRole('dialog', { name: '上下文用量' })
+    expect(dialog).toHaveTextContent('配置兜底')
+    expect(dialog).toHaveTextContent('~277.5K / 1M')
+    expect(dialog.querySelector('[data-context-marker="compression"]')).toHaveStyle({ left: '78%' })
+    expect(dialog.querySelector('[data-context-marker="input"]')).toHaveStyle({ left: '99%' })
+  })
+
   it('does not present unavailable context or a missing cache rate as zero', () => {
-    render(<ComposerContextUsage snapshot={snapshot({ available: false })} capacityTokens={120000} />)
+    render(<ComposerContextUsage snapshot={snapshot({
+      available: false, context_window_source: 'model', context_window_tokens: 1000000,
+      input_limit_tokens: 990000, compression_threshold: 792000,
+    })} capacityTokens={120000} />)
     expect(screen.getByRole('button', { name: '缓存命中 —' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '查看上下文用量' }))
 
     const dialog = screen.getByRole('dialog', { name: '上下文用量' })
     expect(dialog).toHaveTextContent('上下文已用 —')
+    expect(dialog.querySelector('[data-context-marker]')).not.toBeInTheDocument()
+    expect(dialog).not.toHaveTextContent('模型声明窗口')
     expect(screen.getByText('Token 总命中率').closest('div')).toHaveTextContent('—')
     expect(screen.getByText('系统提示词').nextElementSibling).toHaveTextContent('—')
     expect(screen.getByText('工具定义').nextElementSibling).toHaveTextContent('—')

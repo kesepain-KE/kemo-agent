@@ -15,6 +15,11 @@ export const conversationRecordMessages = `
 缓存命中 {rate}|Cache hit {rate}|Caché {rate}|Cache {rate}|Cache-Treffer {rate}|Cache {rate}|Кэш {rate}|キャッシュ {rate}|캐시 적중 {rate}
 上下文已用|Context used|Contexto usado|Contexte utilisé|Kontext belegt|Contexto usado|Контекст использован|使用中のコンテキスト|사용된 컨텍스트
 上下文窗口占用|Context window usage|Uso de la ventana de contexto|Utilisation de la fenêtre de contexte|Kontextfensterbelegung|Uso da janela de contexto|Использование окна контекста|コンテキストウィンドウ使用量|컨텍스트 창 사용량
+模型声明窗口|Declared model window|Ventana declarada del modelo|Fenêtre déclarée du modèle|Angegebenes Modellfenster|Janela declarada do modelo|Заявленное окно модели|モデルが宣言したウィンドウ|모델 선언 창
+输入预算 · 总窗口未声明|Input budget · window not declared|Presupuesto de entrada · ventana no declarada|Budget d’entrée · fenêtre non déclarée|Eingabebudget · Fenster nicht angegeben|Limite de entrada · janela não declarada|Бюджет ввода · окно не заявлено|入力予算 · 総ウィンドウ未宣言|입력 예산 · 전체 창 미선언
+配置兜底|Configuration fallback|Valor de configuración|Valeur de configuration|Konfigurationswert|Valor da configuração|Значение из конфигурации|設定の代替値|설정 기본값
+压缩阈值|Compaction threshold|Umbral de compactación|Seuil de compression|Komprimierungsschwelle|Limite de compactação|Порог сжатия|圧縮しきい値|압축 임계값
+有效输入上限|Effective input limit|Límite efectivo de entrada|Limite d’entrée effective|Effektives Eingabelimit|Limite efetivo de entrada|Эффективный предел ввода|実効入力上限|유효 입력 한도
 系统提示词|System prompt|Prompt del sistema|Prompt système|System-Prompt|Prompt do sistema|Системный промпт|システムプロンプト|시스템 프롬프트
 工具定义|Tool definitions|Definiciones de herramientas|Définitions des outils|Tooldefinitionen|Definições de ferramentas|Определения инструментов|ツール定義|도구 정의
 历史对话|Conversation history|Historial de conversación|Historique de la conversation|Unterhaltungsverlauf|Histórico da conversa|История диалога|会話履歴|대화 기록

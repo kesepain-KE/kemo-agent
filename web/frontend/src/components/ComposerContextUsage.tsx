@@ -14,6 +14,10 @@ function isTokenCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
 }
 
+function isPositiveTokenCount(value: unknown): value is number {
+  return isTokenCount(value) && value > 0
+}
+
 export function ComposerContextUsage({ snapshot, capacityTokens, cacheHitRate }: ComposerContextUsageProps) {
   const language = useLanguage()
   const [open, setOpen] = useState(false)
@@ -25,12 +29,16 @@ export function ComposerContextUsage({ snapshot, capacityTokens, cacheHitRate }:
   const [position, setPosition] = useState({
     left: 12, bottom: 12 as number | undefined, top: undefined as number | undefined, width: 340, maxHeight: 420,
   })
-  const capacity = isTokenCount(snapshot?.capacity_tokens) && snapshot.capacity_tokens > 0
-    ? snapshot.capacity_tokens : capacityTokens
-  const available = Boolean(snapshot?.available && isTokenCount(snapshot.total_tokens)
-    && isTokenCount(capacity) && capacity > 0)
-  const total = available ? snapshot!.total_tokens : undefined
-  const fraction = available ? total! / capacity! : undefined
+  const configuredCapacity = isPositiveTokenCount(snapshot?.capacity_tokens) ? snapshot.capacity_tokens : capacityTokens
+  const modelWindow = snapshot?.context_window_source === 'model' && isPositiveTokenCount(snapshot.context_window_tokens)
+    ? snapshot.context_window_tokens : undefined
+  const inputLimit = isPositiveTokenCount(snapshot?.input_limit_tokens) ? snapshot.input_limit_tokens : undefined
+  const inputOnly = modelWindow === undefined && snapshot?.input_limit_source === 'max_input_tokens' && inputLimit !== undefined
+  const capacity = modelWindow ?? (inputOnly ? inputLimit : configuredCapacity)
+  const capacityLabel = modelWindow !== undefined ? '模型声明窗口' : inputOnly ? '输入预算 · 总窗口未声明' : '配置兜底'
+  const available = snapshot?.available === true && isTokenCount(snapshot.total_tokens) && isPositiveTokenCount(capacity)
+  const total = available ? snapshot.total_tokens : undefined
+  const fraction = available ? snapshot.total_tokens / capacity : undefined
   const ringPercent = Math.min(100, (fraction ?? 0) * 100)
   const estimated = ['estimated', 'local_estimate'].includes(snapshot?.measurement ?? '')
   const compact = (value: number | undefined, estimate = false) => isTokenCount(value)
@@ -57,6 +65,13 @@ export function ComposerContextUsage({ snapshot, capacityTokens, cacheHitRate }:
     ...(snapshot && snapshot.other_tokens > 0
       ? [{ label: '动态上下文', value: snapshot.other_tokens, segment: 'dynamic', className: styles.dynamic }] : []),
   ]
+  const limits = available ? [
+    { kind: 'compression', label: '压缩阈值', value: snapshot.compression_threshold },
+    { kind: 'input', label: '有效输入上限', value: inputLimit },
+  ].flatMap(limit => isTokenCount(limit.value) ? [{ ...limit, value: limit.value }] : []) : []
+  const markers = available ? limits.filter(limit => limit.value > 0 && limit.value < capacity) : []
+  const markerHitWidth = available && markers.length === 2
+    ? `${Math.abs(markers[0].value - markers[1].value) / capacity * 100}%` : undefined
 
   useLayoutEffect(() => {
     if (!open) return
@@ -139,17 +154,33 @@ export function ComposerContextUsage({ snapshot, capacityTokens, cacheHitRate }:
         role="dialog" aria-label={t('上下文用量')} tabIndex={-1}>
         <div className={styles.heading}>
           <span>{t('上下文已用')} <strong>{percent(fraction)}</strong></span>
-          <strong title={`${exact(total)} / ${exact(capacity)} Token`}>
-            {compact(total, estimated)} / {compact(capacity)}
-          </strong>
+          <div className={styles.readout}>
+            <strong title={`${exact(total)} / ${exact(capacity)} Token`}>
+              {compact(total, estimated)} / {compact(capacity)}
+            </strong>
+            {available && <small>{t(capacityLabel)}</small>}
+          </div>
         </div>
-        <div className={styles.track} role={available ? 'progressbar' : undefined}
-          aria-label={available ? t('上下文窗口占用') : undefined}
-          aria-valuemin={available ? 0 : undefined} aria-valuemax={available ? 100 : undefined}
-          aria-valuenow={available ? ringPercent : undefined}>
-          {available && rows.map(row => <i key={row.label} data-segment={row.segment}
-            className={row.className}
-            style={{ width: `${isTokenCount(row.value) ? row.value / Math.max(capacity!, total!) * 100 : 0}%` }} />)}
+        <div className={styles.scale}>
+          <div className={styles.gauge}>
+            <div className={styles.track} role={available ? 'progressbar' : undefined}
+              aria-label={available ? t('上下文窗口占用') : undefined}
+              aria-valuemin={available ? 0 : undefined} aria-valuemax={available ? 100 : undefined}
+              aria-valuenow={available ? ringPercent : undefined}>
+              {available && rows.map(row => <i key={row.label} data-segment={row.segment}
+                className={row.className}
+                style={{ width: `${isTokenCount(row.value) ? row.value / capacity * 100 : 0}%` }} />)}
+            </div>
+            {available && markers.map(marker => <span key={marker.kind} className={styles.marker}
+              data-context-marker={marker.kind} aria-hidden="true" title={`${t(marker.label)}: ${exact(marker.value)} Token`}
+              style={{ left: `${marker.value / capacity * 100}%`, maxWidth: markerHitWidth }} />)}
+          </div>
+          {limits.length > 0 && <dl className={styles.markLegend}>
+            {limits.map(limit => <div key={limit.kind} data-context-limit={limit.kind}>
+              <dt><i aria-hidden="true" />{t(limit.label)}</dt>
+              <dd title={`${exact(limit.value)} Token`}>{compact(limit.value)}</dd>
+            </div>)}
+          </dl>}
         </div>
         <dl className={styles.breakdown}>
           {rows.map(row => <div key={row.label}>
