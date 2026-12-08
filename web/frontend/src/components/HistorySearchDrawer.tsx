@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   AlertTriangle,
@@ -17,18 +17,23 @@ import {
   X,
 } from 'lucide-react'
 import type { SessionSummary } from '../types/api'
+import type { ArchiveTag } from '../api/historyTags'
+import { KemoIcon } from '../reference/ReferenceIcon'
 import { GlobalConfirmDialog } from './GlobalConfirmDialog'
 import { formatDateTime } from './ModuleUi'
 import { ReadOnlySessionHistoryDialog } from './ReadOnlySessionHistoryDialog'
 import { sessionDisplayName } from '../utils/sessionDisplayName'
 import { t, useLanguage } from '../i18n'
 import { SessionActions, type SessionActionCallbacks } from './SessionActions'
+import { HistoryTagPicker, type HistoryTagAnchor, type HistoryTagTarget } from './HistoryTagPicker'
 import styles from './HistorySearchDrawer.module.css'
 
 export interface HistorySearchDrawerProps {
   favoritesOnly?: boolean
   favoritesCount?: number
   onFavoritesChange?: (value: boolean) => void
+  tag?: ArchiveTag | null
+  onTagChange?: (tag: ArchiveTag | null) => void
   onSearchChange?: (value: string) => void
   onMarkSession?: SessionActionCallbacks['onMark']
   onRenameSession?: SessionActionCallbacks['onRename']
@@ -115,7 +120,8 @@ function monthGrid(year: number, month: number) {
 
 export function HistorySearchDrawer({
   user = '',
-  favoritesOnly = false, favoritesCount, onFavoritesChange, onSearchChange, onMarkSession, onRenameSession,
+  favoritesOnly = false, favoritesCount, onFavoritesChange, tag = null, onTagChange,
+  onSearchChange, onMarkSession, onRenameSession,
   open,
   sessions,
   activeSessionId,
@@ -146,11 +152,13 @@ export function HistorySearchDrawer({
   const [summaryPreview, setSummaryPreview] = useState<SummaryPreview | null>(null)
   const [readOnlySession, setReadOnlySession] = useState<SessionSummary | null>(null)
   const [calendarOpen, setCalendarOpen] = useState(false)
+  const [tagTarget, setTagTarget] = useState<(HistoryTagTarget & { user: string }) | null>(null)
   const todayDate = shanghaiDateValue()
   const [visibleMonth, setVisibleMonth] = useState(() => monthFromDate(selectedDate || todayDate))
   const searchRef = useRef<HTMLInputElement>(null)
   const drawerRef = useRef<HTMLElement>(null)
   const dateToggleRef = useRef<HTMLButtonElement>(null)
+  const tagToggleRef = useRef<HTMLButtonElement>(null)
   const calendarRef = useRef<HTMLDivElement>(null)
   const backdropRef = useRef<HTMLButtonElement>(null)
   const calendarId = useId()
@@ -186,7 +194,28 @@ export function HistorySearchDrawer({
     [visibleMonth],
   )
   const selectedDateText = archiveDateLabel(selectedDate)
+  const tagPicker = open && tagTarget?.user === user ? tagTarget : null
+  const closeTagPicker = useCallback((restoreFocus = true, preferFilterFocus = false) => {
+    setTagTarget(null)
+    if (restoreFocus) {
+      const trigger = tagPicker?.trigger
+      const focus = !preferFilterFocus && trigger?.isConnected ? trigger : tagToggleRef.current
+      focus?.focus({ preventScroll: true })
+    }
+  }, [tagPicker])
+  const showArchiveTags = (session: SessionSummary, anchor: HistoryTagAnchor) => {
+    setCalendarOpen(false)
+    setSummaryPreview(null)
+    setTagTarget({ ...anchor, user, archive: { source: session.source || 'web', session_id: session.session_id } })
+  }
+  const showTagFilter = (trigger: HTMLButtonElement) => {
+    if (tagPicker && !tagPicker.archive) { closeTagPicker(); return }
+    setCalendarOpen(false)
+    setSummaryPreview(null)
+    setTagTarget({ user, rect: trigger.getBoundingClientRect(), trigger })
+  }
 
+  useEffect(() => { setTagTarget(null) }, [user])
   useEffect(() => {
     if (open) requestAnimationFrame(() => searchRef.current?.focus())
     else {
@@ -200,6 +229,7 @@ export function HistorySearchDrawer({
       setSummaryPreview(null)
       setReadOnlySession(null)
       setCalendarOpen(false)
+      setTagTarget(null)
     }
   }, [open])
 
@@ -284,6 +314,7 @@ export function HistorySearchDrawer({
     setDeleteSessionId('')
     setDeleteAllOpen(false)
     setCalendarOpen(false)
+    setTagTarget(null)
     onClose()
   }
   const moveCalendarMonth = (offset: number) => {
@@ -381,7 +412,7 @@ export function HistorySearchDrawer({
       <div className="drawer-head">
         <div className="context-drawer-heading">
           <strong>{t("历史对话")}</strong>
-          <span>{sessions.length} 条跨渠道对话 · Web 可切换，定时任务与其他渠道只读查看</span>
+          <span>{t('已加载 {count} 条跨渠道对话', { count: sessions.length })} · Web 可切换，定时任务与其他渠道只读查看</span>
         </div>
         <button className="icon-btn" type="button" onClick={closeDrawer} aria-label="关闭历史对话"><X size={17} /></button>
       </div>
@@ -428,10 +459,20 @@ export function HistorySearchDrawer({
             <Star size={14} fill={favoritesOnly ? 'currentColor' : 'none'} />{t('收藏')}
             {favoritesCount !== undefined && <span>{favoritesCount}</span>}
           </button>
+          {user && onTagChange && <div className={`${styles.tagChip} ${tag ? styles.tagActive : ''}`}>
+            <button ref={tagToggleRef} type="button" aria-pressed={Boolean(tag)}
+              aria-haspopup="dialog" aria-expanded={Boolean(tagPicker && !tagPicker.archive)}
+              aria-label={tag ? `${t('按标签筛选')} · ${tag.name}` : t('标签')}
+              title={tag?.name} onClick={event => showTagFilter(event.currentTarget)}>
+              <KemoIcon name="tag" size={14} /><span>{tag?.name || t('标签')}</span>
+            </button>
+            {tag && <button type="button" aria-label={t('清除标签筛选')}
+              onClick={() => { onTagChange(null); tagToggleRef.current?.focus() }}><KemoIcon name="close" size={13} /></button>}
+          </div>}
         </div>
 
         <div className={styles.actionBar}>
-          <span>{selectedDateText ? `${selectedDateText} · ` : ''}{sessions.length} 条历史对话 · {webSessions.length} 条 Web{appSessions.length ? ` · ${appSessions.length} 条 APP` : ''}</span>
+          <span>{selectedDateText ? `${selectedDateText} · ` : ''}{t('已加载 {count} 条历史对话', { count: sessions.length })} · {webSessions.length} 条 Web{appSessions.length ? ` · ${appSessions.length} 条 APP` : ''}</span>
           <button
             type="button"
             disabled={loading || error || chatRunning || Boolean(switchingSessionId) || Boolean(pendingAction)}
@@ -452,7 +493,7 @@ export function HistorySearchDrawer({
         {actionError && <div className={styles.errorNotice}>{actionError}</div>}
         {mutationError && !deleteTarget && !deleteAllOpen && <div className={styles.errorNotice}>{mutationError}</div>}
 
-        <div className={styles.results} onScroll={() => setSummaryPreview(null)}>
+        <div className={styles.results} data-tag-picker-open={Boolean(tagPicker)} onScroll={() => setSummaryPreview(null)}>
           {loading && <div className={styles.empty}><LoaderCircle className={styles.spinning} size={22} /><strong>正在加载历史对话</strong></div>}
           {error && !loading && <div className={styles.empty}><History size={22} /><strong>历史对话加载失败</strong><span>{t("关闭后重新打开即可再次加载。")}</span></div>}
           {!loading && !error && filteredSessions.map((session) => {
@@ -484,6 +525,7 @@ export function HistorySearchDrawer({
             const memoryTarget = Math.max(0, session.memory_target_seq || session.last_seq || 0)
             return <SessionActions key={`${source}:${session.session_id}`} session={session}
               onMark={onMarkSession} onRename={onRenameSession} onDelete={onDeleteSession}
+              onTags={user && onTagChange && (session.last_seq ?? 0) > 0 ? showArchiveTags : undefined}
               onOpen={() => { setSummaryPreview(null); if (!mutable) setReadOnlySession(session); else if (!active) setPendingSessionId(session.session_id); else onSelectSession(session.session_id) }}
               openDisabled={mutable && (Boolean(switchingSessionId) || Boolean(pendingAction))}
               deleteDisabled={Boolean(switchingSessionId) || Boolean(pendingAction) || (chatRunning && active)}>
@@ -567,15 +609,21 @@ export function HistorySearchDrawer({
           </button>}
           {!loading && !error && filteredSessions.length === 0 && <div className={styles.empty}>
             <Search size={22} />
-            <strong>{sessions.length === 0 ? (favoritesOnly ? t('暂无收藏的对话') : selectedDate ? '该日期没有历史对话' : t('暂无历史对话')) : t('没有匹配的对话')}</strong>
-            <span>{sessions.length === 0 ? (selectedDate ? '请选择其他日期，或清除日期筛选查看全部归档。' : 'Web、CLI、定时任务或外部消息完成对话后会在这里生成历史记录。') : '请尝试输入其他对话名称或渠道。'}</span>
+            <strong>{tag ? t('当前标签筛选下没有历史对话') : sessions.length === 0 ? (favoritesOnly ? t('暂无收藏的对话') : selectedDate ? '该日期没有历史对话' : t('暂无历史对话')) : t('没有匹配的对话')}</strong>
+            <span>{tag ? t('可以调整其他条件，或清除标签筛选。') : sessions.length === 0 ? (selectedDate ? '请选择其他日期，或清除日期筛选查看全部归档。' : 'Web、CLI、定时任务或外部消息完成对话后会在这里生成历史记录。') : '请尝试输入其他对话名称或渠道。'}</span>
           </div>}
         </div>
       </div>
       </>}
     </aside>
     {open && <button ref={backdropRef} className="drawer-backdrop" aria-label="关闭历史对话"
-      onClick={() => { if (calendarOpen) setCalendarOpen(false); else closeDrawer() }} />}
+      onClick={() => { if (tagPicker) closeTagPicker(); else if (calendarOpen) setCalendarOpen(false); else closeDrawer() }} />}
+    {tagPicker && onTagChange && <HistoryTagPicker key={JSON.stringify([user, tagPicker.archive])}
+      user={user} target={tagPicker} selectedTag={tag} backdrop={backdropRef.current}
+      onClose={closeTagPicker}
+      onSelect={selected => { onTagChange(selected); closeTagPicker() }}
+      onRename={renamed => { if (tag?.id === renamed.id) onTagChange(renamed) }}
+      onDelete={id => { if (tag?.id === id) onTagChange(null) }} />}
     {open && calendarOpen && createPortal(
       <div ref={calendarRef} id={calendarId} className={styles.calendar}
         style={calendarPosition} role="dialog" aria-label="选择历史归档日期">
@@ -648,7 +696,7 @@ export function HistorySearchDrawer({
       open={deleteAllOpen}
       title="确认删除全部历史对话？"
       detail={t("全部渠道 · 包含只读对话")}
-      description="Web、APP、CLI、定时任务及外部消息的完整历史（含未加载记录）将永久删除，包括已置顶和收藏的对话，不受搜索、日期或收藏筛选限制，且无法撤销。不删除已提取的记忆、附件文件或定时任务本身。"
+      description={t('Web、APP、CLI、定时任务及外部消息的完整历史（含未加载记录）将永久删除，包括已置顶、收藏和打过标签的对话，不受搜索、日期、收藏或标签筛选限制，且无法撤销。不删除标签定义、已提取的记忆、附件文件或定时任务本身。')}
       error={mutationError}
       icon={<Trash2 size={21} />}
       tone="danger"

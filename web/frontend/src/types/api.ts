@@ -234,6 +234,8 @@ export interface AuthenticationSummary {
 export interface SessionsResponse {
   favorites_only?: boolean
   favorites_count?: number
+  tag_id?: number
+  tag_name?: string
   user: string
   source: string
   sessions: SessionSummary[]

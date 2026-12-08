@@ -364,10 +364,28 @@
   .spinning { animation: none; }
 }
 
+.results[data-tag-picker-open='true'] { overflow-y: hidden; }
 .filterChips { display: flex; flex-wrap: wrap; gap: 8px; margin: -2px 0 2px; }
 .filterChips button { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 4px 11px;
   border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--text-2);
   font: inherit; font-size: 12px; cursor: pointer; }
 .filterChips .favoriteActive { background: var(--brand-soft); border-color: var(--brand-line); color: var(--brand); }
 .filterChips span { font-size: 11px; font-variant-numeric: tabular-nums; }
+.tagChip {
+  display: inline-flex;
+  min-width: 0;
+  max-width: min(175px, 100%);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-2);
+}
+.filterChips .tagChip button { min-width: 0; min-height: 28px; border: 0; background: transparent; color: inherit; }
+.filterChips .tagChip button:first-child { padding-inline: 10px 8px; }
+.filterChips .tagChip button + button { flex: 0 0 26px; justify-content: center; padding: 0; }
+.tagChip button:hover { background: var(--surface-hover); }
+.tagChip button:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+.tagChip svg { flex: 0 0 auto; }
+.tagChip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tagActive { background: var(--brand-soft); border-color: var(--brand-line); color: var(--brand); }
 .cardCopy strong svg { flex-shrink: 0; color: var(--brand); }

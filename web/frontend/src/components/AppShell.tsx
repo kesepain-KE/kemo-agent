@@ -262,7 +262,7 @@ export function AppShell() {
   locationRef.current = location
   const {
     userRef, sessionIdRef, chatRuns, chatRunning, chatStopping, chatRunId, chatRunSessionId, chatRunToken,
-    refreshChatRun, persistedRunStatus,
+    refreshChatRun, persistedRunStatus, runStatusChecking,
     beginChatRun, updateChatRunItems, queueNextTurnMessage, setNextTurnMessageStatus,
     removeNextTurnMessage, finishChatRun, reorderNextTurnMessages, clearChatRun, restoreChatRun,
     setChatRunning, setChatRunId, setChatAbortController, setChatStopping, abortChatRun,
@@ -644,9 +644,11 @@ export function AppShell() {
     await deleteSession(user, targetSessionId, clientId)
     notifySessionDeleted(targetSessionId)
     queryClient.removeQueries({ queryKey: ['history', user, targetSessionId] })
+    queryClient.removeQueries({ queryKey: ['history-session-tags', user, 'web', targetSessionId] })
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['sessions', user] }),
       queryClient.invalidateQueries({ queryKey: ['history-sessions', user] }),
+      queryClient.invalidateQueries({ queryKey: ['history-tags', user] }),
       queryClient.invalidateQueries({ queryKey: ['overview', user] }),
     ])
     if (targetSessionId === sessionId) {
@@ -689,10 +691,12 @@ export function AppShell() {
     forgetSession(user)
     queryClient.removeQueries({ queryKey: ['history', user] })
     queryClient.removeQueries({ queryKey: ['readonly-history', user] })
+    queryClient.removeQueries({ queryKey: ['history-session-tags', user] })
     queryClient.removeQueries({ queryKey: ['active-session', user] })
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['sessions', user] }),
       queryClient.invalidateQueries({ queryKey: ['history-sessions', user] }),
+      queryClient.invalidateQueries({ queryKey: ['history-tags', user] }),
       queryClient.invalidateQueries({ queryKey: ['overview', user] }),
     ])
     if (sessionId) setSessionId('')
@@ -981,7 +985,7 @@ export function AppShell() {
             && (activeSessionQuery.isPending || activeSessionQuery.isFetching || activeSessionQuery.isError
               || Boolean(activeSessionQuery.data?.session?.session_id))) ? <div className={lifecycleStyles.pending} role={activeSessionQuery.isError ? 'alert' : 'status'}>
             {activeSessionQuery.isError ? <>{newUserTab ? '创建独立对话失败，请重试。' : '恢复对话失败，请重试。'}<button onClick={() => { void activeSessionQuery.refetch() }}>{newUserTab ? '重试创建对话' : '重试恢复对话'}</button></> : newUserTab ? '正在为此用户创建独立对话…' : '正在恢复最近的对话…'}
-          </div> : <Outlet context={{ user, userAvatarUrl: user ? getUserAvatarUrl(user, avatarRevision) : undefined, sessionId, sessionReady, sessionReadable, persistedRunStatus, clientId, chatRunning, chatStopping, setChatRunning, setChatStopping, chatRunId, chatRunSessionId, chatRunToken, setChatRunId, setChatAbortController, abortChatRun, chatRuns, beginChatRun, updateChatRunItems, queueNextTurnMessage, setNextTurnMessageStatus, removeNextTurnMessage, reorderNextTurnMessages, finishChatRun, clearChatRun, restoreChatRun, setSessionId, detachSession, notifySessionDeleted, sessions: webSessions, refreshSessions, createNewSession, overview, reasoningControl, refreshOverview } satisfies ShellOutletContext} />}
+          </div> : <Outlet context={{ user, userAvatarUrl: user ? getUserAvatarUrl(user, avatarRevision) : undefined, sessionId, sessionReady, sessionReadable, persistedRunStatus, runStatusChecking, clientId, chatRunning, chatStopping, setChatRunning, setChatStopping, chatRunId, chatRunSessionId, chatRunToken, setChatRunId, setChatAbortController, abortChatRun, chatRuns, beginChatRun, updateChatRunItems, queueNextTurnMessage, setNextTurnMessageStatus, removeNextTurnMessage, reorderNextTurnMessages, finishChatRun, clearChatRun, restoreChatRun, setSessionId, detachSession, notifySessionDeleted, sessions: webSessions, refreshSessions, createNewSession, overview, reasoningControl, refreshOverview } satisfies ShellOutletContext} />}
         </main></WorkspaceLayout>
       </div>
 
@@ -1085,6 +1089,8 @@ export function AppShell() {
         favoritesOnly={historyBrowser.favoritesOnly}
         favoritesCount={historySessionsData?.favorites_count ?? sessionsQuery.data?.favorites_count}
         onFavoritesChange={historyBrowser.setFavoritesOnly}
+        tag={historyBrowser.tag}
+        onTagChange={historyBrowser.setTag}
         onSearchChange={historyBrowser.setSearch}
         onMarkSession={markHistorySession}
         onRenameSession={renameHistorySession}

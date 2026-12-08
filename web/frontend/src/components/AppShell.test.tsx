@@ -3143,6 +3143,67 @@ describe('AppShell navigation', () => {
     await waitFor(() => expect(screen.queryByLabelText('待发送附件：voice.mp3')).not.toBeInTheDocument())
   })
 
+  it('上轮响应已结束但工具仍占用会话时，批准须等工具退出且不会自动提交', async () => {
+    const plan = {
+      plan_id: 'plan_12345678', title: '等待工具收尾', description: '', status: 'pending',
+      auto_accept: false, reminder: '', source: 'web', session_id: 's1', current_step: '',
+      revision: 1, created_at: '', updated_at: '', progress: { completed: 0, total: 0, percent: 0 }, steps: [],
+    }
+    const terminal = { type: 'done', metadata: { committed: true, status: 'partial', stop_reason: 'task_plan_approval_required', task_plan_id: plan.plan_id } }
+    const requests: Array<{ run_id: string; prompt: string; plan_id?: string }> = []
+    let toolLive = true
+    let releaseCheck!: () => void
+    const checking = new Promise<void>(resolve => { releaseCheck = resolve })
+    server.use(
+      http.get('/api/users/kesepain/tasks', () => HttpResponse.json({
+        user: 'kesepain', summary: { active_plans: 0, waiting_plans: 1, enabled_crons: 0, completed_plans: 0 },
+        plans: requests.length ? [plan] : [], cron_tasks: [], executions: [],
+      })),
+      http.get('/api/users/kesepain/sessions/s1/run', async () => {
+        const runId = requests.length === 1 ? requests[0].run_id : ''
+        if (!runId) return HttpResponse.json({ run: null })
+        await checking
+        return HttpResponse.json({
+          run: { run_id: runId, user: 'kesepain', source: 'web', session_id: 's1', cursor: 1,
+            history_seq: 0, events: [], finished: true, stopping: false, snapshot_incomplete: false, terminal },
+          ...(toolLive ? { execution: { status: 'active', blockers: { tool_live: 1 } } } : {}),
+        })
+      }),
+      http.post('/api/chat', async ({ request }) => {
+        const body = await request.json() as typeof requests[number]
+        requests.push(body)
+        const event = body.plan_id ? { type: 'done', metadata: { status: 'completed', committed: true } } : terminal
+        return new HttpResponse(`event: done\ndata: ${JSON.stringify(event)}\n\n`, {
+          headers: { 'Content-Type': 'text/event-stream' },
+        })
+      }),
+    )
+    renderApp('/chat?user=kesepain&session=s1')
+    const composer = await screen.findByRole('textbox', { name: '消息内容' })
+    await waitFor(() => expect(composer).toBeEnabled())
+    fireEvent.change(composer, { target: { value: '准备测试计划' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    try {
+      await screen.findByText('正在核对会话状态…')
+      expect(screen.getByRole('button', { name: '批准执行' })).toBeDisabled()
+    } finally {
+      releaseCheck()
+    }
+
+    await screen.findByText('上一轮还在收尾，结束后可以继续执行。')
+    const approve = screen.getByRole('button', { name: '批准执行' })
+    expect(approve).toBeDisabled()
+    fireEvent.click(approve)
+    expect(requests).toHaveLength(1)
+
+    toolLive = false
+    await waitFor(() => expect(approve).toBeEnabled(), { timeout: 7000 })
+    expect(requests).toHaveLength(1)
+    fireEvent.click(approve)
+    await waitFor(() => expect(requests).toHaveLength(2))
+    expect(requests[1]).toMatchObject({ plan_id: plan.plan_id, prompt: '' })
+  })
+
   it.each(['paused', 'pending'])('从 %s 计划卡片启动且没有用户正文时，历史刷新不重复实时工具和思考', async (status) => {
     const plan = {
       plan_id: 'plan_12345678', title: '无正文续跑验收', description: '验证实时与历史交接',
@@ -3210,7 +3271,9 @@ describe('AppShell navigation', () => {
     expect(screen.queryByRole('group', { name: /运行统计/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '复制智能体回复' })).not.toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: '消息内容' })).toHaveValue('')
-    fireEvent.click(await screen.findByRole('button', { name: status === 'paused' ? '继续执行' : '批准执行' }))
+    const start = await screen.findByRole('button', { name: status === 'paused' ? '继续执行' : '批准执行' })
+    await waitFor(() => expect(start).toBeEnabled())
+    fireEvent.click(start)
     await waitFor(() => expect(requests).toHaveLength(1))
     try {
       expect(requests[0]).toMatchObject({ prompt: '', plan_id: plan.plan_id })

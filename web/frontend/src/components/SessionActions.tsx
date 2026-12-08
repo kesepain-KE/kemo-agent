@@ -6,6 +6,7 @@ import type { SessionSummary } from '../types/api'
 import { t, useLanguage } from '../i18n'
 import { sessionDisplayName } from '../utils/sessionDisplayName'
 import { GlobalConfirmDialog } from './GlobalConfirmDialog'
+import type { HistoryTagAnchor } from './HistoryTagPicker'
 import styles from './SessionActions.module.css'
 
 export interface SessionActionCallbacks {
@@ -19,12 +20,13 @@ interface Props extends SessionActionCallbacks {
   openDisabled?: boolean
   deleteDisabled?: boolean
   onOpen: () => void
+  onTags?: (session: SessionSummary, anchor: HistoryTagAnchor) => void
   children: (trigger: ReactNode, onContextMenu: (event: MouseEvent) => void) => ReactNode
 }
 
 /** One shared menu contract for the history drawer and recent-conversation sidebar. */
 export function SessionActions({
-  session, openDisabled, deleteDisabled, onOpen, onMark, onRename, onDelete, children,
+  session, openDisabled, deleteDisabled, onOpen, onMark, onRename, onDelete, onTags, children,
 }: Props) {
   useLanguage()
   const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null)
@@ -160,6 +162,10 @@ export function SessionActions({
       <button role="menuitem" disabled={pending || !onMark} onClick={() => void mark({ favorite: !session.favorite })}>
         <KemoIcon name="star" filled={session.favorite} />{session.favorite ? t('取消收藏') : t('收藏')}
       </button>
+      {onTags && <button role="menuitem" aria-haspopup="dialog" disabled={pending} onClick={event => {
+        onTags(session, { rect: event.currentTarget.getBoundingClientRect(), trigger: triggerRef.current })
+        setAnchor(null)
+      }}><KemoIcon name="tag" />{t('标签')}</button>}
       <div role="separator" />
       <button role="menuitem" disabled={!mutable || pending || !onRename} onClick={() => beginDialog('rename')}>
         <KemoIcon name="edit" />{t('重命名')}
