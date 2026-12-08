@@ -20,6 +20,7 @@ export interface ShellOutletContext {
   sessionReady?: boolean
   sessionReadable?: boolean
   persistedRunStatus?: PersistedRunStatus
+  runStatusChecking: boolean
   clientId: string
   chatRunning: boolean
   chatStopping: boolean

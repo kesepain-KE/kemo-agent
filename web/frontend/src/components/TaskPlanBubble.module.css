@@ -206,11 +206,12 @@ details[open] > .stepTitle > span { -webkit-line-clamp: unset; }
     color var(--dur-fast, 110ms) var(--ease, ease);
 }
 .rejectButton { color: var(--red); background: color-mix(in srgb, var(--red) 7%, var(--surface)); border: 1px solid color-mix(in srgb, var(--red) 38%, var(--line)); }
-.rejectButton:hover { background: color-mix(in srgb, var(--red) 11%, var(--surface)); }
+.rejectButton:not(:disabled):hover { background: color-mix(in srgb, var(--red) 11%, var(--surface)); }
 .modifyButton { color: var(--text-2); background: var(--surface); border: 1px solid var(--line); }
-.modifyButton:hover { color: var(--brand); background: var(--surface-hover); border-color: var(--brand-line); }
+.modifyButton:not(:disabled):hover { color: var(--brand); background: var(--surface-hover); border-color: var(--brand-line); }
 .approveButton { color: var(--accent-contrast, #fff); background: var(--brand); border: 1px solid var(--brand); }
-.approveButton:hover { background: var(--brand-2, var(--brand)); }
+.approveButton:not(:disabled):hover { background: var(--brand-2, var(--brand)); }
+.actionButton:disabled { opacity: .5; cursor: not-allowed; }
 .runningControls { display: flex; justify-content: flex-end; margin-top: 10px; }
 
 .pauseButton {

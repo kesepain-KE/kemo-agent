@@ -179,7 +179,7 @@ def reconcile_web_execution(root, user, sid, *, now):
 
 
 def web_execution_state(root, user, sid):
-    """Small, read-only fallback when this server has no in-memory Run."""
+    """Read-only execution state when no response stream is open."""
     snapshot = _execution_snapshot(root, user, sid)
     if snapshot is None:
         return None

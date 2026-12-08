@@ -25,7 +25,8 @@ export function useChatRunRegistry(user: string, sessionId: string) {
   const observedFinishedRunsRef = useRef(new Map<string, string>())
   const discoverRef = useRef<(() => void) | null>(null)
   const refreshChatRun = useCallback(() => discoverRef.current?.(), [])
-  const [persistedRun, setPersistedRun] = useState<{ key: string; status: PersistedRunStatus }>()
+  const runStatusRevision = useRef(0)
+  const [persistedRun, setPersistedRun] = useState<{ key: string; status?: PersistedRunStatus }>()
   const [chatRuns, setChatRuns] = useState<Record<string, ChatRunSnapshot>>({})
   const userRef = useRef(user)
   const sessionIdRef = useRef(sessionId)
@@ -46,7 +47,9 @@ export function useChatRunRegistry(user: string, sessionId: string) {
   const chatRunId = currentChatRunControl?.runId || ''
   const chatRunSessionId = currentChatRunControl?.sessionId || ''
   const chatRunToken = currentChatRunControl?.logicalRunId || ''
-  const persistedRunStatus = !chatRunning && persistedRun?.key === chatRunKey(user, sessionId) ? persistedRun.status : undefined
+  const currentPersistedRun = persistedRun?.key === chatRunKey(user, sessionId) ? persistedRun : undefined
+  const runStatusChecking = Boolean(sessionId && !currentPersistedRun)
+  const persistedRunStatus = !chatRunning ? currentPersistedRun?.status : undefined
 
   const beginChatRun = useCallback((runUser: string, runSessionId: string, runId: string, historyUserMessages: number) => {
     const key = chatRunKey(runUser, runSessionId)
@@ -181,14 +184,22 @@ export function useChatRunRegistry(user: string, sessionId: string) {
       if (discovering || controller.signal.aborted) return
       clearTimeout(timer)
       discovering = true
+      let delay = 5000
       try {
         if (chatRunControlsRef.current.get(key)?.running) return
+        const revision = runStatusRevision.current
         const { run: snapshot, status } = await getCurrentRun(user, sessionId, controller.signal)
         if (controller.signal.aborted || chatRunControlsRef.current.get(key)?.running) return
-        const nextStatus = snapshot ? undefined : status
-        setPersistedRun(current => nextStatus
-          ? current?.key === key && current.status === nextStatus ? current : { key, status: nextStatus }
-          : current?.key === key ? undefined : current)
+        if (revision !== runStatusRevision.current) {
+          delay = 0
+          return
+        }
+        const streaming = snapshot?.finished === false
+        const nextStatus = streaming ? undefined : status
+        setPersistedRun(current => {
+          if (streaming) return current?.key === key ? undefined : current
+          return current?.key === key && current.status === nextStatus ? current : { key, status: nextStatus }
+        })
         if (lastStatus && lastStatus !== nextStatus) {
           void queryClient.invalidateQueries({ queryKey: ['history', user, sessionId] })
         }
@@ -212,6 +223,7 @@ export function useChatRunRegistry(user: string, sessionId: string) {
         void queryClient.invalidateQueries({ queryKey: ['overview', user, sessionId] })
         void queryClient.invalidateQueries({ queryKey: ['sessions', user] })
         void queryClient.invalidateQueries({ queryKey: ['runtime-welcome-tokens', user] })
+        if (streaming) delay = 0
       } catch (error) {
         if (!controller.signal.aborted && ownedRunId) {
           finishChatRun(user, sessionId, false, ownedRunId)
@@ -226,7 +238,7 @@ export function useChatRunRegistry(user: string, sessionId: string) {
         }
         ownedRunId = ''
         discovering = false
-        if (!controller.signal.aborted) timer = setTimeout(discover, 5000)
+        if (!controller.signal.aborted) timer = setTimeout(discover, delay)
       }
     }
     const refresh = () => { void discover() }
@@ -264,6 +276,11 @@ export function useChatRunRegistry(user: string, sessionId: string) {
       chatRunControlsRef.current.delete(key)
       if (chatDraftRunKeysRef.current.get(scope.user) === key) {
         chatDraftRunKeysRef.current.delete(scope.user)
+      }
+      setPersistedRun(current => current?.key === key ? undefined : current)
+      if (scope.user === userRef.current && scope.sessionId === sessionIdRef.current) {
+        runStatusRevision.current += 1
+        refreshChatRun()
       }
       bumpChatControlRevision()
       return
@@ -363,7 +380,7 @@ export function useChatRunRegistry(user: string, sessionId: string) {
 
   return {
     userRef, sessionIdRef, chatRuns, chatRunning, chatStopping, chatRunId, chatRunSessionId, chatRunToken,
-    refreshChatRun, persistedRunStatus,
+    refreshChatRun, persistedRunStatus, runStatusChecking,
     beginChatRun, updateChatRunItems, queueNextTurnMessage, setNextTurnMessageStatus,
     removeNextTurnMessage, finishChatRun, reorderNextTurnMessages, clearChatRun, restoreChatRun,
     setChatRunning, setChatRunId, setChatAbortController, setChatStopping, abortChatRun,

@@ -77,14 +77,15 @@ class RunControlServiceMixin:
                 active = next((run for run in reversed(self._finished_runs.values())
                                if (run.user, run.source, run.session_id) == (name, source, session_id)
                                and time.monotonic() - run.journal.finished_at <= 120), None)
-        if active is not None:
-            return {"run": self._run_snapshot(active)}
-        if source == "web":
+        snapshot = self._run_snapshot(active) if active is not None else None
+        # A closed response can still have live tools. Keep the replay snapshot
+        # but report the current durable execution state alongside it.
+        if source == "web" and (snapshot is None or snapshot["finished"]):
             from run.history import web_execution_state
             execution = web_execution_state(self.root, name, session_id)
             if execution is not None:
-                return {"run": None, "execution": execution}
-        return {"run": None}
+                return {"run": snapshot, "execution": execution}
+        return {"run": snapshot}
 
     @staticmethod
     def _run_snapshot(active):

@@ -41,6 +41,31 @@ describe('ComposerMessagePanel', () => {
     expect(screen.getByText('当前引导消息')).toBeInTheDocument()
   })
 
+  it('跟进数量变化、悬停和展开时重播消息动效，无关更新不重播', () => {
+    const show = (count: number, content: string) => <ComposerMessagePanel
+      sessionKey="session-a" followUpCount={count} followUpContent={<div>{content}</div>} />
+    const { container, rerender } = render(show(1, '第一条跟进'))
+    const bubble = () => container.querySelector('.ki-on-show .ki-message-bubble')
+    const initial = bubble()
+    expect(initial).toBeInTheDocument()
+
+    rerender(show(1, '更新列表内容'))
+    expect(bubble()).toBe(initial)
+
+    rerender(show(2, '新跟进'))
+    const added = bubble()
+    expect(added).toBeInTheDocument()
+    expect(added).not.toBe(initial)
+
+    fireEvent.mouseEnter(screen.getByText('跟进 / 引导消息栏'))
+    const hovered = bubble()
+    expect(hovered).not.toBe(added)
+
+    fireEvent.click(screen.getByRole('button', { name: '展开跟进消息' }))
+    expect(bubble()).not.toBe(hovered)
+    expect(screen.getByText('新跟进')).toBeInTheDocument()
+  })
+
   it('切换会话后恢复为折叠状态', async () => {
     const { rerender } = renderPanel({ sessionKey: 'session-a' })
     fireEvent.click(screen.getByRole('button', { name: '展开跟进消息' }))

@@ -183,11 +183,15 @@ describe('RunEventCards', () => {
       const { container, rerender } = render(<ToolCallCard item={{
         id: 't1', kind: 'tool', callId: 'call-1', name: 'shell', arguments: { command: 'status' }, status: 'running',
       }} />)
+      const arc = container.querySelector('.tool-call-status .ki-spin-arc')
+      expect(arc).toBeInTheDocument()
       expect(container.querySelector('.tool-elapsed')).toHaveTextContent('0.0 s')
       act(() => vi.advanceTimersByTime(1000))
       expect(container.querySelector('.tool-elapsed')).toHaveTextContent('1.0 s')
+      expect(container.querySelector('.tool-call-status .ki-spin-arc')).toBe(arc)
       act(() => vi.advanceTimersByTime(250))
       expect(container.querySelector('.tool-elapsed')).toHaveTextContent('1.3 s')
+      expect(container.querySelector('.tool-call-status .ki-spin-arc')).toBe(arc)
 
       fireEvent.click(screen.getByRole('button', { name: /shell/ }))
       expect(screen.getByText('工具仍在运行，完成后显示结果')).toBeInTheDocument()
@@ -203,6 +207,7 @@ describe('RunEventCards', () => {
       expect(screen.getByText(/"ok": true/)).toBeInTheDocument()
       expect(container.querySelector('.tool-call-status.success')).toHaveAttribute('aria-label', '已完成')
       expect(container.querySelector('.tool-call-status.success')).not.toHaveTextContent('已完成')
+      expect(container.querySelector('.ki-spin-arc')).toBeNull()
       expect(container.querySelector('.tool-call-meta')?.lastElementChild).toHaveClass('tool-call-status', 'success')
     } finally {
       vi.useRealTimers()

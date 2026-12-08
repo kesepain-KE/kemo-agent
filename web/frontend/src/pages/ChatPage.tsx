@@ -141,7 +141,7 @@ function captureHistoryScroll(element: HTMLDivElement) {
 
 export function ChatPage() {
   useLanguage()
-  const { reasoningControl, sessionReady, sessionReadable, persistedRunStatus } = useOutletContext<ShellOutletContext>()
+  const { reasoningControl, sessionReady, sessionReadable, persistedRunStatus, runStatusChecking } = useOutletContext<ShellOutletContext>()
   const { user, userAvatarUrl, sessionId, clientId, chatRunning: chatRunningForSession, chatStopping: stopping, setChatRunning: setRunning, setChatStopping: setStopping, chatRunId: activeRunId, chatRunSessionId, chatRunToken, setChatRunId: setActiveRunId, setChatAbortController, abortChatRun, chatRuns, beginChatRun, updateChatRunItems, queueNextTurnMessage, setNextTurnMessageStatus, removeNextTurnMessage, finishChatRun, clearChatRun, restoreChatRun, setSessionId, detachSession, notifySessionDeleted, sessions, refreshSessions, createNewSession, overview, refreshOverview } = useOutletContext<ShellOutletContext>()
   // AppShell resolves controls for the displayed conversation.  Keep the
   // session check as a defensive guard for an in-flight route transition.
@@ -989,9 +989,11 @@ export function ChatPage() {
     refreshSessions, isCurrentConversation, setSessionId, refreshOverview,
     finishChatRun, setStopping, setCollapsedPlans, navigate,
   })
+  const planStartNotice = running || stopping || executionPending ? '上一轮还在收尾，结束后可以继续执行。'
+    : runStatusChecking ? '正在核对会话状态…' : undefined
   const planActions = (plan: PlanSummary) => {
     const actions = writablePlanActions(plan)
-    return sessionWritable ? actions : { onToggleCollapse: actions.onToggleCollapse }
+    return { ...(sessionWritable ? actions : { onToggleCollapse: actions.onToggleCollapse }), startBlockedNotice: planStartNotice }
   }
   const persistedPlans = useMemo(() => tasksQuery.data?.plans ?? [], [tasksQuery.data?.plans])
   const persistedPlanById = useMemo(

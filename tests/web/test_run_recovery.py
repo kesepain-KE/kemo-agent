@@ -7,6 +7,7 @@ import pytest
 from tests.type_assertions import require_present
 
 from events import RunEvent
+from run.cards import CardConflictError, CardStore, IntegrationStore
 from web.errors import NotFoundError, TooManyChatsError
 from web.service import WebRunService
 from web.services.run_events import RunEventJournal
@@ -79,6 +80,37 @@ def test_live_handoff_choice_survives_durable_other_tool_and_closes_on_its_own_r
         "execution_id": "first", "execution_live": False,
     }), history_seq=5)
     assert journal.snapshot()["events"] == []
+
+
+def test_finished_web_run_keeps_plan_approval_blocked_until_the_tool_exits(tmp_path):
+    (tmp_path / "users" / "alice").mkdir(parents=True)
+    cards = CardStore(tmp_path, "alice")
+    integration = IntegrationStore(cards, "web", "s1", "run_plan_draft")
+
+    def source(request, **_):
+        integration.start()
+        integration.register_tool("shell-call", {"name": "shell", "arguments": {}})
+        metadata = {"status": "partial", "stop_reason": "task_plan_approval_required"}
+        integration.finish("partial", metadata=metadata)
+        yield RunEvent(type="done", metadata=metadata)
+
+    service = WebRunService(tmp_path, event_source=source)
+    list(service.stream_chat("alice", "s1", "create a plan", run_id="run_plan_draft",
+                             cancel_event=threading.Event()))
+    pending = service.current_run("alice", "s1")
+    snapshot = require_present(pending["run"])
+    assert snapshot["run_id"] == "run_plan_draft" and snapshot["finished"]
+    assert pending["execution"]["status"] == "active"
+    assert pending["execution"]["blockers"] == {"tool_live": 1}
+
+    next_run = IntegrationStore(cards, "web", "s1", "run_plan_execute")
+    with pytest.raises(CardConflictError, match="未实际退出的工具"):
+        next_run.start()
+
+    execution, = integration.live_executions()
+    integration.tool_result(execution["id"], {"ok": True}, status="completed", duration_ms=1)
+    assert service.current_run("alice", "s1") == {"run": snapshot}
+    next_run.start()
 
 
 def test_disconnect_preserves_run_guidance_quota_and_scoped_recovery(tmp_path):

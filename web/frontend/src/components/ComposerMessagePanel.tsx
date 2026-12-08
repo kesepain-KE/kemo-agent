@@ -19,9 +19,11 @@ export function ComposerMessagePanel({
   guidanceDetail?: string
 }) {
   const [expanded, setExpanded] = useState(false)
+  const [iconReplay, setIconReplay] = useState(0)
   const contentId = useId()
   const hasGuidance = Boolean(guidanceContent)
   const visibleContent = hasGuidance || (expanded && followUpCount > 0)
+  const replayIcon = () => setIconReplay((value) => value + 1)
 
   useEffect(() => {
     setExpanded(false)
@@ -41,8 +43,10 @@ export function ComposerMessagePanel({
 
   return (
     <section className={styles.panel} aria-label="跟进和引导消息栏">
-      <div className={styles.header}>
-        <span className={styles.icon} aria-hidden="true"><KemoIcon name="messages" size={17} /></span>
+      <div className={styles.header} onMouseEnter={replayIcon}>
+        <span className={styles.icon} aria-hidden="true">
+          <KemoIcon key={`${sessionKey}:${followUpCount}:${hasGuidance}:${iconReplay}`} name="messages" size={17} className="ki-on-show" />
+        </span>
         <span className={styles.copy}>
           <strong>跟进 / 引导消息栏</strong>
           <small>{summary}</small>
@@ -59,7 +63,10 @@ export function ComposerMessagePanel({
             aria-expanded={expanded}
             aria-controls={contentId}
             aria-label={expanded ? '收起跟进消息' : '展开跟进消息'}
-            onClick={() => setExpanded((value) => !value)}
+            onClick={() => {
+              setExpanded((value) => !value)
+              replayIcon()
+            }}
           >
             <span>{expanded ? '收起' : '展开'}</span>
             <KemoIcon name="chevronDown" />
