@@ -74,6 +74,16 @@ describe('长引导和计划记录的正文保留', () => {
     expect(screen.getByText('changed.txt')).toBeInTheDocument()
   })
 
+  it('引导附件的下载与预览按钮复用带动效的图标', () => {
+    render(<GuidanceMessage user="qa" placement="current"
+      item={{ id: 'guide', kind: 'guidance', status: 'accepted', content: '附件引导', attachments: [attachment] }} />)
+
+    const download = screen.getByRole('button', { name: '下载附件 note.txt' })
+    const preview = screen.getByRole('button', { name: '在工作面板打开 note.txt' })
+    expect(download.querySelector('.ki-anim-download .ki-dl-arrow')).toBeInTheDocument()
+    expect(preview.querySelector('.ki-anim-panel-r .ki-panel-r-div')).toBeInTheDocument()
+  })
+
   it('等值引导与附件数组跳过渲染，更新后的操作回调会执行', () => {
     const item = { id: 'memo-guide', kind: 'guidance' as const, status: 'error' as const, content: 'guidance', attachments: [attachment] }
     const onRetry = vi.fn()

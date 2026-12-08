@@ -4,6 +4,7 @@ import { BrainCircuit, Download, File as FileIcon, FileX2, Image as ImageIcon, L
 import { getUserArtifactUrl, getUserAttachmentThumbnailUrl, getUserFileDownloadUrl, getUserFilePreviewUrl } from '../api/client'
 import { formatBytes, formatDateTime, statusLabel } from '../components/ModuleUi'
 import type { ScheduledTaskItem, SenseDataItem } from '../components/RecentActivityCard'
+import { KemoIcon } from '../reference/ReferenceIcon'
 import type { ChatItem, CronTaskSummary, InputAttachment, MediaArtifact, PlanSummary, SenseSourceSummary } from '../types/api'
 import type { PendingUploadedFile } from '../store/chatDrafts'
 import { openWorkspacePath } from '../store/workspace'
@@ -119,8 +120,8 @@ export const UserAttachmentCard = memo(function UserAttachmentCard({ user, attac
         <strong title={attachment.name}>{attachment.name}</strong>
         <small>{unavailable ? `源文件已清理 · ${attachment.mime_type}` : `${attachment.mime_type} · ${formatBytes(attachment.size)}`}</small>
       </span>
-      {downloadable ? <button type="button" onClick={() => { void download() }} aria-label={`下载附件 ${attachment.name}`}><Download size={14} />{tr("下载")}</button> : null}
-      {downloadable ? <button type="button" onClick={() => openWorkspacePath(user, 'file_upload', attachment.relative_path, attachment.name, attachment.size)} aria-label={`${tr('在工作面板打开')} ${attachment.name}`}><PanelRight size={14} />{tr('预览')}</button> : null}
+      {downloadable ? <button type="button" onClick={() => { void download() }} aria-label={`下载附件 ${attachment.name}`}><KemoIcon name="download" size={14} />{tr("下载")}</button> : null}
+      {downloadable ? <button type="button" onClick={() => openWorkspacePath(user, 'file_upload', attachment.relative_path, attachment.name, attachment.size)} aria-label={`${tr('在工作面板打开')} ${attachment.name}`}><KemoIcon name="panelRight" size={14} />{tr('预览')}</button> : null}
     </article>
   )
 }, (previous, next) => previous.user === next.user && sameAttachment(previous.attachment, next.attachment))
