@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from run.config import load_config
-from run.memory import validate_memory_fragment_size
+from run.memory import read_memory_sources, validate_memory_fragment_size
 
 from plugins.memory_manage.memory_ops import (
     add_fragment,
@@ -20,7 +20,7 @@ from plugins.memory_manage.memory_ops import (
 
 def run(
     action: str,
-    tier: str,
+    tier: str = "",
     query: str | None = None,
     queries: list[dict[str, Any]] | None = None,
     filename: str | None = None,
@@ -36,6 +36,8 @@ def run(
     case_sensitive: bool = False,
     match_mode: str = "keywords",
     regex: bool = False,
+    memory_ref: str = "",
+    archive_id: str = "",
     *,
     context: dict[str, Any],
 ) -> dict[str, Any]:
@@ -66,6 +68,14 @@ def run(
         raise PermissionError(
             "memory_temporary_important 只能读取记忆；热视图与永久协调由运行时原子持久化"
         )
+    if action == "sources":
+        result = read_memory_sources(root, user, memory_ref=memory_ref, tier=tier, filename=filename or "",
+                                     archive_id=archive_id, limit=limit, offset=offset)
+        if result is None:
+            raise FileNotFoundError("memory_not_found：记忆不存在或引用已失效")
+        return {"ok": True, "action": "sources", **result}
+    if not tier:
+        raise ValueError("该记忆操作需要 tier")
     if tier == "important" and action not in {
         "list",
         "get",

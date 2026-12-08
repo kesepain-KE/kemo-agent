@@ -1085,6 +1085,7 @@ class MemoryManageTests(unittest.TestCase):
                 "search_by_title",
                 "search_by_content",
                 "search_many",
+                "sources",
                 "add",
                 "edit",
                 "delete",
@@ -1092,6 +1093,8 @@ class MemoryManageTests(unittest.TestCase):
         )
         for field in (
             "queries",
+            "memory_ref",
+            "archive_id",
             "limit",
             "offset",
             "compact",
@@ -1104,6 +1107,7 @@ class MemoryManageTests(unittest.TestCase):
             "memory_type",
         ):
             self.assertIn(field, schema["properties"])
+        validate_arguments(schema, {"action": "sources", "memory_ref": "seven_days:示例.md"})
         validate_arguments(
             schema,
             {

@@ -1,5 +1,5 @@
 name: memory_manage
-description: 按当前用户和层级列出、获取、搜索、增删改记忆。相关记忆可显式选 match_mode=fulltext，使用 simple 中文分词和 BM25；默认 keywords 保留覆盖率评分，也支持子串、整词、精确和正则。search_many 批量检索四层，关闭自动注入后仍可按需使用。
+description: 按当前用户和层级列出、获取、搜索、增删改记忆。sources 按需返回历史与卡片坐标，不返回正文。相关记忆可显式选 match_mode=fulltext，使用 simple 中文分词和 BM25；默认 keywords 保留覆盖率评分，也支持子串、整词、精确和正则。search_many 批量检索四层，关闭自动注入后仍可按需使用。
 input_schema:
   type: object
   properties:
@@ -11,6 +11,7 @@ input_schema:
       - search_by_title
       - search_by_content
       - search_many
+      - sources
       - add
       - edit
       - delete
@@ -44,7 +45,15 @@ input_schema:
       description: search_many 的批量标题和正文查询；keywords 模式建议传核心词，其他模式按完整查询匹配
     filename:
       type: string
-      description: get/add/edit/delete 使用的记忆文件名
+      description: get/add/edit/delete 使用的记忆文件名；sources 可用 tier + filename 定位
+    memory_ref:
+      type: string
+      maxLength: 180
+      description: sources 使用的精确记忆引用，例如 seven_days:示例.md
+    archive_id:
+      type: string
+      maxLength: 4096
+      description: sources 回传的归档 ID；传入后 limit 和 offset 用于翻该归档内的卡片
     content:
       type: string
       description: add/edit 使用的 Markdown 正文
@@ -62,13 +71,13 @@ input_schema:
       minimum: 1
       maximum: 500
       default: 50
-      description: list/search 最大返回条数
+      description: list/search 最大返回条数；sources 仅接受 1 至 50
     offset:
       type: integer
       minimum: 0
       maximum: 1000000
       default: 0
-      description: list 分页起点；使用上一页 next_offset 继续
+      description: list/sources 分页起点；sources 依层级使用 next_offset 或 next_card_offset 继续
     compact:
       type: boolean
       default: false
@@ -109,7 +118,17 @@ input_schema:
       description: search_* 是否区分大小写
   required:
   - action
-  - tier
+  allOf:
+  - if:
+      properties:
+        action:
+          const: sources
+    then:
+      anyOf:
+      - required: [memory_ref]
+      - required: [tier, filename]
+    else:
+      required: [tier]
   additionalProperties: false
 version: 1.9.0
 enabled: true

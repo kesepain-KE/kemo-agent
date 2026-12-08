@@ -22,6 +22,13 @@
 
 全局 `memory.prompt_injection=false` 只关闭自动记忆注入，本工具仍按原授权开放；需要背景时先检索相关记忆，再按需获取正文。
 
+## 按需溯源
+
+- `memory_manage(action="sources", memory_ref="seven_days:示例.md")` 或传 `tier`、`filename`，只返回历史对话 ID、归档标识、卡片坐标、角色和日期。不要把形成与修订的坐标当作当前内容的证明。普通读取和搜索不附带来源。
+- `next_offset` 用于翻归档页；每个归档预览最多 5 张。在同一记忆上回传该组的 `archive_id` 和 `offset=next_card_offset` 可翻该归档的卡片，`limit` 为 1～50。
+- `no_registration` 表示未登记过；`sources_unavailable` 表示原来有过登记、目前没有可读来源。热画像、`self_improve` 和 `memory_temporary_important` 不使用这个 action。
+- 要看来源原话时，显式调用 `history_search(action="read", archive_id=..., anchor_card_id=...)`；溯源工具不读正文、不加权。
+
 ## 中文全文检索
 
 查找相关记忆时可优先显式使用 `match_mode="fulltext"`，三个搜索 action 均支持，例如
