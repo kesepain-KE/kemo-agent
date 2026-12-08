@@ -176,6 +176,12 @@ users/<name>/
 | `completion_sound.*` | Windows 网页端成功结束音效 API | 上传后写入用户根目录；不进入 `download/`、`file_upload/` 或文件列表；未设置时不存在 |
 | `failure_sound.*` | Windows 网页端最终失败音效 API | 上传后写入用户根目录；不进入 `download/`、`file_upload/` 或文件列表；未设置时不存在 |
 
+记忆溯源只查历史坐标，需原话时另用 `history_search`；注册、删除和 v5 回退见 `run/memory/lifecycle.md`。
+
+历史标签是每用户 `history/cards.sqlite3` 的控制面数据，关联按来源、会话 ID 和代际存放；不读正文，
+不改变会话更新时间、收藏、置顶、摘要或记忆。隐藏或永久删除归档在同一事务解除关联，保留标签定义；
+删除标签则只删除定义和关联。关闭和显式重开保留标签。
+
 历史、任务计划、日志和记忆数据库在迁移提交后才切换 WAL。并发写者可能在此时取得写锁，
 日志模式切换通过 `run/infra/sqlite_migrations.py` 在 5 秒期限内重试这一锁冲突；
 超时和其他数据库错误仍向调用方报告，不重放迁移或业务写入。
