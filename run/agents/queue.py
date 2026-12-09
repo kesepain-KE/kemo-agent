@@ -14,7 +14,6 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 
 from events import RunEvent
-from provider.protocol.diagnostics import safe_provider_message
 from provider.factory import provider_semaphore_status
 from run.agents.runner import (
     AgentCancelledError,
@@ -23,14 +22,12 @@ from run.agents.runner import (
     AgentTimeoutError,
 )
 from run.agents.task_ledger import register_owned_task, task_progress
-from run.agents.queue_models import AgentTask, TaskStatus
+from run.agents.queue_models import AgentTask, TaskStatus, _agent_task_error_detail
 from run.agents.ready_queue import ReadyTaskQueue
 from run.agents.budgets import effective_limit, SegmentBudget, execution_timeout
 from run.agents.contracts import (
     AgentProviderError,
     AgentToolLimitError,
-    AgentInputError,
-    bounded_schema_hint,
 )
 from run.retry import HOST_CONTROL_EXCEPTIONS
 
@@ -40,46 +37,6 @@ SCHEDULER_TERMINAL_STATUSES = {"completed", "failed", "cancelled", "timed_out", 
 _RETAINABLE_TERMINAL = {"completed", "failed", "cancelled", "timed_out", "tool_limit"}
 _WORKER_IDLE_SECONDS = 300.0
 _MAX_RETAINED_TERMINAL_TASKS = 256
-_ERROR_DETAIL_FIELDS = (
-    "category",
-    "code",
-    "status_code",
-    "retryable",
-    "retry_after_ms",
-    "retry_attempts",
-    "retry_max_attempts",
-    "retry_exhausted",
-    "retry_budget_exhausted",
-    "stop_reason",
-    "process_terminated",
-    "schema_hint",
-)
-
-
-def _agent_task_error_detail(error: BaseException) -> dict[str, Any]:
-    """Keep a bounded, classified error snapshot for scheduler clients."""
-
-    detail: dict[str, Any] = {
-        "message": safe_provider_message(str(error), "子代理任务失败"),
-        "exception_type": type(error).__name__,
-        "stop_reason": ("tool_budget_exhausted" if isinstance(error, AgentToolLimitError)
-                        else "timeout" if isinstance(error, AgentTimeoutError)
-                        else "cancelled" if isinstance(error, AgentCancelledError)
-                        else "host_exception" if isinstance(error, HOST_CONTROL_EXCEPTIONS)
-                        else "execution_error"),
-    }
-    for field_name in _ERROR_DETAIL_FIELDS:
-        value = getattr(error, field_name, None)
-        if field_name == "schema_hint" and isinstance(error, AgentInputError) and isinstance(value, dict):
-            detail["message"] = detail["message"][:160]
-            detail[field_name] = bounded_schema_hint(value, limit=600 - len(detail["message"]))
-        elif isinstance(value, (bool, int, float)):
-            detail[field_name] = value
-        elif isinstance(value, str) and value.strip():
-            detail[field_name] = value.strip()[:160]
-    return detail
-
-
 class AgentQueueError(RuntimeError):
     pass
 
@@ -258,6 +215,7 @@ class AgentScheduler:
         ownership: dict[str, Any] | None = None,
         max_tool_calls: int | None = None,
         origin_task_id: str = "",
+        store_submission: tuple[str, str] | None = None,
     ) -> str:
         registry = (
             self.runner.refresh_registry()
@@ -265,6 +223,10 @@ class AgentScheduler:
             else self.runner.registry
         )
         definition = registry.get(agent)
+        if store_submission is not None:
+            from store.runtime.queue import fingerprint
+            if not isinstance(self.runner, AgentRunner) or fingerprint(definition) != store_submission[1]:
+                raise AgentQueueError("市场安装代理定义已变化")
         if max_tool_calls is not None:
             effective_limit(definition, max_tool_calls)
         if not allow_sync and definition.execution != "background_serial":
@@ -277,7 +239,7 @@ class AgentScheduler:
         normalized_session_id = str(session_id or "").strip()
         if bool(normalized_source) != bool(normalized_session_id):
             raise AgentQueueError("子代理 source 和 session_id 必须同时提供或同时省略")
-        managed = ownership is not None
+        managed = ownership is not None or store_submission is not None
         effective_timeout = (execution_timeout(definition, timeout, managed=managed)
                              if isinstance(self.runner, AgentRunner) else timeout)
         if managed and effective_timeout is None:
@@ -318,6 +280,7 @@ class AgentScheduler:
                 event_callback=event_callback,
                 max_tool_calls=max_tool_calls,
                 origin_task_id=origin_task_id,
+                store_definition_digest=store_submission[1] if store_submission else "",
             )
             if isinstance(self.runner, AgentRunner):
                 task.progress = {"status": "queued", "budget": SegmentBudget(
@@ -326,7 +289,7 @@ class AgentScheduler:
                 task.progress["budget"]["elapsed_seconds"] = 0
             self._submission_counter += 1
             task.submission_order = self._submission_counter
-            register_owned_task(self.runner, task, ownership)
+            register_owned_task(self.runner, task, ownership, store_submission)
             self._tasks[task.id] = task
             self._last_activity = time.monotonic()
             # 标记正在入队的提交者，使 close 后的工作线程不会在 put 真正
@@ -709,6 +672,7 @@ class AgentScheduler:
                         source=task.source,
                         session_id=task.session_id,
                         **({"managed": True} if task.ledger is not None and isinstance(runner, AgentRunner) else {}),
+                        **({"store_definition_digest": task.store_definition_digest} if task.store_definition_digest else {}),
                         **({"max_tool_calls": task.max_tool_calls} if task.max_tool_calls is not None else {}),
                         **({"resume_state": task.resume_state, "run_count": task.run_count}
                            if task.resume_state is not None else {}),

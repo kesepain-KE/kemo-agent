@@ -91,21 +91,22 @@ def test_session_source_and_user_isolation(store):
     assert not bob.snapshot("web", "s1").cards
 
 
-def test_compaction_keeps_raw_and_hosts_one_summary_on_earliest_row(store):
+def test_compaction_moves_the_unique_summary_to_the_newest_absorbed_row(store):
     for _ in range(5):
         add(store)
     original = [(c.card_id, c.raw_payload_json, c.raw_tokens) for c in store.raw_page("web", "s1")]
     snapshot = store.replace_prefix(batch(store, 4), summary())
     assert len(snapshot.cards) == 2
     assert snapshot.cards[0].view_kind == "summary"
+    assert snapshot.cards[0].card_id == original[3][0]
     assert snapshot.cards[0].raw_kind == "user_text"
     assert snapshot.cards[0].compression_stage == 1
     assert snapshot.history_tokens <= sum(c.raw_tokens for c in store.raw_page("web", "s1")) // 3
     assert [(c.card_id, c.raw_payload_json, c.raw_tokens) for c in store.raw_page("web", "s1")] == original
-    add(store)
+    added = add(store)
     second = store.replace_prefix(batch(store), summary())
     assert len(second.cards) == 1
-    assert second.cards[0].card_id == original[0][0]
+    assert second.cards[0].card_id == added.card_id
     assert second.cards[0].compression_stage == 2
     assert len(store.raw_page("web", "s1")) == 6
 

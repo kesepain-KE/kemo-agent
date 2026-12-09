@@ -113,7 +113,7 @@ class AgentCardStream:
         self.head = 0
         self.initial_seq = 0
         self.retry_after = 0
-        self.retry_revision = 0
+        self._retry_input: Card | None = None
         self._control: dict[str, tuple[int, MessageItem]] = {}
         self._ephemeral: dict[int, list[Item]] = {}
         self._reasoning: list[tuple[list[int], list[ReasoningItem]]] = []
@@ -159,6 +159,10 @@ class AgentCardStream:
                 ):
                     original = json.loads(row["original_call"])
                     self._legacy_unknown.add(tool_call_signature(original["name"], original["arguments"]))
+        if not self.initial_seq:
+            snapshot = self.store.snapshot(SOURCE, self.task_id)
+            if first := self.store.first_user(snapshot):
+                self.initial_seq = first.seq
 
     def control(self, name: str, item: MessageItem, *, first: bool = False) -> None:
         self._control[name] = (0 if first else self.head, item)
@@ -169,7 +173,10 @@ class AgentCardStream:
             # and see the duplicate-prevention receipts, not old tool output.
             self.retry_after = self.head
             snapshot = self.store.snapshot(SOURCE, self.task_id)
-            self.retry_revision = snapshot.cards[0].view_revision
+            first = self.store.first_user(snapshot)
+            self._retry_input = (replace(first, view_kind=first.raw_kind, view_payload_json=first.raw_payload_json,
+                                         view_tokens=self.store.meter.tokens(first.raw_kind, first.raw_payload))
+                                 if first is not None else None)
             self._ephemeral.clear()
             self._reasoning.clear()
             self._media_messages.clear()
@@ -179,17 +186,14 @@ class AgentCardStream:
     def visible_history(self, snapshot: CardSnapshot) -> CardSnapshot:
         if not self.retry_after:
             return snapshot
-        cards = []
-        for card in snapshot.cards:
-            if card.seq == self.initial_seq and card.view_revision <= self.retry_revision:
-                # A prior attempt's rolling summary must not resurrect the
-                # abandoned prompt. Recover the original input from RAW.
-                card = replace(card, view_kind=card.raw_kind, view_payload_json=card.raw_payload_json,
-                               view_tokens=card.raw_tokens)
-            elif card.seq <= self.retry_after and card.seq != self.initial_seq:
-                continue
-            cards.append(card)
+        # The task input is the only card that crosses an abandoned attempt.
+        cards = [self._retry_input] if self._retry_input is not None else []
+        cards.extend(card for card in snapshot.cards if card.seq > self.retry_after)
         return replace(snapshot, cards=tuple(cards), history_tokens=sum(card.view_tokens for card in cards))
+
+    @property
+    def retry_input_tokens(self) -> int:
+        return self._retry_input.view_tokens if self._retry_input is not None else 0
 
     def request_items(self, request: RequestSnapshot) -> list[Item]:
         cards = request.history.cards
@@ -233,15 +237,17 @@ class AgentCardStream:
         snapshot = self.visible_history(self.store.snapshot(SOURCE, self.task_id))
         return self.request_items(RequestSnapshot(snapshot, "", DynamicTail(), "[]", model=self.model))
 
-    def _live_card(self, card: Card) -> Card:
+    def _live_card(self, card: Card, *, summary: bool = False) -> Card:
         if card.view_kind == "summary":
             return card
         call_id = card.tool_call_id
-        arguments = self._arguments.get(call_id) if call_id is not None else None
-        message = self._media_messages.get(card.card_id) or self._messages.get(card.card_id)
+        arguments = self._arguments.get(call_id) if not summary and call_id is not None else None
+        message = None if summary else self._media_messages.get(card.card_id) or self._messages.get(card.card_id)
+        if card.view_kind == "user_text" and card.view_payload_json != card.raw_payload_json:
+            message = None  # Retained text must not regain old media or truncated content.
         if message is not None:
             return replace(card, view_payload_json=json_text(message))
-        result_changed = card.card_id in self._results
+        result_changed = not summary and card.card_id in self._results
         if arguments is None and not result_changed and card.view_kind != "tool_result":
             return card
         view = card.view_payload or {}

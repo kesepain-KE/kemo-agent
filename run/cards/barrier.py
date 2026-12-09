@@ -8,12 +8,12 @@ from typing import Any, Callable
 
 from provider.protocol.models import Item
 from run.cards.assembly import DynamicTail, RequestSnapshot
-from run.cards.compaction import CompactionResult, compact, select_batch
+from run.cards.compaction import CompactionResult, compact_batch, history_compression_target, select_batch
 from run.cards.errors import CardCapacityError, CardCompactionError
 from run.cards.meter import (
     RequestOccupancy, estimate_items_tokens, estimate_request_tokens, estimate_tokens,
 )
-from run.cards.models import json_text
+from run.cards.models import CompactionBatch, json_text
 from run.cards.store import CardStore
 
 
@@ -26,6 +26,24 @@ class PreparedCardRequest:
     compaction_error: Exception | None = None
     items: tuple[Item, ...] = ()
     estimated_tokens: int = 0
+    compression_threshold: int = 0
+    compression_target_tokens: int = 0
+
+
+def compression_threshold(input_limit: int, trigger_ratio: float = .8, soft_limit: int = 0) -> int:
+    if not 0 < trigger_ratio < 1:
+        raise ValueError("Compression trigger ratio must be between zero and one")
+    limit = int(input_limit * trigger_ratio)
+    return min(limit, soft_limit) if soft_limit > 0 else limit
+
+
+def compression_history_budget(
+    occupancy: RequestOccupancy, ratio: float, soft_threshold: int | None,
+) -> tuple[int | None, int]:
+    soft = None if soft_threshold is None else max(0, soft_threshold - occupancy.fixed_occupancy)
+    target = min(history_compression_target(occupancy.history_tokens, ratio, soft_threshold),
+                 max(0, occupancy.input_limit - occupancy.fixed_occupancy))
+    return soft, target
 
 
 def prepare_request(
@@ -33,7 +51,8 @@ def prepare_request(
     system_prompt: str, dynamic_tail: Callable[[], dict[str, Any]],
     tools: list[dict[str, Any]], input_limit: int, summarize=None,
     ratio: float = .3, trigger_ratio: float = .8, force_compact: bool = False,
-    skip_preventative: bool = False,
+    skip_preventative: bool = False, max_active_context_tokens: int = 0,
+    retain_after_seq: int = 0,
     virtual_items=(), transport: str = "", model: str = "",
     project: Callable[[RequestSnapshot], tuple[list[Item], int]] | None = None,
     check_cancel: Callable[[], None] | None = None,
@@ -93,70 +112,67 @@ def prepare_request(
     result = None
     failure = None
     fits = occupancy.total <= input_limit and wire_tokens <= input_limit
+    threshold = compression_threshold(input_limit, trigger_ratio, max_active_context_tokens)
+    soft_threshold = threshold if max_active_context_tokens else None
+    soft, target = compression_history_budget(occupancy, ratio, soft_threshold)
     if history.cards and (force_compact or not fits or not skip_preventative and (
-            occupancy.should_compact(trigger_ratio) or wire_tokens > input_limit * trigger_ratio)):
+            occupancy.total > threshold or wire_tokens > threshold)):
         scale = store.calibrated_tokens(1_000_000, items=items) / 1_000_000
         available = min(input_limit - occupancy.fixed_occupancy,
                         math.floor((input_limit - fixed_wire) / scale))
-        target = min(math.floor(occupancy.history_tokens * ratio), available)
+        target = min(target, available)
         empty_summary = {"checkpoint": "x"}
         minimum = store.meter.tokens("summary", empty_summary)
         # A high fixed prefix can cross the trigger even with an irreducibly
         # small history. Do not break an otherwise valid request with a summary
         # that cannot possibly fit its own JSON structure.
         if force_compact or not fits or target >= minimum:
-            while available >= minimum:
-                batch = select_batch(history, ratio, max_history_tokens=available)
-                placeholder = replace(
-                    batch.cards[0], view_kind="summary", view_payload_json=json_text(empty_summary),
-                    view_tokens=minimum, view_revision=batch.cards[0].view_revision + 1,
-                )
-                _, _, minimum_wire, _, _ = measure(replace(
-                    history, cards=(placeholder, *history.cards[len(batch.cards):]),
-                    history_tokens=minimum + batch.remaining_tokens,
-                ))
-                # Reserve the actual summary message envelope and the projected
-                # untouched suffix, including tool pairs detached by absorption.
-                # Leave one local token for separate estimate rounding.
-                capped_target = batch.remaining_tokens + minimum + math.floor(
-                    (input_limit - minimum_wire) / scale) - 1
-                if capped_target >= available:
-                    break
-                available = min(available, capped_target)
-            if available < minimum:
-                if force_compact or not fits:
-                    raise CardCapacityError("剩余输入容量不足以容纳结构化摘要；原 VIEW 保持不变")
-            else:
+            def plan() -> CompactionBatch:
+                limit = available
+                first = store.first_user(history)
+                while limit >= minimum:
+                    batch = select_batch(history, ratio, max_history_tokens=limit, soft_history_tokens=soft,
+                                         target_tokens=target, meter=store.meter, first_user=first,
+                                         retain_after_seq=retain_after_seq)
+                    payload = batch.summary_payload(empty_summary)
+                    floor = store.meter.tokens("summary", payload)
+                    _, _, minimum_wire, _, _ = measure(replace(
+                        history, cards=(*batch.retained, batch.summary_card(payload, floor),
+                                        *history.cards[len(batch.cards):]),
+                        history_tokens=floor + batch.remaining_tokens,
+                    ))
+                    # Also budget for detached receipts and the actual message envelope.
+                    capped = batch.remaining_tokens + floor + math.floor((input_limit - minimum_wire) / scale) - 1
+                    if capped >= limit:
+                        return batch
+                    limit = capped
+                raise CardCapacityError("剩余输入容量不足以容纳结构化摘要；原 VIEW 保持不变")
+
+            try:
                 if summarize is None:
                     raise CardCapacityError("需要压缩历史，但未配置 CardStream 摘要器")
+                batch = plan()
                 if on_compaction_start is not None:
-                    on_compaction_start({
-                        "history_tokens_before": history.history_tokens,
-                        "absorbed_cards": len(select_batch(
-                            history, ratio, max_history_tokens=available).cards),
-                    })
-                try:
-                    result = compact(store, source, session_id, summarize=summarize,
-                                     ratio=ratio, snapshot=history, max_history_tokens=available,
-                                     validate_snapshot=require_fit)
-                except Exception as error:
-                    from run.context import CompressionBudgetExhausted
-                    from provider.retry import transient
-                    if (force_compact or not fits or getattr(error, "still_running", False)
-                            or not (isinstance(error, (CardCompactionError, CardCapacityError,
-                                                      CompressionBudgetExhausted)) or transient(error))):
-                        raise
-                    # A failed prophylactic attempt must not kill a request
-                    # that fits. Re-measure: asynchronous arrivals may not fit.
-                    history = store.snapshot(source, session_id)
-                    require_fit(history)
-                    request, occupancy, wire_tokens, items, estimated = measure(history)
-                    failure = error
-                # The already-frozen dynamic tail is not re-read during compaction.
-                if result is not None:
-                    request, occupancy, wire_tokens, items, estimated = measure(result.snapshot)
+                    on_compaction_start({"history_tokens_before": history.history_tokens,
+                                         "absorbed_cards": batch.absorbed_count})
+                result = compact_batch(store, batch, summarize=summarize, validate_snapshot=require_fit)
+            except Exception as error:
+                from run.context import CompressionBudgetExhausted
+                from provider.retry import transient
+                if (force_compact or not fits or getattr(error, "still_running", False)
+                        or not (isinstance(error, (CardCompactionError, CardCapacityError,
+                                                  CompressionBudgetExhausted)) or transient(error))):
+                    raise
+                history = store.snapshot(source, session_id)
+                require_fit(history)
+                request, occupancy, wire_tokens, items, estimated = measure(history)
+                failure = error
+            if result is not None:
+                request, occupancy, wire_tokens, items, estimated = measure(result.snapshot)
     occupancy.require_capacity()
     if wire_tokens > input_limit:
         raise CardCapacityError(
             f"适配后请求超出输入容量：{wire_tokens}>{input_limit}，未截断原始卡片或工具参数")
-    return PreparedCardRequest(request, occupancy, wire_tokens, result, failure, tuple(items), estimated)
+    _, target = compression_history_budget(occupancy, ratio, soft_threshold)
+    return PreparedCardRequest(request, occupancy, wire_tokens, result, failure, tuple(items), estimated,
+                               threshold, target)

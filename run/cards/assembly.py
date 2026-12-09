@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from provider.protocol.models import (
     Item, JsonContent, MessageItem, ProviderState, ReasoningItem, ToolCallItem, ToolResultItem,
 )
-from run.cards.models import Card, CardSnapshot, historical_data_text, json_text, user_content
+from run.cards.models import Card, CardSnapshot, continuation_checkpoint_text, historical_data_text, json_text, user_content
 from run.tools import project_tool_receipt
 
 
@@ -52,7 +52,7 @@ def protocol_items(
     for card in cards:
         payload = card.view_payload or {}
         if card.view_kind == "summary":
-            output.append(_data_message(card, "rolling_summary", payload))
+            output.append(MessageItem.text("user", continuation_checkpoint_text(payload), item_id=_item_id(card)))
         elif card.view_kind in {"user_text", "agent_text"}:
             role = "user" if card.view_kind == "user_text" else "assistant"
             if role == "assistant" and model:

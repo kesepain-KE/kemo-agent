@@ -311,11 +311,14 @@ def test_provider_summarizer_uses_native_readonly_request_and_same_prefix(store)
         Provider(), {}, model="same-model", system_prompt="same-system", input_limit=10000,
         retry=RetryManager(max_retries=0),
     )
-    result = summarizer(select_batch(store.snapshot("web", "s1")))
+    batch = select_batch(store.snapshot("web", "s1"))
+    result = summarizer(batch)
     assert result.data == summary()
     assert requests[0].system_prompt == "same-system"
     assert requests[0].tool_choice.mode == "none" and requests[0].stream is False
     assert requests[0].reasoning is None
+    assert len(requests) == 1
+    assert requests[0].input[:-1] == protocol_items(batch.cards, model="same-model")
     assert not (store.root / "agents" / "context_manage").exists()
 
 
@@ -396,10 +399,10 @@ def test_summary_fragments_preserve_tool_data_and_only_commit_after_all_fragment
     )
     if fail_second:
         with pytest.raises(RuntimeError, match="second fragment failed"):
-            compact(store, "web", "s1", summarize=summarize)
+            compact(store, "web", "s1", summarize=summarize, max_history_tokens=1600)
         assert store.snapshot("web", "s1") == before
     else:
-        result = compact(store, "web", "s1", summarize=summarize)
+        result = compact(store, "web", "s1", summarize=summarize, max_history_tokens=1600)
         assert result.snapshot.view_epoch == before.view_epoch + 1
         assert result.absorbed_count == 3 and result.after_tokens < result.before_tokens
     assert len(requests) == 2

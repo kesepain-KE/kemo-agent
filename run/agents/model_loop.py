@@ -19,6 +19,7 @@ from provider.protocol.models import (
 )
 from provider.token_usage import reported_token_fields
 from agents._runtime.resources import effective_knowledge_scopes
+from run.config import DEFAULT_AGENT_TIMEOUT_SECONDS
 from run.extensions import (
     MediaInputHost, context_input_budget, model_output_token_limit, resolve_reasoning_selection,
 )
@@ -153,7 +154,7 @@ def run_model(
     invalid_tool_arguments_retry_limit = raw_invalid_tool_arguments_retries
     tool_timeout = float(tool_config.get("timeout", 240))
     agent_timeout = (agent_runner.config.get("agent_runtime") or {}).get(
-        "default_timeout", 600
+        "default_timeout", DEFAULT_AGENT_TIMEOUT_SECONDS
     )
     raw_identical_call_limit = tool_config.get(
         "consecutive_identical_call_limit", 3

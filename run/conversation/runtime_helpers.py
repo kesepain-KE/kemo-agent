@@ -63,7 +63,8 @@ def record_tool_result(
             live_signatures.pop(signature, None)
         if status not in synthetic_statuses and not capacity_limited:
             identical.record(event.tool_name, arguments)
-            failures.record(event.tool_name, succeeded=payload.get("ok") is True or result_too_large)
+            if not (event.tool_name == "todo" and error.get("category") == "todo_precondition"):
+                failures.record(event.tool_name, succeeded=payload.get("ok") is True or result_too_large)
             seen.remember(
                 event.tool_name, arguments, payload, iteration,
                 retain_failure_for_retry=(status == "failed"),
@@ -312,6 +313,7 @@ def settle_tool_without_execution(
     call: ToolCallItem, *, signature: str, integration: IntegrationStore, tool_runtime: ToolRuntime,
     batch_signatures: set[str], live_signatures: dict[str, str], failures: ConsecutiveToolFailureTracker,
     seen: AttemptToolDedup, identical: ConsecutiveIdenticalToolCallTracker, retry_recovery: bool,
+    repeat_check: bool = False,
 ) -> bool:
     if signature in batch_signatures:
         tool_runtime.record(call, {"ok": False, "execution": {"executed": False},
@@ -343,7 +345,8 @@ def settle_tool_without_execution(
                 status="duplicate_blocked")
             return True
         live_signatures.pop(signature, None)
-    dedup = seen.check(call.name, call.arguments, identical, retry_recovery=retry_recovery)
+    dedup = seen.check(call.name, call.arguments, identical, retry_recovery=retry_recovery,
+                       repeat_completed=repeat_check)
     if dedup is not None:
         tool_runtime.record(call, dedup[0], status=dedup[1])
         return True
@@ -461,9 +464,9 @@ def request_context_snapshot(barrier, *, capacity, compression_ratio, request_ou
         "output_reserve_tokens": capacity["output_reserve"],
         "request_output_limit_tokens": request_output_limit,
         "capability_unknown": capacity["capability_unknown"],
-        "compression_threshold": int(occupancy.input_limit * .8),
+        "compression_threshold": barrier.compression_threshold,
         "compression_ratio": compression_ratio,
-        "compression_target_tokens": int(occupancy.history_tokens * compression_ratio),
+        "compression_target_tokens": barrier.compression_target_tokens,
         "percent": round(total_tokens * 100 / capacity["configured_token_limit"], 4),
         "cards_active": len(history.cards),
         "last_seq": history.last_seq,
@@ -487,7 +490,14 @@ def prepare_runtime_request(*, store, source, session_id, provider, config, runt
                             compression_started, usage_total, context_stats, overflow_error,
                             extract_memory=True):
     from run.cards import CardCapacityError, ProviderSummarizer, prepare_request
+    from run.config import DEFAULT_MAX_ACTIVE_CONTEXT_TOKENS
     from run.infra import merge_usage_dict
+    from provider.retry import RetryCancelled
+
+    def check_cancel():
+        if cancel_event.is_set():
+            raise RetryCancelled("用户停止了当前整合")
+
     summarizer = ProviderSummarizer(
         provider, config, model=runtime["model"], system_prompt=request_system_prompt,
         tools=native_tools, input_limit=input_limit, retry=retry, cancel_event=cancel_event,
@@ -501,8 +511,10 @@ def prepare_runtime_request(*, store, source, session_id, provider, config, runt
             tools=tool_wire, input_limit=input_limit, summarize=summarizer, ratio=ratio,
             force_compact=force_compact,
             skip_preventative=skip_preventative,
+            max_active_context_tokens=settings.get("max_active_context_tokens", DEFAULT_MAX_ACTIVE_CONTEXT_TOKENS),
             virtual_items=virtual_media, transport=str(runtime.get("type") or ""), model=runtime["model"],
             on_compaction_start=on_compaction_start,
+            check_cancel=check_cancel,
         )
     def mark_compression_started(details):
         compression_started.update(details, trigger=trigger)

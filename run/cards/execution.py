@@ -472,7 +472,7 @@ class IntegrationStore:
                        "AND response_closed=0", (status, utc_now(), self.id))
 
     def finish(self, status: str, *, final_payload: dict | None = None,
-               metadata: dict | None = None, transaction=None):
+               metadata: dict | None = None, transaction=None, expected_todo_revision: int | None = None):
         """Completion is a runtime transaction, never inferred from model text."""
         if status not in {"completed", "limited", "partial", "failed", "cancelled"}:
             raise ValueError("Invalid integration terminal state")
@@ -480,6 +480,10 @@ class IntegrationStore:
             row = self._row(db)
             if row["response_closed"]:
                 raise CardConflictError("整合已经关闭")
+            record = json.loads(row["record_json"])
+            if (expected_todo_revision is not None
+                    and (record.get("todo_board") or {}).get("revision", 0) != expected_todo_revision):
+                raise CardConflictError("Todo 在提交终态前发生变化")
             if status == "completed":
                 pending = db.execute(
                     "SELECT 1 FROM card_tool_executions WHERE integration_id=? AND "
@@ -501,7 +505,7 @@ class IntegrationStore:
                     event_key=f"{self.id}:final", expected_generation=row["generation"],
                     transaction=db,
                 )
-            metadata = {**json.loads(row["record_json"]), **dict(metadata or {})}
+            metadata = {**record, **dict(metadata or {})}
             snapshot = db.execute("SELECT last_seq,active_tokens,view_epoch FROM card_sessions "
                                   "WHERE session_key=?", (self.key,)).fetchone()
             metadata["context"] = {**metadata.get("context", {}),

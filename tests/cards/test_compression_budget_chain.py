@@ -670,7 +670,7 @@ def test_main_runtime_uses_the_effective_output_reservation(
     snapshot = next(event.metadata["context_snapshot"] for event in events if event.type == "context_window")
     assert snapshot["capacity_tokens"] == 1000000
     assert snapshot["input_limit_tokens"] == expected_input
-    assert snapshot["compression_threshold"] == int(expected_input * .8)
+    assert snapshot["compression_threshold"] == min(int(expected_input * .8), 272_000)
     assert snapshot["request_output_limit_tokens"] == expected_output
     assert snapshot["capability_unknown"] is (not limits and not extension_limits)
     assert len(requests) == 1 and requests[0].generation.max_output_tokens == expected_output

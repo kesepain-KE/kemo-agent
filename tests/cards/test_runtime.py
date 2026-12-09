@@ -766,7 +766,9 @@ def test_raw_registration_and_execution_result_stay_related_after_compression(ro
     integration.request_finished(accepted_seq=result.seq)
     assert integration.pending() == (0, 0)
     integration.finish("completed")
-    assert store.snapshot("web", "s1").cards[0].view_kind == "summary"
+    active = store.snapshot("web", "s1").cards
+    assert [card.view_kind for card in active] == ["user_text", "summary", "tool_result"]
+    assert active[-1].raw_payload["original_call"] == original
     assert len(store.raw_page("web", "s1")) == 3
 
 

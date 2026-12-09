@@ -25,6 +25,8 @@ def __getattr__(name: str) -> Any:
         from run.conversation.engine import EngineError, handle_request
 
         return {"EngineError": EngineError, "handle_request": handle_request}[name]
+    if name in {"TodoError", "session_todo"}:
+        return getattr(import_module(".todo", __name__), name)
     for module_name in (
         "request_input",
         "guidance",

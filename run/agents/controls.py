@@ -60,17 +60,36 @@ def _owned_record(
 
 
 def guide_task(root, user, task_id, source, session_id, ownership, guidance, *,
-               allow_closed_parent=False):
+               allow_closed_parent=False, allow_store=False):
     if not isinstance(guidance, str) or not guidance.strip() or len(guidance) > 8000:
         raise AgentRunError("运行中指导必须为 1..8000 字符的非空文本")
+    expected_store_agent = ""
+    if allow_store:
+        from run.agents.service import find_agent_scheduler
+        from store.runtime.state import ACTIVE, State
+        binding = State(root).bound(user, task_id, source, session_id)
+        scheduler = find_agent_scheduler(root, user)
+        if (not binding or binding["status"] not in ACTIVE or binding.get("committed")
+                or binding.get("cancel_requested") or not scheduler
+                or not scheduler.has_local_task(task_id, source=source, session_id=session_id)):
+            raise AgentRunError("当前市场执行不接受运行中指导")
+        expected_store_agent = binding["agent_name"]
     ledger = TaskLedger(root, user)
     with ledger.db(write=True) as db:
-        record = _owned_record(
-            ledger, db, task_id, source, session_id, ownership,
-            active=True, allow_closed_parent=allow_closed_parent,
-        )
+        if allow_store:
+            record = ledger.decode(db.execute(
+                "SELECT * FROM agent_tasks WHERE id=? AND source=? AND session=?",
+                (task_id, source, session_id),
+            ).fetchone())
+            if not record or record.get("root_task_id") or record["agent"] != expected_store_agent:
+                raise AgentRunError("市场执行归属不匹配")
+        else:
+            record = _owned_record(
+                ledger, db, task_id, source, session_id, ownership,
+                active=True, allow_closed_parent=allow_closed_parent,
+            )
         from run.agents import discover_agents
-        if not overridable(discover_agents(root, user).get(record["agent"])):
+        if not allow_store and not overridable(discover_agents(root, user).get(record["agent"])):
             raise AgentRunError("此子代理不支持运行中指导")
         if record["status"] not in {"queued", "running"}:
             raise AgentRunError("仅能引导排队或运行中的子任务；停止任务请使用 resume")

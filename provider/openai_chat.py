@@ -211,7 +211,7 @@ class OpenAIChatTransport:
             "Content-Type": "application/json",
             "Accept": "text/event-stream" if stream else "application/json",
             # Cloudflare 1010 等 UA 黑名单会拦截 Python-urllib 默认标识。
-            "User-Agent": "kemo-agent/2.1.0",
+            "User-Agent": "kemo-agent/2.2.0",
         }
         return headers
 

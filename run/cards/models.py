@@ -1,7 +1,7 @@
 """Immutable card snapshots; payload properties always return independent data."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -22,6 +22,38 @@ def historical_data_text(label: str, payload: Any) -> str:
             + json_text(payload))
 
 
+def checkpoint_metadata(payload: dict[str, Any]) -> dict[str, Any] | None:
+    meta = payload.get("meta")
+    if (payload.keys() == {"checkpoint", "meta"} and isinstance(meta, dict)
+            and meta.get("schema") == "cardstream.checkpoint.v1"
+            and {"covered_through_seq", "compaction_stage", "absorbed_count", "retained_user_seqs"} <= meta.keys()):
+        return meta
+    return None
+
+
+def checkpoint_body(payload: dict[str, Any]) -> tuple[str, str]:
+    if checkpoint_metadata(payload) is not None:
+        body = payload["checkpoint"]
+    elif payload.keys() == {"checkpoint"} and isinstance(payload["checkpoint"], str):
+        body = payload["checkpoint"]
+    else:
+        body = payload
+    return ("markdown", body) if isinstance(body, str) else ("json", json_text(body))
+
+
+def continuation_checkpoint_text(payload: dict[str, Any]) -> str:
+    meta = checkpoint_metadata(payload)
+    through = meta["covered_through_seq"] if meta is not None else None
+    span = f"; covers through card #{through}" if type(through) is int else ""
+    return (
+        f"[CardStream continuation_checkpoint{span}]\n"
+        "Summary of earlier history in this conversation, not imported history or a new user message. "
+        "Continue from it and the preserved user messages. Newer user guidance and live runtime state "
+        "take precedence. Verify current tool and file state when necessary.\n\n"
+        + checkpoint_body(payload)[1]
+    )
+
+
 def user_content(payload: dict[str, Any]) -> Any:
     """Project safe attachment references without changing the user's RAW text."""
     content = payload.get("content")
@@ -35,6 +67,22 @@ def user_content(payload: dict[str, Any]) -> Any:
             + json_text(payload["attachments"])
         )
     return text
+
+
+_MEDIA_BLOCKS = frozenset({"image", "audio", "video", "file", "input_image", "image_url", "input_audio", "input_file", "video_url"})
+
+
+def text_only_user_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    content = payload.get("content")
+    blocks = content if isinstance(content, list) else []
+    text_blocks = [block for block in blocks if block.get("type") not in _MEDIA_BLOCKS]
+    if not payload.get("attachments") and len(blocks) == len(text_blocks):
+        return payload
+    notice = "[旧轮次媒体或附件已省略；原始记录见历史]"
+    text = str(payload.get("text") or (content if isinstance(content, str) else ""))
+    if text_blocks:
+        return {"text": text, "content": [*text_blocks, {"type": "text", "text": notice}]}
+    return {"text": "\n\n".join(part for part in (text, notice) if part)}
 
 
 def utc_now() -> str:
@@ -118,10 +166,11 @@ class CompactionBatch:
     cards: tuple[Card, ...]
     history_target: int
     history_limit: int | None = None
+    retained: tuple[Card, ...] = ()
 
     @property
     def batch_tokens(self) -> int:
-        return sum(c.view_tokens for c in self.cards)
+        return sum(c.view_tokens for c in self.cards) - sum(c.view_tokens for c in self.retained)
 
     @property
     def remaining_tokens(self) -> int:
@@ -137,6 +186,32 @@ class CompactionBatch:
         limit = self.history_target if self.history_limit is None else self.history_limit
         return max(0, min(self.batch_tokens - 1, limit - self.remaining_tokens))
 
+    @property
+    def host(self) -> Card:
+        return self.cards[-1]
+
+    @property
+    def absorbed_count(self) -> int:
+        retained_ids = {card.card_id for card in self.retained}
+        return sum(card.card_id not in retained_ids for card in self.cards)
+
+    def summary_payload(self, summary: dict[str, Any]) -> dict[str, Any]:
+        body = summary["checkpoint"] if summary.keys() == {"checkpoint"} else summary
+        return {"checkpoint": body, "meta": {
+            "schema": "cardstream.checkpoint.v1",
+            "covered_through_seq": self.host.seq,
+            "absorbed_count": self.absorbed_count,
+            "retained_user_seqs": [card.seq for card in self.retained],
+            "compaction_stage": max(card.compression_stage for card in self.cards) + 1,
+        }}
+
+    def summary_card(self, payload: dict[str, Any], tokens: int) -> Card:
+        return replace(
+            self.host, view_kind="summary", view_payload_json=json_text(payload), view_tokens=tokens,
+            view_revision=self.host.view_revision + 1, compression_stage=payload["meta"]["compaction_stage"],
+            absorbed_by=None,
+        )
+
 
 def validate_summary(value: Any) -> dict[str, Any]:
     def has_text(item):
@@ -148,7 +223,8 @@ def validate_summary(value: Any) -> dict[str, Any]:
             return any(has_text(part) for part in item)
         return False
 
-    if not isinstance(value, dict) or not value or not has_text(value):
+    if (not isinstance(value, dict) or not has_text(value)
+            or value.keys() == {"checkpoint"} and not isinstance(value["checkpoint"], str)):
         raise ValueError("摘要必须是含有效检查点正文的 JSON 对象")
     json_text(value)
     return value

@@ -46,8 +46,22 @@ def _database_lock(path: Path):
         return lock
 
 
-def register_owned_task(runner, task, ownership):
-    if ownership is not None:
+def register_owned_task(runner, task, ownership, store_submission=None):
+    if store_submission is not None:
+        store_id, digest = store_submission
+        from store.runtime.state import SOURCE, bind_execution, session
+        if ownership is not None or task.source != SOURCE or task.session_id != session(runner.user):
+            raise ValueError("市场执行必须使用独立的用户任务身份")
+        ledger = TaskLedger(runner.root, runner.user)
+        ledger.register(task, None, standalone=True)
+        try:
+            bind_execution(runner.root, runner.user, store_id, task.id, digest, task.agent)
+        except BaseException:
+            ledger.update(task.id, status="failed", execution_live=False, finished_at=now(),
+                          error={"message": "市场执行未取得已确认的业务绑定"})
+            raise
+        task.ledger = ledger
+    elif ownership is not None:
         ledger = TaskLedger(runner.root, runner.user)
         ledger.register(task, ownership)
         task.ledger = ledger
@@ -413,22 +427,27 @@ class TaskLedger:
                 "process_started": process_started,
             })
 
-    def register(self, task, ownership):
+    def register(self, task, ownership, *, standalone=False):
         with self.dependency_admission(task.source), self.db(write=True) as db:
-            parent = self.decode(db.execute("SELECT * FROM agent_tasks WHERE id=?",
-                                            (ownership["root_task_id"],)).fetchone())
-            if (not parent or parent["status"] not in _OPEN_PARENT
-                    or parent["source"] != task.source or parent["session_id"] != task.session_id
-                    or parent["attempt_id"] != ownership["attempt_id"]):
-                raise ValueError("主任务已收束或子任务归属无效")
-            self.require_dependency_owner(parent)
             description = (task.input_data.get("task") or task.input_data.get("instruction")
                            or task.input_data.get("request") or task.agent)
-            previous_count = db.execute("SELECT count(*) FROM agent_tasks WHERE parent=?",
-                                        (parent["id"],)).fetchone()[0]
-            task.submission_order = max(parent.get("last_submission_order", 0), previous_count) + 1
-            parent["last_submission_order"] = task.submission_order
-            self.put(db, parent)
+            if standalone:
+                import psutil
+                ownership = {"root_task_id": ""}
+                parent = {"owner": _OWNER, "pid": os.getpid(), "process_started": psutil.Process().create_time()}
+            else:
+                parent = self.decode(db.execute("SELECT * FROM agent_tasks WHERE id=?",
+                                                (ownership["root_task_id"],)).fetchone())
+                if (not parent or parent["status"] not in _OPEN_PARENT
+                        or parent["source"] != task.source or parent["session_id"] != task.session_id
+                        or parent["attempt_id"] != ownership["attempt_id"]):
+                    raise ValueError("主任务已收束或子任务归属无效")
+                self.require_dependency_owner(parent)
+                previous_count = db.execute("SELECT count(*) FROM agent_tasks WHERE parent=?",
+                                            (parent["id"],)).fetchone()[0]
+                task.submission_order = max(parent.get("last_submission_order", 0), previous_count) + 1
+                parent["last_submission_order"] = task.submission_order
+                self.put(db, parent)
             self.put(db, {
                 "id": task.id, "agent": task.agent, "source": task.source,
                 "session_id": task.session_id, **ownership, "required": True,

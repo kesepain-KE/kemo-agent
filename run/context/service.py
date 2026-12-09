@@ -5,11 +5,12 @@ from pathlib import Path
 from typing import Any
 
 from run.cards import (
-    CardMeter, CardStore, DynamicTail, RequestOccupancy, estimate_request_tokens,
+    CardMeter, CardStore, DynamicTail, RequestOccupancy,
+    compression_history_budget, compression_threshold, estimate_request_tokens,
     estimate_tokens, json_text, protocol_items,
 )
 from run.config import (
-    ConfigError, build_prompt_bundle, load_config, project_root,
+    ConfigError, DEFAULT_MAX_ACTIVE_CONTEXT_TOKENS, build_prompt_bundle, load_config, project_root,
     provider_runtime_config, read_dynamic_tail,
 )
 from run.conversation import required_text
@@ -52,6 +53,8 @@ def context_status(request: dict[str, Any], *, root: Path | None = None,
         output_reserve=min(output_reserve, max_output_tokens) if max_output_tokens else output_reserve,
     )
     limit = capacity["effective_token_limit"]
+    soft_limit = agents.get("max_active_context_tokens", DEFAULT_MAX_ACTIVE_CONTEXT_TOKENS)
+    threshold = compression_threshold(limit, soft_limit=soft_limit)
     compression_ratio = agents.get("token_compression_ratio", .3)
     tools = [tool.model_dump(mode="json", exclude_none=True) for tool in registry.protocol_tools()]
     occupancy = RequestOccupancy(
@@ -59,6 +62,7 @@ def context_status(request: dict[str, Any], *, root: Path | None = None,
         estimate_tokens(tail_items[0].model_dump(mode="json")) if tail_items else 0,
         estimate_tokens(tools) if tools else 0, limit,
     )
+    _, target = compression_history_budget(occupancy, compression_ratio, threshold if soft_limit else None)
     request_output_limit = max_output_tokens
     if max_output_tokens is not None and capacity["context_window_source"] == "model":
         items = [*protocol_items(snapshot.cards, model=str(provider.get("model") or "")),
@@ -87,9 +91,10 @@ def context_status(request: dict[str, Any], *, root: Path | None = None,
             "cards_active": len(snapshot.cards) if snapshot else 0,
             "last_seq": snapshot.last_seq if snapshot else 0,
             "view_epoch": snapshot.view_epoch if snapshot else 0,
-            "compression_needed": occupancy.should_compact(),
-            "compression_threshold": int(limit * .8),
-            "compression_target_tokens": int(occupancy.history_tokens * compression_ratio),
+            "compression_needed": bool(
+                occupancy.history_tokens and (occupancy.total > limit or target and occupancy.total > threshold)),
+            "compression_threshold": threshold,
+            "compression_target_tokens": target,
             "summary": {"exists": summary is not None,
                         "card_id": summary.card_id if summary else None,
                         "compression_stage": summary.compression_stage if summary else 0},
@@ -97,6 +102,7 @@ def context_status(request: dict[str, Any], *, root: Path | None = None,
         },
         "prompt": bundle.diagnostics,
         "policy": {"token_limit": configured, "output_reserve": capacity["output_reserve"],
+                   "max_active_context_tokens": soft_limit,
                    "compression_ratio": compression_ratio,
                    "trigger_ratio": .8, "compression_unit": "card"},
     }

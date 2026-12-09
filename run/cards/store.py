@@ -162,6 +162,16 @@ class CardStore:
                               + " ORDER BY seq LIMIT ?", (*values, limit)).fetchall()
             return tuple(Card.from_row(row) for row in rows)
 
+    def first_user(self, snapshot: CardSnapshot) -> Card | None:
+        """Find the original anchor, including one hidden by legacy compaction."""
+        with self.db() as db:
+            row = db.execute(
+                "SELECT * FROM context_cards WHERE session_key=? AND seq<=? AND raw_kind='user_text' "
+                "AND (token_active=1 OR absorbed_by IS NOT NULL) ORDER BY seq LIMIT 1",
+                (snapshot.session_key, snapshot.last_seq),
+            ).fetchone()
+        return Card.from_row(row) if row else None
+
     def replace_prefix(
         self, batch: CompactionBatch, summary: dict[str, Any], *,
         before_commit: Callable[[], None] | None = None,
@@ -173,12 +183,20 @@ class CardStore:
             raise ValueError("Compaction must consume a contiguous active prefix")
         if batch.snapshot.meter_key != self.meter.key:
             raise CardConflictError("Cannot compact a snapshot measured for another model")
+        summary = batch.summary_payload(summary)
+        summary["meta"]["created_at"] = utc_now()
         summary_tokens = self.meter.tokens("summary", summary)
         if summary_tokens > batch.summary_limit or summary_tokens >= batch.batch_tokens:
             raise ValueError(
                 "Candidate summary exceeds capacity or does not reduce history: "
                 f"summary={summary_tokens} limit={batch.summary_limit} batch={batch.batch_tokens}")
-        key, host = batch.snapshot.session_key, batch.cards[0]
+        key, host = batch.snapshot.session_key, batch.summary_card(summary, summary_tokens)
+        retained = {card.card_id: card for card in batch.retained}
+        if host.card_id in retained or any(
+            card.session_key != key or card.seq >= host.seq or card.raw_kind != "user_text"
+            or card.view_kind != "user_text" for card in batch.retained
+        ):
+            raise ValueError("Retained user cards must precede the checkpoint in the same session")
         with self.db(write=True) as db:
             state = db.execute("SELECT * FROM card_sessions WHERE session_key=?", (key,)).fetchone()
             self._require_open(state)
@@ -192,14 +210,29 @@ class CardStore:
             actual = tuple(Card.from_row(row) for row in rows)
             if actual != batch.cards:
                 raise CardConflictError("The selected prefix changed while generating its summary")
-            for card in batch.cards[1:]:
+            for card in batch.cards:
+                if card.card_id == host.card_id or card.card_id in retained:
+                    continue
                 db.execute("UPDATE context_cards SET token_active=0,absorbed_by=?,"
                            "view_revision=view_revision+1 WHERE card_id=?",
                            (host.card_id, card.card_id))
+            previous = {card.card_id: card for card in actual}
+            for card in batch.retained:
+                if previous.get(card.card_id) == card:
+                    continue
+                updated = db.execute(
+                    "UPDATE context_cards SET view_kind='user_text',view_payload=?,view_tokens=?,"
+                    "token_active=1,view_revision=?,absorbed_by=NULL,meter_key=? "
+                    "WHERE card_id=? AND session_key=? AND view_revision=?",
+                    (card.view_payload_json, card.view_tokens, card.view_revision, self.meter.key,
+                     card.card_id, key, card.view_revision - 1),
+                )
+                if updated.rowcount != 1:
+                    raise CardConflictError("The retained user view changed while generating the summary")
             db.execute("UPDATE context_cards SET view_kind='summary',view_payload=?,view_tokens=?,"
                        "token_active=1,view_revision=view_revision+1,"
-                       "compression_stage=compression_stage+1,absorbed_by=NULL WHERE card_id=?",
-                       (json_text(summary), summary_tokens, host.card_id))
+                       "compression_stage=?,absorbed_by=NULL WHERE card_id=?",
+                       (host.view_payload_json, summary_tokens, host.compression_stage, host.card_id))
             db.execute("UPDATE card_sessions SET active_tokens=active_tokens-?+?,"
                        "view_epoch=view_epoch+1,updated_at=? WHERE session_key=?",
                        (batch.batch_tokens, summary_tokens, utc_now(), key))

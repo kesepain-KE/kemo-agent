@@ -217,6 +217,7 @@ class SubAgentRuntimeTests(unittest.TestCase):
             set(registry.agents),
             {
                 "schema_worker",
+                "capability_installer",
                 "history_summary",
                 "general_worker",
                 "memory_temporary_important",
@@ -612,7 +613,6 @@ class SubAgentRuntimeTests(unittest.TestCase):
         profile = {
             "content": "# Profile\n\n- Updated preference.",
             "featured": [],
-            "permanent_reconciliations": [],
         }
         path = self.root / "users" / "kesepain" / "memory_temporary_important.md"
         for failures, retryable, expected_attempts in (

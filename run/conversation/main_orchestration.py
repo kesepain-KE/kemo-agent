@@ -27,7 +27,7 @@ from run.cards import (
     CardMeter, CardStore, IntegrationStore, estimate_request_tokens,
 )
 from run.config import (
-    build_prompt_bundle, load_config, read_dynamic_tail, refresh_memory_prompt_bundle,
+    DEFAULT_AGENT_TIMEOUT_SECONDS, build_prompt_bundle, load_config, read_dynamic_tail, refresh_memory_prompt_bundle,
     task_plan_auto_accept_on_timeout,
 )
 from run.extensions import (
@@ -43,6 +43,7 @@ from run.tasks import (
     PlanStore, delivered_time_plan_writes, detect_task_plan_creation_boundary,
     task_plan_creation_batch, time_plan_writes,
 )
+from run.conversation.todo import TodoPolicy, TodoStore
 from run.tools import (
     ConsecutiveIdenticalToolCallTracker, ConsecutiveToolFailureTracker,
     STOP_CLEANUP_SECONDS, ShellInbox, ToolRegistry, ToolRuntime, apply_runtime_tool_policy,
@@ -75,7 +76,7 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
     resume_id = str(request.get("_resume_decision_integration") or "")
     integration_id = resume_id or "integration_" + uuid4().hex
     channel = request.get("_guidance_queue")
-    integration = tool_runtime = coordinator = shell = media = None
+    integration = tool_runtime = coordinator = shell = media = todo = None
     approval_timeout_plan_id = None
     finished = False
     cleanup_attempted = False
@@ -118,7 +119,9 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
             candidate_integration.start()
         else:
             request.update(resumed_record["decision_checkpoint"])
+            run_id = str(request.get("run_id") or (resumed_record.get("todo_board") or {}).get("run_id") or run_id)
             usage_total.update(resumed_record.get("usage") or {})
+        request["run_id"] = run_id
         integration = candidate_integration
         tool_runtime = ToolRuntime(integration, cancel_event=cancel_event)
         bind_owned_stop = request.get("_bind_owned_stop")
@@ -165,8 +168,17 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
         retry = RetryManager(max_retries=(config.get("provider_runtime") or {}).get("max_retries", 5))
         if request.get("_auto_retry") is False:
             retry = RetryManager(max_retries=0)
-        registry = (apply_runtime_tool_policy(tool_registry_factory(root, user), config)
+        todo_policy = (TodoPolicy.from_config(config) if not compress_only
+                       and source in {"web", "app", "cli"} and not request.get("_task_plan_id") else None)
+        todo_enabled = todo_policy is not None and todo_policy.enabled
+        registry = (apply_runtime_tool_policy(tool_registry_factory(root, user), config, allow_run_todo=todo_enabled)
                     if tool_settings.get("enabled", True) else ToolRegistry({}))
+        todo = TodoStore(integration, run_id, todo_policy) if todo_enabled and "todo" in registry.tools else None
+        if (todo_policy and todo_policy.enabled and todo_policy.mode == "strict"
+                and (todo is None or "shell" not in registry.tools)):
+            raise EngineError("严格 Todo 需要当前主对话获准使用 todo 和 shell 工具")
+        if resumed_record and resumed_record.get("todo_board") and todo is None:
+            raise EngineError("恢复的 Run 有未结算的 Todo，但当前配置不允许使用 Todo")
         failures = ConsecutiveToolFailureTracker(
             _positive(config.get("history") or {}, "consecutive_tool_fail_limit", 5))
         identical = ConsecutiveIdenticalToolCallTracker(
@@ -249,18 +261,26 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
             }, level="initial", event_key=f"{integration_id}:initial",
                 expected_generation=integration.generation)
 
-        def persist_guidance(values):
+        def persist_guidance(values, *, steer=False):
             normalized = [item for raw in values if (item := normalize_guidance(raw)) is not None]
-            for item in normalized:
-                item.id = item.id or "guidance_" + uuid4().hex
-                if item.id not in guidance_seqs:
+            if not normalized:
+                return normalized
+            seqs = {}
+            with store.db(write=True) as db:
+                for item in normalized:
+                    item.id = item.id or "guidance_" + uuid4().hex
+                    if item.id in guidance_seqs or item.id in seqs:
+                        continue
                     safe_detail = guidance_failure_details([item], "received")[0]
                     card = store.append(source, session_id, integration_id, "user_text", {
                         "text": item.text or item.display_text,
                         "attachments": safe_detail["uploaded_files"], "guidance_id": item.id,
                     }, level="guidance", event_key=f"{integration_id}:guidance:{item.id}",
-                        expected_generation=integration.generation)
-                    guidance_seqs[item.id] = card.seq
+                        expected_generation=integration.generation, transaction=db)
+                    seqs[item.id] = card.seq
+                if steer and todo is not None and seqs:
+                    todo.steer(max(seqs.values()), transaction=db)
+            guidance_seqs.update(seqs)
             return normalized
 
         def append_guidance(values):
@@ -273,7 +293,7 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
             if final_payload is not None:
                 store.append(source, session_id, integration_id, "agent_text", final_payload, level="interim")
                 final_payload = None
-            persist_guidance(normalized)
+            persist_guidance(normalized, steer=True)
             prepared_guidance = prepare_guidance(
                 normalized, root=root, user=user, source=source, session_id=session_id, config=config,
                 runtime_provider=runtime, provider=provider, cancel_event=cancel_event,
@@ -335,7 +355,7 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                 "elapsed_ms": round((time.monotonic() - started) * 1000), **extra,
             }
 
-        def close_limited(stop_reason, **extra):
+        def close_limited(stop_reason, *, expected_todo_revision=None, **extra):
             nonlocal finished
             tool_runtime.poll_decisions(cancel=True)
             undelivered = ([entry.item for entry in interrupt_guidance]
@@ -364,7 +384,10 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                     or len(unfinished) > 80,
                 "retryable": False,
             })
-            integration.finish(status, final_payload=final_payload, metadata=outcome)
+            if cancel_event.is_set():
+                raise RetryCancelled("用户停止了当前整合")
+            integration.finish(status, final_payload=final_payload, metadata=outcome,
+                               expected_todo_revision=expected_todo_revision)
             finished = True
             coordinator.finish("limited")
             return outcome
@@ -393,11 +416,21 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
             started_executions: dict[str, int] = {}
             batch_signatures: set[str] = set()
             continuation = False
+            todo_changed = False
             batch_time_writes = {action for call in calls for action in time_plan_writes(call.name, call.arguments)}
             for call, plan_generation in task_plan_creation_batch(calls, record=tool_runtime.record):
                 if cancel_event.is_set():
                     raise RetryCancelled("用户停止了当前整合")
                 action = call.arguments.get("action")
+                if call.name == "todo" and action in {"apply", "end"}:
+                    if todo_changed or (action == "end" and len(calls) != 1):
+                        tool_runtime.record(call, {
+                            "ok": False, "execution": {"executed": False},
+                            "error": {"code": "todo_batch_limit",
+                                      "message": "每次响应最多执行一次 Todo apply；Todo end 必须单独调用"},
+                        }, status="not_executed")
+                        continue
+                    todo_changed = True
                 if call.name == "task_time" and isinstance(action, str) and (
                     action in batch_time_writes
                     or (action in time_plan_calls and action not in ready_time_writes)
@@ -413,10 +446,15 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                 continuation = (continuation or explicitly_async) and not plan_generation
                 call_iterations[call.call_id] = iteration
                 signature = tool_call_signature(call.name, call.arguments)
+                repeat_check = (
+                    call.name == "shell" and todo is not None and not retry_recovery
+                    and signature in seen.entries and todo.can_repeat_check(call.arguments)
+                )
                 if settle_tool_without_execution(
                     call, signature=signature, integration=integration, tool_runtime=tool_runtime,
                     batch_signatures=batch_signatures, live_signatures=live_signatures,
                     failures=failures, seen=seen, identical=identical, retry_recovery=retry_recovery,
+                    repeat_check=repeat_check,
                 ):
                     continue
                 definition = registry.get(call.name)
@@ -424,13 +462,15 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                     "root": str(root), "user": user, "source": source, "session_id": session_id,
                     "run_id": run_id, "integration_id": integration_id,
                     "shell_ownership": shell.ownership(), "tool_timeout": tool_settings.get("timeout", 240),
-                    "agent_timeout": (config.get("agent_runtime") or {}).get("default_timeout", 600),
+                    "agent_timeout": (config.get("agent_runtime") or {}).get("default_timeout", DEFAULT_AGENT_TIMEOUT_SECONDS),
                     "knowledge_scopes": list(prepared.source_policy.direct_knowledge_scopes()),
                     "uploaded_files": copy.deepcopy(descriptors),
                     "task_plan_id": request.get("_task_plan_id"),
                     "task_plan_step_id": request.get("_task_plan_step_id"),
                     "task_plan_mode": request.get("_task_plan_mode"),
                 }
+                if call.name == "todo" and todo is not None:
+                    context["todo_apply"] = todo.apply
                 transform = configure_tool_call(
                     call, definition, context, request=request, integration=integration,
                     coordinator=coordinator, media=media, prompt=prompt, tool_records=tool_records,
@@ -503,7 +543,8 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
             plan_boundary = yield from drain_tool_events(iteration)
             if plan_call_id and (record := coordinator.plan_result(plan_call_id)):
                 plan_call_id = None
-                if record.get("stop_reason") == "plan_result_unverified":
+                if (record.get("stop_reason") == "plan_result_unverified"
+                        and not (todo is not None and todo.engaged())):
                     outcome = close_limited("plan_result_unverified", task_id=record["id"])
                     yield RunEvent(type="done", metadata=outcome)
                     return
@@ -515,17 +556,22 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                 if (source == "web" and plan_boundary.awaiting_user_approval
                         and task_plan_auto_accept_on_timeout(config)):
                     approval_timeout_plan_id = plan_boundary.plan_id
-                outcome = close_limited(
-                    plan_boundary.stop_reason, task_plan_id=plan_boundary.plan_id, plan_id=plan_boundary.plan_id,
-                    awaiting_user_approval=plan_boundary.awaiting_user_approval,
-                )
-                if (approval_timeout_plan_id is not None and outcome["status"] == "limited"
+                if todo is not None and todo.engaged():
+                    # Plan creation finishes the plan tool, not a Run with its own Todo.
+                    outcome = None
+                else:
+                    outcome = close_limited(
+                        plan_boundary.stop_reason, task_plan_id=plan_boundary.plan_id, plan_id=plan_boundary.plan_id,
+                        awaiting_user_approval=plan_boundary.awaiting_user_approval,
+                    )
+                if (approval_timeout_plan_id is not None and (outcome is None or outcome["status"] == "limited")
                         and plan_boundary.revision is not None):
                     PlanStore(root, user).arm_approval_timeout(
                         approval_timeout_plan_id, plan_boundary.revision, cancel_event,
                     )
-                yield RunEvent(type="done", metadata=outcome)
-                return
+                if outcome is not None:
+                    yield RunEvent(type="done", metadata=outcome)
+                    return
             yield from advance_queued_guidance(
                 _drain(channel), tool_batch=tool_batch, batch_dispatch_times=batch_dispatch_times,
                 async_execution_ids=async_execution_ids, integration=integration, runtime=tool_runtime,
@@ -574,8 +620,9 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                 append_guidance(ready)
             # A dispatch receipt is not a time draft. Only explicit guidance
             # warrants another inference before the parser terminates.
+            end_request = todo.end_request() if todo is not None else None
             allow_notices = allow_notifications and (not time_plan_pending or bool(pending_guidance))
-            if overflow_error is None:
+            if overflow_error is None and end_request is None:
                 # Reserve only when a request is permitted. Overflow recovery
                 # reuses the exact notices until the Provider accepts them.
                 child_notice = coordinator.notifications(heartbeat_only=plan_waiting) if allow_notices else None
@@ -587,6 +634,8 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
             )
             if plan_waiting:
                 needs_request = allow_notifications and bool(child_notice)
+            if end_request is not None:
+                needs_request = False
             if not needs_request:
                 if dependencies_pending:
                     integration.phase("waiting")
@@ -600,15 +649,29 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                     if not wait_for_dependencies(
                         coordinator, cancel_event=cancel_event, channel=channel,
                         integration=integration, tool_runtime=tool_runtime, shell=shell,
-                        pending_handoffs=pending_handoffs, allow_notifications=allow_notifications,
+                        pending_handoffs=pending_handoffs,
+                        allow_notifications=allow_notifications and end_request is None,
                         plan_call_id=plan_call_id, time_plan_pending=time_plan_pending,
                     ):
                         if cancel_event.is_set():
                             raise RetryCancelled("用户停止了当前整合")
-                        outcome = close_limited("completion_deadline")
+                        outcome = close_limited("completion_deadline", **(
+                            {"todo_gate_reason": "completion_deadline"} if todo is not None and todo.engaged() else {}
+                        ))
                         yield RunEvent(type="done", usage=usage_total, metadata=outcome)
                         return
                     continue
+                todo_reason = ""
+                if end_request is None:
+                    revision, todo_reason, proof_seq = todo.gate() if todo is not None else (None, "", 0)
+                    if todo_reason:
+                        if cancel_event.is_set():
+                            raise RetryCancelled("用户停止了当前整合")
+                        if todo.correct(revision, todo_reason, proof_seq=proof_seq):
+                            continuation = True
+                            continue
+                else:
+                    revision, end_reason = end_request
                 # Atomic mailbox closure prevents acknowledged guidance from
                 # landing between the final drain and terminal commit.
                 last_guidance = _drain(channel, closing=True)
@@ -616,9 +679,26 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                     append_guidance(last_guidance)
                     continuation = True
                     continue
+                if cancel_event.is_set():
+                    raise RetryCancelled("用户停止了当前整合")
+                if end_request is not None:
+                    outcome = close_limited("todo_ended", expected_todo_revision=revision,
+                                            todo_gate_reason="todo_ended", todo_end_reason=end_reason,
+                                            text=f"Todo 提前结束：{end_reason}")
+                    yield RunEvent(type="done", usage=usage_total, metadata=outcome)
+                    return
+                if todo_reason:
+                    outcome = close_limited("no_progress_limit", expected_todo_revision=revision,
+                                            todo_gate_reason="no_progress_limit",
+                                            text="多次纠偏后仍无进展，已结束本轮；Todo 和已有验收证据已保留。")
+                    yield RunEvent(type="done", usage=usage_total, metadata=outcome)
+                    return
                 coordinator.finish("completed", defer_terminal=True)
                 result = metadata("completed")
-                integration.finish("completed", final_payload=final_payload, metadata=result)
+                if cancel_event.is_set():
+                    raise RetryCancelled("用户停止了当前整合")
+                integration.finish("completed", final_payload=final_payload, metadata=result,
+                                   expected_todo_revision=revision)
                 finished = True
                 coordinator.finish("completed")
                 result = metadata("completed")
@@ -639,12 +719,18 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                     bundle = refresh_memory_prompt_bundle(bundle, root, user, config, memory_store=memory)
                     memory_revision = memory.prompt_revision()
 
+            todo_tail = todo.tail(input_limit) if todo is not None else {}
+            followup_id = (todo_tail.get("followup") or {}).get("id") if not plan_waiting else None
+
             def dynamic_tail():
-                return runtime_dynamic_tail(
+                tail = runtime_dynamic_tail(
                     read_dynamic_tail(root, user, config, source=source, session_id=session_id),
                     integration, coordinator, dispatched=dispatched,
                     child_notice=child_notice, shell_notice=shell_notice,
                 )
+                if todo_tail:
+                    tail["run_todo"] = todo_tail
+                return tail
 
             request_system_prompt = (
                 system_prompt_with_tool_argument_repair(
@@ -712,6 +798,8 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                     barrier, capacity=capacity, compression_ratio=ratio,
                     request_output_limit=request_output_limit),
             })
+            if cancel_event.is_set():
+                raise RetryCancelled("用户停止了当前整合")
             integration.request_started()
             request_inflight = True
             observed_text.clear()
@@ -786,6 +874,8 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
             if not invalid_batch:
                 media.acknowledge()
                 virtual_media.clear()
+                if followup_id is not None and todo is not None:
+                    todo.acknowledge(followup_id)
             if media.audit:
                 yield RunEvent(type="media_input_update", metadata={"media_inputs": copy.deepcopy(media.audit)})
             for seq, item in list(pending_guidance):
@@ -902,6 +992,11 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                 cancelled=cancelled,
                 elapsed_ms=round((time.monotonic() - started) * 1000),
             )
+            if todo is not None and not cancelled and (
+                getattr(error, "retry_budget_exhausted", False)
+                or getattr(error, "code", "") == "invalid_tool_arguments"
+            ):
+                failure_metadata["todo_gate_reason"] = "run_retry_exhausted"
             cleanup(lambda: integration.finish(
                 failure_metadata["status"],
                 final_payload=partial if partial.get("text") or partial.get("reasoning") else None,

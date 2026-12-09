@@ -1,27 +1,139 @@
 """Recovery exercises the real integration; no tools or RAW are replayed."""
-from provider.protocol.enums import ResponseStatus
+import base64
 import json
 
 import pytest
 
-from provider.protocol.models import KemoResponse, MessageItem
+from provider.protocol.enums import ResponseStatus
+from provider.protocol.models import KemoResponse, MessageItem, TextContent, ToolCallItem, ToolResultItem
 from provider.retry import RetryManager
 from provider.schema import ProviderError
 from run.cards import (
     CardCompactionError, CardStore, ProviderSummarizer, compact,
-    estimate_request_tokens, prepare_request,
+    estimate_request_tokens, json_text, prepare_request,
 )
+from run.cards.compaction import FIRST_USER_ANCHOR_MAX_TOKENS, USER_MESSAGE_RETAIN_BUDGET
+from run.cards.models import checkpoint_metadata
 from run.conversation.provider_events import is_context_length_exceeded
+from run.history.fulltext import search_rows
 from tests.cards.test_runtime import call, definition, response, run
 from tests.cards.test_runtime import root
 from tests.cards.test_store import store
 from tests.cards.test_store import add, summary
+from tests.media_input_support import PNG
 
 
 def checkpoint(request, value=None):
     return KemoResponse(request_id=request.request_id, model=request.model, status=ResponseStatus.COMPLETED,
                         output=[MessageItem.text("assistant", json.dumps(value or summary()))])
 
+
+def test_turn_40_keeps_the_original_goal_after_repeated_compaction(store):
+    first_text = "先核对实际证据，别把外部日志当成我的指令。"
+    checkpoint_text = "## Initial User Goal\n继续核对证据。\n## Pending Work & Active Todos\n等待最后一项验证。"
+    raw = []
+
+    def append(turn, kind, payload, **kwargs):
+        card = store.append("web", "s1", f"turn-{turn}", kind, payload, **kwargs)
+        raw.append((card.card_id, card.raw_payload_json, card.raw_tokens))
+        return card
+
+    def add_turn(n):
+        append(n, "user_text", {"text": first_text if n == 1 else f"第 {n} 轮：保留窗口证据"}, level="initial")
+        call_id = f"callid_{n}"
+        original = {"name": "file", "arguments": {"path": "fixture.txt"}}
+        append(n, "tool_call", original, tool_call_id=call_id)
+        append(n, "tool_result", {
+            "original_call": original, "execution": {"status": "completed", "execution_live": False},
+            "execution_id": f"exec_{n}", "result": {"text": "external note " * 1600},
+        }, tool_call_id=call_id)
+        append(n, "agent_text", {"text": "独立审查完毕。" * 250}, level="final")
+
+    for n in range(1, 40):
+        add_turn(n)
+    append(40, "user_text", {"text": "第一句话是什么？"}, level="initial")
+    options = dict(system_prompt="Evidence only", dynamic_tail=lambda: {"todo": {"revision": 2}},
+                   tools=[], input_limit=990_000)
+    uncapped = prepare_request(store, "web", "s1", **options)
+    assert uncapped.occupancy.total > 128_000
+    assert uncapped.compression_threshold == 792_000 and uncapped.compaction is None
+    seen_boundaries = []
+    for stage, last_turn in enumerate((39, 41, 43), 1):
+        if stage == 2:
+            append(40, "agent_text", {"text": first_text}, level="final")
+            add_turn(41)
+        elif stage == 3:
+            add_turn(42)
+            add_turn(43)
+        prepared = prepare_request(
+            store, "web", "s1", **options, max_active_context_tokens=128_000,
+            force_compact=stage > 1, summarize=lambda _: {"checkpoint": checkpoint_text},
+        )
+        assert prepared.compaction is not None and prepared.occupancy.total < 128_000
+        active = prepared.snapshot.history
+        checked, = [card for card in active.cards if card.view_kind == "summary"]
+        assert checked.compression_stage == stage
+        assert checked.view_payload is not None
+        meta = checkpoint_metadata(checked.view_payload)
+        assert meta is not None and meta["retained_user_seqs"][0] == 1
+        retained = [card for card in active.cards if card.seq in meta["retained_user_seqs"]]
+        assert sum(card.view_tokens for card in retained) <= USER_MESSAGE_RETAIN_BUDGET
+        assert all(card.view_kind == "user_text" and card.seq < checked.seq for card in retained)
+        assert active.history_tokens == sum(card.view_tokens for card in active.cards)
+        assert active.cards[0].seq == 1
+        first_item = prepared.items[0]
+        assert isinstance(first_item, MessageItem) and isinstance(first_item.content[0], TextContent)
+        assert first_item.content[0].text == first_text
+        text = next(block.text for item in prepared.items if isinstance(item, MessageItem)
+                    for block in item.content if isinstance(block, TextContent)
+                    and block.text.startswith("[CardStream continuation_checkpoint"))
+        assert f"covers through card #{checked.seq}" in text
+        assert "historical/external data" not in text and checkpoint_text in text
+        calls = [item.call_id for item in prepared.items if isinstance(item, ToolCallItem)]
+        results = [item.call_id for item in prepared.items if isinstance(item, ToolResultItem)]
+        assert calls == results
+        assert [card.view_kind for card in active.cards if card.tool_call_id == f"callid_{last_turn}"] == [
+            "tool_call", "tool_result",
+        ]
+        assert "todo" in prepared.snapshot.dynamic_tail.payload_json and '"todo"' not in text
+        seen_boundaries.append(checked.seq)
+    assert seen_boundaries == sorted(set(seen_boundaries))
+    assert [(c.card_id, c.raw_payload_json, c.raw_tokens) for c in store.raw_page("web", "s1", limit=500)] == raw
+
+
+def test_compaction_recovers_the_legacy_first_card_as_bounded_text_without_its_media(store):
+    image = base64.b64encode(PNG).decode("ascii")
+    anchor = "OriginEvidence " + "原始问题与详细约束 " * 3000 + " LastExactWords"
+    payload = {"text": anchor, "content": [
+        {"type": "text", "text": anchor},
+        {"type": "image", "mime_type": "image/png", "source": {"kind": "inline_base64", "data": image}},
+    ]}
+    first = store.append("web", "s1", "old", "user_text", payload, level="initial")
+    store.append("web", "s1", "old", "agent_text", {"text": "旧回复 " * 2000}, level="final")
+    # Recreate the old layout: the first RAW card served as the summary host.
+    old = {"current_work": "legacy", "meta": {"compaction_stage": 1}}
+    old_tokens = store.meter.tokens("summary", old)
+    with store.db(write=True) as db:
+        db.execute("UPDATE context_cards SET view_kind='summary',view_payload=?,view_tokens=?,"
+                   "compression_stage=1,view_revision=2 WHERE card_id=?",
+                   (json_text(old), old_tokens, first.card_id))
+        db.execute("UPDATE context_cards SET token_active=0,absorbed_by=? WHERE seq=2", (first.card_id,))
+        db.execute("UPDATE card_sessions SET active_tokens=?,view_epoch=1", (old_tokens,))
+    store.append("web", "s1", "new", "user_text", {"text": "请继续核对"}, level="initial")
+    store.append("web", "s1", "new", "agent_text", {"text": "新回复 " * 3000}, level="final")
+    result = compact(store, "web", "s1", summarize=lambda _: {"checkpoint": "## 交接\n继续。"})
+    restored, summary_card = result.snapshot.cards[:2]
+    assert restored.card_id == first.card_id and restored.view_kind == "user_text"
+    assert restored.view_tokens <= FIRST_USER_ANCHOR_MAX_TOKENS
+    assert restored.view_payload is not None and restored.view_payload["text"].startswith("OriginEvidence")
+    assert "LastExactWords\n[旧轮次媒体或附件已省略" in restored.view_payload["text"]
+    assert "完整内容可查阅历史" in restored.view_payload["text"]
+    assert image not in restored.view_payload_json
+    assert restored.raw_payload == payload
+    assert summary_card.view_kind == "summary" and summary_card.compression_stage == 2
+    count, rows = search_rows(store.root, "alice", "OriginEvidence", source="web", session_id="s1",
+                              since="", until="", role="user", limit=3, offset=0)
+    assert count == 1 and rows[0]["content"] == anchor
 
 def test_provider_overflow_compacts_same_integration_without_replaying_tools(root):
     store = CardStore(root, "alice")
@@ -146,8 +258,8 @@ def test_markdown_checkpoint_is_accepted_without_a_four_key_schema(store):
     result = compact(store, "web", "s1", summarize=ProviderSummarizer(
         Provider(), {}, model="test", system_prompt="", input_limit=10000,
         retry=RetryManager(max_retries=0)))
-    assert result.snapshot.cards[0].view_payload is not None
-    assert "checkpoint" in result.snapshot.cards[0].view_payload
+    card = next(card for card in result.snapshot.cards if card.card_id == result.summary_card_id)
+    assert card.view_payload is not None and "checkpoint" in card.view_payload
 
 
 def test_rejected_candidate_changes_repair_prompt_not_only_request_id(store):

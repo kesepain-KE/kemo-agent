@@ -73,7 +73,7 @@ class SmallProvider:
         assert tokens(request) <= self.limit
         summary = request.tool_choice.mode == "none"
         if summary:
-            assert not any(isinstance(item, ToolCallItem) for item in request.input)
+            paired(request)
             if self.before is None:
                 self.before = self.capture()
             self.summaries.append(request)
@@ -150,10 +150,12 @@ def test_compaction_reduces_the_actual_child_request_without_touching_raw_or_mem
     assert len(before.cards) >= 10 and len(after.cards) < len(before.cards)
     assert after.history_tokens < before.history_tokens and raw_after == raw_before
     assert before.generation == after.generation
-    assert after.cards[0].view_kind == "summary" and after.cards[0].view_payload == SUMMARY
+    assert after.cards[0] == before.cards[0] and after.cards[0].view_kind == "user_text"
+    checkpoint = next(card for card in after.cards if card.view_kind == "summary")
+    assert checkpoint.view_payload["checkpoint"] == MARKER
     assert len(provider.business) == 5 and provider.summaries
     next_request = provider.business[-1]
-    assert any("rolling_summary" in item.model_dump_json() and MARKER in item.model_dump_json()
+    assert any("continuation_checkpoint" in item.model_dump_json() and MARKER in item.model_dump_json()
                for item in next_request.input)
     assert tokens(next_request) <= LIMIT
     assert (root / "effects.txt").read_text().splitlines() == [f"effect-{i}" for i in range(1, 5)]
@@ -190,7 +192,7 @@ def test_compaction_retires_reasoning_with_its_tool_round(scenario):
     after, raw_after = provider.after
     assert before.view_epoch == 0 and after.view_epoch == 1
     assert raw_before == raw_after
-    assert [card.view_kind for card in after.cards] == ["summary", "tool_call", "tool_result"]
+    assert [card.view_kind for card in after.cards] == ["user_text", "summary", "tool_call", "tool_result"]
 
     counts = []
     for request in provider.business:
@@ -300,7 +302,7 @@ def test_only_explicit_provider_context_overflow_compacts_and_retries(scenario, 
         assert len(provider.business) == 3 and provider.before is not None and provider.after is not None
         rejected, recovered = provider.business[1:]
         assert recovered.metadata["iteration"] == rejected.metadata["iteration"]
-        assert "rolling_summary" in recovered.model_dump_json()
+        assert "continuation_checkpoint" in recovered.model_dump_json()
         assert tokens(recovered) <= int(tokens(rejected) * .7)
         assert provider.before[1] == provider.after[1]
     else:
@@ -337,6 +339,58 @@ def test_compaction_does_not_send_or_persist_native_media_in_its_summary(scenari
     assert key != request_calibration_key(meter.key, meter.calibration_scope, ())
 
 
+def test_fresh_retry_after_compaction_reads_only_the_original_task_and_current_attempt(scenario, monkeypatch):
+    root, config, store = scenario
+    config["agents"]["max_active_context_tokens"] = 2500
+    monkeypatch.setattr("run.agents.runner._agent_retry_delay_seconds", lambda *args: 0)
+    old_evidence = "abandoned-attempt-evidence"
+    old_checkpoint = "abandoned-attempt-checkpoint"
+    new_checkpoint = "current-attempt-checkpoint"
+    goal = "Verify the results."
+    checkpoints = []
+
+    def summarize(request):
+        content = request.model_dump_json()
+        checkpoints.append(content)
+        if len(checkpoints) == 1:
+            assert old_evidence in content
+            return {"checkpoint": old_checkpoint}
+        assert old_evidence not in content and old_checkpoint not in content
+        assert goal in content
+        return {"checkpoint": new_checkpoint}
+
+    def fail(request):
+        assert old_checkpoint in request.model_dump_json()
+        raise AgentProviderError("retry from original input", category="connection_error", retryable=True)
+
+    def retry(request):
+        content = request.model_dump_json()
+        assert content.count(goal) == 1
+        assert old_evidence not in content and old_checkpoint not in content
+        return round_output(2, 1100)
+
+    def finish(request):
+        content = request.model_dump_json()
+        assert content.count(goal) == 1 and new_checkpoint in content
+        assert old_evidence not in content and old_checkpoint not in content
+        return OUTPUT
+
+    first = [
+        MessageItem.text("assistant", old_evidence + " " + "large result " * 1100, phase="commentary"),
+        call(value="effect-1", index=1),
+    ]
+    provider = SmallProvider(store, [first, fail, retry, finish], summarize=summarize)
+    runner = AgentRunner(root, "alice", config=config, provider_factory=lambda _: provider)
+    # A direct call has no resumable conversation scope.
+    result = runner.run("general_worker", {"task": goal}, task_id=TASK, timeout=30)
+    assert result.data == OUTPUT and result.metadata["retry_attempts"] == 2
+    assert len(checkpoints) == 2
+    assert old_evidence in json.dumps(raw_rows(store))
+    active = store.snapshot(SOURCE, TASK)
+    assert len([card for card in active.cards if card.view_kind == "summary"]) == 1
+    assert (root / "effects.txt").read_text().splitlines() == ["effect-1", "effect-2"]
+
+
 def test_compacted_child_resumes_in_the_same_store_with_new_model_calibration(scenario):
     root, config, unused = scenario
     parent_model, child_a, child_b = "parent-model", "child-model-a", "child-model-b"
@@ -349,7 +403,7 @@ def test_compacted_child_resumes_in_the_same_store_with_new_model_calibration(sc
     stopped = [call(value="must-not-start", index=2)]
 
     def resume_reply(request):
-        assert request.model == child_b and "rolling_summary" in request.model_dump_json()
+        assert request.model == child_b and "continuation_checkpoint" in request.model_dump_json()
         calibrated.append((first_store.calibrated_tokens(1000), second_store.calibrated_tokens(1000)))
         return OUTPUT
 
@@ -375,7 +429,8 @@ def test_compacted_child_resumes_in_the_same_store_with_new_model_calibration(sc
         second_store = agent_store(root, "alice", task_id, meter=meter_b)
         old_view = first_store.snapshot(SOURCE, task_id)
         old_raw = raw_rows(first_store)
-        assert old_view.view_epoch > 0 and old_view.cards[0].view_payload == SUMMARY
+        summary = next(card for card in old_view.cards if card.view_kind == "summary")
+        assert old_view.view_epoch > 0 and summary.view_payload["checkpoint"] == MARKER
         assert first_store.path == second_store.path
         assert parent_meter.key == meter_a.key == meter_b.key == old_view.meter_key
         assert len({parent_meter.calibration_scope, meter_a.calibration_scope, meter_b.calibration_scope}) == 3
@@ -386,6 +441,7 @@ def test_compacted_child_resumes_in_the_same_store_with_new_model_calibration(sc
         new_view = second_store.snapshot(SOURCE, task_id)
         assert new_view.generation == old_view.generation and new_view.view_epoch == old_view.view_epoch
         assert new_view.cards[0] == old_view.cards[0]
+        assert summary in new_view.cards
         assert raw_rows(second_store)[:len(old_raw)] == old_raw
         assert calibrated == [(2000, 1000)]
         with second_store.db() as db:

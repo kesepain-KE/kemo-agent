@@ -34,6 +34,7 @@ def validate_input_budget(context, system, tools, tail, *, provider, runtime, ca
                           force_compact=False, skip_preventative=False):
     """Prepare the exact native request, with a read-only summary when needed."""
     from run.cards import CardCapacityError, CardCompactionError, ProviderSummarizer, prepare_request
+    from run.config import DEFAULT_MAX_ACTIVE_CONTEXT_TOKENS
     from run.context import CompressionCancelledError
     from run.infra import merge_usage_dict
     from run.tools import limit_tool_result_items
@@ -54,7 +55,7 @@ def validate_input_budget(context, system, tools, tail, *, provider, runtime, ca
         items = stream.request_items(replace(request, history=visible))
         items.extend(tail)
         limit_tool_result_items(items, tool_context)
-        return items, visible.history_tokens
+        return items, visible.history_tokens - stream.retry_input_tokens
 
     def account(summary_usage):
         if not summary_usage or not summary_usage.get("provider_request_count"):
@@ -73,22 +74,19 @@ def validate_input_budget(context, system, tools, tail, *, provider, runtime, ca
         check_cancel()
         if fresh_input:
             raise CardCapacityError("首次交付的任务输入不能用摘要替代")
-        if stream.retry_after:
-            # Same-attempt recovery cannot summarize history intentionally
-            # hidden from this attempt's business request.
-            visible = stream.visible_history(batch.snapshot)
-            batch = replace(batch, snapshot=visible, cards=tuple(
-                card for card in visible.cards if card.seq <= batch.cards[-1].seq))
+        visible = stream.visible_history(batch.snapshot)
+        cards = tuple(stream._live_card(card, summary=True) for card in visible.cards if card.seq <= batch.host.seq)
         summarizer = ProviderSummarizer(
             provider, config, model=runtime["model"], system_prompt=system,
             tools=tools, input_limit=input_limit, cancel_event=context.cancel_event,
             timeout=float(settings.get("compression_timeout_seconds", 180)), meter=store.meter,
             capabilities=capabilities, configured_token_limit=configured_limit,
             calibrate=store.calibrated_tokens, terminal_error=_summary_terminal_error,
+            limit_results=lambda items: limit_tool_result_items(items, tool_context),
             retry=RetryManager(max_retries=(config.get("provider_runtime") or {}).get("max_retries", 5)),
         )
         try:
-            candidate = summarizer(batch)
+            candidate = summarizer(batch, cards=cards)
         except Exception as error:
             account(getattr(error, "compression_usage", None))
             if failed_usage := getattr(error, "failed_usage", None):
@@ -108,6 +106,8 @@ def validate_input_budget(context, system, tools, tail, *, provider, runtime, ca
             model=runtime["model"], transport=runtime["type"], project=project,
             check_cancel=check_cancel, force_compact=force_compact,
             skip_preventative=skip_preventative or fresh_input,
+            max_active_context_tokens=settings.get("max_active_context_tokens", DEFAULT_MAX_ACTIVE_CONTEXT_TOKENS),
+            retain_after_seq=stream.retry_after,
         )
     except (CompressionCancelledError, RetryCancelled) as error:
         raise AgentCancelledError(

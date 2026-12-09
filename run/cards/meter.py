@@ -6,7 +6,7 @@ import hashlib
 from typing import Any, Callable, Iterable
 
 from run.cards.errors import CardCapacityError, CardConflictError
-from run.cards.models import Card, historical_data_text, json_text, user_content
+from run.cards.models import Card, continuation_checkpoint_text, json_text, user_content
 from provider.tokenizer import TOKENIZER_ID, count_value, count_items, count_request
 from run.tools import TOOL_RESULT_VIEW_VERSION
 
@@ -39,7 +39,7 @@ def request_calibration_key(meter_key: str, calibration_scope: str, items) -> st
 
 @dataclass(frozen=True, slots=True)
 class CardMeter:
-    key: str = f"cardstream-{TOKENIZER_ID}-{TOOL_RESULT_VIEW_VERSION}"
+    key: str = f"cardstream-{TOKENIZER_ID}-{TOOL_RESULT_VIEW_VERSION}-handoff-v2"
     counter: Callable[[Any], int] = estimate_tokens
     calibration_scope: str = "default"
 
@@ -55,9 +55,7 @@ class CardMeter:
                     for state in payload.get("provider_state") or []
                     if isinstance(state, dict) and isinstance(state.get("provider_state"), dict)]
         elif kind == "summary":
-            # The summary is sent as a labelled JSON string inside a message.
-            # Include that encoding here so quote/path escapes are not free.
-            visible = {"role": "user", "content": historical_data_text("rolling_summary", payload)}
+            visible = {"role": "user", "content": continuation_checkpoint_text(payload)}
         elif kind == "tool_call":
             visible = {key: payload.get(key) for key in ("name", "arguments")}
         else:
@@ -74,7 +72,6 @@ class CardMeter:
             str(model or "").casefold(),
         ]).encode()).hexdigest()
         return cls(
-            key=f"cardstream-{TOKENIZER_ID}-{TOOL_RESULT_VIEW_VERSION}",
             counter=counter or estimate_tokens,
             calibration_scope=scope,
         )

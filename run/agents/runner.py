@@ -438,8 +438,13 @@ class AgentRunner:
         input_token_limit: int | None = None,
         compression_budget: Any = None,
         managed: bool = False,
+        store_definition_digest: str = "",
     ) -> AgentRunResult:
         definition = self.refresh_registry().get(name)
+        if store_definition_digest:
+            from store.runtime.queue import fingerprint
+            if fingerprint(definition) != store_definition_digest:
+                raise AgentRunError("市场安装代理定义已变化")
         if resume_state is not None and resume_state.get("definition_digest") != definition_digest(definition):
             raise AgentRunError("子代理定义已改变，拒绝执行旧续跑快照")
         if not isinstance(input_data, dict):
@@ -489,6 +494,8 @@ class AgentRunner:
             definition,
             self.config,
         )
+        if store_definition_digest and set(tool_registry.tools) != {"store_manage"}:
+            raise AgentRunError("市场安装代理工具权限已变化")
         context = AgentExecutionContext(
             runner=self,
             definition=definition,
