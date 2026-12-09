@@ -8,6 +8,9 @@ tools:
   timeout: 240
   consecutive_identical_call_limit: 3
   invalid_tool_arguments_retries: 2
+store:
+  # 单实例等待上限；不含尚未确认的表单。
+  max_pending_tasks: 8
 media_assets:
   ttl_seconds: 120
 history:
@@ -57,7 +60,7 @@ memory:
       next: null
 agent_runtime:
   queue_maxsize: 50
-  default_timeout: 600
+  default_timeout: 1800
   timeout_survival_seconds: 120
   completion_drain_timeout_seconds: 1200
 task_plan:
@@ -100,8 +103,9 @@ web:
   sse_heartbeat_seconds: 15
 agents:
   compression_timeout_seconds: 180
+  max_active_context_tokens: 272000
   output_reserve: 10000
   token_limit: 1000000
   token_compression_ratio: 0.3
   important_memory_review_hours: 3
-  daily_memory_review_time: 02:00
+  daily_memory_review_time: "02:00"  # 北京时间，多个时点用逗号分隔

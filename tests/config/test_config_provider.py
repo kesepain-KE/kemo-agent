@@ -28,6 +28,7 @@ from provider.protocol.models import (
 from provider.schema import ProviderAuthError, ProviderError
 from run.config import (
     ConfigError,
+    DEFAULT_MAX_ACTIVE_CONTEXT_TOKENS,
     cron_session_idle_close_seconds,
     load_config,
     load_kemo_yaml,
@@ -268,6 +269,16 @@ class ServerMixin:
 
 
 class ConfigAndHistoryTests(unittest.TestCase):
+    def test_active_context_soft_limit_defaults_to_272k(self) -> None:
+        self.assertEqual(DEFAULT_MAX_ACTIVE_CONTEXT_TOKENS, 272_000)
+        _, root = self.make_root()
+        self.assertEqual(load_config("bob", root).get("agents", {}).get("max_active_context_tokens", 272_000), 272_000)
+        global_path = root / "config/global_config.yaml"
+        global_config = json.loads(global_path.read_text("utf-8"))
+        global_config["agents"] = {"max_active_context_tokens": 2500}
+        global_path.write_text(json.dumps(global_config), "utf-8")
+        self.assertEqual(load_config("bob", root)["agents"]["max_active_context_tokens"], 2500)
+
     def test_session_idle_close_threshold_is_global_and_bounded(self) -> None:
         self.assertEqual(cron_session_idle_close_seconds({}), 5400)
         self.assertEqual(

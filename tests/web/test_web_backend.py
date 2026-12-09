@@ -471,7 +471,7 @@ class WebBackendTests(unittest.TestCase):
         snapshot = overview.json()["context_snapshot"]
         self.assertEqual(snapshot["capacity_tokens"], 1000000)
         self.assertEqual(snapshot["input_limit_tokens"], 1500000)
-        self.assertEqual(snapshot["compression_threshold"], 1200000)
+        self.assertEqual(snapshot["compression_threshold"], 272000)
         self.assertEqual(snapshot["input_limit_source"], "max_input_tokens")
         self.assertEqual(snapshot["context_window_tokens"], 2000000)
         self.assertEqual(snapshot["context_window_source"], "model")
@@ -1500,7 +1500,7 @@ class WebBackendTests(unittest.TestCase):
             "memory": {"profile": "work", "extraction_mode": "on_commit",
                        "domain_rules": {"relation": {"upgrade_threshold": None}},
                        "tiers": {"seven_days": {"days": None, "upgrade_threshold": None}}},
-            "agents": {"daily_memory_review_time": "03:15", "important_memory_review_hours": 0.5},
+            "agents": {"daily_memory_review_time": "03:15, 14:30", "important_memory_review_hours": 0.5},
             "history_summary": {"retry_delays_seconds": [2, 5], "max_attempts": 3},
             "media_assets": {"ttl_seconds": 180},
             "message": {"max_workers": 6},
@@ -1517,6 +1517,7 @@ class WebBackendTests(unittest.TestCase):
         saved["memory"]["profile"] = "companion"
         self.assertIsNone(memory_domain_rules(saved)["relation"]["upgrade_threshold"])
         self.assertEqual(saved["agents"]["token_limit"], 1000000)
+        self.assertEqual(saved["agents"]["daily_memory_review_time"], "03:15, 14:30")
 
     def test_advanced_settings_reject_invalid_values_without_writing(self) -> None:
         _, root = self.make_root()
@@ -1530,7 +1531,9 @@ class WebBackendTests(unittest.TestCase):
             {"memory": {"extraction_input_tokens": 12}},
             {"memory": {"domain_rules": {"relation": {"upgrade_threshold": -1}}}},
             {"agents": {"daily_memory_review_time": "24:01"}},
+            {"agents": {"daily_memory_review_time": "03:15,"}},
             {"agents": {"important_memory_review_hours": 0.001}},
+            *({"agent_runtime": {"default_timeout": value}} for value in (0, -1, 0.5, True, "1800", {})),
             {"history_summary": {"retry_delays_seconds": []}},
             {"history_summary": {"retry_delays_seconds": [1, "2"]}},
             {"message": {"max_workers": True}},
@@ -3055,8 +3058,9 @@ class WebBackendTests(unittest.TestCase):
         service = WebRunService(root, context_compressor=card_compressor)
         result = service.compress_session("alice", "s1")
         self.assertTrue(result["compressed"] and result["compression_verified"])
-        self.assertEqual(result["absorbed_cards"], 2)
-        self.assertEqual([c.raw_payload_json for c in history.cards], [c.raw_payload_json for c in before])
+        self.assertEqual(result["absorbed_cards"], 1)
+        self.assertEqual([c.raw_payload_json for c in history.store.raw_page("web", "s1")],
+                         [c.raw_payload_json for c in before])
         self.assertEqual(result["memory"]["target_seq"], 2)
         found_record = find_record(root, "alice", "web", "s1")
         assert found_record is not None
@@ -3072,6 +3076,44 @@ class WebBackendTests(unittest.TestCase):
         self.assertEqual(result["memory"]["status"], "queued")
         self.assertEqual(wakes, [True])
         extract.assert_not_called()
+
+    def test_summary_card_reads_only_the_requested_scope_and_supports_legacy_json(self):
+        _, root = self.make_root()
+        app = create_app(service=WebRunService(root))
+        route = "/api/users/alice/sessions/s1/summary-card"
+        store = CardStore(root, "alice")
+        response = self.request(app, "GET", route)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["cache-control"], "private, no-store")
+        self.assertIsNone(response.json()["summary"])
+        self.assertFalse(store.path.exists())
+
+        for source in ("web", "app"):
+            card_seed(root, texts=(f"{source} original", "previous answer " * 800), source=source)
+        latest = compact(store, "web", "s1", summarize=lambda _: {"checkpoint": "## 当前目标\n接着完成验证。"})
+        legacy = compact(store, "app", "s1", summarize=lambda _: {"task": "app-private"})
+        old_payload = {"current_work": "app-private", "meta": {"compaction_stage": 1}}
+        with store.db(write=True) as db:
+            db.execute("UPDATE context_cards SET view_payload=? WHERE card_id=?",
+                       (json.dumps(old_payload), legacy.summary_card_id))
+        original = store.path.read_bytes()
+        web = self.request(app, "GET", route).json()
+        self.assertTrue(web["has_summary"])
+        self.assertEqual(web["summary"]["card_id"], latest.summary_card_id)
+        self.assertEqual(web["summary"]["retained_user_seqs"], [1])
+        self.assertEqual(web["summary"]["format"], "markdown")
+        self.assertEqual(web["summary"]["checkpoint_text"], "## 当前目标\n接着完成验证。")
+        self.assertEqual(web["summary"]["covered_through_seq"], 2)
+        self.assertIsNotNone(web["summary"]["created_at"])
+        self.assertEqual(web["context_stats"]["active_tokens"], latest.after_tokens)
+        app_summary = self.request(app, "GET", route + "?source=app").json()["summary"]
+        self.assertEqual(app_summary["format"], "json")
+        self.assertEqual(json.loads(app_summary["checkpoint_text"]), old_payload)
+        self.assertIsNone(app_summary["created_at"])
+        self.assertIsNone(self.request(app, "GET", route.replace("/alice/", "/bob/")).json()["summary"])
+        self.assertEqual(self.request(app, "GET", route + "?source=subagent").status_code, 400)
+        self.assertEqual(store.path.read_bytes(), original)
+        self.assertFalse(CardStore(root, "bob").path.exists())
 
     def test_session_manual_compression_excludes_recovered_orphans_but_blocks_live_work(self):
         _, root = self.make_root()

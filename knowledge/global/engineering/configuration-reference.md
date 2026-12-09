@@ -419,7 +419,7 @@ profile/domains 由宿主传给 self_improve，不放入参与幂等摘要的 so
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `queue_maxsize` | int | `50` | 用户级总等待上限；0 为无界。有界时自动启用空间入队保护，见下方说明 |
-| `default_timeout` | int | `600` | 直调、非托管及纯 Python 执行的默认时限；托管本地模型循环不使用这个任务总时限 |
+| `default_timeout` | int | `1800` | 有界子代理和未另设时限的用户定时任务的默认秒数；不为托管本地模型循环添加总时限 |
 | `completion_drain_timeout_seconds` | number | `1200` | 主任务取消／异常收尾等待上界，独立于 default_timeout；到点不代表执行退出 |
 | `timeout_survival_seconds` | number | `120` | 到期后的有限收尾期；可恢复业务任务保存部分结论并标记 `timed_out`，非恢复执行器自然完成才标记 `completed_after_timeout`；0 表示禁用收尾宽限 |
 
@@ -526,19 +526,20 @@ completed_after_timeout；后者仅适用于已有不支持恢复的执行器合
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `token_limit` | int | `1000000` | 框架配置窗口；模型未声明最大输入及上下文窗口时，对话用量浮层和有效输入预算的配置兜底 |
+| `max_active_context_tokens` | int | `272000` | 自动压缩触发阈值的软上限；设为 `0` 时仅按有效输入容量的 80% 触发 |
 | `token_compression_ratio` | float | `0.3` | 有效历史 Token 的软目标比例；必须实际缩减并装入请求容量，但不因略超比例丢弃有用检查点 |
 | `output_reserve` | int | `10000` | 上下文计算的输出余量；与模型请求的生成上限分开，只有实际生成上限更小时才减少预留 |
 | `compression_timeout_seconds` | number | `180` | 一次完整 CardStream 压缩的总时长上限（秒），所有片段与重试共享，不逐请求重置 |
 | `important_memory_review_hours` | int | `3` | 宿主级临时重要记忆巡检间隔（小时）。Cron 据此创建唯一系统 recurring 任务，到期后按用户分别执行；不支持用户级时间表 |
-| `daily_memory_review_time` | str | `"02:00"` | 宿主级每日记忆整理时间（北京时间 HH:MM）。Cron 据此创建唯一系统 daily 任务，到期后按用户分别执行；不支持用户级时间表 |
+| `daily_memory_review_time` | str | `"02:00"` | 宿主级每日记忆整理时点（北京时间 HH:MM，多项用逗号分隔，如 `"02:00, 14:30, 21:00"`）。Cron 去重、排序，在同一系统 daily 任务内按用户扫描；不支持用户级时间表 |
 
-CardStream 将所有历史事件保存在 `users/<user>/history/cards.sqlite3`。RAW 在追加后不可变；VIEW 可被滚动摘要替换。每次主 Provider 请求前统一计算固定 Prompt、有效历史、动态尾部和工具 Schema；总占用超过有效输入上限的 80% 时压缩，手动压缩也走同一请求屏障。摘要失败或提交冲突时保留原 VIEW。旧轮数/window 配置已退出运行时，不应重新添加。
+CardStream 将所有历史事件保存在 `users/<user>/history/cards.sqlite3`。RAW 在追加后不可变；VIEW 可写入续跑检查点。每次主 Provider 请求前统一计算固定 Prompt、有效历史、动态尾部和工具 Schema；自动压缩与手动压缩共用请求屏障。摘要失败或提交冲突时保留原 VIEW。旧轮数/window 配置已退出运行时，不应重新添加。
 
 压缩使用的输入容量优先采用当前用户所选模型声明的 `max_input_tokens`。同时声明总窗口时，
 还须满足 `min(max_input_tokens, context_window - 实际输出预留)`；仅声明最大输入时直接使用，
 不重复扣除预留，也不受仅用于显示和兜底的配置窗口裁剪。仅声明模型总窗口时采用
 `context_window - 实际输出预留`；两者均未知时使用有效配置 `token_limit - 实际输出预留`。
-自动压缩阈值为有效输入容量的 80%，`token_compression_ratio` 仍控制压缩后的历史保留比例。
+自动压缩阈值取有效输入容量的 80% 和正值软上限中的较小值。启用软上限时，历史软目标以当前有效历史和触发阈值中的较小值乘 `token_compression_ratio`，仍受剩余输入容量限制。网页可在「设置 → 记忆与上下文」调整软上限，在工作面板的「摘要卡片」查看当前会话最新检查点。
 对话输入坞用量浮层按模型声明总窗口、独立输入预算、配置窗口的顺序确定刻度，并标注来源。
 有效输入上限与压缩阈值取运行时数据。顶部模型菜单仍单列全局配置窗口，模型能力不回写全局配置。
 主模型与子智能体的生成上限优先使用显式 `max_tokens`，否则使用当前模型声明的
@@ -876,7 +877,7 @@ memory:
 | 字段 | 类型 | 全局默认值 | 说明 |
 |------|------|-----------|------|
 | `queue_maxsize` | int | 50 | 用户级总等待上限；0 为无界。有界时自动启用空间入队保护，见“对话空间公平与多窗口余量” |
-| `default_timeout` | int | 600 | 有界子代理执行的默认时限（秒）；不限制主对话托管的本地模型循环 |
+| `default_timeout` | int | 1800 | 用户定时任务继承时使用的有效默认秒数；不限制主对话托管的本地模型循环 |
 | `completion_drain_timeout_seconds` | number | 1200 | 取消／异常收尾等待上界（秒），不等于任务时限或强制退出 |
 | `timeout_survival_seconds` | number | 120 | 到期后的有限收尾期（秒）；可恢复业务任务保存结论并标记 `timed_out`，非恢复执行器自然完成才标记 `completed_after_timeout`；0 表示禁用收尾宽限 |
 
@@ -942,6 +943,7 @@ memory:
 | 字段 | 类型 | 全局默认值 | 说明 |
 |------|------|-----------|------|
 | `token_limit` | int | 1000000 | 显示窗口容量；模型未声明输入或窗口时的压缩容量兜底 |
+| `max_active_context_tokens` | int | 272000 | 自动压缩触发阈值的软上限；`0` 仅按有效输入容量的 80% 触发 |
 | `token_compression_ratio` | float | 0.3 | 有效历史卡片压缩软目标；最终按实际缩减及完整请求容量验收 |
 | `output_reserve` | int | 10000 | 上下文计算的输出余量，不是模型生成上限 |
 | `compression_timeout_seconds` | number | 180 | 一次完整压缩的总时长上限（秒），分片和重试不重置 |

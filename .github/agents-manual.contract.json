@@ -300,7 +300,7 @@
     },
     {
       "id": "context-budget",
-      "claim": "[机制] CardStream 配置基线：`agents.token_limit={tokens}`、`agents.output_reserve={reserve}`、`agents.token_compression_ratio={ratio}`；主请求前占用超过有效输入上限的80%时自动压缩。",
+      "claim": "[机制] CardStream 配置基线：`agents.token_limit={tokens}`、`agents.output_reserve={reserve}`、`agents.max_active_context_tokens={soft_limit}`、`agents.token_compression_ratio={ratio}`。自动压缩阈值取有效输入容量的 80% 与正值软上限中的较小值，软上限为 0 时仅按容量比例触发。",
       "facts": {
         "tokens": {
           "kind": "yaml",
@@ -318,6 +318,14 @@
             "output_reserve"
           ]
         },
+        "soft_limit": {
+          "kind": "yaml",
+          "path": "config/global_config.yaml",
+          "key": [
+            "agents",
+            "max_active_context_tokens"
+          ]
+        },
         "ratio": {
           "kind": "yaml",
           "path": "config/global_config.yaml",
@@ -331,25 +339,25 @@
         "用户覆盖后以有效配置为准",
         "RAW 追加后不可变",
         "候选验证后原子提交",
-        "失败不改变已提交VIEW",
+        "失败不改变已提交 VIEW",
         "不读取、迁移或删除旧历史文件"
       ],
       "source_guards": [
         {
           "path": "run/cards/barrier.py",
           "symbol": "prepare_request",
-          "ast_sha256": "1d9b71cbb3f5b9d9a34a1e103c1bd7c1677cb0fded8af7d4e4ee2c3dc10d47a9"
+          "ast_sha256": "abb1daf99d3e948508ce4f19cfe1f1dd379a328b5a516c3295e233df1a7c20b4"
         },
         {
           "path": "run/cards/store.py",
           "symbol": "CardStore.replace_prefix",
-          "ast_sha256": "f2cc636748c1013012c87769434d5179222dc3c52f9579b43f9dd620a1a06737"
+          "ast_sha256": "d231d68fd66f9dbcb417145536cb28d34e3c18b54046970dd6d5875d2fc014f9"
         }
       ]
     },
     {
       "id": "agent-timeout",
-      "claim": "[机制] `agent_runtime.default_timeout` 仓库配置为 {seconds} 秒（`config/global_config.yaml`），用于有界子代理执行；托管本地模型循环不设任务总时限。等待查询使用独立看门狗，不修改原任务期限。",
+      "claim": "[机制] `agent_runtime.default_timeout` 仓库配置为 {seconds} 秒（`config/global_config.yaml`），用于有界子代理执行和继承默认的用户定时任务；托管本地模型循环不设任务总时限。等待查询使用独立看门狗，不修改原任务期限。",
       "facts": {
         "seconds": {
           "kind": "yaml",
@@ -510,12 +518,12 @@
         {
           "path": "run/retry/tool_dedup.py",
           "symbol": "REEXECUTE_ACTIONS",
-          "ast_sha256": "2a9e64b595baa2e372ff12c9c27c994669225d70dbd80eff9fa0e74b5e5af3b2"
+          "ast_sha256": "a846a8409f1032ea56170ba32d55392d81b1a22fd8f23c19f2fe4d9231f79d7a"
         },
         {
           "path": "run/retry/tool_dedup.py",
           "symbol": "BLOCK_ACTIONS",
-          "ast_sha256": "0e64d27bea9705ee4822db39e4eeab638e216df917974dc521322943a120297e"
+          "ast_sha256": "8b233f79ad7c86bca188e7c7163e0140c50c3b99813c3fd36721df3a061671ac"
         },
         {
           "path": "run/retry/tool_dedup.py",
@@ -525,7 +533,7 @@
         {
           "path": "run/retry/tool_dedup.py",
           "symbol": "AttemptToolDedup",
-          "ast_sha256": "f1ae85462f80e71a88666b68e48841ff13dd61fb1f5d420dbf1546e412b990c9"
+          "ast_sha256": "7cd7571d7f6d8085f4b6bf0fb8c77eaee7818a765cfc6a4563eb437f13992af6"
         }
       ]
     },

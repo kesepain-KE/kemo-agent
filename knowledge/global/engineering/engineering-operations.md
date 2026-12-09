@@ -1,6 +1,6 @@
 # 工程操作与运行机制（按需查阅）
 
-> 当前稳定版本：`kemo-agent 2.1.0`（源码定档），配套 `kemo-adapter-api 2.1.0`，使用 Kemo 2.0。2.0.0 收敛插件权限与工具合同；版本与完整更新说明见 `knowledge/global/overview/project-introduction.md`，各项机制仍按下表进入专题文档。Release、npm 与 GHCR 产物须另行构建和发布。
+> 当前稳定版本：`kemo-agent 2.2.0`（源码定档），配套 `kemo-adapter-api 2.1.0`，使用 Kemo 2.0。2.0.0 收敛插件权限与工具合同；版本与完整更新说明见 `knowledge/global/overview/project-introduction.md`，各项机制仍按下表进入专题文档。Release、npm 与 GHCR 产物须另行构建和发布。
 
 ## 0. 本手册怎么用
 
@@ -188,11 +188,13 @@ A 类按「同一主体、同一属性轴」合并，允许写到几百字；B �
 自然语言创建/编辑定时任务，必须先用 `time_plan`，不得直接猜测时间参数，再用 `task_time` 的 create/update；删除前先 `task_time get`。先读 `agents/time_plan/trigger.md`；仅内部程序/API 已确定完整参数时可直接调度。任务未获授权不因生成计划自动获得执行授权。
 
 <!-- rule:agent-timeout -->
-[机制] `agent_runtime.default_timeout` 仓库配置为 600 秒（`config/global_config.yaml`），用于有界子代理执行；托管本地模型循环不设任务总时限。等待查询使用独立看门狗，不修改原任务期限。
+[机制] `agent_runtime.default_timeout` 仓库配置为 1800 秒（`config/global_config.yaml`），用于有界子代理执行和继承默认的用户定时任务；托管本地模型循环不设任务总时限。等待查询使用独立看门狗，不修改原任务期限。
 调度提交仍使用 `tools.timeout` 看门狗；超过一小时或不限时的后台 Shell 提交改用固定 10 秒看门狗，只管提交，不延长作业期限。仅 `shell` / `subagent_dispatch` 的 `status` 和 `user_decision` 的 `get` 在 `wait=true` 时使用查询等待秒数（默认 30，整数 1..60）加 5 秒作为外层看门狗；这 5 秒用于启动与回传，不延长查询本身。显式 timeout 不会缩短托管模型循环。不保证到点实际退出；实际退出前保留完成屏障对应的执行保护、执行槽与会话写保护；主响应可按收尾期限以 partial 结束，不能写假执行终态。
 <!-- /rule -->
 
 ### 模块、连接与外部消息
+
+[入口 / L2] 能力市场仅接受用户在 Web 确认的安装事务；`capability_installer` 使用受限的 `store_manage`，不代替用户授权，不自动重放副作用不明的任务。索引与维护合同见 `knowledge/global/web/capability-market.md`。
 
 [入口 / L1] 已有连接优先 `expand_call`；稳定流程用 `skill_creater`，持续设备/服务连接用 `expand_creater`，周期只读观测用 `sense_creater`。一次性工作直接用已有工具；创建模块前读 `knowledge/global/modules/module-development.md` 与模板合同，不重造已有能力。
 
@@ -299,6 +301,7 @@ Cron 遗留 running 在重启后进入 paused 待确认，不默认立刻重跑�
 <!-- rule:tool-dedup -->
 [机制] 查询工具对相同参数也重新执行，不复用旧结果；查询失败后的 Provider 恢复也重新查询。已知副作用成功后，或副作用失败后遇到 Provider 恢复，均按工具名和完整参数防重，重复调用返回 `duplicate_blocked` 且不带旧结果；同一推理轮次收到工具失败时允许模型按失败回执重试。未知工具默认按副作用保护。仅真实查询执行累计连续相同调用次数，默认上限 3；拦截不计执行。不能为绕过去重随意更改副作用参数。来源：`run/retry/tool_dedup.py` 与 `run/tools/runtime.py`。
 `user_decision.get` 属于实时查询，`ask` 与 `close` 按副作用去重，恢复时不重复创建问题或覆盖终态。
+`memory_manage.sources`、`store_manage.inspect` 和 `todo.get` 属于实时查询；`store_manage.apply`、`todo.apply` 和 `todo.end` 按副作用去重。`todo` 严格模式只在需要新回执且当前验收项允许时重跑已完成的可信 Shell 检查，不在 Provider 恢复时重放。
 <!-- /rule -->
 
 <!-- rule:invalid-arguments -->
@@ -326,11 +329,11 @@ Web 服务确认宿主已退出、原会话代际有效且无状态未知的外�
 ### 上下文与注入
 
 <!-- rule:context-budget -->
-[机制] CardStream 配置基线：`agents.token_limit=1000000`、`agents.output_reserve=10000`、`agents.token_compression_ratio=0.3`；主请求前占用超过有效输入上限的80%时自动压缩。比例是软目标，实际容量/缩减与原子提交是硬门槛；明确超限才原整合压缩恢复，不重跑工具。预防压缩失败而请求仍可用时保留原 VIEW 继续，详见架构专题。
-来源：`config/global_config.yaml`，用户覆盖后以有效配置为准。对话历史由每用户 `cards.sqlite3` 管理，RAW 追加后不可变；VIEW 可压缩。目标是有效历史Token乘比例，固定上下文、动态尾部与工具Schema另行计量；所有历史卡片均可压缩，候选验证后原子提交，失败不改变已提交VIEW。上游上下文超限恢复只在请求实际缩小后播报重试，容量不可缩小时保留原超限诊断结束，见 `provider/retry.py` 与 `run/conversation/provider_exchange.py`。旧window、轮数配置与context_manage退出运行，不读取、迁移或删除旧历史文件。
+[机制] CardStream 配置基线：`agents.token_limit=1000000`、`agents.output_reserve=10000`、`agents.max_active_context_tokens=272000`、`agents.token_compression_ratio=0.3`。自动压缩阈值取有效输入容量的 80% 与正值软上限中的较小值，软上限为 0 时仅按容量比例触发。比例是软目标，实际容量、缩减与原子提交是硬门槛；明确超限才在原整合内压缩恢复，不重跑工具。预防压缩失败而请求仍可用时保留原 VIEW 继续。
+来源：`config/global_config.yaml`，用户覆盖后以有效配置为准。对话历史由每用户 `cards.sqlite3` 管理，RAW 追加后不可变；VIEW 可压缩。启用软上限时用当前有效历史与触发阈值中的较小值乘比例，固定上下文、动态尾部与工具 Schema 另行计量。候选验证后原子提交，失败不改变已提交 VIEW。上游上下文超限恢复只在请求实际缩小后播报重试，容量不可缩小时保留原超限诊断结束，见 `provider/retry.py` 与 `run/conversation/provider_exchange.py`。当前引擎不读取、迁移或删除旧历史文件；旧 window、轮数配置与 context_manage 已退出运行。
 主请求与子智能体的上下文预留独立于模型生成上限：缺省预留10000，生成上限取显式配置或模型声明；上限未知时省略，不按预留量强制截断正文、思考或工具参数。实际生成上限低于预留量时才减少预留；摘要请求仍按自身输出额度计算容量。历史目标还受剩余容量限制。
-有效输入容量优先采用当前用户所选模型的 max_input_tokens；同时声明总窗口时还受 context_window 减输出预留约束。仅声明最大输入时直接使用，仅有总窗口或仅配置兜底时扣除预留。已知生成上限逐请求按声明总窗口减完整输入占用收紧，包含子智能体参数纠错请求；输出上限未知时仍交上游决定。对话输入坞按模型声明总窗口、独立输入预算、配置 token_limit 的顺序显示用量。自动压缩仍按有效输入容量的80%触发，历史保留目标使用配置压缩比例。
-摘要请求将工具调用与结果作为带调用标识的历史资料，允许选批或分片边界拆开两者，不伪造回执；正常对话仍使用原生工具事件。
+有效输入容量优先采用当前用户所选模型的 max_input_tokens；同时声明总窗口时还受 context_window 减输出预留约束。仅声明最大输入时直接使用，仅有总窗口或仅配置兜底时扣除预留。已知生成上限逐请求按声明总窗口减完整输入占用收紧，包含子智能体参数纠错请求；输出上限未知时仍交上游决定。对话输入坞按模型声明总窗口、独立输入预算、配置 token_limit 的顺序显示用量。
+摘要请求整批可装入且调用有配对回执时复用原生历史前缀；分片则使用带调用标识的历史资料。摘要过程不执行工具，不伪造回执。
 过大的前缀先按完整卡片分片；单张超大卡片仅拆只读摘要输入并保留来源偏移，RAW 不截断，临时摘要不提前提交，全部片段共用压缩时限与额外重试额度；
 提交前检查完整请求容量，失败保留原VIEW及独立新到卡片。原生媒体载荷不按文字Token计量，用量统计仍以实际回执为准。
 <!-- /rule -->

@@ -79,17 +79,22 @@ describe('current settings and profile pages', () => {
     fireEvent.click(await screen.findByRole('button', { name: '记忆与上下文' }))
     const ratio = await screen.findByRole('slider', { name: '历史压缩比例' })
     expect(ratio).toHaveValue('0.3')
+    const cap = screen.getByRole('spinbutton', { name: '活跃上下文软上限' })
+    expect(cap).toHaveValue(272000)
+    fireEvent.change(cap, { target: { value: '2500' } })
     fireEvent.change(ratio, { target: { value: '0.4' } })
     fireEvent.click(screen.getByRole('button', { name: '保存记忆与上下文' }))
     await waitFor(() => expect(savedChanges).toMatchObject({
       agents: expect.objectContaining({
         token_limit: 1000000,
+        max_active_context_tokens: 2500,
         token_compression_ratio: 0.4,
         output_reserve: 8192,
       }),
     }))
     expect(await screen.findByText('记忆与上下文 已保存')).toBeInTheDocument()
     expect(ratio).toHaveValue('0.4')
+    expect(cap).toHaveValue(2500)
   })
 
   it('结束音效设置只在 Windows 桌面端显示且支持上传和清除', async () => {

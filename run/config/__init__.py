@@ -52,6 +52,8 @@ MULTIMODAL_CAPABILITIES = frozenset(
 )
 AGENT_MODEL_PROFILES = frozenset({"default", "cheap", "reasoning"})
 SYSTEM_UPDATE_RATE_KEYS = frozenset({"sense_update_rate", "expand_update_rate"})
+DEFAULT_AGENT_TIMEOUT_SECONDS = 1800
+DEFAULT_MAX_ACTIVE_CONTEXT_TOKENS = 272_000
 PROVIDER_API_KEY_ENVS = frozenset({
     "KEMO_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY",
 })
@@ -305,6 +307,15 @@ def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]
     return result
 
 
+def memory_review_times(config: dict[str, Any]) -> list[str]:
+    agents = config.get("agents") or {}
+    raw = agents.get("daily_memory_review_time", "02:00") if isinstance(agents, dict) else None
+    times = [part.strip() for part in raw.replace("，", ",").split(",")] if isinstance(raw, str) else []
+    if not times or any(not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", part) for part in times):
+        raise ConfigError("agents.daily_memory_review_time 必须是逗号分隔的有效 HH:MM 时间")
+    return sorted(set(times))
+
+
 def memory_prompt_injection(
     config: dict[str, Any], *, kind: Literal["tiered", "important"] | None = None,
 ) -> bool:
@@ -376,6 +387,9 @@ def validate_cardstream_settings(config: dict[str, Any]) -> None:
     for key, default in (("token_limit", 1000000), ("output_reserve", 10000)):
         if type(agents.get(key, default)) is not int or agents.get(key, default) < 1:
             raise ValueError(f"agents.{key} 必须是正整数")
+    cap = agents.get("max_active_context_tokens", DEFAULT_MAX_ACTIVE_CONTEXT_TOKENS)
+    if type(cap) is not int or cap < 0:
+        raise ValueError("agents.max_active_context_tokens 必须是非负整数；0 表示只按模型窗口触发")
     ratio = agents.get("token_compression_ratio", .3)
     if isinstance(ratio, bool) or not isinstance(ratio, (float, int)) or not 0 < ratio < 1:
         raise ValueError("agents.token_compression_ratio 必须在 0 和 1 之间")
@@ -433,6 +447,7 @@ def load_config(user: str, root: Path | None = None) -> dict[str, Any]:
     from run.config import user_dir
 
     global_config = read_yaml_object(base / "config" / "global_config.yaml")
+    memory_review_times(global_config)
     user_config = read_yaml_object(
         user_dir(user, base) / "user_config.yaml", allow_empty=True
     )

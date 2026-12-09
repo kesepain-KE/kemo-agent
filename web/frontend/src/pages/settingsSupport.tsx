@@ -38,7 +38,7 @@ export interface UserConfigDraft {
 }
 
 export interface GlobalConfigDraft {
-  agents: { token_limit: number; token_compression_ratio: number; output_reserve: number }
+  agents: { token_limit: number; max_active_context_tokens: number; token_compression_ratio: number; output_reserve: number }
   memory: { prompt_injection: boolean }
   tools: { timeout: number; consecutive_identical_call_limit: number; invalid_tool_arguments_retries: number }
   history: { consecutive_tool_fail_limit: number }
@@ -245,6 +245,7 @@ export function buildGlobalDraft(config: Record<string, unknown>): GlobalConfigD
   return {
     agents: {
       token_limit: numberValue(agents.token_limit, 1_000_000),
+      max_active_context_tokens: numberValue(agents.max_active_context_tokens, 272000),
       token_compression_ratio: numberValue(agents.token_compression_ratio, 0.3),
       output_reserve: numberValue(agents.output_reserve, 8192),
     },
@@ -280,7 +281,7 @@ export function buildGlobalDraft(config: Record<string, unknown>): GlobalConfigD
       congestion_threshold_ratio: numberValue(cron.congestion_threshold_ratio, 0.2),
     },
     agent_runtime: {
-      default_timeout: numberValue(agentRuntime.default_timeout, 600),
+      default_timeout: numberValue(agentRuntime.default_timeout, 1800),
       queue_maxsize: numberValue(agentRuntime.queue_maxsize, 50),
     },
   }
