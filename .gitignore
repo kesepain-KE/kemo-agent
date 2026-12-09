@@ -26,6 +26,7 @@ desktop.ini
 *.log
 cron/task_cron_system/log/
 /runtime/
+/store/data/
 !template/user/runtime/
 !template/user/runtime/.gitkeep
 

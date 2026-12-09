@@ -30,6 +30,7 @@ MODULE_NAME = "core"
 
 DIRECTORIES = (
     "run",
+    "store/runtime",
     "provider",
     "template",
     "tests",

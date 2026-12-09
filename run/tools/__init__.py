@@ -242,6 +242,7 @@ def apply_runtime_tool_policy(
     config: dict[str, Any],
     *,
     allowed_permissions: set[str] | None = None,
+    allow_run_todo: bool = False,
 ) -> ToolRegistry:
     """Apply global runtime switches that control individual registered tools."""
 
@@ -260,6 +261,8 @@ def apply_runtime_tool_policy(
     from run.config import interactive_decisions_enabled
     if not interactive_decisions_enabled(config):
         names.discard("user_decision")
+    if not allow_run_todo:
+        names.discard("todo")
     configured_permissions = set(source_policy.plugin_permissions)
     if allowed_permissions is None:
         allowed_permissions = configured_permissions

@@ -22,6 +22,7 @@ BLOCKED_PREFIXES = {
     ".ruff_cache/": "Python 检查缓存",
     "cron/task_cron_system/log/": "Cron 运行日志",
     "runtime/": "结构化运行日志数据库",
+    "store/data/": "能力市场运行数据与凭据",
     "开发临时目录/": "本地开发工作区",
 }
 

@@ -395,7 +395,7 @@ def _interactive_command(
         from run.scheduler import CronStore
         store = CronStore(root, user)
         try:
-            store.update(argument, lambda t: {**t, "status": "paused"})
+            store.update(argument, lambda t: {**t, "status": "paused"}, require_idle=True)
             print(f"已暂停定时任务 {argument}。", file=stdout)
         except Exception as exc:
             print(f"暂停失败：{exc}", file=stdout)
@@ -412,7 +412,7 @@ def _interactive_command(
             t["next_run_at"] = compute_next_run(t)
             return t
         try:
-            store.update(argument, _resume)
+            store.update(argument, _resume, require_idle=True)
             print(f"已恢复定时任务 {argument}。", file=stdout)
         except Exception as exc:
             print(f"恢复失败：{exc}", file=stdout)
@@ -424,7 +424,7 @@ def _interactive_command(
         from run.scheduler import CronStore
         store = CronStore(root, user)
         try:
-            store.update(argument, lambda t: {**t, "status": "cancelled"})
+            store.update(argument, lambda t: {**t, "status": "cancelled"}, require_idle=True)
             print(f"已取消定时任务 {argument}。", file=stdout)
         except Exception as exc:
             print(f"取消失败：{exc}", file=stdout)

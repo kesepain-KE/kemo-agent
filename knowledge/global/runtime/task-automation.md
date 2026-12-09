@@ -10,14 +10,16 @@
 |---|---|---|
 | `expand_update.json` | 按适用配置刷新拓展 | 未授权、未激活或关闭采集的连接不因定时器获得访问权 |
 | `perception_update.json` | 刷新感知出口 | 文件重读不等于重新采集；失败不能伪造更新时间 |
-| `memory_periodic_scan.json` | 周期扫描与待处理补偿 | 是否提取受 memory.extraction_mode 等配置及候选状态约束 |
-| `memory_daily_consolidate.json` | 每日整理与维护 | 不是每个日期无条件改写所有记忆 |
+| `memory_periodic_scan.json` | 重建临时重要记忆视图 | 只写热画像正文与来源，不删改分层碎片 |
+| `memory_daily_consolidate.json` | 扫描同层重复候选，重试已确认的 Markdown 导出 | 保留原任务 ID；不自动合并或确认事实替代 |
 | `memory_promotion.json` | 审阅到期/达到条件的临时记忆并推进晋升、归档 | 阈值来自有效 memory.tiers；按实际存储与审阅规则，不由主智能体手动搬库 |
 | `session_lifecycle_sweep.json` | 空闲会话、空会话、租约与遗留状态巡检 | 活跃执行与租约受保护，不能只按时间删状态 |
 
 这些动作依赖 RuntimeHost/调度运行、对应任务启用、配置/用户适用、执行成功以及必要的跨进程 lease。
 定义存在、状态 enabled 或已到 next_run_at 都不等于动作已完成，应核对实际日志与结果；任务重启、
 deadline 和失败退避仍按下文状态机约束。频率来自有效配置与系统任务定义，不在手册另造固定周期。
+
+记忆碎片整理按 `agents.daily_memory_review_time` 中的北京时间时点执行。恢复时跨过多个到期时点至多补一次，再推进到下一未来时点。定时扫描、网页扫描和确认合并共用同一用户的跨进程租约。
 
 仓库 `cron.session_idle_close_seconds` 为 5400 秒，实际用户配置可覆盖；Web 空会话清理宽限由
 `run/history/web_lifecycle.py::WEB_EMPTY_GRACE_SECONDS` 定义为 90 秒。空闲归档与 Web 空会话
@@ -26,6 +28,12 @@ deadline 和失败退避仍按下文状态机约束。频率来自有效配置�
 ## 定时任务创建规则
 
 定时任务存储在 `users/<user>/task_cron/cron_<8hex>.json`，由 `CronStore` 校验并由 RuntimeHost 调度。所有用户任务都以北京时间（Asia/Shanghai，`+08:00`）保存和计算。
+
+- `timeout`：正整数秒，范围 1–86400；新任务未指定时继承有效的 `agent_runtime.default_timeout`（全局初始值 1800 秒）。
+- `no_timeout`：布尔值，为 true 时取消 Cron 总执行时限；不能与 `timeout` 同时存在。
+- 更新时省略时限字段会保留原设置；显式传入 `timeout`、`no_timeout=true` 或 `clear_timeout=true` 可替换或恢复继承，三者互斥。
+- 后台调度、前台扫描和手动执行共用单次执行时限。Cron 到点只发取消信号，执行器仍未返回时保持运行态；工具和子代理的独立预算及退出保护不变。系统维护任务不使用用户 Cron 的时限。
+- Cron 执行器返回后，因时限停止的任务记为 `timed_out`，`last_stop_reason=timeout`，不计入成功次数，不自动重跑；宿主主动停止走原有取消路径。开始下一次前应核对可能已产生的副作用。
 
 ### 正确创建管线
 
@@ -72,7 +80,8 @@ deadline 和失败退避仍按下文状态机约束。频率来自有效配置�
   "latest_run_at": "",
   "status": "enabled",
   "created_at": "2026-07-23T13:00:00+08:00",
-  "exec_mode": "agent"
+  "exec_mode": "agent",
+  "timeout": 1800
 }
 ```
 
@@ -90,6 +99,7 @@ deadline 和失败退避仍按下文状态机约束。频率来自有效配置�
 | `exec_mode` | 普通用户任务使用 `agent`；其他模式属于框架内部编排 |
 | `start_date` / `end_date` | 可选的北京时间生效日期，首尾包含 |
 | `max_runs` / `successful_runs` | 可选成功次数上限与框架维护的成功次数 |
+| `timeout` / `no_timeout` | 可选单次执行总时限与不限时开关；省略 timeout 且 no_timeout 不为 true 时继承全局默认 |
 
 Schema 拒绝未知或废弃字段。不要重新引入旧式嵌套 `schedule` 对象；旧文件由存储层读取时迁移。
 
@@ -102,6 +112,7 @@ Schema 拒绝未知或废弃字段。不要重新引入旧式嵌套 `schedule` �
 | `running` | 正在执行 | 否，调度器维护 |
 | `completed` | 单次任务完成 | 否 |
 | `failed` | 最近执行失败；不会被轮询器自动无限重跑，需显式重新启用 | 否 |
+| `timed_out` | 最近执行超时；周期任务需显式重新启用，单次任务需同时重新排期 | 否 |
 | `cancelled` | 已取消的终态 | 否 |
 
 RuntimeHost 重启时把遗留 `running` 用户任务改为 `paused`，清空 `next_run_at` 并标记

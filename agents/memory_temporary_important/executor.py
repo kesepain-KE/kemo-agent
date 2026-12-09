@@ -38,15 +38,10 @@ def execute(context, input_data: dict[str, Any]) -> AgentRunResult:
         raise AgentOutputError("临时重要记忆包含疑似敏感凭据，已拒绝持久化")
 
     featured = result.data.get("featured")
-    reconciliations = result.data.get("permanent_reconciliations")
     if not isinstance(featured, list):
         raise AgentOutputError("memory_temporary_important 输出缺少 featured 数组")
-    if not isinstance(reconciliations, list):
-        raise AgentOutputError(
-            "memory_temporary_important 输出缺少 permanent_reconciliations 数组"
-        )
-    if trigger == "daily_consolidate" and reconciliations:
-        raise AgentOutputError("每日整理不得执行永久记忆协调")
+    if result.data.keys() - {"content", "featured"}:
+        raise AgentOutputError("热画像只允许更新视图，不能协调或删除记忆碎片")
 
     if len(body) > limit:
         raise AgentOutputError(
@@ -61,7 +56,6 @@ def execute(context, input_data: dict[str, Any]) -> AgentRunResult:
             context.runner.config,
             body,
             featured,
-            reconciliations,
         )
     except (ValueError, RuntimeError) as exc:
         raise AgentOutputError(f"临时重要记忆更新失败：{exc}") from exc

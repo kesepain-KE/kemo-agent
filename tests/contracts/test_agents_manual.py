@@ -63,7 +63,7 @@ def test_repository_manual_contract() -> None:
     assert result["passed"], result["errors"]
     assert len(result["inventory"]["plugin"]) >= 19
     assert set(result["inventory"]["agent"]) == {
-        "general_worker", "history_summary", "memory_temporary_important",
+        "capability_installer", "general_worker", "history_summary", "memory_temporary_important",
         "self_improve", "task_plan", "time_plan",
     }
     assert "context_manage" not in result["inventory"]["agent"]

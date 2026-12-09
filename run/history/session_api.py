@@ -240,9 +240,13 @@ def withdraw_last_integration(root, user, source, session_id, *, expected_integr
         if first is None or json.loads(first[0]).get("text") != expected_prompt:
             raise HistoryError("原始输入不匹配，不修改前台")
         # A separate suffix can be withdrawn without changing the earlier summary.
-        if db.execute("SELECT 1 FROM context_cards WHERE session_key=? AND integration_id=? "
-                      "AND (view_kind='summary' OR absorbed_by IS NOT NULL) LIMIT 1",
-                      (key, last["integration_id"])).fetchone():
+        if db.execute(
+            "SELECT 1 FROM context_cards WHERE session_key=? AND integration_id=? "
+            "AND (view_kind='summary' OR absorbed_by IS NOT NULL OR seq <= ("
+            "SELECT seq FROM context_cards "
+            "WHERE session_key=? AND token_active=1 AND view_kind='summary')) LIMIT 1",
+            (key, last["integration_id"], key),
+        ).fetchone():
             raise HistoryError("该轮内容已合并进压缩摘要，无法单独撤回；可发送新消息修正")
         tokens = db.execute("SELECT coalesce(sum(view_tokens),0) FROM context_cards "
                             "WHERE integration_id=? AND token_active=1", (last["integration_id"],)).fetchone()[0]

@@ -39,10 +39,8 @@
 1. 先读取 `important/memory_temporary_important.md`，同时取得 `featured_sources`，作为失败时保持旧视图的依据。
 2. 对 `seven_days`、`one_month`、`half_year` 分别调用 `list(limit=500, offset=0, compact=true, include_content=true, page_char_limit=80000)`；只要 `has_more=true`，就使用返回的 `next_offset` 继续，直到完整覆盖 `total`。列表条目已经包含完整正文，无需再逐条 `get`。分页同时受条目数和字符预算约束；`page_limited_by_chars=true` 只是正常的字符预算截页，继续读取下一页即可。
 3. 对 `permanent` 使用同样的批量正文分页方式完整列出，对每个临时候选做语义覆盖判断。
-4. 永久记忆完全覆盖临时碎片：不进入热画像，输出 `drop_duplicate` 协调项。
-5. 永久记忆只覆盖一部分：输出 `merge_permanent` 协调项，并提供包含旧永久事实与新增稳定事实的完整融合正文；不进入热画像。
-6. 永久记忆未覆盖且符合上方准入条件：写入完整新热画像，并在 `featured` 中登记其 `tier` 与 `filename`。
-7. 不符合准入条件：不进入 `featured`，保持原临时碎片不变。
+4. 永久记忆已经覆盖的内容无需在视图重复；仅把未覆盖、符合准入条件且适用范围明确的内容写入热画像，并在 `featured` 中登记来源。
+5. 当同一主题出现不同路径、规则或近况且无法确认各自适用范围时，不判断哪条是现状。不同环境下的记录不可揉成一个结论。省略有争议的内容，仍可收录同一碎片里的其他有效事实。
 
 ### 内容组织
 
@@ -56,20 +54,20 @@
 
 ### 强制约束
 
-- 禁止调用 `memory_manage add/edit/delete`。子代理只负责读取和返回决策，热画像、来源索引、永久融合及临时副本清理由运行时统一原子持久化。
-- `featured` 是当前热画像的完整来源快照，不是本轮增量；从热画像移除的条目必须同时从 `featured` 移除，使其恢复普通临时 Prompt 注入。
+- 只允许读取碎片，运行时只发布热画像和视图来源，禁止协调、归档、改写或删除来源碎片。
+- `featured` 是当前热画像的完整来源快照，不是本轮增量。普通分层记忆独立注入，不受 `featured` 的取舍影响。
 - 热画像正文尽量控制在 `memory.important_memory_max_chars`（默认 20000 字符）以内；该值只是 Prompt 注入预算。`memory.important_memory_output_max_chars` 是语义独立的模型输出防失控硬上限，当前默认同为 20000 字符，超过时运行时会整体拒绝。不得收录没有对应临时源碎片的事实。
-- 任一层未能沿 `next_offset` 读取到 `has_more=false`，或各页累计条目数与 `total` 不一致时，不得输出任何永久协调项；返回原热画像和原 `featured_sources`，避免基于不完整数据清理记忆。单个中间页的 `truncated=true` 仅表示还有下一页，不等同于最终数据不完整。
+- 任一层未能沿 `next_offset` 读取到 `has_more=false`，或各页累计条目数与 `total` 不一致时，返回原热画像和原 `featured_sources`。单个中间页的 `truncated=true` 仅表示还有下一页。
 - 临时源碎片进入热画像后不得删除，仍继续走 `7d→30d→180d→permanent` 生命周期。
 - 巡检不得对全部碎片逐条 `get`；`get` 仅用于读取当前热画像及确需复核的少量单条。
 
 ---
 
-## 二、操作 B：每日整理
+## 二、操作 B：手动精简热画像
 
 ### 触发条件
 
-每天到达 `global_config.yaml → agents.daily_memory_review_time`（默认 `02:00`，北京时间）时触发。主智能体也可以传入 `{"trigger": "daily_consolidate"}` 主动触发。
+用户明确要求时，主智能体传入 `{"trigger": "daily_consolidate"}` 主动触发。定时碎片整理只发现重复候选、重试已确认的归档导出，不经过这个分支。
 
 ### 流程
 
@@ -78,7 +76,6 @@
 3. 优先保证信息完整与可读，再考虑精简；不得超过 20000 字符输出硬上限。
    接近上限时优先压缩重复表述，不删具体细节。
 4. 输出正文仍保留的完整 `featured` 来源；被移除条目的来源也必须移除。
-5. 每日整理的 `permanent_reconciliations` 必须为空数组。
 
 ---
 
@@ -89,31 +86,15 @@
   "content": "完整的新热画像 Markdown 正文",
   "featured": [
     {"tier": "seven_days", "filename": "用户沟通偏好.md"}
-  ],
-  "permanent_reconciliations": [
-    {
-      "action": "drop_duplicate",
-      "tier": "one_month",
-      "filename": "重复偏好.md",
-      "permanent_filename": "用户偏好.md"
-    },
-    {
-      "action": "merge_permanent",
-      "tier": "half_year",
-      "filename": "偏好新增细节.md",
-      "permanent_filename": "用户偏好.md",
-      "content": "融合后的完整永久记忆正文"
-    }
   ]
 }
 ```
 
-- 三个字段始终必填；无内容时分别返回占位正文和空数组。
+- 两个字段始终必填；无内容时返回占位正文和空来源数组。
 - `featured` 只能引用当前三层临时记忆中真实存在的文件。
-- 永久协调只能由 `periodic_scan` 输出；每日整理必须返回空数组。
 - 即使无内容也不得删除或清空 `memory_temporary_important.md`。
 - 正文接近 20000 字符时优先压缩重复表述、保留具体细节；超过 20000 字符会被拒绝，下一次巡检再按正常完整数据重新整理。
-- `featured`、永久协调来源和永久目标必须复制工具结果中的真实文件名。运行时只会对同层唯一且高置信度的轻微笔误自动纠正；模糊或低置信度名称仍会拒绝，禁止依赖猜测。
+- `featured` 必须复制工具结果中的真实文件名。运行时只会对同层唯一且高置信度的轻微笔误自动纠正；模糊或低置信度名称仍会拒绝，禁止依赖猜测。
 
 ---
 

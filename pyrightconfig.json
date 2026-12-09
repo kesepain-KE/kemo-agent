@@ -19,6 +19,7 @@
     "setup.py",
     "skills",
     "start_web.py",
+    "store/runtime",
     "template",
     "tests",
     "update",

@@ -20,7 +20,7 @@ from license_assets import check_release_files
 from vendor_fd import EXECUTABLES as FD_EXECUTABLES, REQUIRED as FD_FILES
 
 ROOT = Path(__file__).resolve().parent.parent
-DIRECTORIES = {'run', 'provider', 'plugins', 'agents', 'config', 'cron', 'message', 'knowledge', 'expand', 'sense', 'skills', 'template', 'tests', 'update', 'web', 'deploy'}
+DIRECTORIES = {'run', 'provider', 'plugins', 'agents', 'config', 'cron', 'message', 'knowledge', 'expand', 'sense', 'skills', 'template', 'tests', 'update', 'web', 'deploy', 'store'}
 ROOT_FILES = {'version.json', 'cli.py', 'events.py', 'setup.py', 'update.py', 'requirements.txt', 'requirements-dev.txt', 'agents.md', 'kemo.yaml.example', 'LICENSE', 'kemo-agent.ico', 'kemo-agent.jpg', 'kemo-web-UI.png', 'readme.md', 'README.md', 'README_EN.md', 'restart.py', 'start_web.py', 'user_create.py'}
 
 
@@ -31,6 +31,8 @@ def publishable(name: str, *, user_plugins: tuple[str, ...] = ()) -> bool:
     if preserved_seed(name):
         return True
     parts = Path(name).parts
+    if parts[0] == 'store' and parts[:2] != ('store', 'runtime'):
+        return False
     if parts[0] not in DIRECTORIES and name not in ROOT_FILES:
         return False
     if protected(name, user_plugins):

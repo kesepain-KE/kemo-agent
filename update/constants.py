@@ -55,6 +55,7 @@ KEMO_BRIDGE_RUNTIME_FILES = (
 # while restoring one.
 RUNTIME_EXCLUDES = (
     "users/",
+    "store/data/",
     "skills/",
     "runtime/",
     "tmp/",
@@ -114,6 +115,7 @@ BACKUP_ABSENT_FILE_MARKERS = {
 # separately through RUNTIME_EXCLUDES and board-specific merge rules.
 ROLLBACK_MANAGED_PATHS = (
     "run",
+    "store/runtime",
     "provider",
     "cron",
     "template",

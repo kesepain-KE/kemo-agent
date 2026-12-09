@@ -1,6 +1,8 @@
 # Kemo · 个人智能操作手册
 
-当前稳定版本：`kemo-agent 2.1.0`（源码定档；配套 `kemo-adapter-api 2.1.0`）
+当前稳定版本：`kemo-agent 2.2.0`（源码定档；配套 `kemo-adapter-api 2.1.0`）
+
+2.2.0：Web 新增能力市场与记忆整理。主对话的 `todo` 清单随动态上下文更新，有未完成事项时不能按成功收尾。记忆整理可回查原话、区分现状与历史，经用户确认后归档同层重复碎片；定时整理支持多个时点。
 
 2.1.0：托管且可取消的本地子智能体模型循环无总时限，工具上限 `0` 即不限，复用 CardStream 压缩。Web 会话保护见 `run/history/web_execution.py`；归档保留原 ID，可显式重开。
 
@@ -55,6 +57,7 @@
 - **想改配置、人格或手册**：配置参考 `knowledge/global/engineering/configuration-reference.md` · 提示词撰写规范 `knowledge/global/engineering/prompt-authoring-standard.md`
 - **想查数据存在哪、工程上怎么动**：知识与用户数据 `knowledge/global/engineering/knowledge-and-user-data.md` · 工程操作 `knowledge/global/engineering/engineering-operations.md`
 - **想开发插件、感知或拓展**：模块开发 `knowledge/global/modules/module-development.md` · 插件开发 `knowledge/global/modules/plugin-development.md`
+- **想接入能力市场**：索引、问卷和安全边界见 `knowledge/global/web/capability-market.md`；安装前由用户在网页确认，代理不代为授权。
 - **想查子智能体、网页或部署**：子智能体任务协作 `knowledge/global/runtime/agent-task-coordination.md` · 前端约定 `knowledge/global/web/frontend-conventions.md` · 部署与发布 `knowledge/global/release/deployment-and-release.md`
 
 ## 6. 动手办事时，我死守哪些边界

@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kesepain-KE/kemo-agent"><img src="https://img.shields.io/badge/version-2.1.0-blue" alt="version"></a>
+  <a href="https://github.com/kesepain-KE/kemo-agent"><img src="https://img.shields.io/badge/version-2.2.0-blue" alt="version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-green.svg" alt="license"></a>
   <a href="https://kesepain-ke.github.io/kemo-agent-doc/"><img src="https://img.shields.io/badge/docs-online-5966d9?logo=readthedocs&logoColor=white" alt="在线文档"></a>
 </p>
@@ -172,7 +172,7 @@ kemo-agent 并不试图成为一个无所不能、替用户做出所有决定的
 
 ## 当前状态
 
-当前版本 `2.1.0`，兼容 Kemo 网关 `2.1.0`。
+当前版本 `2.2.0`，兼容 Kemo 网关 `2.1.0`。
 
 2.0.0 是破坏性更新：CardStream、YAML 配置与模块热加载、真实路径知识库。
 完整变更与功能清单见 [Releases](https://github.com/kesepain-KE/kemo-agent/releases)

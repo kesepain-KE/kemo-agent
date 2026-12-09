@@ -100,6 +100,8 @@ def test_source_inventory_includes_the_bundled_tokenizer_license():
             assert checksum((ROOT / path).read_bytes()) == digest, path
     assert publishable(NOTICES_PATH)
     assert not publishable('THIRD_PARTY_NOTICES.md')
+    assert publishable('store/runtime/service.py')
+    assert not publishable('store/data/users/alice/private.yaml')
     assert source['third-party-notices.txt'] == lf((ROOT / NOTICES_PATH).read_bytes())
     data = {row['id']: row for row in rows}
     assert data['vendored-simple']['license_choice'] == 'MIT'

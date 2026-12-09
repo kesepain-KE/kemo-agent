@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 import yaml
 
-from run.config import natural_path_key
+from run.config import DEFAULT_AGENT_TIMEOUT_SECONDS, natural_path_key
 from run.infra import cached_read_text
 
 
@@ -25,7 +25,7 @@ _LOOSE_OBJECT_SCHEMA = {"type": "object", "additionalProperties": True}
 _BUILTIN_DEFAULTS: dict[str, dict[str, str]] = {
     "memory_temporary_important": {
         "execution": "background_serial",
-        "write_policy": "user_memory",
+        "write_policy": "derived_cache",
         "model_profile": "cheap",
     },
     "self_improve": {
@@ -354,13 +354,13 @@ def _read_agent_timeout(root: Path) -> float:
         config_path = root / "config" / "global_config.yaml"
         if config_path.is_file():
             config = yaml.safe_load(cached_read_text(config_path, "utf-8-sig"))
-            value = (config.get("agent_runtime") or {}).get("default_timeout", 600)
+            value = (config.get("agent_runtime") or {}).get("default_timeout", DEFAULT_AGENT_TIMEOUT_SECONDS)
             timeout = float(value)
             if timeout > 0:
                 return timeout
     except (OSError, UnicodeError, yaml.YAMLError, TypeError, ValueError, AttributeError):
         pass
-    return 600.0
+    return float(DEFAULT_AGENT_TIMEOUT_SECONDS)
 
 
 def _same_directory_file(value: Any, *, field: str, path: Path) -> str:

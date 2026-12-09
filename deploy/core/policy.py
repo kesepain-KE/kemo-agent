@@ -11,7 +11,7 @@ PROTECTED = (
     'users/', 'runtime/', 'tmp/', 'kemo.yaml', '.git/', '.venv/', 'venv/',
     '.kemo-deploy/', '.kemo-install.json', '.update.lock', '.update.maintenance',
     '.backups/', 'message/out/', 'knowledge/global/kemo-graph-storage/',
-    'knowledge/share/',
+    'knowledge/share/', 'store/data/',
     'config/message_config.json',
     'config/module_ui_grants.json',
 )
