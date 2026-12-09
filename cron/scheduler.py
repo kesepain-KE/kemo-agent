@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from cron.executor import execute_cron_task
 from cron.schedule import compute_next_run, is_due
 from provider.factory import create_provider, provider_semaphore_status
-from run.config import system_update_rate
+from run.config import memory_review_times, system_update_rate
 from run.scheduler import CronLogAggregator
 from run.scheduler import (
     SystemCronLease,
@@ -44,7 +44,7 @@ MEMORY_DAILY_SYSTEM_KEY = MEMORY_DAILY_TASK_ID
 MEMORY_PROMOTION_SYSTEM_KEY = MEMORY_PROMOTION_TASK_ID
 
 _PERIODIC_TITLE = "临时重要记忆定时巡检"
-_DAILY_TITLE = "临时重要记忆每日整理"
+_DAILY_TITLE = "记忆碎片整理预览"
 _PROMOTION_TITLE = "记忆碎片到期晋升检查"
 _PERCEPTION_TITLE = "全局感知模块数据采集"
 _EXPAND_TITLE = "拓展模块数据采集"
@@ -78,9 +78,7 @@ def _memory_task_specs(config: dict[str, Any]) -> tuple[dict[str, Any], ...]:
     if interval_seconds < 60:
         raise CronValidationError("agents.important_memory_review_hours 对应间隔不能小于 60 秒")
 
-    daily_time = agents.get("daily_memory_review_time", "02:00")
-    if not isinstance(daily_time, str):
-        raise CronValidationError("agents.daily_memory_review_time 必须是 HH:MM 字符串")
+    times = memory_review_times(config)
 
     return (
         {
@@ -95,9 +93,9 @@ def _memory_task_specs(config: dict[str, Any]) -> tuple[dict[str, Any], ...]:
             "task_id": MEMORY_DAILY_TASK_ID,
             "title": _DAILY_TITLE,
             "type": "daily",
-            "time": daily_time,
+            "times": times,
             "exec_mode": "system",
-            "action": "daily_consolidate",
+            "action": "memory_fragment_defrag",
         },
     )
 
@@ -152,7 +150,7 @@ def _same_schedule(task: dict[str, Any], spec: dict[str, Any]) -> bool:
     if spec["type"] == "recurring":
         return task.get("interval_seconds") == spec["interval_seconds"]
     if spec["type"] == "daily":
-        return task.get("time") == spec["time"]
+        return (task.get("times") or [task.get("time")]) == spec["times"]
     return True
 
 
@@ -171,7 +169,7 @@ def _reconcile_system_task(
         if spec["type"] == "recurring":
             draft["interval_seconds"] = spec["interval_seconds"]
         elif spec["type"] == "daily":
-            draft["time"] = spec["time"]
+            draft["times"] = spec["times"]
         draft["next_run_at"] = compute_next_run(draft, after=now)
         return store.create(
             normalize_task(
@@ -181,7 +179,7 @@ def _reconcile_system_task(
                 user="",
                 type=spec["type"],
                 interval_seconds=spec.get("interval_seconds"),
-                time=spec.get("time"),
+                times=spec.get("times"),
                 next_run_at=draft["next_run_at"],
                 exec_mode=spec["exec_mode"],
                 action=spec["action"],
@@ -197,6 +195,7 @@ def _reconcile_system_task(
     changed = (
         inactive
         or schedule_changed
+        or (spec["type"] == "daily" and "time" in current)
         or current.get("title") != spec["title"]
         or current.get("exec_mode") != spec["exec_mode"]
         or current.get("action") != spec["action"]
@@ -215,10 +214,11 @@ def _reconcile_system_task(
         })
         task.pop("interval_seconds", None)
         task.pop("time", None)
+        task.pop("times", None)
         if spec["type"] == "recurring":
             task["interval_seconds"] = spec["interval_seconds"]
         elif spec["type"] == "daily":
-            task["time"] = spec["time"]
+            task["times"] = spec["times"]
         if interrupted_pending_confirmation:
             # Startup recovery is an explicit confirmation boundary.  Do not
             # turn an interrupted system task back on merely because its
@@ -239,7 +239,7 @@ def ensure_memory_maintenance_tasks(
     root: Path,
     config: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    """创建或校准两个临时重要记忆维护任务。"""
+    """校准热画像巡检和记忆碎片整理预览。"""
     store = CronStore(root, "__system__", system=True)
     tasks = store.list_tasks()
     by_id = {task.get("task_id"): task for task in tasks}
@@ -664,16 +664,19 @@ class CronScheduler:
                         self.on_error(user, exc)
             try:
                 latest_run_at = now.astimezone(BEIJING).isoformat()
+                defrag = action == "memory_fragment_defrag"
                 state = update_cron_runtime(
                     self.root,
                     "__system__",
                     True,
                     task_id,
                     latest_run_at=latest_run_at,
-                    next_run_at=compute_next_run(task, after=now),
+                    next_run_at=compute_next_run(
+                        task, after=max(now, datetime.now(BEIJING)) if defrag else now,
+                    ),
                     status="enabled",
                 )
-                if task_had_error or runtime_checkpoint_due(
+                if defrag or task_had_error or runtime_checkpoint_due(
                     state, self._runtime_checkpoint_seconds
                 ):
                     self._persist_runtime_state(state)

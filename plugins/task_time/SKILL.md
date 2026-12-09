@@ -42,6 +42,16 @@
 
 `daily` / `weekly` / `monthly` 可用 `times` 设置每日多个时刻；所有重复任务都可用 `start_date`、`end_date` 设置首尾包含的北京时间生效日期，并用 `max_runs` 限制成功执行次数。
 
+## 单次执行超时
+
+- `timeout`：1–86400 秒的整数；创建或更新时显式设置任务级总时限。
+- `no_timeout=true`：取消 Cron 总执行时限，不能与 `timeout` 同时传。
+- 新建时不指定：继承 `agent_runtime.default_timeout`（全局初始值 1800 秒）。更新时不指定：保留当前设置。
+- 更新时 `clear_timeout=true`：恢复继承，不与 `timeout` 或 `no_timeout=true` 同传。
+- 超时发送取消信号，不保证不合作的工具或子代理立即退出；它们仍有自己的预算。
+- 超时后记录 `timed_out` 和 `last_stop_reason=timeout`，不自动重跑。周期任务需显式重新启用；单次任务还需提供新的 `next_run_at`。
+- 自然语言重新排期已超时的单次任务时，将 `time_plan` 输出的新 `next_run_at` 和 `status: "enabled"` 一起提交。重新启用保留 `last_stop_reason` 作为上次停止原因，不代表当前状态。
+
 ## 任务状态
 
 | 状态 | 说明 |
@@ -50,6 +60,7 @@
 | `paused` | 已暂停 |
 | `running` | 正在执行，由 cron 管理 |
 | `failed` | 最近执行失败，由 cron 管理 |
+| `timed_out` | 触发单次执行时限后退出，由 cron 管理 |
 | `completed` | 单次任务已完成，由 cron 管理 |
 
 主智能体通过 `update` 只能设置 `enabled` 或 `paused`；其他运行状态由 cron 模块管理。

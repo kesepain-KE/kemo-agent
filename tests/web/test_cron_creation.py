@@ -71,7 +71,7 @@ class CronCreationApiTests(unittest.TestCase):
         invalid = [
             {"type": {"value": "daily"}}, {"type": ["daily"]}, {"type": None},
             {"status": {"value": "enabled"}}, {"status": ["enabled"]}, {"status": True},
-            *({"status": status} for status in ("running", "completed", "failed", "cancelled")),
+            *({"status": status} for status in ("running", "completed", "failed", "cancelled", "timed_out")),
             {"prompt": ""}, {"prompt": "  "}, {"prompt": {}}, {"title": []},
             {"time": "03:30:00"}, {"time": "25:00"}, {"time": {}},
             {"times": "09:00"}, {"times": []}, {"times": [["09:00"]]},
@@ -79,6 +79,8 @@ class CronCreationApiTests(unittest.TestCase):
             {"weekdays": [1]}, {"month_days": [1]}, {"interval_seconds": 60},
             {"start_date": []}, {"end_date": True}, {"max_runs": True},
             {"max_runs": 0}, {"max_runs": 1.5},
+            {"timeout": True}, {"timeout": 0}, {"timeout": 86401}, {"timeout": 1.5},
+            {"no_timeout": "true"}, {"timeout": 60, "no_timeout": True}, {"clear_timeout": True},
             {"user": "bob"}, {"exec_mode": "system"}, {"task_id": "cron_12345678"},
             {"schedule": {"type": "daily"}}, {"typo": True},
         ]
@@ -157,3 +159,51 @@ class CronCreationApiTests(unittest.TestCase):
         execute.assert_called_once()
         self.assertEqual(execute.call_args.kwargs["task_id"], task_id)
         self.assertEqual(execute.call_args.kwargs["user"], "alice")
+
+    def test_timeout_write_modes_preserve_schedule_and_prevent_active_edits(self) -> None:
+        response = self.create({**self.base, "timeout": 75})
+        self.assertEqual(response.status_code, 200, response.text)
+        task = response.json()["cron_task"]
+        self.assertEqual(task["timeout"], 75)
+        endpoint = f"/api/users/alice/tasks/crons/{task['task_id']}"
+        for body, expected in (
+            ({"title": "Renamed"}, {"timeout": 75}),
+            ({"no_timeout": True}, {"no_timeout": True}),
+            ({"timeout": 86400}, {"timeout": 86400}),
+            ({"clear_timeout": True}, {}),
+        ):
+            with self.subTest(body=body):
+                response = self.request("PUT", endpoint, body)
+                self.assertEqual(response.status_code, 200, response.text)
+                detail = self.request("GET", endpoint).json()["cron_task"]
+                self.assertEqual({key: detail[key] for key in ("timeout", "no_timeout") if key in detail}, expected)
+                self.assertEqual(detail["next_run_at"], task["next_run_at"])
+        response = self.request("PUT", endpoint, {"no_timeout": True, "clear_timeout": True})
+        self.assertEqual(response.status_code, 400, response.text)
+        store = CronStore(self.root, "alice")
+        store.update(task["task_id"], lambda row: {**row, "status": "running", "attempt_id": "in-flight"})
+        self.assertEqual(self.request("PUT", endpoint, {"timeout": 60}).status_code, 409)
+        self.assertEqual(self.request("DELETE", endpoint).status_code, 409)
+        self.assertEqual(store.read(task["task_id"])["attempt_id"], "in-flight")
+
+    def test_timed_out_once_requires_new_schedule_to_reenable(self) -> None:
+        store = CronStore(self.root, "alice")
+        task = store.create(normalize_task(
+            title="Timed out", prompt="Fixture only", user="alice", type="once",
+            status="timed_out", last_stop_reason="timeout", timeout=10,
+        ))
+        endpoint = f"/api/users/alice/tasks/crons/{task['task_id']}"
+        edited = self.request("PUT", endpoint, {"no_timeout": True})
+        self.assertEqual(edited.status_code, 200, edited.text)
+        detail = edited.json()["cron_task"]
+        self.assertEqual((detail["status"], detail["last_stop_reason"], detail["next_run_at"]),
+                         ("timed_out", "timeout", ""))
+        self.assertEqual(self.request("PUT", endpoint, {"status": "enabled"}).status_code, 400)
+        past = {"status": "enabled", "next_run_at": "2020-01-01T09:00:00+08:00"}
+        self.assertEqual(self.request("PUT", endpoint, past).status_code, 400)
+        self.assertEqual(store.read(task["task_id"])["status"], "timed_out")
+        response = self.request("PUT", endpoint, {"status": "enabled", "next_run_at": "2035-01-01T09:00:00+08:00"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["cron_task"]["status"], "enabled")
+        self.assertEqual(response.json()["cron_task"]["last_stop_reason"], "timeout")
+        self.assertTrue(store.read(task["task_id"])["no_timeout"])

@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from run.agents import AgentOutputError, AgentRunResult
+from run.scheduler import CronValidationError, cron_timeout_fields
 
 VALID_ACTIONS = frozenset({"create", "edit", "delete"})
 VALID_TYPES = frozenset({"recurring", "daily", "weekly", "monthly", "once"})
@@ -82,6 +83,20 @@ def execute(context, input_data: dict[str, Any]) -> AgentRunResult:
     max_runs = result.data.get("max_runs")
     if max_runs not in (None, 0) and (isinstance(max_runs, bool) or not isinstance(max_runs, int) or max_runs < 1):
         raise AgentOutputError("time_plan max_runs 必须是 >= 1 的整数")
+
+    try:
+        cron_timeout_fields(result.data, current=input_data.get("existing_task") if action == "edit" else None)
+    except CronValidationError as exc:
+        raise AgentOutputError(str(exc)) from exc
+
+    if "status" in result.data:
+        task = input_data.get("existing_task")
+        if (
+            action != "edit" or not isinstance(task, dict) or task.get("status") != "timed_out"
+            or task.get("type") != "once" or task_type != "once" or result.data["status"] != "enabled"
+            or not isinstance(when := result.data.get("next_run_at"), str) or not when.strip()
+        ):
+            raise AgentOutputError("只有为已超时的单次任务重新排期时，才可输出 status=enabled 和新的 next_run_at")
 
     if not result.data.get("prompt"):
         raise AgentOutputError("time_plan 输出缺少 prompt")

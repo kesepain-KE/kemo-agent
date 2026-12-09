@@ -5,10 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from cron.schedule import compute_next_run
+from cron.schedule import compute_next_run, compute_reenabled_run
 from run.config import validate_user_name
 from run.infra import LogStore
-from run.scheduler import CronConflictError, CronNotFoundError, CronStore, normalize_task
+from run.scheduler import (
+    UNSCHEDULED_STATUSES, CronConflictError, CronNotFoundError, CronStore, cron_timeout_fields, normalize_task,
+)
 
 
 SCHEDULE_TYPES = frozenset({"daily", "weekly", "monthly", "once", "recurring"})
@@ -86,6 +88,9 @@ def _schedule_fields(
     else:
         value = next_run_at or str(existing.get("next_run_at") or "")
         if not value:
+            if existing.get("type") == "once" and existing.get("status") in UNSCHEDULED_STATUSES:
+                fields["next_run_at"] = ""
+                return fields
             raise ValueError("once 任务需要 next_run_at（北京时间 ISO）")
         fields["next_run_at"] = value
 
@@ -99,9 +104,15 @@ def _schedule_fields(
     if selected_max:
         fields["max_runs"] = selected_max
     if task_type != "once":
-        fields["next_run_at"] = compute_next_run(fields)
-        if not fields["next_run_at"]:
-            raise ValueError("调度范围内已经没有可执行时间")
+        schedule = ("type", "time", "times", "weekdays", "month_days", "interval_seconds", "start_date", "end_date")
+        if existing.get("status") in UNSCHEDULED_STATUSES or (
+            existing and all(fields.get(key) == existing.get(key) for key in schedule)
+        ):
+            fields["next_run_at"] = existing["next_run_at"]
+        else:
+            fields["next_run_at"] = compute_next_run(fields)
+            if not fields["next_run_at"]:
+                raise ValueError("调度范围内已经没有可执行时间")
     else:
         checked = compute_next_run(fields)
         if not checked:
@@ -126,6 +137,9 @@ def run(
     end_date: str | None = None,
     max_runs: int | None = None,
     clear_max_runs: bool = False,
+    timeout: int | None = None,
+    no_timeout: bool = False,
+    clear_timeout: bool = False,
     status: str = "",
     query: str = "",
     history_limit: int = 0,
@@ -140,6 +154,7 @@ def run(
     except Exception as exc:
         raise ValueError(str(exc)) from exc
     store = CronStore(root, user)
+    timeout_change = {"timeout": timeout, "no_timeout": no_timeout, "clear_timeout": clear_timeout}
 
     if action == "list":
         tasks = [_summary(task) for task in store.list_tasks()]
@@ -167,6 +182,7 @@ def run(
         return _result(True, task=_summary(task, root=root, history_limit=history_limit))
 
     if action == "create":
+        timeout_fields = cron_timeout_fields(timeout_change)
         if not title.strip() or not prompt.strip():
             raise ValueError("title 和 prompt 不能为空")
         fields = _schedule_fields(
@@ -182,6 +198,7 @@ def run(
             month_days=fields.get("month_days"), start_date=fields.get("start_date", ""),
             end_date=fields.get("end_date", ""), max_runs=fields.get("max_runs"),
             next_run_at=fields["next_run_at"],
+            **timeout_fields,
         )
         try:
             return _result(True, task=_summary(store.create(task)))
@@ -193,6 +210,11 @@ def run(
             raise ValueError("update 需要 task_id")
 
         def mutate(current: dict[str, Any]) -> dict[str, Any]:
+            previous_status = current["status"]
+            timeout_fields = cron_timeout_fields(timeout_change, current=current)
+            current.pop("timeout", None)
+            current.pop("no_timeout", None)
+            current.update(timeout_fields)
             if title.strip():
                 current["title"] = title.strip()
             if prompt.strip():
@@ -214,23 +236,23 @@ def run(
                 current.update(fields)
             if status:
                 current["status"] = status
-                if status == "enabled" and not schedule_changed:
-                    next_value = compute_next_run(current)
-                    if not next_value:
-                        raise ValueError("调度范围内已经没有可执行时间")
-                    current["next_run_at"] = next_value
+                if status == "enabled" and previous_status != "enabled":
+                    current["next_run_at"] = compute_reenabled_run(current, previous_status=previous_status)
             return current
 
         try:
-            return _result(True, task=_summary(store.update(task_id, mutate)))
-        except CronNotFoundError as exc:
+            return _result(True, task=_summary(store.update(task_id, mutate, require_idle=True)))
+        except (CronNotFoundError, CronConflictError) as exc:
             return _result(False, error=str(exc))
 
     if action == "delete":
         if not task_id:
             raise ValueError("delete 需要 task_id")
-        if not store.delete(task_id):
-            return _result(False, error=f"任务不存在: {task_id}")
+        try:
+            if not store.delete(task_id):
+                return _result(False, error=f"任务不存在: {task_id}")
+        except CronConflictError as exc:
+            return _result(False, error=str(exc))
         return _result(True, task_id=task_id, deleted=True)
 
     raise ValueError("未知 action，可选: create / list / get / history / update / delete")

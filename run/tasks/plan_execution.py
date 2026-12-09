@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from events import RunEvent, error_event
-from run.config import load_config
+from run.config import DEFAULT_AGENT_TIMEOUT_SECONDS, load_config
 from run.tasks.errors import PlanError, PlanNotFoundError, PlanValidationError
 from run.tasks.execution_support import (
     PlanExecutionError,
@@ -60,7 +60,7 @@ def execute_plan(
             else ToolRegistry({})
         )
     tool_timeout = float((cfg.get("tools") or {}).get("timeout", 240))
-    agent_timeout = (cfg.get("agent_runtime") or {}).get("default_timeout", 600)
+    agent_timeout = (cfg.get("agent_runtime") or {}).get("default_timeout", DEFAULT_AGENT_TIMEOUT_SECONDS)
 
     store = PlanStore(root, user)
 

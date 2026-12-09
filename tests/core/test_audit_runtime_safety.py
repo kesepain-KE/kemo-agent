@@ -143,29 +143,42 @@ def test_system_scan_deadline_stop_keeps_lease_until_actual_exit(tmp_path, monke
 
 def test_cron_deadline_cancels_but_keeps_live_execution_slot(tmp_path, monkeypatch):
     from cron.scheduler import CronScheduler
-    scheduler = CronScheduler(tmp_path, config={"agent_runtime": {"default_timeout": 1}})
-    entered, release = threading.Event(), threading.Event()
-    seen = []
+    from run.scheduler import CronStore, normalize_task
 
-    def execute(user, task, cancel):
-        seen.append(cancel)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/global_config.yaml").write_text("{}", "utf-8")
+    (tmp_path / "users/alice").mkdir(parents=True)
+    store = CronStore(tmp_path, "alice")
+    task = store.create(normalize_task(title="test", prompt="offline", user="alice", type="recurring"))
+    key = ("alice", task["task_id"])
+    entered, release, reported = threading.Event(), threading.Event(), threading.Event()
+    seen: list[threading.Event] = []
+
+    def execute(*args, cancel_event, **kwargs):
+        seen.append(cancel_event)
         entered.set()
         release.wait(5)
+        return {"status": "completed"}
 
-    report = Mock()
-    monkeypatch.setattr(scheduler, "_execute_user_task", execute)
-    monkeypatch.setattr(scheduler, "_report_execution_error", report)
+    report = Mock(side_effect=lambda *_: reported.set())
+    scheduler = CronScheduler(tmp_path, config={"agent_runtime": {"default_timeout": 1}}, on_error=report)
+    monkeypatch.setattr("cron.executor.handle_request", execute)
     try:
-        assert scheduler._dispatch_user_task("alice", {"task_id": "live"})
+        assert scheduler._dispatch_user_task("alice", task)
         assert entered.wait(2)
         assert seen[0].wait(3)
         assert getattr(seen[0], "stop_reason") == "timeout"
-        assert ("alice", "live") in scheduler._user_executions
-        assert not scheduler._dispatch_user_task("alice", {"task_id": "live"})
+        assert reported.wait(1)
+        assert store.read(task["task_id"])["status"] == "running"
+        assert key in scheduler._user_executions
+        assert not scheduler._dispatch_user_task("alice", task)
     finally:
         release.set()
         scheduler.stop(timeout=3)
     report.assert_called_once()
+    assert isinstance(report.call_args.args[1], TimeoutError)
+    assert key not in scheduler._user_executions
+    assert store.read(task["task_id"])["status"] == "timed_out"
 
 
 def test_cancelled_cron_does_not_count_success_and_recovery_requires_confirmation(tmp_path, monkeypatch):

@@ -37,10 +37,18 @@ class CronHistorySettingsApiTests(unittest.TestCase):
 
                 response = await client.patch(
                     '/api/global-config',
-                    json={'changes': {'agents': {'token_compression_ratio': 0.4}}},
+                    json={'changes': {'agents': {'token_compression_ratio': 0.4, 'max_active_context_tokens': 0}}},
                 )
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(response.json()['config']['agents']['token_compression_ratio'], 0.4)
+                self.assertEqual(response.json()['config']['agents']['max_active_context_tokens'], 0)
+                original = config_path.read_bytes()
+                for invalid in (-1, 0.5, True, '128000'):
+                    response = await client.patch(
+                        '/api/global-config', json={'changes': {'agents': {'max_active_context_tokens': invalid}}}
+                    )
+                    self.assertEqual(response.status_code, 400, invalid)
+                self.assertEqual(config_path.read_bytes(), original)
 
                 for invalid in (-1, 3651, 1.5, True, '7'):
                     response = await client.patch(

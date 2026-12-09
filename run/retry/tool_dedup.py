@@ -9,10 +9,12 @@ from run.retry.recovery import _FILE_LIVE_READ_ACTIONS, _LIVE_READ_ACTIONS
 
 REEXECUTE_ACTIONS = {
     "file": _FILE_LIVE_READ_ACTIONS, **_LIVE_READ_ACTIONS,
-    "memory_manage": frozenset({"list", "get", "search_by_title", "search_by_content", "search_many"}),
+    "memory_manage": frozenset({"list", "get", "search_by_title", "search_by_content", "search_many", "sources"}),
+    "store_manage": frozenset({"inspect"}),
     "task_time": frozenset({"list", "get", "history"}),
     "task_plan": frozenset({"view", "list"}),
     "user_decision": frozenset({"get"}),
+    "todo": frozenset({"get"}),
     "expand_creater": frozenset({"list", "validate"}),
     "sense_creater": frozenset({"list", "validate"}),
     "skill_creater": frozenset({"list", "get", "validate"}),
@@ -35,6 +37,8 @@ BLOCK_ACTIONS = {
         "step_done", "step_fail", "abort", "approve", "pause", "resume",
     }),
     "user_decision": frozenset({"ask", "close"}),
+    "todo": frozenset({"apply", "end"}),
+    "store_manage": frozenset({"apply"}),
     "subagent_dispatch": frozenset({"create", "call", "resume", "split", "cancel", "guide"}),
     "multimodal": frozenset({"generate_image", "generate_speech", "generate_video",
                              "edit_image", "convert_speech"}),
@@ -72,7 +76,7 @@ class AttemptToolDedup:
         self.policies: dict[str, str] = {}
 
     def check(self, name: str, arguments: dict[str, Any], tracker: Any, *,
-              retry_recovery: bool = False
+              retry_recovery: bool = False, repeat_completed: bool = False
               ) -> tuple[dict[str, Any], str, bool, int] | None:
         from run.tools import tool_call_signature
         signature = tool_call_signature(name, arguments)
@@ -86,7 +90,7 @@ class AttemptToolDedup:
                 return _duplicate_blocked_payload(retry=True), "duplicate_blocked", True, count
             if entry.get("retry_failure") and not retry_recovery:
                 self.entries.pop(signature, None)
-            else:
+            elif retry_recovery or not repeat_completed:
                 return (
                     _duplicate_blocked_payload(retry=retry_recovery),
                     "duplicate_blocked", True, count,

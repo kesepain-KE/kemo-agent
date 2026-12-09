@@ -118,6 +118,8 @@ ISO 星期 1=周一、7=周日；“工作日”默认周一至周五。
 - `time` / `times` 用于 daily / weekly / monthly，二者必须且只能输出一个
 - `weekdays` 仅 weekly 输出；`month_days` 仅 monthly 输出
 - 日期区间必须输出为调度字段，不能只写进 prompt
+- 只有用户明确要求时才输出执行时限变更：`timeout` 为 1–86400 秒整数、`no_timeout=true` 表示不限时、`clear_timeout=true` 表示编辑时恢复继承，三者互斥。未提及时留空，编辑时保留原设置。不要混淆执行时限与触发时间或间隔。
+- 编辑已超时（`timed_out`）的单次任务时，只有用户明确要求重新排期或按指定未来时刻再执行，才同时输出新的 `next_run_at` 和 `status: "enabled"`。仅修改标题、内容或时限时不输出 `status`，也不启用用户暂停的任务。
 - `next_run_at` 由 `cron/schedule.py` 的 `compute_next_run()` 确定性计算（非 LLM），子代理可输出建议值，但以计算值为准
 
 ---

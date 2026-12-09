@@ -67,10 +67,11 @@ def _system_result_summary(result: Any) -> dict[str, Any]:
         return {}
     summary: dict[str, Any] = {}
     for key in (
-        "status", "action", "category", "scope", "user", "model", "requested", "reason", "data_changed"
+        "status", "action", "category", "scope", "user", "model", "requested", "reason", "data_changed",
+        "archive_pending",
     ):
         value = result.get(key)
-        if isinstance(value, (str, int, float, bool)) or value is None:
+        if key in result and (isinstance(value, (str, int, float, bool)) or value is None):
             summary[key] = value
     for key in (
         "created", "updated", "failed", "forgotten", "rejected", "deleted", "applied"
@@ -108,24 +109,10 @@ def _system_result_summary(result: Any) -> dict[str, Any]:
     memory_update = result.get("memory_update")
     if isinstance(memory_update, dict):
         featured = memory_update.get("featured")
-        reconciled = memory_update.get("reconciled")
         summary["memory_update"] = {
             "featured": (
                 [str(item) for item in featured[:100]]
                 if isinstance(featured, list)
-                else []
-            ),
-            "reconciled": (
-                [
-                    {
-                        key: str(item.get(key))
-                        for key in ("action", "filename", "permanent_filename")
-                        if item.get(key) is not None
-                    }
-                    for item in reconciled[:100]
-                    if isinstance(item, dict)
-                ]
-                if isinstance(reconciled, list)
                 else []
             ),
         }

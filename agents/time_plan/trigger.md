@@ -100,6 +100,7 @@
 - `interval_seconds` 最小 60 秒
 - 生效区间使用北京时间日期，首尾包含；不要把日期范围只写进 prompt
 - “执行 N 次”输出 `max_runs`，达到后由调度器自动完成
+- 仅在用户要求设置或修改单次执行总时限时输出相应字段：指定时长用 `timeout`（1–86400 秒整数），明确不限时用 `no_timeout=true`，明确恢复默认且为编辑时用 `clear_timeout=true`。三者互斥。省略时新任务继承默认，已有任务保留设置。不要把触发间隔当作执行时限。
 - 无法解析返回 `action=skip`
 - 继承主会话上下文
 
@@ -112,3 +113,5 @@
 - **主智能体的职责**：识别需求类型；用户自然语言创建或修改定时任务时先调用 `time_plan`，再把输出交给 `task_time`；只有程序已经确定完整参数时才可直接调用 `task_time`。
 
 编辑已有任务时，应先用 `task_time get` 读取当前任务，并把现有任务和修改要求交给 `time_plan`。主智能体不得绕过 `time_plan`，自行猜测 `type`、`time`、`interval_seconds` 或 `next_run_at`。
+
+用户明确要求重新排期已超时的单次任务时，将草案中的新 `next_run_at` 和 `status: "enabled"` 一起传给 `task_time update`。若只修改内容或时限，不自行附加启用状态。

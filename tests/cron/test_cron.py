@@ -7,13 +7,14 @@ import json
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
-from cron.executor import execute_cron_task
+from cron.executor import cron_task_timeout, execute_cron_task
 from cron.schedule import compute_next_run, is_due
 from cron.scheduler import (
     CronScheduler,
@@ -26,8 +27,8 @@ from cron.scheduler import (
     ensure_perception_task,
     ensure_session_sweep_task,
 )
-from cron.service import edit_cron_task, generate_cron_task
-from run.scheduler import CronConflictError, CronStore, CronValidationError, normalize_task
+from cron.service import CronGenerationError, edit_cron_task, generate_cron_task
+from run.scheduler import CronConflictError, CronError, CronStore, CronValidationError, normalize_task
 from run.infra import LogStore
 
 
@@ -72,6 +73,22 @@ class CronStoreTests(unittest.TestCase):
         )
         self.assertEqual(updated["title"], "renamed")
         self.assertEqual(self.store.read(created["task_id"]), updated)
+
+    def test_task_timeout_round_trip_and_validation(self) -> None:
+        created = self.store.create(self._task(timeout=90))
+        self.assertEqual(self.store.read(created["task_id"])["timeout"], 90)
+        unlimited = self.store.create(self._task(no_timeout=True))
+        self.assertTrue(self.store.read(unlimited["task_id"])["no_timeout"])
+        self.assertNotIn("timeout", unlimited)
+        for values in ({"timeout": 0}, {"timeout": 86401}, {"timeout": True},
+                       {"timeout": 60, "no_timeout": True}, {"no_timeout": "false"}):
+            with self.subTest(values=values), self.assertRaises(CronValidationError):
+                self.store.create(self._task(**values))
+
+    def test_timed_out_once_can_have_empty_next_run(self) -> None:
+        task = normalize_task(title="once", prompt="x", user="alice", type="once", status="timed_out")
+        self.assertEqual(task["next_run_at"], "")
+        self.assertEqual(self.store.create(task)["status"], "timed_out")
 
     def test_type_specific_fields_are_enforced(self) -> None:
         with self.assertRaises(CronValidationError):
@@ -275,6 +292,28 @@ class CronServiceTests(unittest.TestCase):
         self.assertNotIn("system_key", task)
         self.assertNotIn("schedule", task)
 
+    def test_time_plan_edit_preserves_schedule_and_applies_only_explicit_timeout_selection(self) -> None:
+        task = normalize_task(title="fixture", prompt="test", user="alice", type="recurring",
+                              interval_seconds=60, timeout=90, next_run_at="2030-01-01T03:00:00+08:00")
+        with tempfile.TemporaryDirectory() as directory, patch("cron.service.AgentRunner") as runner:
+            parse = runner.return_value.run
+            root = Path(directory)
+            for change, expected in (
+                ({}, {"timeout": 90}),
+                ({"no_timeout": True}, {"no_timeout": True}),
+                ({"timeout": 300}, {"timeout": 300}),
+                ({"clear_timeout": True}, {}),
+            ):
+                with self.subTest(change=change):
+                    parse.return_value = SimpleNamespace(data={"action": "edit", **change})
+                    before = task["next_run_at"]
+                    task = edit_cron_task(root=root, user="alice", task=task, edit_request="测试变更", config={})
+                    self.assertEqual(task["next_run_at"], before)
+                    self.assertEqual({key: task[key] for key in ("timeout", "no_timeout") if key in task}, expected)
+            parse.return_value = SimpleNamespace(data={"action": "edit", "no_timeout": True, "clear_timeout": True})
+            with self.assertRaisesRegex(CronGenerationError, "不能同时"):
+                edit_cron_task(root=root, user="alice", task=task, edit_request="测试冲突", config={})
+
     def test_edit_can_replace_multiple_times_with_one_time(self) -> None:
         existing = normalize_task(
             title="weekly",
@@ -332,6 +371,49 @@ class ExecutorTests(unittest.TestCase):
         kwargs.update(overrides)
         return self.store.create(normalize_task(**kwargs))
 
+    def test_timeout_precedence_and_no_timeout(self) -> None:
+        self.assertEqual(cron_task_timeout({}, {}), 1800)
+        self.assertEqual(cron_task_timeout({}, {"agent_runtime": {"default_timeout": 45}}), 45)
+        self.assertEqual(cron_task_timeout({"timeout": 90}, {"agent_runtime": {"default_timeout": 45}}), 90)
+        self.assertIsNone(cron_task_timeout({"no_timeout": True}, {}))
+
+    def test_task_override_timeout_marks_timed_out_and_cancels(self) -> None:
+        task = self._create("once", timeout=1)
+
+        def handle(*args, cancel_event, **kwargs):
+            self.assertTrue(cancel_event.wait(4))
+            return {"status": "completed"}
+
+        with patch("cron.executor.handle_request", side_effect=handle):
+            result = execute_cron_task(root=self.root, user="alice", task_id=task["task_id"],
+                                       config={"agent_runtime": {"default_timeout": 60}})
+        self.assertEqual(result["status"], "timed_out")
+        self.assertEqual(result["last_stop_reason"], "timeout")
+        self.assertEqual(result["next_run_at"], "")
+        self.assertEqual(result["successful_runs"], 0)
+        self.assertEqual(self.store.read(task["task_id"])["status"], "timed_out")
+
+    def test_unlimited_attempt_still_honors_external_cancellation(self) -> None:
+        task = self._create(no_timeout=True)
+        parent, passed_deadline = threading.Event(), threading.Event()
+
+        def handle(*args, cancel_event, **kwargs):
+            self.assertFalse(cancel_event.wait(.15))
+            passed_deadline.set()
+            self.assertTrue(cancel_event.wait(4))
+
+        with patch("cron.executor.handle_request", side_effect=handle), ThreadPoolExecutor(1) as pool:
+            future = pool.submit(execute_cron_task, root=self.root, user="alice", task_id=task["task_id"],
+                                 config={"agent_runtime": {"default_timeout": .03}}, cancel_event=parent)
+            try:
+                self.assertTrue(passed_deadline.wait(4))
+                self.assertEqual(self.store.read(task["task_id"])["status"], "running")
+            finally:
+                parent.set()
+            result = future.result(timeout=4)
+        self.assertEqual(result["status"], "cancelled")
+        self.assertEqual(result["last_stop_reason"], "cancelled")
+
     def test_agent_mode_enters_handle_request(self) -> None:
         task = self._create()
         transport_registry = object()
@@ -356,6 +438,7 @@ class ExecutorTests(unittest.TestCase):
         closed.assert_called_once_with(self.root, "alice", request["source"], session_id)
 
     def test_session_sweep_system_task_uses_configured_idle_threshold(self) -> None:
+        (self.root / "users" / "alice").mkdir(parents=True)
         with patch("run.scheduler.session_sweep.sweep_idle_sessions", return_value={"closed": 0}) as sweep:
             result = execute_cron_task(
                 root=self.root,
@@ -372,6 +455,7 @@ class ExecutorTests(unittest.TestCase):
         sweep.assert_called_once_with(self.root, "alice", idle_seconds=7200)
 
     def test_session_sweep_system_task_rejects_too_small_or_invalid_threshold(self) -> None:
+        (self.root / "users" / "alice").mkdir(parents=True)
         with patch("run.scheduler.session_sweep.sweep_idle_sessions", return_value={}) as sweep:
             execute_cron_task(
                 root=self.root, user="alice", task_id="session_lifecycle_sweep",
@@ -481,10 +565,11 @@ class ExecutorTests(unittest.TestCase):
                 root=self.root, user="alice", task_id=task["task_id"], config={},
             )
         runner_type.assert_called_once()
+        self.assertIsInstance(runner.run.call_args.kwargs["cancel_event"], threading.Event)
         runner.run.assert_called_once_with(
             "memory_temporary_important",
             {"trigger": "periodic_scan"},
-            cancel_event=None,
+            cancel_event=runner.run.call_args.kwargs["cancel_event"],
             task_id=task["task_id"],
         )
         handled.assert_not_called()
@@ -493,13 +578,6 @@ class ExecutorTests(unittest.TestCase):
     def test_system_memory_review_exposes_persisted_update_metadata(self) -> None:
         update = {
             "featured": ["important.md"],
-            "reconciled": [
-                {
-                    "action": "drop_duplicate",
-                    "filename": "duplicate.md",
-                    "permanent_filename": "canonical.md",
-                }
-            ],
         }
         runner = SimpleNamespace(
             run=MagicMock(
@@ -852,7 +930,8 @@ class SchedulerTests(unittest.TestCase):
         periodic = next(item for item in first if item["type"] == "recurring")
         daily = next(item for item in first if item["type"] == "daily")
         self.assertEqual(periodic["interval_seconds"], 10800)
-        self.assertEqual(daily["time"], "03:15")
+        self.assertEqual(daily["times"], ["03:15"])
+        self.assertEqual(daily["action"], "memory_fragment_defrag")
         self.assertEqual(periodic["exec_mode"], "system")
         self.assertEqual(periodic["action"], "periodic_scan")
         self.assertEqual(periodic["prompt"], "")
@@ -894,6 +973,55 @@ class SchedulerTests(unittest.TestCase):
             "interrupted_pending_confirmation",
         )
 
+    def test_defrag_schedule_migrates_legacy_time_and_coalesces_missed_slots(self) -> None:
+        from run.config import memory_review_times
+        from run.memory import MemoryStore
+        from run.memory.defrag import latest_duplicate_report
+
+        user_dir = self.root / "users" / "alice"
+        user_dir.mkdir(parents=True)
+        (user_dir / "user_config.yaml").write_text("{}", "utf-8")
+        (self.root / "config").mkdir()
+        config = {"agents": {"daily_memory_review_time": "21:00，02:00, 14:00, 02:00"},
+                  "cron": {"avoid_congestion": False}}
+        (self.root / "config" / "global_config.yaml").write_text(yaml.safe_dump(config), "utf-8")
+        MemoryStore(self.root, "alice", {}).create_fragment("seven_days", "test", "待核对的测试事实")
+        self.assertEqual(memory_review_times({}), ["02:00"])
+        self.assertEqual(memory_review_times(config), ["02:00", "14:00", "21:00"])
+        store = CronStore(self.root, "__system__", system=True)
+        task_id = "memory_daily_consolidate"
+        start = datetime(2026, 12, 8, 0, 0, tzinfo=BEIJING)
+        legacy = normalize_task(task_id=task_id, title="旧巡检", prompt="", user="", type="daily",
+                                time="02:00", next_run_at=start.replace(hour=2).isoformat(),
+                                exec_mode="system", action="daily_consolidate")
+        store.create(legacy)
+        with patch("cron.scheduler.datetime", wraps=datetime) as clock:
+            clock.now.return_value = start
+            ensure_memory_maintenance_tasks(self.root, config)
+            daily = store.read(task_id)
+            self.assertNotIn("time", daily)
+            self.assertEqual(daily["times"], ["02:00", "14:00", "21:00"])
+            self.assertEqual(daily["action"], "memory_fragment_defrag")
+            self.assertEqual(daily["next_run_at"], legacy["next_run_at"])
+
+            # Resume after the previous day's three slots and today's 02:00.
+            clock.now.return_value = start + timedelta(days=1, hours=9, minutes=30)
+            completed = []
+            errors = []
+            scheduler = CronScheduler(self.root, config=config,
+                                      system_actions={"memory_fragment_defrag"}, include_user_tasks=False,
+                                      on_task_executed=lambda user, ident, result: completed.append((user, ident, result)),
+                                      on_error=lambda user, error: errors.append((user, error)))
+            self.assertEqual(scheduler.scan_once(), 1, errors)
+            self.assertEqual(scheduler.scan_once(), 0)
+            self.assertEqual(errors, [])
+            self.assertEqual([(user, ident, r["status"]) for user, ident, r in completed],
+                             [("alice", task_id, "completed")])
+            self.assertIsNotNone(latest_duplicate_report(self.root, "alice")["scanned_at"])
+            path = self.root / "cron" / "task_cron_system" / f"{task_id}.json"
+            self.assertEqual(json.loads(path.read_text("utf-8"))["next_run_at"],
+                             (start + timedelta(days=1, hours=14)).isoformat())
+
     def test_system_summary_keeps_bounded_important_memory_update_diagnostics(self) -> None:
         summary = _system_result_summary(
             {
@@ -901,29 +1029,12 @@ class SchedulerTests(unittest.TestCase):
                 "action": "periodic_scan",
                 "memory_update": {
                     "featured": ["a.md", "b.md"],
-                    "reconciled": [
-                        {
-                            "action": "drop_duplicate",
-                            "filename": "duplicate.md",
-                            "permanent_filename": "canonical.md",
-                            "content": "must not enter logs",
-                        }
-                    ],
+                    "content": "must not enter logs",
                 },
             }
         )
 
-        self.assertEqual(summary["memory_update"]["featured"], ["a.md", "b.md"])
-        self.assertEqual(
-            summary["memory_update"]["reconciled"],
-            [
-                {
-                    "action": "drop_duplicate",
-                    "filename": "duplicate.md",
-                    "permanent_filename": "canonical.md",
-                }
-            ],
-        )
+        self.assertEqual(summary["memory_update"], {"featured": ["a.md", "b.md"]})
         self.assertNotIn("must not enter logs", json.dumps(summary))
 
     def test_system_execution_is_written_to_sqlite(self) -> None:
@@ -1020,6 +1131,46 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(count, 0)
         execute.assert_not_called()
         self.assertEqual(store.read(task["task_id"])["status"], "failed")
+
+    def test_background_timeout_retains_claim_until_exit_and_is_not_replayed(self) -> None:
+        config_dir = self.root / "config"
+        config_dir.mkdir()
+        (config_dir / "global_config.yaml").write_text("agent_runtime: {default_timeout: 30}", "utf-8")
+        user_dir = self.root / "users" / "alice"
+        user_dir.mkdir(parents=True)
+        (user_dir / "user_config.yaml").write_text("agent_runtime: {default_timeout: 0.25}", "utf-8")
+        store = CronStore(self.root, "alice")
+        task = store.create(normalize_task(title="due", prompt="run", user="alice", type="recurring",
+                                          next_run_at="2000-01-01T00:00:00+08:00"))
+        task_id = task["task_id"]
+        deadline_seen, release, exited = threading.Event(), threading.Event(), threading.Event()
+
+        def handle(*args, cancel_event, **kwargs):
+            self.assertTrue(cancel_event.wait(5))
+            deadline_seen.set()
+            self.assertTrue(release.wait(5))
+            return {"status": "completed"}
+
+        scheduler = CronScheduler(self.root, poll_interval=.05, on_task_executed=lambda *_: exited.set())
+        with patch("cron.executor.handle_request", side_effect=handle) as handled:
+            try:
+                scheduler.start()
+                self.assertTrue(deadline_seen.wait(5))
+                self.assertEqual(store.read(task_id)["status"], "running")
+                self.assertFalse(exited.is_set())
+                with self.assertRaisesRegex(CronError, "无法领取"):
+                    execute_cron_task(root=self.root, user="alice", task_id=task_id, config={})
+                release.set()
+                self.assertTrue(exited.wait(5))
+                self.assertEqual(store.read(task_id)["status"], "timed_out")
+                self.assertEqual(scheduler.scan_once(), 0)
+                handled.assert_called_once()
+                runs = LogStore(self.root).list_cron_for_task("alice", task_id, limit=5)
+                self.assertEqual([run["status"] for run in runs], ["timed_out"])
+                self.assertEqual(runs[0]["error"]["type"], "TimeoutError")
+            finally:
+                release.set()
+                scheduler.stop()
 
     def test_scan_system_task_runs_for_every_user_then_advances_once(self) -> None:
         for user in ("alice", "bob"):

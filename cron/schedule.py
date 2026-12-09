@@ -153,6 +153,17 @@ def compute_next_run(
     return candidate.isoformat() if candidate is not None else ""
 
 
+def compute_reenabled_run(task: dict[str, Any], *, previous_status: str) -> str:
+    """超时单次任务不能按已到达的时刻重新领取。"""
+    now = _as_beijing()
+    candidate = compute_next_occurrence(task, after=now)
+    if candidate is None:
+        raise CronValidationError("调度范围内已经没有可执行时间")
+    if previous_status == "timed_out" and task["type"] == "once" and candidate <= now:
+        raise CronValidationError("重新启用单次任务需要未来的执行时刻")
+    return candidate.isoformat()
+
+
 def is_due(next_run_at: str, *, now: datetime | None = None) -> bool:
     """判断 next_run_at 是否已经到达。"""
     if not next_run_at:

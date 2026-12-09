@@ -19,8 +19,10 @@ from run.infra import BoundedReadCache
 BEIJING = ZoneInfo("Asia/Shanghai")
 TASK_ID_RE = re.compile(r"^cron_[0-9a-f]{8}$")
 TASK_STATUSES = frozenset({
-    "enabled", "paused", "running", "completed", "failed", "cancelled",
+    "enabled", "paused", "running", "completed", "failed", "cancelled", "timed_out",
 })
+UNSCHEDULED_STATUSES = frozenset({"completed", "cancelled", "timed_out"})
+MAX_CRON_TIMEOUT_SECONDS = 86400
 TASK_TYPES = frozenset({"once", "daily", "weekly", "monthly", "recurring"})
 MAX_USER_TASKS = 100
 SYSTEM_EXEC_MODE = "system"
@@ -70,6 +72,34 @@ class CronValidationError(CronError):
 
 class CronConflictError(CronError):
     pass
+
+
+def cron_timeout_fields(
+    change: dict[str, Any], *, current: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Validate a timeout selection and return its persisted fields."""
+    timeout = change.get("timeout")
+    no_timeout = change.get("no_timeout", False)
+    clear_timeout = change.get("clear_timeout", False)
+    if timeout is not None and (
+        type(timeout) is not int or not 1 <= timeout <= MAX_CRON_TIMEOUT_SECONDS
+    ):
+        raise CronValidationError(f"timeout 必须是 1 到 {MAX_CRON_TIMEOUT_SECONDS} 秒的整数")
+    for field, value in (("no_timeout", no_timeout), ("clear_timeout", clear_timeout)):
+        if type(value) is not bool:
+            raise CronValidationError(f"{field} 必须是布尔值")
+    if sum((timeout is not None, no_timeout, clear_timeout)) > 1:
+        raise CronValidationError("timeout、no_timeout 和 clear_timeout 不能同时指定")
+    if clear_timeout:
+        if current is None:
+            raise CronValidationError("clear_timeout 仅用于更新")
+        return {}
+    if no_timeout:
+        return {"no_timeout": True}
+    if timeout is not None:
+        return {"timeout": timeout}
+    previous = current or {}
+    return {key: previous[key] for key in ("timeout", "no_timeout") if key in previous}
 
 
 def now_beijing() -> str:
@@ -223,6 +253,7 @@ def _validate_task(data: dict[str, Any], *, system: bool | None = None) -> None:
     end_date = _calendar_date(data.get("end_date"), field="end_date")
     if start_date and end_date and start_date > end_date:
         raise CronValidationError("start_date 不能晚于 end_date")
+    cron_timeout_fields(data)
     max_runs = data.get("max_runs")
     if max_runs is not None and (isinstance(max_runs, bool) or not isinstance(max_runs, int) or max_runs < 1):
         raise CronValidationError("max_runs 必须是 >= 1 的整数")
@@ -239,7 +270,7 @@ def _validate_task(data: dict[str, Any], *, system: bool | None = None) -> None:
         raise CronValidationError("达到 max_runs 的任务必须是 completed 状态")
 
     next_run = data.get("next_run_at")
-    allow_empty_next = status in {"completed", "cancelled"} or (
+    allow_empty_next = status in UNSCHEDULED_STATUSES or (
         status == "paused" and data.get("last_stop_reason") == "interrupted_pending_confirmation"
     )
     normalized_next = _beijing_iso(
@@ -263,6 +294,8 @@ def _validate_task(data: dict[str, Any], *, system: bool | None = None) -> None:
     }
     if system_mode:
         allowed.add("action")
+    else:
+        allowed.update(("timeout", "no_timeout"))
     if task_type == "recurring":
         allowed.add("interval_seconds")
     elif task_type in {"daily", "weekly", "monthly"}:
@@ -298,6 +331,9 @@ def normalize_task(
     created_at: str = "",
     exec_mode: str = "agent",
     action: str | None = None,
+    timeout: int | None = None,
+    no_timeout: bool = False,
+    last_stop_reason: str = "",
 ) -> dict[str, Any]:
     """构造仅包含精简 schema 字段的任务。"""
     now = now_beijing()
@@ -308,9 +344,12 @@ def normalize_task(
     ):
         status = "completed"
         next_run_at = ""
+    allow_empty_next = status in UNSCHEDULED_STATUSES or (
+        status == "paused" and last_stop_reason == "interrupted_pending_confirmation"
+    )
     if (
         type == "once"
-        and status not in {"completed", "cancelled"}
+        and not allow_empty_next
         and (not isinstance(next_run_at, str) or not next_run_at.strip())
     ):
         raise CronValidationError("once 任务需要 next_run_at")
@@ -321,9 +360,9 @@ def normalize_task(
         "user": user.strip() if isinstance(user, str) else user,
         "type": type,
         "next_run_at": _beijing_iso(
-            next_run_at or ("" if status in {"completed", "cancelled"} else now),
+            next_run_at or ("" if allow_empty_next else now),
             field="next_run_at",
-            allow_empty=status in {"completed", "cancelled"},
+            allow_empty=allow_empty_next,
         ),
         "latest_run_at": _beijing_iso(
             latest_run_at,
@@ -341,6 +380,12 @@ def normalize_task(
         task["end_date"] = end_date
     if max_runs is not None:
         task["max_runs"] = max_runs
+    if timeout is not None:
+        task["timeout"] = timeout
+    if no_timeout is not False:
+        task["no_timeout"] = no_timeout
+    if last_stop_reason:
+        task["last_stop_reason"] = last_stop_reason
     if exec_mode == SYSTEM_EXEC_MODE:
         task["action"] = action or ""
     if type == "recurring":
@@ -363,7 +408,12 @@ def _migrate_task(data: dict[str, Any], *, fallback_user: str) -> dict[str, Any]
     schedule = (checked_361 if isinstance(checked_361 := data.get("schedule"), dict) else {})
     task_type = str(data.get("type") or schedule.get("type") or "recurring")
     status = str(data.get("status") or "enabled")
-    next_run_at = data.get("next_run_at") or schedule.get("start_at") or now_beijing()
+    last_stop_reason = str(data.get("last_stop_reason") or "")
+    next_run_at = data.get("next_run_at") or schedule.get("start_at") or (
+        "" if status in UNSCHEDULED_STATUSES
+        or (status == "paused" and last_stop_reason == "interrupted_pending_confirmation")
+        else now_beijing()
+    )
     latest_run_at = data.get("latest_run_at") or data.get("last_run_at") or ""
     created_at = data.get("created_at") or now_beijing()
     interval = data.get("interval_seconds", schedule.get("interval_seconds"))
@@ -393,6 +443,9 @@ def _migrate_task(data: dict[str, Any], *, fallback_user: str) -> dict[str, Any]
         created_at=str(created_at),
         exec_mode=SYSTEM_EXEC_MODE if old_system else str(data.get("exec_mode") or "agent"),
         action=str(data.get("action") or _legacy_system_action(data.get("system_key"), data.get("task_id"))) if old_system else None,
+        timeout=data.get("timeout"),
+        no_timeout=data.get("no_timeout", False),
+        last_stop_reason=last_stop_reason,
     )
 
 
@@ -498,12 +551,15 @@ class CronStore:
         mutator: Callable[[dict[str, Any]], dict[str, Any]],
         *,
         clear_runtime: bool = True,
+        require_idle: bool = False,
     ) -> dict[str, Any]:
         with self._lock:
             path = self._path(task_id)
             if not path.exists():
                 raise CronNotFoundError(f"定时任务不存在：{task_id}")
             current = self._load(path)
+            if require_idle and current["status"] == "running":
+                raise CronConflictError("定时任务仍在执行，暂不能修改")
             updated = mutator(dict(current))
             if not isinstance(updated, dict):
                 raise CronError("mutator 必须返回 dict")
@@ -523,6 +579,8 @@ class CronStore:
                 if (self._system or current.get("status") != "completed"
                         or current.get("exec_mode") == "system" or current != completed_snapshot):
                     return False
+            elif not self._system and self._load(path)["status"] == "running":
+                raise CronConflictError("定时任务仍在执行，暂不能删除")
             path.unlink()
             _LIST_CACHE.invalidate(lambda key: isinstance(key, tuple) and bool(key) and key[0] == os.path.normcase(str(self._dir.resolve())))
             clear_cron_runtime(self.root, self.user, self._system, task_id)

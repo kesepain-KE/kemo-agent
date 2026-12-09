@@ -74,6 +74,17 @@ input_schema:
     clear_max_runs:
       type: boolean
       description: update 时清除最大成功次数限制
+    timeout:
+      type: integer
+      minimum: 1
+      maximum: 86400
+      description: 单次执行总时限（秒）；创建时省略则继承，更新时省略则保留原设置
+    no_timeout:
+      type: boolean
+      description: create/update 时取消 Cron 总时限；不能与 timeout 或 clear_timeout 同时使用
+    clear_timeout:
+      type: boolean
+      description: update 时清除任务级超时设置，恢复继承全局默认
     status:
       type: string
       enum:
@@ -91,8 +102,9 @@ input_schema:
   required:
   - action
   additionalProperties: false
-version: 2.2.0
+version: 2.3.0
 enabled: true
 entrypoint: tool.py:run
 permission: write
+timeout_policy: submission
 origin: builtin

@@ -34,6 +34,22 @@ def execute_memory_promotion(
     return result
 
 
+def execute_memory_defrag(root: Path, user: str, *, cancel_event: threading.Event | None) -> dict[str, Any]:
+    from run.memory import DefragBusyError, scan_duplicates
+
+    if cancel_event is not None and cancel_event.is_set():
+        return {"status": "cancelled", "data_changed": False}
+    try:
+        result = scan_duplicates(root, user)
+    except DefragBusyError:
+        return {"status": "skipped", "reason": "memory_defrag_busy", "data_changed": False}
+    return {
+        "status": "partial" if result["archive_pending"] else "completed",
+        "requested": len(result["pairs"]), "archive_pending": result["archive_pending"],
+        "data_changed": bool(result["pairs"] or result["archive_pending"]),
+    }
+
+
 def execute_memory_review(
     root: Path,
     user: str,
@@ -75,7 +91,6 @@ def execute_memory_review(
             for key in (
                 "featured",
                 "reference_corrections",
-                "reconciled",
                 "created",
                 "updated",
                 "deleted",

@@ -27,27 +27,14 @@ def _dispatch_user_task(self, user, task):
     key = (user, str(task["task_id"]))
     with self._lock:
         maximum = max(1, int((self._config.get("provider_runtime") or {}).get("max_concurrent_requests", 10)))
-        if key in self._user_executions or len(self._user_executions) >= maximum:
+        if self._stop_event.is_set() or key in self._user_executions or len(self._user_executions) >= maximum:
             return False
         cancel = threading.Event()
-        done = threading.Event()
-        timeout = max(1.0, float((self._config.get("agent_runtime") or {}).get("default_timeout", 600)))
-        def watchdog():
-            deadline = time.monotonic() + timeout
-            while not done.wait(.1):
-                if self._stop_event.is_set() or time.monotonic() >= deadline:
-                    setattr(cancel, "stop_reason", "stopped" if self._stop_event.is_set() else "timeout")
-                    cancel.set()
-                    if not self._stop_event.is_set():
-                        self._report_execution_error(user, TimeoutError("Cron deadline exceeded; waiting for real executor exit"))
-                    return
+
         def execute():
-            monitor = threading.Thread(target=watchdog, daemon=True, name="cron-deadline")
-            monitor.start()
             try:
                 self._execute_user_task(user, task, cancel)
             finally:
-                done.set()
                 with self._lock:
                     self._user_executions.pop(key, None)
         worker = threading.Thread(target=execute, daemon=True, name=f"cron-{user}-{task['task_id']}")
@@ -58,12 +45,19 @@ def _dispatch_user_task(self, user, task):
 def _execute_user_task(self, user, task, cancel_event):
     # Keep the scheduler's injection/mocking surface stable.
     from cron import scheduler as runtime
+    from run.config import DEFAULT_AGENT_TIMEOUT_SECONDS
+
     execute_cron_task = runtime.execute_cron_task
     LogStore = runtime.LogStore
     executed = 0
     task_id = str(task["task_id"])
     started_at = datetime.now(BEIJING)
     started = time.monotonic()
+    default_timeout = (self._config.get("agent_runtime") or {}).get("default_timeout", DEFAULT_AGENT_TIMEOUT_SECONDS)
+
+    def report_timeout():
+        self._report_execution_error(user, TimeoutError("定时任务执行超时"))
+
     try:
         result = execute_cron_task(
             root=self.root,
@@ -73,10 +67,12 @@ def _execute_user_task(self, user, task, cancel_event):
             tool_registry_factory=self.tool_registry_factory,
             cancel_event=cancel_event,
             transport_registry=self._transport_registry,
+            default_timeout=default_timeout,
+            on_timeout=report_timeout,
         )
         executed += 1
+        result_status = str(result.get("status") or "completed")
         try:
-            result_status = str(result.get("status") or "completed")
             execution_error = result.get("_execution_error")
             LogStore(self.root).append_cron(
                 {

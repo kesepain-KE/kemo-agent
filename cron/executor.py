@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import json
+import math
 import uuid
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from datetime import datetime
 from run.modules import ModuleSpecError, read_manifest
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from provider.factory import create_provider
-from run.agents import AgentRunner
-from run.config import load_config
+from run.agents import AgentCancelledError, AgentRunner, AgentTimeoutError
+from run.config import DEFAULT_AGENT_TIMEOUT_SECONDS, load_config
 from run.scheduler import CronError, CronStore, CronValidationError, now_beijing
 from run.engine import handle_request
 from run.history import close_session, new_conversation_id, queue_memory_extraction, rename_session
@@ -109,10 +111,11 @@ def _finish_task(store: CronStore, task: dict[str, Any], *, failed: bool, cancel
             raise CronError("执行代际已变化，拒绝旧 attempt 写终态")
         current["latest_run_at"] = now_beijing()
         if cancelled:
-            current["status"] = "cancelled"
+            current["status"] = "timed_out" if stop_reason == "timeout" else "cancelled"
             current["last_stop_reason"] = stop_reason
             current["next_run_at"] = ""
             return current
+        current.pop("last_stop_reason", None)
         if failed:
             current["status"] = "failed"
             return current
@@ -150,6 +153,72 @@ def _revert_claim(store: CronStore, task_id: str) -> dict[str, Any]:
         return store.read(task_id)
 
 
+def cron_task_timeout(
+    task: dict[str, Any], config: dict[str, Any], *, default_timeout: float = DEFAULT_AGENT_TIMEOUT_SECONDS,
+) -> float | None:
+    if task.get("no_timeout") is True:
+        return None
+    if (timeout := task.get("timeout")) is not None:
+        return float(timeout)
+    value = (config.get("agent_runtime") or {}).get("default_timeout", default_timeout)
+    if type(value) not in (int, float) or value <= 0 or not math.isfinite(value):
+        raise CronValidationError("agent_runtime.default_timeout 必须是正有限秒数")
+    return float(value)
+
+
+@contextmanager
+def _cron_cancellation(
+    parent: threading.Event | None, timeout: float | None, *, on_timeout: Callable[[], None] | None = None,
+) -> Iterator[threading.Event]:
+    cancel = threading.Event()
+    finished = threading.Event()
+    lock = threading.Lock()
+    deadline = None if timeout is None else time.monotonic() + timeout
+
+    def request_stop(now: float, *, finishing: bool = False) -> None:
+        with lock:
+            if finished.is_set():
+                return
+            if finishing:
+                finished.set()
+            if cancel.is_set():
+                return
+            if parent is not None and parent.is_set():
+                reason = getattr(parent, "stop_reason", "cancelled")
+            elif deadline is not None and now >= deadline:
+                reason = "timeout"
+            else:
+                return
+            setattr(cancel, "stop_reason", reason)
+            cancel.set()
+        if reason == "timeout" and on_timeout is not None:
+            on_timeout()
+
+    def watch() -> None:
+        while not finished.is_set():
+            now = time.monotonic()
+            request_stop(now)
+            if cancel.is_set():
+                return
+            delay = .05 if parent is not None else 60.
+            if deadline is not None:
+                delay = min(delay, max(0., deadline - now))
+            if finished.wait(delay):
+                return
+
+    monitor = None
+    request_stop(time.monotonic())
+    if not cancel.is_set() and (parent is not None or deadline is not None):
+        monitor = threading.Thread(target=watch, daemon=True, name="cron-deadline")
+        monitor.start()
+    try:
+        yield cancel
+    finally:
+        request_stop(time.monotonic(), finishing=True)
+        if monitor is not None:
+            monitor.join()
+
+
 def _execute_claimed_task(
     *,
     root: Path,
@@ -160,6 +229,8 @@ def _execute_claimed_task(
     tool_registry_factory: Callable[[Path, str], ToolRegistry],
     cancel_event: threading.Event | None,
     transport_registry: Any | None = None,
+    default_timeout: float = DEFAULT_AGENT_TIMEOUT_SECONDS,
+    on_timeout: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     store = CronStore(root, user)
     task_id = task["task_id"]
@@ -167,12 +238,47 @@ def _execute_claimed_task(
         return _revert_claim(store, task_id)
 
     failure: Exception | None = None
-    background_session_id = ""
-    background_source = f"background:cron:{task_id}"
+    stopped = None
     try:
-        exec_mode = task.get("exec_mode", "agent")
-        if exec_mode == "subagent":
-            name, input_data = _parse_subagent_prompt(task["prompt"])
+        timeout = cron_task_timeout(task, config, default_timeout=default_timeout)
+        with _cron_cancellation(cancel_event, timeout, on_timeout=on_timeout) as stopped:
+            if not stopped.is_set():
+                _run_user_attempt(
+                    root=root, user=user, task=task, config=config, provider_factory=provider_factory,
+                    tool_registry_factory=tool_registry_factory, cancel_event=stopped,
+                    transport_registry=transport_registry,
+                )
+    except Exception as exc:
+        failure = exc
+    reason = getattr(stopped, "stop_reason", "cancelled")
+    result = _finish_task(store, task, failed=failure is not None,
+                          cancelled=stopped is not None and stopped.is_set(), stop_reason=reason)
+    if result["status"] == "timed_out":
+        failure = TimeoutError("定时任务执行超时")
+    if failure is not None:
+        result["_execution_error"] = {
+            "type": type(failure).__name__,
+            "message": str(failure)[:1000],
+        }
+    return result
+
+
+def _run_user_attempt(
+    *,
+    root: Path,
+    user: str,
+    task: dict[str, Any],
+    config: dict[str, Any],
+    provider_factory: Callable[[dict[str, Any]], Any],
+    tool_registry_factory: Callable[[Path, str], ToolRegistry],
+    cancel_event: threading.Event,
+    transport_registry: Any | None,
+) -> None:
+    task_id = task["task_id"]
+    exec_mode = task.get("exec_mode", "agent")
+    if exec_mode == "subagent":
+        name, input_data = _parse_subagent_prompt(task["prompt"])
+        try:
             AgentRunner(
                 root,
                 user,
@@ -184,65 +290,60 @@ def _execute_claimed_task(
                 cancel_event=cancel_event,
                 task_id=task_id,
             )
-        elif exec_mode == "function":
-            _execute_internal_function(
-                _parse_function_prompt(task["prompt"]),
-                root=root,
-                user=user,
-                config=config,
-                provider_factory=provider_factory,
-                cancel_event=cancel_event,
-            )
-        else:
-            background_session_id = new_conversation_id()
-            request_payload: dict[str, Any] = {
-                "user": task["user"],
-                "prompt": task["prompt"],
-                "source": background_source,
-                "session_id": background_session_id,
-            }
-            if transport_registry is not None:
-                request_payload["_transport_registry"] = transport_registry
+        except (AgentCancelledError, AgentTimeoutError) as exc:
+            if exc.completion_future is not None:
+                wait((exc.completion_future,))
+            raise
+        return
+    if exec_mode == "function":
+        _execute_internal_function(
+            _parse_function_prompt(task["prompt"]),
+            root=root,
+            user=user,
+            config=config,
+            provider_factory=provider_factory,
+            cancel_event=cancel_event,
+        )
+        return
+    background_session_id = new_conversation_id()
+    background_source = f"background:cron:{task_id}"
+    request_payload: dict[str, Any] = {
+        "user": task["user"],
+        "prompt": task["prompt"],
+        "source": background_source,
+        "session_id": background_session_id,
+    }
+    if transport_registry is not None:
+        request_payload["_transport_registry"] = transport_registry
+    try:
+        handle_request(
+            request_payload,
+            root=root,
+            provider_factory=provider_factory,
+            tool_registry_factory=tool_registry_factory,
+            cancel_event=cancel_event,
+        )
+    finally:
+        try:
             try:
-                handle_request(
-                    request_payload,
-                    root=root,
-                    provider_factory=provider_factory,
-                    tool_registry_factory=tool_registry_factory,
-                    cancel_event=cancel_event,
+                rename_session(
+                    root,
+                    task["user"],
+                    background_source,
+                    background_session_id,
+                    str(task.get("title") or task_id),
+                )
+            except Exception:
+                pass
+            try:
+                queue_memory_extraction(
+                    root, task["user"], background_source, background_session_id,
+                    reason="cron_session_closed",
                 )
             finally:
-                try:
-                    try:
-                        rename_session(
-                            root,
-                            task["user"],
-                            background_source,
-                            background_session_id,
-                            str(task.get("title") or task_id),
-                        )
-                    except Exception:
-                        pass
-                    try:
-                        queue_memory_extraction(
-                            root, task["user"], background_source, background_session_id,
-                            reason="cron_session_closed",
-                        )
-                    finally:
-                        close_session(root, task["user"], background_source, background_session_id)
-                except Exception:
-                    pass
-    except Exception as exc:
-        failure = exc
-    result = _finish_task(store, task, failed=failure is not None,
-                          cancelled=bool(cancel_event is not None and cancel_event.is_set()),
-                          stop_reason=str(getattr(cancel_event, "stop_reason", "cancelled")))
-    if failure is not None:
-        result["_execution_error"] = {
-            "type": type(failure).__name__,
-            "message": str(failure)[:1000],
-        }
-    return result
+                close_session(root, task["user"], background_source, background_session_id)
+        except Exception:
+            pass
 
 
 def _is_link_or_junction(path: Path) -> bool:
@@ -573,6 +674,10 @@ def _execute_system_task(
             provider_factory=provider_factory,
             cancel_event=cancel_event,
         )
+    if action == "memory_fragment_defrag":
+        from cron.system_tasks import execute_memory_defrag
+
+        return execute_memory_defrag(root, user, cancel_event=cancel_event)
     if action in {"periodic_scan", "daily_consolidate"}:
         return execute_memory_review(
             root,
@@ -614,6 +719,8 @@ def execute_cron_task(
     cancel_event: threading.Event | None = None,
     system_task: dict[str, Any] | None = None,
     transport_registry: Any | None = None,
+    default_timeout: float = DEFAULT_AGENT_TIMEOUT_SECONDS,
+    on_timeout: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """根据 ``exec_mode`` 领取并执行一个 cron 任务。"""
     cfg = config if config is not None else load_config(user, root)
@@ -636,6 +743,8 @@ def execute_cron_task(
         tool_registry_factory=tool_registry_factory,
         cancel_event=cancel_event,
         transport_registry=transport_registry,
+        default_timeout=default_timeout,
+        on_timeout=on_timeout,
     )
 
 

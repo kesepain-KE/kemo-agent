@@ -2,13 +2,19 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
+from agents.time_plan.executor import execute as plan_time
 from plugins.manifest import parse_plugin_manifest
 from plugins.task_time.tool import run
+from run.agents import AgentOutputError
 from run.infra import LogStore
-from run.scheduler import CronStore
+from run.scheduler import CronStore, CronValidationError, normalize_task
+from run.tools import discover_tools, resolve_tool_timeout
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -140,6 +146,72 @@ class TaskTimePluginOptimizationTests(unittest.TestCase):
             self.assertNotIn("end_date", updated)
             self.assertNotIn("max_runs", updated)
 
+    def test_create_update_and_clear_task_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            context = self.context(root)
+            created = run("create", title="timeout", prompt="x", type="daily", time="09:00", timeout=120, context=context)["task"]
+            task_id = created["task_id"]
+            self.assertEqual(created["timeout"], 120)
+            unchanged = run("update", task_id=task_id, title="renamed", context=context)["task"]
+            self.assertEqual(unchanged["timeout"], 120)
+            updated = run("update", task_id=task_id, no_timeout=True, context=context)["task"]
+            self.assertTrue(updated["no_timeout"])
+            self.assertNotIn("timeout", updated)
+            cleared = run("update", task_id=task_id, clear_timeout=True, context=context)["task"]
+            self.assertNotIn("timeout", cleared)
+            self.assertNotIn("no_timeout", cleared)
+            for change in ({"timeout": 5, "no_timeout": True}, {"no_timeout": True, "clear_timeout": True}):
+                with self.subTest(change=change), self.assertRaisesRegex(CronValidationError, "不能同时"):
+                    run("update", task_id=task_id, context=context, **change)
+            with self.assertRaises(CronValidationError):
+                run("create", title="bad", prompt="x", type="daily", time="09:00", timeout=0, context=context)
+
+    def test_task_execution_timeout_does_not_change_tool_write_timeout(self) -> None:
+        definition = discover_tools(PROJECT_ROOT, "alice").get("task_time")
+        for seconds in (1, 86400):
+            with self.subTest(seconds=seconds):
+                self.assertEqual(resolve_tool_timeout(
+                    definition, {"action": "create", "timeout": seconds}, default_timeout=240,
+                ), 240)
+
+    def test_time_plan_can_reschedule_timed_out_once_but_ordinary_edits_do_not_restart_it(self) -> None:
+        request = "改到明天同一时间重新执行"
+        now = datetime.now(ZoneInfo("Asia/Shanghai")).replace(microsecond=0)
+        tomorrow = (now + timedelta(days=1)).isoformat()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            context = self.context(root)
+            store = CronStore(root, "alice")
+            task = store.create(normalize_task(
+                title="一次性任务", prompt="生成报告", user="alice", type="once", timeout=90,
+                status="timed_out", last_stop_reason="timeout",
+            ))
+            task_id = task["task_id"]
+            input_data = {"action": "edit", "user_request": request, "edit_request": request,
+                          "current_time_beijing": now.isoformat(), "existing_task": task}
+            draft = {"action": "edit", "type": "once", "prompt": task["prompt"]}
+            unchanged = plan_time(SimpleNamespace(run_model=lambda _: SimpleNamespace(data=draft)), input_data)
+            only_content = {key: value for key, value in unchanged.data.items() if key != "action"}
+            self.assertEqual(run("update", task_id=task_id, context=context, **only_content)["task"]["status"], "timed_out")
+            bad = {**draft, "status": "enabled"}
+            with self.assertRaises(AgentOutputError):
+                plan_time(SimpleNamespace(run_model=lambda _: SimpleNamespace(data=bad)), input_data)
+            with self.assertRaisesRegex(CronValidationError, "未来"):
+                run("update", task_id=task_id, context=context, status="enabled",
+                    next_run_at=(now - timedelta(days=1)).isoformat())
+            self.assertEqual(store.read(task_id)["status"], "timed_out")
+            draft.update(status="enabled", next_run_at=tomorrow)
+            result = plan_time(SimpleNamespace(run_model=lambda _: SimpleNamespace(data=draft)), input_data)
+            fields = {key: value for key, value in result.data.items() if key != "action"}
+            self.assertTrue(run("update", task_id=task_id, context=context, **fields)["ok"])
+            saved = store.read(task_id)
+            self.assertEqual((saved["status"], saved["next_run_at"]), ("enabled", tomorrow))
+            self.assertEqual((saved["timeout"], saved["last_stop_reason"], saved["successful_runs"]), (90, "timeout", 0))
+            with self.assertRaises(AgentOutputError):
+                plan_time(SimpleNamespace(run_model=lambda _: result),
+                          {**input_data, "existing_task": {**task, "status": "paused"}})
+
     def test_context_query_and_action_validation(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -158,7 +230,7 @@ class TaskTimePluginOptimizationTests(unittest.TestCase):
             root=PROJECT_ROOT,
         )
         schema = manifest.tool["input_schema"]
-        self.assertEqual(manifest.tool["version"], "2.2.0")
+        self.assertEqual(manifest.tool["version"], "2.3.0")
         self.assertEqual(
             set(schema["properties"]["action"]["enum"]),
             {"list", "get", "history", "create", "update", "delete"},
