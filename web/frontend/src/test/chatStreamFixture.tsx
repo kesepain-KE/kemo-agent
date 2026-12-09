@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useMemo, useRef } from 'react'
+import type { TodoBoard } from '../api/todo'
 import { ChatPageView } from '../pages/ChatPageView'
 import { buildUserMessageMarkers, groupConversationItems } from '../pages/chatState'
 import type { ChatItem, PlanSummary } from '../types/api'
@@ -32,7 +33,9 @@ export function createChatStreamItems(rounds = 20): ChatItem[] {
   return items
 }
 
-export function ChatStreamFixture({ items, tick = 0, reveal = false }: { items: ChatItem[]; tick?: number; reveal?: boolean }) {
+export function ChatStreamFixture({ items, tick = 0, reveal = false, todoBoard }: {
+  items: ChatItem[]; tick?: number; reveal?: boolean; todoBoard?: TodoBoard
+}) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const conversationBlocks = useMemo(() => groupConversationItems(items), [items])
   const userMessageMarkers = useMemo(() => buildUserMessageMarkers(items), [items])
@@ -47,6 +50,7 @@ export function ChatStreamFixture({ items, tick = 0, reveal = false }: { items: 
         conversationBlocks={conversationBlocks}
         userMessageMarkers={userMessageMarkers}
         recentTasks={[]}
+        todoBoard={todoBoard}
         pendingUploads={[]}
         capabilityItems={[]}
         user="alice"

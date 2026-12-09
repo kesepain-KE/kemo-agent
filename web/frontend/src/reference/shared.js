@@ -581,7 +581,7 @@ export const STATUS_TONE = {
   completed: 'success', success: 'success', enabled: 'success', active: 'success',
   running: 'accent', processing: 'accent', queued: 'info', pending: 'info',
   failed: 'danger', error: 'danger', invalid: 'danger', exhausted: 'danger',
-  cancelled: 'neutral', paused: 'warning', retry_wait: 'warning', stopping: 'warning',
+  cancelled: 'neutral', timed_out: 'warning', paused: 'warning', retry_wait: 'warning', stopping: 'warning',
   skipped: 'neutral', none: 'neutral', waiting: 'warning',
 };
 
@@ -590,7 +590,7 @@ export function statusTone(status) { return STATUS_TONE[status] || 'neutral'; }
 export const STATUS_TEXT = {
   open: '进行中', closed: '已归档',
   pending: '待处理', approved: '已批准', running: '执行中', completed: '已完成',
-  failed: '失败', cancelled: '已取消', paused: '已暂停', stopping: '停止中',
+  failed: '失败', cancelled: '已取消', timed_out: '超时停止', paused: '已暂停', stopping: '停止中',
   queued: '排队中', processing: '处理中', retry_wait: '等待重试', exhausted: '重试耗尽',
   none: '未开始', idle: '空闲', enabled: '已启用', disabled: '已停用',
   healthy: '正常', unhealthy: '异常', active: '启用', filtered: '已过滤', invalid: '无效',

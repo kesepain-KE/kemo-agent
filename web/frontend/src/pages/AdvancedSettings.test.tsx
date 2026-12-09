@@ -27,6 +27,25 @@ describe('AdvancedSettings', () => {
     expect(onSave).toHaveBeenCalledExactlyOnceWith({ label: '保存高级配置' }, expect.stringContaining('消息工作线程数'))
   })
 
+  it('validates Beijing times, then saves them in order without duplicates', () => {
+    const onSave = vi.fn()
+    render(<AdvancedSettings config={{ agents: { daily_memory_review_time: '02:00' } }}
+      pending={false} saved={false} onSave={onSave} />)
+    const input = screen.getByRole('textbox', { name: '每日记忆整理时间' })
+    const save = screen.getByRole('button', { name: '保存高级配置' })
+    expect(input).toHaveValue('02:00')
+    for (const value of ['02:00,', '24:00', '']) {
+      fireEvent.change(input, { target: { value } })
+      fireEvent.click(save)
+      expect(onSave).toHaveBeenLastCalledWith({ label: '保存高级配置' }, expect.stringContaining('每日记忆整理时间'))
+    }
+    fireEvent.change(input, { target: { value: ' 21:00，02:00, 14:30, 02:00 ' } })
+    fireEvent.click(save)
+    expect(onSave).toHaveBeenLastCalledWith({ label: '保存高级配置', globalChanges: {
+      agents: { daily_memory_review_time: '02:00, 14:30, 21:00' },
+    } })
+  })
+
   it('loads actual values after save and does not overwrite untouched fields', () => {
     const onSave = vi.fn()
     const app = render(<AdvancedSettings config={{ media_assets: { ttl_seconds: 180 }, tools: { enabled: false } }} pending={false} saved={false} onSave={onSave} />)

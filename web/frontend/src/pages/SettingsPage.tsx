@@ -1,6 +1,5 @@
 import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useOutletContext, useSearchParams } from 'react-router-dom'
 import {
@@ -40,6 +39,7 @@ import { playUserCompletionSound, playUserFailureSound } from '../utils/completi
 import { isWindowsDesktop } from '../utils/platform'
 import { KemoIcon, ReferenceIcon } from '../reference/ReferenceIcon'
 import { scheduleRestartReturn } from './restartReturn'
+import { SystemRestartConfirmation } from '../components/SystemRestartConfirmation'
 import { LanguageSetting } from './LanguageSetting'
 import { BackgroundSetting } from './BackgroundSetting'
 import { AdvancedSettings } from './AdvancedSettings'
@@ -472,6 +472,7 @@ function SettingsForm() {
     const integers = [agents.token_limit, agents.output_reserve, memoryLimits.seven_days, memoryLimits.one_month, memoryLimits.half_year]
     let validation = integers.every(Number.isInteger) ? '' : 'Token、输出预留和记忆上限必须为整数。'
     if (!validation && agents.token_limit <= 0) validation = 'Token 上限必须大于 0。'
+    if (!validation && (!Number.isInteger(agents.max_active_context_tokens) || agents.max_active_context_tokens < 0)) validation = '活跃上下文软上限必须是非负整数。'
     if (!validation && (agents.token_compression_ratio <= 0 || agents.token_compression_ratio >= 1)) validation = '历史压缩比例必须大于 0 且小于 1。'
     if (!validation && (agents.output_reserve <= 0 || agents.output_reserve >= agents.token_limit)) validation = '输出预留必须大于 0 且小于总 Token 上限。'
     if (!validation && Object.values(memoryLimits).some((value) => value < 0)) validation = '记忆注入上限不能小于 0。'
@@ -808,7 +809,8 @@ function SettingsForm() {
           <article className="setting-section">
             <div className="setting-section-head"><strong>CardStream 上下文</strong><span>每次主请求前检查容量；超过有效输入上限的 80% 时压缩历史，RAW 始终保留。</span></div>
             <SettingRow title="Token 上限" description="界面显示的窗口容量；模型未声明最大输入和上下文窗口时，也作为压缩容量兜底" source="global" control={<NumberInput label="Token 上限" value={globalDraft.agents.token_limit} min={1} onChange={(value) => setGlobalDraft({ ...globalDraft, agents: { ...globalDraft.agents, token_limit: value } })} />} />
-            <SettingRow title="历史压缩比例" description={`有效历史尽量压至原历史的 ${Math.round(globalDraft.agents.token_compression_ratio * 100)}%；这是软目标，容量允许时保留必要上下文`} source="global" control={<div className="config-range"><input type="range" aria-label="历史压缩比例" min="0.05" max="0.95" step="0.05" value={globalDraft.agents.token_compression_ratio} onChange={(event) => setGlobalDraft({ ...globalDraft, agents: { ...globalDraft.agents, token_compression_ratio: Number(event.target.value) } })} /><b>{Math.round(globalDraft.agents.token_compression_ratio * 100)}%</b></div>} />
+            <SettingRow title="活跃上下文软上限" description="自动压缩触发阈值的上限；设为 0 即仅按模型有效输入容量的 80% 触发。" source="global" control={<NumberInput label={tr('活跃上下文软上限')} value={globalDraft.agents.max_active_context_tokens} onChange={(value) => setGlobalDraft({ ...globalDraft, agents: { ...globalDraft.agents, max_active_context_tokens: value } })} />} />
+            <SettingRow title="历史压缩比例" description="按当前历史和可用预算计算软目标；容量允许时保留必要的近期上下文。" source="global" control={<div className="config-range"><input type="range" aria-label="历史压缩比例" min="0.05" max="0.95" step="0.05" value={globalDraft.agents.token_compression_ratio} onChange={(event) => setGlobalDraft({ ...globalDraft, agents: { ...globalDraft.agents, token_compression_ratio: Number(event.target.value) } })} /><b>{Math.round(globalDraft.agents.token_compression_ratio * 100)}%</b></div>} />
             <SettingRow title="输出预留" description="为主模型生成预留的 Token；独立输入上限不会被重复扣减" source="global" control={<NumberInput label="输出预留" value={globalDraft.agents.output_reserve} min={1} onChange={(value) => setGlobalDraft({ ...globalDraft, agents: { ...globalDraft.agents, output_reserve: value } })} />} />
           </article>
           <article className="setting-section">
@@ -877,7 +879,7 @@ function SettingsForm() {
             <SettingRow title="定时任务历史保留天数" description="默认 7 天；填 0 则持续可见。过期终态会话从目录隐藏，RAW 原文和旧用户文件不被删除。" source="global" control={<NumberInput label="定时任务历史保留天数" value={globalDraft.cron.history_retention_days} min={0} max={3650} onChange={(value) => setGlobalDraft({ ...globalDraft, cron: { ...globalDraft.cron, history_retention_days: value } })} />} />
             <SettingRow title="闲置会话兜底阈值（秒）" description="默认 90 分钟；超过阈值的离线会话进入记忆队列并关闭，最小 3600 秒。" source="global" control={<NumberInput label="闲置会话兜底阈值" value={globalDraft.cron.session_idle_close_seconds} min={3600} onChange={(value) => setGlobalDraft({ ...globalDraft, cron: { ...globalDraft.cron, session_idle_close_seconds: value } })} />} />
             <SettingRow title="Cron 轮询间隔（秒）" description="统一后台调度器检查到期任务的频率" source="global" control={<NumberInput label="Cron 轮询间隔" value={globalDraft.cron.poll_interval} min={1} onChange={(value) => setGlobalDraft({ ...globalDraft, cron: { ...globalDraft.cron, poll_interval: value } })} />} />
-            <SettingRow title="代理默认超时（秒）" description="未单独声明超时时，子代理使用的默认期限" source="global" control={<NumberInput label="代理默认超时" value={globalDraft.agent_runtime.default_timeout} min={1} onChange={(value) => setGlobalDraft({ ...globalDraft, agent_runtime: { ...globalDraft.agent_runtime, default_timeout: value } })} />} />
+            <SettingRow title="代理默认超时（秒）" description="有界子代理与未单独设定时限的用户定时任务共用此默认值。" source="global" control={<NumberInput label="代理默认超时" value={globalDraft.agent_runtime.default_timeout} min={1} onChange={(value) => setGlobalDraft({ ...globalDraft, agent_runtime: { ...globalDraft.agent_runtime, default_timeout: value } })} />} />
           </article>
           <article className="setting-section">
             <div className="setting-section-head"><strong>Provider 并发控制</strong><span>所有来源共享 Provider 总闸，工具执行期间不会占用槽位。</span></div>
@@ -915,17 +917,9 @@ function SettingsForm() {
               {restartCanForce ? <button type="button" className="settings-force-restart-button" onClick={() => setRestartState('confirming-force')}><KemoIcon name="power" size={13} />强制重启</button> : null}
             </div> : null}
           </article>
-          {restartState === 'confirming' || restartState === 'confirming-force' ? createPortal(<div className="settings-restart-confirm-layer" onMouseDown={(event) => { if (event.target === event.currentTarget) closeRestartConfirmation() }}>
-            <section className={`settings-restart-confirm ${restartState === 'confirming-force' ? 'force' : ''}`} role="alertdialog" aria-modal="true" aria-label={restartState === 'confirming-force' ? '确认强制重启智能体' : '确认重启智能体'}>
-              <span className="settings-restart-confirm-icon"><KemoIcon name="alert" size={23} className="ki-on-show" /></span>
-              <span className="settings-restart-confirm-copy">
-                <strong>{restartState === 'confirming-force' ? '您确定要强制重启吗？' : '您确定要重启吗？'}</strong>
-                <small>{restartState === 'confirming-force' ? '后端仍报告存在运行中的对话。强制重启将绕过运行状态检查，未完成的回复或任务可能会被中断。' : '智能体在执行任务时重启可能会出现故障。请先确认当前任务已经结束，并保存尚未提交的配置。'}</small>
-                <small>重启期间网页会短暂断开，服务恢复后将自动刷新。</small>
-              </span>
-              <span className="settings-restart-confirm-actions"><button type="button" onClick={closeRestartConfirmation}>{tr("取消")}</button><button type="button" className="confirm" onClick={() => void confirmRestart(restartState === 'confirming-force')}>{restartState === 'confirming-force' ? '确认强制重启' : '确认重启'}</button></span>
-            </section>
-          </div>, document.body) : null}
+          {restartState === 'confirming' || restartState === 'confirming-force' ? <SystemRestartConfirmation
+            force={restartState === 'confirming-force'} onClose={closeRestartConfirmation}
+            onConfirm={() => void confirmRestart(restartState === 'confirming-force')} /> : null}
         </> : null}
 
         {tab === 'advanced' && globalConfigQuery.data ? <AdvancedSettings key={user} config={globalConfigQuery.data.config} pending={savePending} saved={savedLabel === '保存高级配置'} onSave={submit} /> : null}

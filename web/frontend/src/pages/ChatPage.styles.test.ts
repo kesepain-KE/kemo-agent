@@ -196,17 +196,18 @@ describe('输入框斜杠菜单位置', () => {
   })
 })
 
-describe('ChatPage active plan dock styles', () => {
-  it('floats the active plan at the left of the chat stage', () => {
+describe('ChatPage task dock styles', () => {
+  it('positions the shared task dock in the left gutter and scrolls it independently', () => {
+    const rail = taskPlanStyles.match(/\.sideRail\s*\{([^}]*)\}/)?.[1] ?? ''
     const productionDockRule = taskPlanStyles.match(/\.sideDock\s*\{([^}]*)\}/)?.[1] ?? ''
     const auxiliary = production.match(/\.composer-zone > \.composer-auxiliary\s*\{([^}]*)\}/)?.[1] ?? ''
 
-    expect(productionDockRule).toContain('position: absolute')
-    expect(productionDockRule).toContain('top: var(--s-6)')
-    expect(productionDockRule).toContain('left: var(--chat-edge-space)')
-    expect(productionDockRule).toContain('max-height: calc(100% - 2 * var(--s-6))')
-    expect(productionDockRule).toContain('scrollbar-width: none')
-    expect(taskPlanStyles).toContain(':global([data-workspace-open="true"]) .sideDock { display: none; }')
+    expect(rail).toContain('position: absolute')
+    expect(rail).toContain('inset-inline-start: var(--chat-edge-space)')
+    expect(rail).toContain('(100cqw - var(--chat-column-width)) / 2 - var(--chat-avatar-gutter)')
+    expect(productionDockRule).toContain('max-height: 100%')
+    expect(productionDockRule).toContain('overflow-y: auto')
+    expect(taskPlanStyles).toContain(':global([data-workspace-open="true"]) .sideRail { display: none; }')
     expect(auxiliary).toContain('overflow-y: auto')
     expect(auxiliary).toContain('flex-shrink: 1')
     expect(auxiliary).toContain('max-height: 52dvh')
@@ -215,13 +216,12 @@ describe('ChatPage active plan dock styles', () => {
     expect(chatView).not.toContain('composer-plan-dock')
   })
 
-  it('keeps the original chat layout regardless of plan visibility and sidebar width', () => {
-    const expandedSidebarDock = taskPlanStyles.match(/:global\(\.app-shell:not\(\.sidebar-collapsed\)\) \.sideDock\s*\{([^}]*)\}/)?.[1] ?? ''
-
-    expect(expandedSidebarDock).toContain('max-width: calc((100cqw - var(--chat-column-width)) / 2 - var(--chat-avatar-gap) - var(--chat-edge-space))')
+  it('leaves the chat layout alone and only opens the compact dock on request', () => {
+    expect(taskPlanStyles).toContain('@container chat-task-rail (width < 220px)')
+    expect(taskPlanStyles).toContain('.sideRail[data-open="false"] .sideDock { display: none; }')
     expect(production).not.toContain('.chat-layout.has-task-plan')
-    expect(chatView).not.toContain('has-task-plan')
-    expect(taskPlanStyles).not.toContain('@container (max-width: 1650px)')
+    expect(chatView).not.toMatch(/has-task-plan|data-todo-dock/)
+    expect(taskPlanStyles).not.toContain('data-todo-dock')
     expect(chatView.indexOf('className="chat-scroll-stage"')).toBeLessThan(chatView.indexOf('className={taskPlanStyles.sideDock}'))
     expect(chatView.indexOf('className={taskPlanStyles.sideDock}')).toBeLessThan(chatView.indexOf('className="chat-scroll"'))
     expect(taskPlanStyles).toContain('@container task-plan-side (max-width: 420px)')

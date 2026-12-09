@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Bot, ChevronRight, RefreshCw, Send, Square } from 'lucide-react'
 import { cancelAgentTask, getAgentTask, getAgentTasks, guideAgentTask, type AgentTask } from '../../api/workspace'
 import { t, useLanguage } from '../../i18n'
-import { openWorkspaceAgentTask, openWorkspaceAgents, openWorkspacePath } from '../../store/workspace'
+import { openWorkspaceAgentTask, openWorkspaceAgents, openWorkspacePath, openWorkspaceStoreTasks } from '../../store/workspace'
 import { formatDateTime } from '../ModuleUi'
 import { KemoIcon } from '../../reference/ReferenceIcon'
 import { GlobalConfirmDialog } from '../GlobalConfirmDialog'
@@ -128,7 +128,10 @@ export function AgentTaskView({ user, taskId, source, sessionId, active }: {
   }
   return <>
     <div className={styles.toolbar}><Bot size={16} /><strong>{task?.agent || t('子智能体')}</strong>
-      {task && <Badge task={task} />}<button className={styles.button} onClick={() => openWorkspaceAgents(user)}>{t('任务总览')}</button>
+      {task && <Badge task={task} />}<button className={styles.button} onClick={() => {
+        if (source === 'store') openWorkspaceStoreTasks(user)
+        else openWorkspaceAgents(user)
+      }}>{t('任务总览')}</button>
       <button className={styles.icon} aria-label={t('刷新任务')} onClick={() => void query.refetch()}><RefreshCw size={15} /></button>
     </div>
     {query.isError && <div className={styles.notice} role="alert">{query.error.message}</div>}
@@ -138,13 +141,14 @@ export function AgentTaskView({ user, taskId, source, sessionId, active }: {
         <div className={styles.meta}>{task.submission_order != null && <span>#{task.submission_order}</span>}<span>{task.id}</span><span>{source} · {sessionId}</span>
           <span>{t('开始')}：{formatDateTime(task.started_at || task.created_at)}</span>
           {task.finished_at && <span>{t('结束')}：{formatDateTime(task.finished_at)}</span>}
-        {task.run_count != null && <span>{t('执行轮次')}：{task.run_count}</span>}
-          {((task.guidance_pending ?? 0) > 0 || (task.guidance_delivered ?? 0) > 0)
+          {task.run_count != null && <span>{t('执行轮次')}：{task.run_count}</span>}
+          {((source === 'store' && task.controls?.guide) || (task.guidance_pending ?? 0) > 0 || (task.guidance_delivered ?? 0) > 0)
             && <span>{t('指导')}：{t('待投递')} {task.guidance_pending ?? 0} · {t('已投递')} {task.guidance_delivered ?? 0}</span>}
         </div>
         {(task.controls?.guide || task.controls?.cancel) && <div className={styles.agentControls}>
           {task.controls?.guide && <>
             <textarea aria-label={t('子任务指导')} maxLength={8000} rows={3} value={guidance}
+              placeholder={source === 'store' ? t('给安装子智能体补充说明') : undefined}
               onChange={event => setGuidance(event.target.value)} />
             <button className={styles.button} type="button" disabled={!guidance.trim() || controlBusy} onClick={() => void sendGuidance()}>
               <Send size={14} />{t('发送指导')}

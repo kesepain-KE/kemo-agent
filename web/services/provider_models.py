@@ -28,7 +28,7 @@ def discover_chat_models(config: dict[str, Any]) -> list[dict[str, str]]:
             "Authorization": f"Bearer {config.get('api_key') or ''}",
             "Accept": "application/json",
             # 部分站点（如 Cloudflare 1010）按 UA 黑名单拦截 Python-urllib 默认标识。
-            "User-Agent": "kemo-agent/2.1.0",
+            "User-Agent": "kemo-agent/2.2.0",
         },
         method="GET",
     )

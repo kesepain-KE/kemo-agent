@@ -35,6 +35,8 @@ for (const path of [
 const main = readFileSync(join(root, 'src/main.tsx'), 'utf8')
 if (!main.includes("import './reference/styles/index.css'")) failures.push('main must use current UI styles')
 if (!router.includes("import('./reference/FilesPage')")) failures.push('files must use the current FilesPage')
+const marketRoute = router.split('\n').find(line => line.includes("path: 'store/:section?'"))
+if (!marketRoute?.includes("import('./market/StorePage')")) failures.push('store: production must load the current market UI')
 for (const name of ['ChatPage', 'ProfilePage', 'SettingsPage']) {
   if (!router.includes(`import('./pages/${name}')`)) failures.push(`shared current page lost: ${name}`)
 }
@@ -50,6 +52,8 @@ if (process.argv.includes('--dist')) {
   if (!assets.some(asset => /^ReferencePage-.*\.js$/.test(asset))) failures.push('current ReferencePage chunk is missing')
   if (!assets.some(asset => /^ModuleWorkbench-.*\.js$/.test(asset))) failures.push('module workbench chunk is missing')
   if (!assets.some(asset => /^MessageWorkbench-.*\.js$/.test(asset))) failures.push('message workbench chunk is missing')
+  if (!assets.some(asset => /^StorePage-.*\.js$/.test(asset))) failures.push('capability market chunk is missing')
+  if (!existsSync(join(dist, 'market/kemo-market-template.zip'))) failures.push('capability market template is missing')
 
   const bridgeIndex = resolve(root, '../../expand/global/kemo_bridge/ui/dist/index.html')
   if (!existsSync(bridgeIndex)) {

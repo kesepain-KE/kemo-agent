@@ -1,6 +1,7 @@
 import { t as tr } from '../i18n'
 import { h, pageHead, mutate, Api, Store, icon, toast, append, fill, clamp, emptyState, readDetail, fmtBytes, fmtRelative, makePager, renderMarkdownWithWidgets, Overlay, LIVE_MEMORY, LIVE_IMPORTANT_MEMORY, statusBadge, statusText, refreshPage, closeOverlays } from './shared.js'
 import { mountMemorySources } from './memorySources.js'
+import { openMemoryReview } from './memoryReview.js'
 export { renderKnowledgePage, openKnowledgeZoom, SCOPE_LABEL } from './knowledge.js'
 
 /* ============================================================================
@@ -48,6 +49,14 @@ export function renderMemoryPage(ctx) {
     title: tr('记忆'),
     desc: '不同来源的会话共享当前用户的记忆。七日、一月、半年记忆按不同日期出现次数累计权重；编辑后 +1 且同日最多一次。永久记忆不加权；普通记忆不能降级。',
     actions: [
+      h('button.btn.btn-outline', { type: 'button', onclick: () => {
+        if (dirty) {
+          toast(tr('请先保存或恢复当前编辑。'), { kind: 'warning' });
+          return;
+        }
+        openMemoryReview(ctx, LIVE_MEMORY.items);
+      } },
+        h('span', { html: icon('layers', 'icon-sm'), 'aria-hidden': 'true' }), tr('记忆整理')),
       h('button.btn.btn-outline', { onclick: () => refresh() }, h('span', { html: icon('refresh', 'icon-sm') }), tr('重新读取')),
       h('button.btn.btn-primary', {
         onclick: () => openNewMemory(),

@@ -152,7 +152,7 @@ def _redact_config(value: Any, path: tuple[str, ...] = ()) -> tuple[Any, list[st
 
 def validate_settings_patch(config: dict[str, Any], changes: dict[str, Any], *, global_scope: bool = False) -> None:
     """Validate editable configuration at the HTTP write boundary."""
-    from run.config import validate_provider_security
+    from run.config import memory_review_times, validate_provider_security
     from run.memory import (
         memory_domain_rules, memory_extraction_candidate_limit,
         memory_extraction_input_tokens, memory_extraction_mode, tier_rules,
@@ -174,6 +174,7 @@ def validate_settings_patch(config: dict[str, Any], changes: dict[str, Any], *, 
     number_fields = {
         "memory.important_memory_output_max_chars": (1, None, True),
         "agents.important_memory_review_hours": (1 / 60, None, False),
+        "agent_runtime.default_timeout": (1, None, True),
         "agent_runtime.timeout_survival_seconds": (0, None, False),
         "agent_runtime.completion_drain_timeout_seconds": (0.01, None, False),
         "history_summary.poll_interval": (0.01, None, False),
@@ -200,9 +201,10 @@ def validate_settings_patch(config: dict[str, Any], changes: dict[str, Any], *, 
                     or not math.isfinite(value) or (integer and type(value) is not int)
                     or value < minimum or (maximum is not None and value > maximum)):
                     raise ValueError(f"{path} 必须是大于等于 {minimum:g} 的有限{'整数' if integer else '数值'}")
-            if path == "agents.daily_memory_review_time" and value is not None:
-                if not isinstance(value, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", value):
-                    raise ValueError(f"{path} 必须是有效的 HH:MM 时间")
+            if path == "agents.daily_memory_review_time":
+                if not global_scope:
+                    raise ValueError(f"{path} 仅支持全局配置")
+                memory_review_times({"agents": {key: value}})
             if path == "history_summary.retry_delays_seconds" and value is not None:
                 if not isinstance(value, list) or not value or any(type(item) is not int or item < 1 for item in value):
                     raise ValueError(f"{path} 必须是非空正整数数组")

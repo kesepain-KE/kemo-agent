@@ -672,6 +672,49 @@ describe('样例替换后的生产路由', () => {
     expect(captured).not.toHaveProperty('status')
   })
 
+  it('超时单次任务须重新选时间，可同时取消 Cron 时限', async () => {
+    let captured: Record<string, unknown> | undefined
+    const task = {
+      task_id: 'cron_test', title: '隔离测试', user_defined: true, status: 'timed_out',
+      type: 'once', timeout: 100, next_run_at: '', latest_run_at: '2026-12-09T09:00:00+08:00',
+      created_at: '2026-12-08T09:00:00+08:00', last_state: 'timed_out', last_stop_reason: 'timeout', prompt: '测试',
+    }
+    server.use(
+      http.get('/api/users/kesepain/tasks', () => HttpResponse.json({
+        user: 'kesepain', plans: [], executions: [], cron_tasks: [task],
+        summary: { active_plans: 0, waiting_plans: 0, enabled_crons: 0, completed_plans: 0 },
+      })),
+      http.get('/api/users/kesepain/tasks/crons/cron_test', () => HttpResponse.json({ cron_task: task })),
+      http.put('/api/users/kesepain/tasks/crons/cron_test', async ({ request }) => {
+        captured = await request.json() as Record<string, unknown>
+        return HttpResponse.json({ updated: true })
+      }),
+    )
+    renderPage('/tasks?tab=cron')
+    await waitFor(() => {
+      expect(screen.getByText('上次停止原因')).toBeVisible()
+      expect(screen.getByText('执行超时', { selector: '.desc-val' })).toBeVisible()
+    })
+    fireEvent.click(await screen.findByRole('button', { name: '重新排期' }))
+    const dialog = within(await screen.findByRole('dialog', { name: '重新排期' }))
+    const save = dialog.getByRole('button', { name: '保存并启用' })
+    const seconds = dialog.getByRole('spinbutton', { name: '时限秒数' })
+    expect(save).toBeDisabled()
+    expect(seconds).toHaveValue(100)
+    fireEvent.input(dialog.getByLabelText('执行时刻'), { target: { value: '2035-01-01T09:15' } })
+    fireEvent.input(seconds, { target: { value: '86401' } })
+    expect(dialog.getByText('执行时限必须是 1–86400 秒的整数')).toBeVisible()
+    expect(save).toBeDisabled()
+    fireEvent.change(dialog.getByRole('combobox', { name: '单次执行时限' }), { target: { value: 'unlimited' } })
+    expect(dialog.queryByRole('spinbutton', { name: '时限秒数' })).toBeNull()
+    expect(save).toBeEnabled()
+    fireEvent.click(save)
+    await waitFor(() => expect(captured).toEqual({
+      title: task.title, type: 'once', prompt: task.prompt, status: 'enabled',
+      next_run_at: '2035-01-01T09:15:00+08:00', no_timeout: true,
+    }))
+  })
+
   it('错误库存不伪装为空页面，可重试恢复', async () => {
     let fail = true
     server.use(http.get('/api/users/kesepain/agents', () => fail

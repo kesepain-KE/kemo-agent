@@ -342,6 +342,8 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 .assistant-processing:has(+ .assistant-response) > :is(.assistant-response, .guidance-message):last-child { margin-bottom: 16px; }
 .msg.is-assistant > .msg-body .retry-boundary { margin-block: 8px; }
 .assistant-turn-footer { display: flex; flex-wrap: wrap; gap: 8px 12px; margin-top: 10px; align-items: flex-start; }
+.assistant-turn-extras:not([hidden]) { display: grid; gap: 8px; margin-top: 12px; }
+.assistant-turn-extras > .media-artifact { margin-block: 0; }
 .assistant-turn-usage { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 1 380px; min-width: 0; }
 .assistant-turn-actions { display: flex; flex: none; align-items: center; gap: 12px; margin-left: auto; }
 .assistant-turn-copy {
@@ -974,6 +976,31 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 .memory-sources button[hidden] { display: none; }
 .memory-source-cards { display: grid; padding: 0; list-style: none; gap: var(--s-1); }
 .memory-source-cards li, .memory-source-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-2); }
+.memory-review, .memory-review-side { display: grid; gap: var(--s-3); min-width: 0; }
+.memory-review [hidden] { display: none; }
+.memory-review h3 { margin: 0; font-size: var(--t-sm); }
+.memory-review-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-3); align-items: start; }
+.memory-review-grid .field { min-width: 0; }
+.memory-review-grid :is(.select,.textarea) { width: 100%; min-width: 0; }
+.memory-review-heading, .memory-review-actions { display: flex; gap: var(--s-2); flex-wrap: wrap; align-items: center; justify-content: space-between; }
+.memory-review-actions { justify-content: flex-end; }
+.memory-review-duplicates { border-top: 1px solid var(--border-subtle); padding-top: var(--s-3); }
+.memory-review-list { display: grid; margin: 0; padding: 0; list-style: none; }
+.memory-review-list li { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); padding: var(--s-2) 0; border-bottom: 1px solid var(--border-subtle); min-width: 0; }
+.memory-review-list li button { flex: none; }
+.memory-review small { display: block; color: var(--text-tertiary); font-size: var(--t-xs); overflow-wrap: anywhere; }
+.memory-review-side { padding: var(--s-3); border: 1px solid var(--border-subtle); border-radius: var(--r-sm); }
+.memory-review-text { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.memory-review-fragment, .memory-review-raw { max-height: 14rem; overflow: auto; }
+.memory-review-raw { min-width: 0; margin: 0; padding: 0; border: 0; }
+.memory-review-raw legend { font-size: var(--t-xs); color: var(--text-tertiary); }
+.memory-review-evidence, .memory-review-consent { display: flex; gap: var(--s-2); align-items: start; }
+.memory-review-evidence { margin-top: var(--s-2); padding: var(--s-2); background: var(--bg-inset); border-radius: var(--r-sm); }
+.memory-review-error { color: var(--danger); }
+@media (max-width: 620px) {
+  .memory-review-grid { grid-template-columns: minmax(0, 1fr); }
+  .memory-review-list li { flex-wrap: wrap; }
+}
 .memory-layout {
   display: grid;
   grid-template-columns: 268px minmax(0, 1fr) minmax(0, 1fr);

@@ -312,6 +312,7 @@ export interface MarkdownMessageProps {
   className?: string
   onRevealLayout?: () => void
   onWidgetAction?: (action: InlineWidgetAction) => void
+  inlineWidgets?: boolean
 }
 
 const streamingRemarkPlugins: PluggableList = [[remarkGfm, { singleTilde: false }], remarkMath]
@@ -331,7 +332,7 @@ const MarkdownText = memo(function MarkdownText({ source, streaming }: { source:
 // The parent keys this mounted memo boundary by message id. Its parsed tree and
 // local widget state survive deltas appended to other messages in the same run.
 export const MarkdownMessage = memo(function MarkdownMessage({
-  content, streaming = false, reveal = streaming, className = '', onRevealLayout, onWidgetAction,
+  content, streaming = false, reveal = streaming, className = '', onRevealLayout, onWidgetAction, inlineWidgets = true,
 }: MarkdownMessageProps) {
   const ref = useRef<HTMLDivElement>(null)
   const enabled = useLiveTextMotion(ref, streaming && reveal)
@@ -339,12 +340,12 @@ export const MarkdownMessage = memo(function MarkdownMessage({
   const classes = [styles.markdownBody, 'markdown-body', streaming ? styles.streaming : '', className]
     .filter(Boolean)
     .join(' ')
-  const segments = useMemo(() => splitInlineWidgets(content), [content])
+  const segments = useMemo(() => inlineWidgets ? splitInlineWidgets(content) : null, [content, inlineWidgets])
   useStreamResize(ref, streaming ? onRevealLayout : undefined)
 
   return (
     <div className={classes} ref={ref}>
-      {segments.map((segment) => segment.type === 'widget'
+      {segments === null ? <MarkdownText source={content} streaming={streaming} /> : segments.map((segment) => segment.type === 'widget'
         ? segment.complete
           ? <InlineWidgetBlock key={segment.key} source={segment.source} blocked={segment.blocked} onAction={onWidgetAction} />
           : <InlineWidgetPending key={segment.key} interrupted={!streaming} />

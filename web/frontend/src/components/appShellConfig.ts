@@ -72,6 +72,7 @@ export const navGroups = [
       { path: '/skills', label: '工具与技能' },
       { path: '/sense', label: '感知' },
       { path: '/expand', label: '拓展' },
+      { path: '/store', label: '能力市场' },
     ],
   },
   {
@@ -96,6 +97,7 @@ export const pageTitles: Record<string, string> = {
   '/skills': '工具与技能',
   '/sense': '感知',
   '/expand': '拓展',
+  '/store': '能力市场',
   '/files': '文件空间',
   '/messages': '外部消息',
   '/status': '运行诊断',

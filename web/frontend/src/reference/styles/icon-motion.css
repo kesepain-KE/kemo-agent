@@ -101,6 +101,8 @@
 @keyframes ki-press { 0%,100%{transform:scale(1)} 45%{transform:scale(0.92) translateY(1px)} }
 @keyframes ki-lock-seat { from { transform: translateY(-2.4px); } }
 @keyframes ki-palette-rock { 0%,100%{transform:rotate(0)} 40%{transform:rotate(-10deg)} 75%{transform:rotate(6deg)} }
+@keyframes ki-compass-rock { 0%,100%{transform:rotate(0)} 42%{transform:rotate(32deg)} 72%{transform:rotate(-9deg)} }
+@keyframes ki-heart-beat { 0%,100%{transform:scale(1)} 38%{transform:scale(1.16)} 65%{transform:scale(0.98)} }
 @keyframes ki-slider-nudge { 0%,100%{transform:translateY(0)} 50%{transform:translateY(var(--ki-slider-shift, 2.4px))} }
 @keyframes ki-wrench-twist { 0%,100%{transform:rotate(0)} 35%{transform:rotate(-16deg)} 70%{transform:rotate(8deg)} }
 @keyframes ki-package-lift { 0%,100%{transform:translateY(0)} 45%{transform:translateY(-1.8px)} }
@@ -129,6 +131,7 @@
   .ki-on-show,
   .theme-choice[aria-checked="true"] .theme-choice-check,
   .background-empty:hover > .ki-icon,
+  [data-capability-market] form[role="search"]:focus-within > .ki-anim-search,
   .model-select-search:focus-within > .ki-icon,
   .settings-restart-card:has(> .settings-restart-button:enabled):hover > .settings-restart-icon > .ki-icon,
   .settings-version-check-intro:hover .ki-anim-cloud
@@ -226,9 +229,12 @@
     &.ki-anim-lock .ki-lock-shackle { transform: translateY(-2.4px); }
     &.ki-anim-camera .ki-cam-lens { animation: ki-camera-shutter 380ms var(--ease-pop) both; }
     &.ki-anim-eye .ki-eye-body { animation: ki-preview-blink 360ms var(--ease-out) both; }
+    :where([data-capability-market], [data-workspace-panel]) &.ki-anim-press .ki-press-mark,
     &.ki-anim-save .ki-save-body, &.ki-anim-power .ki-power-stem { animation: ki-press 380ms var(--ease-pop) both; }
     &.config-tag-remove { animation: ki-core-punch 340ms var(--ease-out) both; }
     &.ki-anim-palette .ki-pal-body { animation: ki-palette-rock 480ms var(--ease-out) both; }
+    &.ki-anim-compass .ki-compass-needle { animation: ki-compass-rock 480ms var(--ease-out) both; }
+    &.ki-anim-heart .ki-heart-body { animation: ki-heart-beat 420ms var(--ease-out) both; }
     &.ki-anim-sliders :is(.ki-sl-1, .ki-sl-2, .ki-sl-3) { animation: ki-slider-nudge 420ms var(--ease-pop) both; }
     &.ki-anim-sliders .ki-sl-2 { --ki-slider-shift: -2.4px; animation-delay: 70ms; }
     &.ki-anim-sliders .ki-sl-3 { animation-delay: 140ms; }

@@ -118,6 +118,7 @@ _CONFIG_SOURCE_PATHS = (
     "agents.output_reserve",
     "provider_runtime.max_retries",
     "agents.token_limit",
+    "agents.max_active_context_tokens",
     "agents.token_compression_ratio",
     "skills.shared_whitelist",
     "plugins.whitelist",

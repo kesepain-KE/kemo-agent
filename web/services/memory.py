@@ -16,15 +16,21 @@ from zoneinfo import ZoneInfo
 from run.config import load_config, memory_prompt_injection
 from run.memory import (
     TIERS,
+    DefragBusyError,
     MemoryError as RuntimeMemoryError,
     MemoryStore,
+    confirm_replacement,
     contains_sensitive_credential,
+    latest_duplicate_report,
+    merge_duplicate,
     normalize_memory_filename,
+    preview_replacement,
     read_memory_sources,
+    scan_duplicates,
     utc_now,
 )
 from web.constants import IMPORTANT_MEMORY_MAX_HARD_CHARS
-from web.errors import InvalidRequestError, NotFoundError
+from web.errors import ConflictError, InvalidRequestError, NotFoundError
 from web.services._io import (
     TEXT_DOCUMENT_MAX_CHARS,
     atomic_write as _atomic_write,
@@ -104,6 +110,40 @@ class MemoryServiceMixin:
         if result is None:
             raise NotFoundError("记忆不存在或引用已失效")
         return result
+
+    def memory_replacement_preview(self, user: str, older_ref: str, newer_ref: str) -> dict[str, Any]:
+        name = self.require_user(user)
+        try:
+            return preview_replacement(self.root, name, older_ref, newer_ref)
+        except FileNotFoundError as exc:
+            raise NotFoundError(str(exc)) from None
+        except ValueError as exc:
+            raise InvalidRequestError(str(exc)) from None
+
+    def record_memory_replacement(self, user: str, **fields: Any) -> dict[str, Any]:
+        name = self.require_user(user)
+        try:
+            return confirm_replacement(self.root, name, **fields)
+        except FileNotFoundError as exc:
+            raise NotFoundError(str(exc)) from None
+        except ValueError as exc:
+            raise InvalidRequestError(str(exc)) from None
+
+    def memory_duplicate_report(self, user: str, *, scan: bool = False) -> dict[str, Any]:
+        name = self.require_user(user)
+        try:
+            return (scan_duplicates if scan else latest_duplicate_report)(self.root, name)
+        except DefragBusyError as exc:
+            raise ConflictError(str(exc)) from None
+
+    def merge_memory_duplicate(self, user: str, older_ref: str, newer_ref: str, snapshot: str) -> dict[str, Any]:
+        name = self.require_user(user)
+        try:
+            return merge_duplicate(self.root, name, older_ref, newer_ref, snapshot=snapshot)
+        except DefragBusyError as exc:
+            raise ConflictError(str(exc)) from None
+        except ValueError as exc:
+            raise InvalidRequestError(str(exc)) from None
 
     def put_memory(
         self,
