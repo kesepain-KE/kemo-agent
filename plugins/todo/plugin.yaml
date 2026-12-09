@@ -1,0 +1,66 @@
+name: todo
+description: "维护当前 Run 动态尾部 run_todo。复杂任务先登记目标和步骤；get 读版本与分页，apply 修改步骤或重开某项。 所有当前步骤完成前，普通最终答复不能结束 Run。跳过、取消、受阻都不算完成。 反复提前收尾且没有新进展会耗尽纠偏额度，Run 受限结束，不算成功。 确实不能或无需继续时，单独调用 end，提交版本和理由；它保留未完成项，不算成功。 严格模式先登记步骤，再按 run_todo.checks 的宿主参数执行 shell，绑定真实验收回执；重开后执行新的检查。"
+input_schema:
+  type: object
+  properties:
+    action:
+      type: string
+      enum: ["get", "apply", "end"]
+    expected_revision:
+      type: integer
+      minimum: 0
+      description: apply 和 end 必填；首次为 0，从动态尾部或 get 读取最新 revision。
+    reason:
+      type: string
+      maxLength: 240
+      description: end 必填，说明未继续的原因。不改变任何步骤的状态。
+    goal:
+      type: string
+      maxLength: 300
+      description: 首次创建或用户引导后的当前目标。
+    offset:
+      type: integer
+      minimum: 0
+      description: get 的起始偏移，每页最多 20 条。
+    changes:
+      type: array
+      maxItems: 20
+      description: 最多申请完成三项。严格证据不足只拒绝对应项；查看 results，不要仅凭外层 ok 判定各项完成。
+      items:
+        type: object
+        properties:
+          id:
+            type: string
+            pattern: '^[a-zA-Z0-9_-]{1,40}$'
+          op:
+            type: string
+            enum: ["add", "update", "request_complete", "block", "skip", "cancel", "supersede"]
+          title:
+            type: string
+            maxLength: 160
+          required:
+            type: boolean
+            description: 兼容旧参数。所有未被替代的步骤都参与完成判定。
+          status:
+            type: string
+            enum: ["pending", "in_progress"]
+            description: update 调整状态，或重新打开需要重新验证的条目。
+          check_ids:
+            type: array
+            maxItems: 20
+            items: {"type": "string", "maxLength": 40}
+            description: 严格模式下申请完成使用已经执行且确认的宿主验收项 ID。
+          reason:
+            type: string
+            maxLength: 240
+            description: 阻塞、跳过、取消或替代的具体理由。
+        required: ["id", "op"]
+        additionalProperties: false
+  required: ["action"]
+  additionalProperties: false
+version: 1.0.0
+enabled: true
+entrypoint: tool.py:run
+execution_mode: thread
+permission: write
+origin: builtin
