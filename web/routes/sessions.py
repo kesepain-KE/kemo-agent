@@ -13,6 +13,8 @@ from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, Path, Query, Request, Response
 
+from run.conversation import session_todo
+from web.services.history import summary_card
 from web.schemas import (
     HistoryTagAssignmentBody,
     HistoryTagNameBody,
@@ -291,6 +293,26 @@ def register_session_routes(app: FastAPI, backend: WebRunService) -> None:
         source: str = Query(default="web"),
     ) -> dict[str, Any]:
         return await asyncio.to_thread(backend.overview, user, session_id=session_id, source=source)
+
+    @app.get("/api/users/{user}/sessions/{session_id}/summary-card")
+    async def session_summary_card(user: str, session_id: str, response: Response,
+                                   source: str = Query(default="web")):
+        response.headers["Cache-Control"] = "private, no-store"
+        name = backend.require_user(user)
+        identity = backend.require_session_id(session_id)
+        origin = backend.require_source(source)
+        return await asyncio.to_thread(summary_card, backend.root, name, origin, identity)
+
+    @app.get("/api/users/{user}/sessions/{session_id}/todo")
+    async def todo(user: str, session_id: str, response: Response,
+                   source: str = Query(default="web"), integration_id: str = Query("", max_length=128)):
+        response.headers["Cache-Control"] = "private, no-store"
+        name = backend.require_user(user)
+        identity = backend.require_session_id(session_id)
+        origin = backend.require_source(source)
+        board = await asyncio.to_thread(session_todo, backend.root, name, origin, identity,
+                                        integration_id=integration_id)
+        return {"board": board}
 
     @app.get("/api/users/{user}/sessions/{session_id}/run")
     async def current_run(user: str, session_id: str, source: str = "web"):

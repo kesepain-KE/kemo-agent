@@ -11,7 +11,7 @@ from web.errors import InvalidRequestError
 _WRITABLE_FIELDS = frozenset({
     "title", "prompt", "type", "interval_seconds", "time", "times",
     "weekdays", "month_days", "start_date", "end_date", "max_runs",
-    "next_run_at", "status",
+    "next_run_at", "status", "timeout", "no_timeout", "clear_timeout",
 })
 _TASK_TYPES = frozenset({"once", "daily", "weekly", "monthly", "recurring"})
 _USER_STATUSES = frozenset({"enabled", "paused"})

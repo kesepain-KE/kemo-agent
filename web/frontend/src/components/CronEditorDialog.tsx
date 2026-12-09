@@ -2,6 +2,7 @@ import { t as tr, useLanguage } from '../i18n'
 import { useState } from 'react'
 import { TimerReset } from 'lucide-react'
 import type { CronTaskSummary } from '../types/api'
+import { CRON_TIMEOUT_ERROR, MAX_CRON_TIMEOUT_SECONDS, cronTimeoutMode, cronTimeoutPatch, type CronTimeoutMode } from '../cronTimeout'
 import { GlobalConfirmDialog } from './GlobalConfirmDialog'
 
 const list = (text: string) => [...new Set(text.split(/[,，\s]+/).filter(Boolean).map(Number))].sort((a, b) => a - b)
@@ -30,16 +31,21 @@ export function CronEditorDialog({ task, pending, error, onSave, onClose }: {
   const [start, setStart] = useState(task?.start_date || '')
   const [end, setEnd] = useState(task?.end_date || '')
   const [max, setMax] = useState(task?.max_runs ? String(task.max_runs) : '')
+  const [timeoutMode, setTimeoutMode] = useState(() => cronTimeoutMode(task))
+  const [seconds, setSeconds] = useState(task?.timeout?.toString() || '')
   const [validation, setValidation] = useState('')
   const submit = async () => {
     const body: Record<string, unknown> = { title: title.trim(), type }
     if (!title.trim() || (!task && !prompt.trim())) { setValidation('请填写标题和执行内容'); return }
     if (max && (!Number.isInteger(Number(max)) || Number(max) < 1)) { setValidation('最大成功执行次数必须是大于等于 1 的整数，或留空表示不限。'); return }
+    const timeout = cronTimeoutPatch(timeoutMode, seconds, task)
+    if (timeout === null) { setValidation(tr(CRON_TIMEOUT_ERROR)); return }
     if (type === 'recurring' && (!Number.isInteger(Number(interval)) || Number(interval) < 60)) { setValidation('重复间隔不能小于 60 秒'); return }
     if (!task || prompt.trim()) body.prompt = prompt
     if (type === 'once') {
-      if (!next) { setValidation('请选择单次执行时间'); return }
-      body.next_run_at = `${next}:00+08:00`
+      const unscheduled = task?.type === 'once' && ['completed', 'cancelled', 'timed_out'].includes(task.status)
+      if (!next && !unscheduled) { setValidation('请选择单次执行时间'); return }
+      if (next) body.next_run_at = `${next}:00+08:00`
     } else {
       if (type === 'recurring') body.interval_seconds = Number(interval)
       else {
@@ -55,11 +61,11 @@ export function CronEditorDialog({ task, pending, error, onSave, onClose }: {
           body[type === 'weekly' ? 'weekdays' : 'month_days'] = values
         }
       }
-      body.start_date = start; body.end_date = end
+      body.start_date = start || null; body.end_date = end || null
       body.max_runs = max ? Number(max) : null
     }
     setValidation('')
-    await onSave(body)
+    await onSave({ ...body, ...timeout })
   }
   const fieldStyle = { display: 'grid', gap: 6 } as const
   return <GlobalConfirmDialog open title={task ? '编辑定时任务' : '新建定时任务'} icon={<TimerReset size={22} />}
@@ -79,6 +85,14 @@ export function CronEditorDialog({ task, pending, error, onSave, onClose }: {
           <label style={fieldStyle}>{tr("结束日期")}<input type="date" value={end} onChange={e => setEnd(e.target.value)} /></label>
           <label style={fieldStyle}>{tr("最大成功执行次数（留空不限）")}<input type="number" min={1} value={max} onChange={e => setMax(e.target.value)} /></label>
         </>}
+      <label style={fieldStyle}>{tr('单次执行时限')}<select value={timeoutMode} onChange={e => setTimeoutMode(e.target.value as CronTimeoutMode)}>
+        <option value="inherit">{tr('继承全局默认')}</option>
+        <option value="custom">{tr('自定义时限')}</option>
+        <option value="unlimited">{tr('不限时')}</option>
+      </select></label>
+      {timeoutMode === 'custom' && <label style={fieldStyle}>{tr('时限秒数')}
+        <input type="number" min={1} max={MAX_CRON_TIMEOUT_SECONDS} step={1} value={seconds} onChange={e => setSeconds(e.target.value)} />
+      </label>}
     </div>}
     error={validation || error} pending={pending} confirmLabel={tr("保存")} pendingLabel={tr("正在保存…")}
     onCancel={onClose} onConfirm={() => { void submit().catch(() => undefined) }} />

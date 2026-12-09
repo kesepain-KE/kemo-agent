@@ -22,4 +22,20 @@ describe('cron editor scheduling parity', () => {
     expect(screen.getByText('星期必须为 1–7 的整数')).toBeInTheDocument()
     expect(save).not.toHaveBeenCalled()
   })
+
+  it('clears a task override only when the user switches back to inheritance', async () => {
+    const save = vi.fn().mockResolvedValue(undefined)
+    render(<CronEditorDialog task={{ title: 'daily', type: 'daily', timeout: 120 } as CronTaskSummary}
+      pending={false} error="" onSave={save} onClose={() => {}} />)
+    expect(screen.getByLabelText('单次执行时限')).toHaveValue('custom')
+    expect(screen.getByRole('spinbutton', { name: '时限秒数' })).toHaveValue(120)
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(save.mock.calls[0][0]).not.toHaveProperty('timeout')
+    expect(save.mock.calls[0][0]).not.toHaveProperty('clear_timeout')
+    fireEvent.change(screen.getByLabelText('单次执行时限'), { target: { value: 'inherit' } })
+    expect(screen.queryByRole('spinbutton', { name: '时限秒数' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ clear_timeout: true })))
+  })
 })

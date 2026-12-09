@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 import uuid
@@ -12,11 +13,14 @@ from web.errors import InvalidRequestError
 from run.infra import invalidate_source_cache
 
 
-def atomic_write(path: Path, data: bytes) -> None:
+def atomic_write(path: Path, data: bytes, *, check_temporary: Callable[[Path], None] | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    handle = temporary.open("xb")
     try:
-        with temporary.open("wb") as handle:
+        with handle:
+            if check_temporary is not None:
+                check_temporary(temporary)
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())

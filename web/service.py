@@ -153,6 +153,8 @@ class WebRunService(
         version_manifest_fetcher: Callable[[str, float], dict[str, Any]] = _fetch_remote_version_manifest,
     ) -> None:
         self.root = root.resolve()
+        from store.runtime.service import Market
+        self.market = Market(self.root)
         self.event_source = event_source
         self.context_compressor = context_compressor
         self.runtime_status_provider = runtime_status_provider

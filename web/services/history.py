@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from run.cards import card_read_connection, session_key
+from run.cards import card_read_connection, checkpoint_body, checkpoint_metadata, session_key
 from run.history import session_record
 from run.infra import merge_usage_dict
 from run.extensions import public_media_assets
@@ -119,6 +119,50 @@ def _user_message(service, user, row, number, payload):
     }
 
 
+def summary_card(root: Path, user: str, source: str, session_id: str) -> dict:
+    key = session_key(source, session_id)
+    stats = dict(active_tokens=0, active_cards=0, last_seq=0, view_epoch=0)
+    summary = None
+    with card_read_connection(root, user) as db:
+        state = db.execute(
+            "SELECT active_tokens,last_seq,view_epoch FROM card_sessions "
+            "WHERE session_key=? AND lifecycle!='deleted'", (key,),
+        ).fetchone() if db is not None else None
+        if db is not None and state is not None:
+            stats.update(dict(state))
+            stats["active_cards"] = db.execute(
+                "SELECT count(*) FROM context_cards WHERE session_key=? AND token_active=1", (key,),
+            ).fetchone()[0]
+            row = db.execute(
+                "SELECT card_id,seq,view_revision,compression_stage,view_tokens,view_payload "
+                "FROM context_cards WHERE session_key=? AND token_active=1 AND view_kind='summary'",
+                (key,),
+            ).fetchone()
+            if row is not None:
+                summary = dict(row)
+                payload = json.loads(summary.pop("view_payload"))
+                meta = checkpoint_metadata(payload)
+                if meta is not None:
+                    summary.update(
+                        covered_through_seq=meta["covered_through_seq"], absorbed_count=meta["absorbed_count"],
+                        retained_user_seqs=meta["retained_user_seqs"], created_at=meta.get("created_at"),
+                    )
+                else:
+                    # The legacy host is the first absorbed card, not the end of coverage.
+                    through, absorbed = db.execute(
+                        "SELECT max(seq),count(*) FROM context_cards WHERE session_key=? "
+                        "AND (card_id=? OR absorbed_by=?)", (key, row["card_id"], row["card_id"]),
+                    ).fetchone()
+                    summary.update(covered_through_seq=through, absorbed_count=absorbed,
+                                   retained_user_seqs=[], created_at=None)
+                summary["format"], summary["checkpoint_text"] = checkpoint_body(payload)
+                if summary["format"] == "json":
+                    summary["checkpoint_text"] = json.dumps(json.loads(summary["checkpoint_text"]),
+                                                           ensure_ascii=False, indent=2)
+    return {"session_id": session_id, "source": source, "has_summary": summary is not None,
+            "summary": summary, "context_stats": stats}
+
+
 def history(service, user, session_id, *, source="web", limit=None, before=None):
     name = service.require_user(user)
     source = service.require_history_source(source)
@@ -174,6 +218,7 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
         # expanding the page or changing its seq cursor.
         page_ids = {row["integration_id"] for row in rows}
         initial_cards = {}
+        finished_todos = set()
         if page_ids:
             placeholders = ",".join("?" for _ in page_ids)
             initial_cards = {row["integration_id"]: dict(row) for row in db.execute(
@@ -181,6 +226,12 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
                 "SELECT min(seq) FROM context_cards WHERE session_key=? "
                 f"AND integration_id IN ({placeholders}) AND raw_kind='user_text' "
                 "AND raw_level='initial' GROUP BY integration_id)", (key, key, *page_ids))}
+            finished_todos = {row["integration_id"] for row in db.execute(
+                "SELECT i.integration_id FROM card_integrations i JOIN card_sessions s USING(session_key) "
+                "WHERE i.session_key=? AND i.generation=s.generation AND i.response_closed=1 "
+                "AND json_extract(i.record_json,'$.withdrawn') IS NOT 1 "
+                "AND json_type(i.record_json,'$.todo_board')='object' "
+                f"AND i.integration_id IN ({placeholders})", (key, *page_ids))}
         executions = {}
         ids = {row["tool_call_id"] for row in rows if row["tool_call_id"]}
         if ids:
@@ -209,6 +260,7 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
                 "artifacts": [], "media_inputs": media_inputs(service.root, name, saved.get("media_inputs"), final=True),
                 "withdrawn": bool(saved.get("withdrawn")),
                 "response_closed": bool(integration.get("response_closed")),
+                "has_todo": iid in finished_todos,
                 "last_seq": integration.get("last_seq") or 0,
                 "acknowledged_seq": integration.get("acknowledged_seq") or 0,
                 **plan_runs.get(iid, {}),

@@ -13,13 +13,15 @@ from pathlib import Path
 import re
 from typing import Any
 
-from cron.schedule import compute_next_run
+from cron.schedule import compute_next_run, compute_reenabled_run
 from run.config import load_config
 from run.scheduler import (
+    UNSCHEDULED_STATUSES,
     CronConflictError,
     CronError,
     CronNotFoundError,
     CronStore,
+    cron_timeout_fields,
     normalize_task,
 )
 from run.history import find_record as find_index_record
@@ -200,7 +202,7 @@ class TaskServiceMixin(TaskCleanupServiceMixin):
                 summary["month_days"] = list(task.get("month_days") or [])
         elif task.get("type") == "recurring":
             summary["interval_seconds"] = int(task.get("interval_seconds") or 0)
-        for field in ("start_date", "end_date", "max_runs", "successful_runs"):
+        for field in ("start_date", "end_date", "max_runs", "successful_runs", "timeout", "no_timeout"):
             if task.get(field) not in (None, ""):
                 summary[field] = task[field]
         if task.get("last_stop_reason"):
@@ -635,8 +637,7 @@ class TaskServiceMixin(TaskCleanupServiceMixin):
         current: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         validate_cron_input(payload, current)
-        source = dict(current or {})
-        source.update(payload)
+        source = {**(current or {}), **payload}
         if "time" in payload:
             source.pop("times", None)
         if "times" in payload:
@@ -668,12 +669,17 @@ class TaskServiceMixin(TaskCleanupServiceMixin):
         ):
             raise InvalidRequestError("max_runs 必须是 ≥ 1 的整数或 null")
         try:
-            terminal_once_without_time = (
-                task_type == "once"
-                and source.get("status") in {"completed", "cancelled"}
-                and not str(source.get("next_run_at") or "").strip()
+            timeout_fields = cron_timeout_fields(payload, current=current)
+            schedule_changed = current is None or any(
+                field in payload and payload[field] != current.get(field)
+                for field in ("type", "time", "times", "weekdays", "month_days", "interval_seconds",
+                              "start_date", "end_date", "next_run_at")
             )
-            if task_type in {"once", "daily", "weekly", "monthly", "recurring"} and not terminal_once_without_time:
+            reenabled = current is not None and current["status"] != "enabled" and source.get("status") == "enabled"
+            status = source.get("status", "enabled")
+            if current is not None and reenabled:
+                source["next_run_at"] = compute_reenabled_run(source, previous_status=current["status"])
+            elif status not in UNSCHEDULED_STATUSES and schedule_changed:
                 source["next_run_at"] = compute_next_run(source)
                 if not source["next_run_at"]:
                     raise CronError("调度范围内已经没有可执行时间")
@@ -691,12 +697,14 @@ class TaskServiceMixin(TaskCleanupServiceMixin):
                 start_date=str(source.get("start_date") or ""),
                 end_date=str(source.get("end_date") or ""),
                 max_runs=max_runs,
+                **timeout_fields,
                 successful_runs=int(source.get("successful_runs") or 0),
                 next_run_at=source.get("next_run_at", ""),
                 latest_run_at=source.get("latest_run_at", ""),
-                status=source.get("status", "enabled"),
+                status=status,
                 created_at=source.get("created_at", ""),
                 exec_mode=source.get("exec_mode", "agent"),
+                last_stop_reason=source.get("last_stop_reason", ""),
             )
         except (CronError, KeyError, TypeError, ValueError) as exc:
             raise InvalidRequestError(f"定时任务校验失败：{exc}") from None
@@ -728,18 +736,22 @@ class TaskServiceMixin(TaskCleanupServiceMixin):
             raise InvalidRequestError("定时任务更新必须是对象")
         store = CronStore(self.root, name)
         try:
-            stored = store.update(
-                str(task_id),
-                lambda current: self._cron_payload(name, payload, current),
-            )
+            stored = store.update(str(task_id), lambda current: self._cron_payload(name, payload, current),
+                                  require_idle=True)
         except CronNotFoundError as exc:
             raise NotFoundError(str(exc)) from None
+        except CronConflictError as exc:
+            raise ConflictError(str(exc)) from None
         except CronError as exc:
             raise InvalidRequestError(str(exc)) from None
         return {"user": name, "cron_task": self._cron_summary(stored), "updated": True}
 
     def delete_cron(self, user: Any, task_id: Any) -> dict[str, Any]:
         name = self.require_user(user)
-        if not CronStore(self.root, name).delete(str(task_id)):
+        try:
+            deleted = CronStore(self.root, name).delete(str(task_id))
+        except CronConflictError as exc:
+            raise ConflictError(str(exc)) from None
+        if not deleted:
             raise NotFoundError(f"定时任务不存在：{task_id}")
         return {"user": name, "task_id": str(task_id), "deleted": True}

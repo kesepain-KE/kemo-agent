@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
+from run.scheduler import MAX_CRON_TIMEOUT_SECONDS
 
 
 class ResponseObject(BaseModel):
@@ -326,3 +327,6 @@ class CronBody(WriteBody):
     end_date: str | None = None
     next_run_at: str | None = None
     max_runs: int | None = Field(default=None, ge=1)
+    timeout: int | None = Field(default=None, ge=1, le=MAX_CRON_TIMEOUT_SECONDS)
+    no_timeout: bool = False
+    clear_timeout: bool = False

@@ -30,6 +30,15 @@ describe('重启后的对话回跳', () => {
     expect(navigate).toHaveBeenCalledWith('/chat?user=kesepain&session=recent')
   })
 
+  it('能力市场重启后返回已安装页，保留用户和会话', async () => {
+    vi.useFakeTimers()
+    const health = vi.fn<typeof getHealth>().mockResolvedValue({ status: 'ok' } as Awaited<ReturnType<typeof getHealth>>)
+    const navigate = vi.fn()
+    scheduleRestartReturn('alice', 's2', vi.fn(), health, navigate, '/store/installed')
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(navigate).toHaveBeenCalledWith('/store/installed?user=alice&session=s2')
+  })
+
   it('用户离开配置页后取消等待，迟到响应不把用户带走', async () => {
     vi.useFakeTimers()
     let resolve!: (value: Awaited<ReturnType<typeof getHealth>>) => void

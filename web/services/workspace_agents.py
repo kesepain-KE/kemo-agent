@@ -6,6 +6,7 @@ from run.agents import guide_task as enqueue_guidance
 from web.errors import ConflictError, InvalidRequestError, NotFoundError
 from run.agents import AgentRunError
 from run.agents import AgentTaskNotFoundError
+from store.runtime.state import ACTIVE, SOURCE, session
 
 
 def _summary(record):
@@ -16,6 +17,19 @@ def _summary(record):
 def tasks(backend, user, *, source="", session_id="", page=1, page_size=20):
     user = backend.require_user(user)
     ledger = TaskLedger(backend.root, user)
+    if source == SOURCE:
+        if not getattr(backend, "market", None) or session_id != session(user):
+            raise InvalidRequestError("市场执行需要完整的当前用户市场身份")
+        items = backend.market.queue.public(user)["tasks"]
+        result = []
+        for item in items:
+            aid = item.get("agent_task_id")
+            if aid and ledger.path.exists() and (row := ledger.get(aid, source, session_id)):
+                result.append({**_summary(row), "children": [], "children_total": 0})
+        total = len(result)
+        start = (page - 1) * page_size
+        return {"tasks": result[start:start + page_size], "total": total, "page": page,
+                "total_pages": max(1, (total + page_size - 1) // page_size)}
     if not ledger.path.exists():
         return {"tasks": [], "total": 0, "page": page, "total_pages": 1}
     records, total = ledger.records(source, session_id, parent="", with_children=True,
@@ -35,7 +49,7 @@ def task(backend, user, task_id, *, source, session_id):
         raise InvalidRequestError("查看智能体执行需要完整对话身份")
     ledger = TaskLedger(backend.root, user)
     record = ledger.get(task_id, source, session_id) if ledger.path.exists() else None
-    if not record:
+    if not record or (source == SOURCE and not _store_binding(backend, user, record)):
         raise NotFoundError("智能体任务不存在")
     controls = _control_availability(backend, user, ledger, record)
     artifacts = []
@@ -57,7 +71,22 @@ def task(backend, user, task_id, *, source, session_id):
     return {"task": {**ledger.public(record), "artifacts": artifacts, "controls": controls}}
 
 
+def _store_binding(backend, user, record):
+    market = getattr(backend, "market", None)
+    if not market or record.get("root_task_id"):
+        return None
+    row = market.state.bound(user, record["id"], record["source"], record["session_id"])
+    return row if row and row["agent_name"] == record["agent"] else None
+
+
 def _control_availability(backend, user, ledger, record):
+    if record["source"] == SOURCE:
+        row = _store_binding(backend, user, record)
+        scheduler = find_agent_scheduler(backend.root, user)
+        local = bool(row and row["status"] in ACTIVE and not (row.get("committed") or row.get("cancel_requested"))
+                     and scheduler and scheduler.has_local_task(record["id"], source=SOURCE, session_id=record["session_id"]))
+        return {"guide": local and record["status"] in {"queued", "running"},
+                "cancel": local and record["status"] in {"queued", "running", "timed_out_running"}}
     if record.get("agent") == "main" or not record.get("root_task_id"):
         return {"guide": False, "cancel": False}
     parent = ledger.get(record.get("root_task_id", ""), record["source"], record["session_id"])
@@ -86,16 +115,20 @@ def _control_availability(backend, user, ledger, record):
 
 def _control_target(backend, user, task_id, *, source, session_id):
     user = backend.require_user(user)
-    source = backend.require_source(source)
+    if source != SOURCE:
+        source = backend.require_source(source)
     session_id = backend.require_session_id(session_id)
     ledger = TaskLedger(backend.root, user)
     record = ledger.get(task_id, source, session_id) if ledger.path.exists() else None
     if not record or record.get("agent") == "main":
         raise NotFoundError("智能体任务不存在")
     controls = _control_availability(backend, user, ledger, record)
-    if not record.get("root_task_id") or not ledger.get(
-        record["root_task_id"], source, session_id
-    ):
+    if source == SOURCE:
+        if not _store_binding(backend, user, record):
+            raise NotFoundError("智能体任务不存在")
+        if not any(controls.values()):
+            raise ConflictError("市场任务已退出或执行不在当前进程")
+    elif not record.get("root_task_id") or not ledger.get(record["root_task_id"], source, session_id):
         raise NotFoundError("智能体任务不存在")
     if not any(controls.values()):
         scheduler = find_agent_scheduler(backend.root, user)
@@ -124,7 +157,7 @@ def guide(backend, user, task_id, *, source, session_id, guidance):
     try:
         return enqueue_guidance(
             backend.root, user, task_id, source, session_id, None, guidance,
-            allow_closed_parent=True,
+            allow_closed_parent=source != SOURCE, allow_store=source == SOURCE,
         )
     except Exception as exc:
         if isinstance(exc, AgentRunError):
@@ -142,7 +175,18 @@ def cancel(backend, user, task_id, *, source, session_id):
     if scheduler is None:
         raise ConflictError("子任务执行句柄不在当前进程，无法安全取消")
     try:
-        requested = scheduler.cancel(task_id, source=source, session_id=session_id)
+        if source == SOURCE:
+            from store.runtime.contracts import StoreError
+            try:
+                binding = _store_binding(backend, user, record)
+                if not binding:
+                    raise NotFoundError("智能体任务不存在")
+                backend.market.queue.cancel(user, binding["store_task_id"])
+                requested = True
+            except StoreError as exc:
+                raise ConflictError(str(exc)) from None
+        else:
+            requested = scheduler.cancel(task_id, source=source, session_id=session_id)
     except Exception as exc:
         if isinstance(exc, AgentTaskNotFoundError):
             raise ConflictError("子任务执行句柄已退出或不在当前进程，未改写任务状态") from None

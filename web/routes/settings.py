@@ -11,7 +11,7 @@ from fastapi import FastAPI, Query
 from fastapi.responses import Response
 
 from web.auth import WebAuthConfig
-from web.schemas import MemoryWriteBody, PreferencesBody, TextBody
+from web.schemas import MemoryComparisonBody, MemoryReplacementBody, MemoryWriteBody, PreferencesBody, TextBody
 from web.service import WebRunService
 
 
@@ -55,6 +55,35 @@ def register_setting_routes(
         response.headers["Cache-Control"] = "private, no-store"
         return await asyncio.to_thread(backend.memory_sources, user, memory_ref=memory_ref, tier=tier,
                                        filename=filename, archive_id=archive_id, limit=limit, offset=offset)
+
+    @app.get("/api/users/{user}/memory/replacements/preview")
+    async def memory_replacement_preview(
+        user: str,
+        response: Response,
+        older_ref: str = Query(..., min_length=1, max_length=180),
+        newer_ref: str = Query(..., min_length=1, max_length=180),
+    ) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "private, no-store"
+        return await asyncio.to_thread(backend.memory_replacement_preview, user, older_ref, newer_ref)
+
+    @app.post("/api/users/{user}/memory/replacements")
+    async def record_memory_replacement(user: str, body: MemoryReplacementBody) -> dict[str, Any]:
+        return await asyncio.to_thread(backend.record_memory_replacement, user,
+                                       **body.model_dump(exclude={"confirmed"}))
+
+    @app.get("/api/users/{user}/memory/duplicates")
+    async def memory_duplicate_report(user: str, response: Response) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "private, no-store"
+        return await asyncio.to_thread(backend.memory_duplicate_report, user)
+
+    @app.post("/api/users/{user}/memory/duplicates/scan")
+    async def scan_memory_duplicates(user: str) -> dict[str, Any]:
+        return await asyncio.to_thread(backend.memory_duplicate_report, user, scan=True)
+
+    @app.post("/api/users/{user}/memory/duplicates/merge")
+    async def merge_memory_duplicate(user: str, body: MemoryComparisonBody) -> dict[str, Any]:
+        return await asyncio.to_thread(backend.merge_memory_duplicate, user, body.older_ref,
+                                       body.newer_ref, body.snapshot)
 
     @app.get("/api/users/{user}/memory/item")
     async def memory_item(

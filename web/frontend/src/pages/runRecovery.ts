@@ -1,5 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query'
 import { getHistory } from '../api/client'
+import { refreshSessionSummary } from '../api/sessionSummary'
 import type { RunSnapshot } from '../api/streamClient'
 import type { ChatItem, RunEvent } from '../types/api'
 import type { ShellOutletContext } from '../components/appShellTypes'
@@ -30,6 +31,10 @@ export async function restoreRunSnapshot(
   client.setQueryData(chatHistoryKey(snapshot.user, snapshot.session_id, before), {
     pages: [history], pageParams: [undefined],
   })
+  if (!snapshot.finished && snapshot.events.some(event =>
+    event.type === 'context_compression' && event.metadata?.status === 'ready')) {
+    refreshSessionSummary(client, snapshot.user, snapshot.session_id)
+  }
   const items = snapshot.finished ? [] : snapshot.events.reduce<ChatItem[]>(
     (current, event) => reduceRecoveredRunEvent(current, event as RunEvent), [],
   )

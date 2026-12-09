@@ -183,3 +183,25 @@ class DeleteManyBody(BaseModel):
 class RestartBody(BaseModel):
     port: int = Field(ge=1, le=65535)
     force: bool = False
+
+
+class MemoryComparisonBody(BaseModel):
+    model_config = {"extra": "forbid"}
+    older_ref: StrictStr = Field(min_length=1, max_length=180)
+    newer_ref: StrictStr = Field(min_length=1, max_length=180)
+    snapshot: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+    confirmed: StrictBool
+
+    @model_validator(mode="after")
+    def require_confirmation(self) -> MemoryComparisonBody:
+        if not self.confirmed:
+            raise ValueError("必须明确确认本次记忆整理")
+        return self
+
+
+class MemoryReplacementBody(MemoryComparisonBody):
+    scope: StrictStr = Field(min_length=1, max_length=120)
+    older_text: StrictStr = Field(min_length=1, max_length=300)
+    newer_text: StrictStr = Field(min_length=1, max_length=300)
+    older_card: StrictStr = Field(min_length=1, max_length=128)
+    newer_card: StrictStr = Field(min_length=1, max_length=128)

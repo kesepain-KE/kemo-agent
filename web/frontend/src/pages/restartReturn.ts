@@ -8,8 +8,9 @@ export function scheduleRestartReturn(
   onFailure: () => void,
   health = getHealth,
   navigate = (url: string) => window.location.replace(url),
+  returnPath = '/chat',
 ) {
-  const target = chatSessionUrl(user, sessionId || readRememberedSession(user))
+  const target = chatSessionUrl(user, sessionId || readRememberedSession(user)).replace(/^\/chat(?=\?|$)/, returnPath)
   const deadline = Date.now() + 60_000
   let disposed = false
   let timer: number

@@ -15,6 +15,7 @@ from web.service import WebRunService
 from web.routes.workspace import register_workspace_routes
 from web.routes.module_workspaces import register_module_workspace_routes
 from web.routes.decisions import register_decision_routes
+from web.routes.store import register_store_routes
 from web.streaming import (
     ClosingStreamingResponse,
     DEFAULT_SSE_HEARTBEAT_SECONDS,
@@ -147,6 +148,7 @@ def create_app(
     )
     base = (root or project_root()).resolve()
     backend = service or WebRunService(base)
+    market = getattr(backend, "market", None)
     stream_cleanup = StreamCleanup()
     frontend_dist = (base / "web" / "frontend" / "dist").resolve()
     @asynccontextmanager
@@ -204,10 +206,14 @@ def create_app(
                 target=recover_questions, name="decision-recovery", daemon=True,
             )
             decision_worker.start()
+        if market is not None and (market.state.directory / "market.sqlite3").is_file():
+            market.queue.start()
         try:
             yield
         finally:
             stop.set()
+            if market is not None:
+                await asyncio.to_thread(market.queue.close)
             await stream_cleanup.drain()
             if worker is not None:
                 await asyncio.to_thread(worker.join, 5)
@@ -288,6 +294,8 @@ def create_app(
         active_run_checker = getattr(backend, "has_active_runs", None)
         if not body.force and callable(active_run_checker) and active_run_checker():
             raise ConflictError("存在正在运行的对话，请结束当前响应后再重启智能体")
+        if market is not None and await asyncio.to_thread(market.state.queue_active):
+            raise ConflictError("能力市场队列仍有任务，不能重启")
         with restart_lock:
             if app.state.restart_requested:
                 return {"ok": True, "port": body.port, "already_requested": True}
@@ -374,6 +382,8 @@ def create_app(
     register_task_routes(app, backend)
     register_setting_routes(app, backend, configured_auth)
     register_workspace_routes(app, backend)
+    if market is not None:
+        register_store_routes(app, backend, market)
 
     @app.post("/api/runs/{run_id}/guidance")
     async def submit_guidance(run_id: str, body: _AnnotationGuidanceBody) -> dict[str, Any]:
