@@ -56,7 +56,8 @@ def _ensure_schema(database: sqlite3.Connection) -> None:
     required = {**_base_schema_requirements(),
                 "memory_source_state": ("fragment_id",),
                 "memory_source_archives": ("fragment_id", "generation", "unassigned"),
-                "memory_source_cards": ("fragment_id", "card_id", "seq", "raw_level")}
+                "memory_source_cards": ("fragment_id", "card_id", "seq", "raw_level"),
+                "memory_fact_replacements": ("older_id", "newer_id", "older_text", "newer_hash")}
     with schema_migration(
         database, target=MEMORY_DB_SCHEMA_VERSION,
         meta_table="memory_meta", required=required,
@@ -209,6 +210,23 @@ def _initialize_schema(database: sqlite3.Connection) -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_memory_source_card_order
             ON memory_source_cards(fragment_id, source, session_id, generation, seq, card_id);
+
+        CREATE TABLE IF NOT EXISTS memory_fact_replacements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            older_id INTEGER NOT NULL REFERENCES memory_fragments(id) ON DELETE CASCADE,
+            older_text TEXT NOT NULL,
+            older_card TEXT NOT NULL,
+            newer_id INTEGER NOT NULL,
+            newer_text TEXT NOT NULL,
+            newer_hash TEXT NOT NULL,
+            newer_card TEXT NOT NULL,
+            scope TEXT NOT NULL,
+            confirmed_at TEXT NOT NULL,
+            CHECK(older_id != newer_id),
+            UNIQUE(older_id, older_text)
+        );
+        CREATE INDEX IF NOT EXISTS idx_memory_replacements_successor
+            ON memory_fact_replacements(newer_id);
         """
     )
     # The migration guard already serializes introspection and ALTER across processes.
@@ -277,6 +295,20 @@ def connection(
         raise
     finally:
         database.close()
+
+
+@contextmanager
+def inspect_database(root: Path, user: str) -> Iterator[sqlite3.Connection | None]:
+    """Read an existing memory database without creating or migrating it."""
+    path = database_path(root, user)
+    if not path.is_file():
+        yield None
+        return
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN")
+        yield db
 
 
 def prepare_memory_v4(path: Path) -> Path:

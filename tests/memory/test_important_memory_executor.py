@@ -19,7 +19,7 @@ class _Context:
         content: object,
         *,
         featured: object | None = None,
-        reconciliations: object | None = None,
+        extra: dict | None = None,
         injection_limit: int = 2000,
         output_limit: int = 20000,
     ) -> None:
@@ -35,7 +35,7 @@ class _Context:
         )
         self.content = content
         self.featured = [] if featured is None else featured
-        self.reconciliations = [] if reconciliations is None else reconciliations
+        self.extra = extra or {}
         self.calls: list[dict[str, object]] = []
 
     def run_model(self, input_data):
@@ -45,7 +45,7 @@ class _Context:
             data={
                 "content": self.content,
                 "featured": self.featured,
-                "permanent_reconciliations": self.reconciliations,
+                **self.extra,
             },
             raw_text="",
             usage={"total_tokens": 1},
@@ -268,81 +268,26 @@ class ImportantMemoryExecutorTests(unittest.TestCase):
         refreshed = store.select_tier_for_prompt("seven_days", max_files=10)
         self.assertEqual(set(refreshed.selected_ids), set(created))
 
-    def test_periodic_can_drop_full_permanent_duplicate_atomically(self) -> None:
+    def test_legacy_destructive_outputs_cannot_change_fragments_or_view(self) -> None:
         store = self._store()
-        permanent = store.upsert_candidates(
-            [
-                {
-                    "filename": "用户偏好",
-                    "content": "用户偏好简洁回复。",
-                    "explicit": True,
-                }
-            ],
-        )["created"][0]
-        temporary = store.upsert_candidates(
-            [{"filename": "重复偏好", "content": "用户偏好简洁回复。"}],
-        )["created"][0]
-
-        execute(
-            _Context(
-                self.root,
-                "",
-                reconciliations=[
-                    {
-                        "action": "drop_duplicate",
-                        "tier": "seven_days",
-                        "filename": temporary,
-                        "permanent_filename": permanent,
-                    }
-                ],
-            ),
-            {"trigger": "periodic_scan"},
-        )
-
-        self.assertIsNone(store.locate_in_tier("seven_days", temporary))
-        self.assertEqual(
-            require_present(store.get_entry("permanent", permanent))["content"],
-            "用户偏好简洁回复。",
-        )
-
-    def test_periodic_can_merge_partial_permanent_coverage(self) -> None:
-        store = self._store()
-        permanent = store.upsert_candidates(
-            [
-                {
-                    "filename": "用户偏好",
-                    "content": "用户偏好简洁回复。",
-                    "explicit": True,
-                }
-            ],
-        )["created"][0]
-        temporary = store.upsert_candidates(
-            [{"filename": "偏好新增", "content": "代码修改后需要运行测试。"}],
-        )["created"][0]
-        merged = "用户偏好简洁回复；代码修改后需要运行测试。"
-
-        execute(
-            _Context(
-                self.root,
-                "",
-                reconciliations=[
-                    {
-                        "action": "merge_permanent",
-                        "tier": "seven_days",
-                        "filename": temporary,
-                        "permanent_filename": permanent,
-                        "content": merged,
-                    }
-                ],
-            ),
-            {"trigger": "periodic_scan"},
-        )
-
-        self.assertIsNone(store.locate_in_tier("seven_days", temporary))
-        self.assertEqual(
-            require_present(store.get_entry("permanent", permanent))["content"],
-            merged,
-        )
+        store.create_fragment("permanent", "偏好.md", "用户偏好简洁回复。")
+        store.create_fragment("seven_days", "副本.md", "用户偏好简洁回复。")
+        execute(_Context(self.root, "原热画像", featured=[{"tier": "seven_days", "filename": "副本.md"}]),
+                {"trigger": "periodic_scan"})
+        from run.memory.store import connection
+        with connection(self.root, "alice", write=True) as db:
+            db.execute("INSERT INTO memory_source_state SELECT id FROM memory_fragments WHERE tier='seven_days'")
+        for action in ("drop_duplicate", "merge_permanent"):
+            with self.subTest(action=action), self.assertRaisesRegex(AgentOutputError, "只允许更新视图"):
+                execute(_Context(self.root, "不应发布", extra={"permanent_reconciliations": [{
+                    "action": action, "tier": "seven_days", "filename": "副本.md",
+                    "permanent_filename": "偏好.md", "content": "不应写入",
+                }]}), {"trigger": "periodic_scan"})
+        self.assertEqual(require_present(store.get_entry("permanent", "偏好.md"))["content"], "用户偏好简洁回复。")
+        self.assertEqual(self.path.read_text("utf-8").strip(), "原热画像")
+        self.assertEqual(store.load_important_view_sources(), frozenset({"副本.md"}))
+        with connection(self.root, "alice") as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM memory_source_state").fetchone()[0], 1)
 
     def test_invalid_or_sensitive_output_is_rejected(self) -> None:
         with self.assertRaisesRegex(AgentOutputError, "content 字符串"):

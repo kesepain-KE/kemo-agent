@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from run.config import load_config
-from run.memory import read_memory_sources, validate_memory_fragment_size
+from run.memory import read_memory_sources, recall_replacements, validate_memory_fragment_size
 
 from plugins.memory_manage.memory_ops import (
     add_fragment,
@@ -16,6 +16,14 @@ from plugins.memory_manage.memory_ops import (
     search_many,
     search_by_title,
 )
+
+
+def _with_replacements(root, user, result, matches):
+    refs = tuple(dict.fromkeys(m["memory_ref"] for m in matches
+                               if not m["memory_ref"].startswith("important:")))
+    if refs and (facts := recall_replacements(root, user, refs=refs)):
+        result["fact_replacements"] = facts
+    return result
 
 
 def run(
@@ -66,7 +74,7 @@ def run(
         "get",
     }:
         raise PermissionError(
-            "memory_temporary_important 只能读取记忆；热视图与永久协调由运行时原子持久化"
+            "memory_temporary_important 只能读取碎片，运行时只更新热画像和视图来源"
         )
     if action == "sources":
         result = read_memory_sources(root, user, memory_ref=memory_ref, tier=tier, filename=filename or "",
@@ -109,9 +117,10 @@ def run(
     if action == "get":
         if not filename:
             raise ValueError("get 需要 filename")
-        return get_fragment(root, user, config, tier, filename)
+        result = get_fragment(root, user, config, tier, filename)
+        return result if agent else _with_replacements(root, user, result, (result,))
     if action == "search_by_title":
-        return search_by_title(
+        result = search_by_title(
             root,
             user,
             config,
@@ -122,8 +131,9 @@ def run(
             match_mode=match_mode,
             regex=regex,
         )
+        return result if agent else _with_replacements(root, user, result, result["matches"])
     if action == "search_by_content":
-        return search_by_content(
+        result = search_by_content(
             root,
             user,
             config,
@@ -135,10 +145,11 @@ def run(
             match_mode=match_mode,
             regex=regex,
         )
+        return result if agent else _with_replacements(root, user, result, result["matches"])
     if action == "search_many":
         if agent == "self_improve":
             include_content = True
-        return search_many(
+        result = search_many(
             root,
             user,
             config,
@@ -150,6 +161,9 @@ def run(
             match_mode=match_mode,
             regex=regex,
             include_content=include_content,
+        )
+        return result if agent else _with_replacements(
+            root, user, result, (m for item in result["results"] for m in item["matches"]),
         )
     if action == "delete":
         if not filename:

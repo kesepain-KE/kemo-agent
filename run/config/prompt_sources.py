@@ -35,7 +35,9 @@ def read_dynamic_tail(
 ) -> dict[str, Any]:
     """Sample authorized latest state. No collectors or historical writes."""
     from run.config.prompt import parse_prompt_settings
+    from run.config import memory_prompt_injection
     from run.config.source_policy import MainAgentSourcePolicy
+    from run.memory import recall_replacements
     from run.tasks import select_prompt_plans
 
     settings, policy = parse_prompt_settings(config), MainAgentSourcePolicy.from_config(config)
@@ -45,6 +47,9 @@ def read_dynamic_tail(
     result: dict[str, Any] = {}
     if plans.text:
         result["task_plan"] = {"text": plans.text, "revisions": plans.revisions}
+    if memory_prompt_injection(config, kind="tiered"):
+        if facts := recall_replacements(root, user):
+            result["memory_fact_replacements"] = facts
 
     def observation(text: str, sources: tuple[str, ...]) -> dict[str, Any]:
         times = {}

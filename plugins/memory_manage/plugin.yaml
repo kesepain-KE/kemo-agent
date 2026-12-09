@@ -119,16 +119,7 @@ input_schema:
   required:
   - action
   allOf:
-  - if:
-      properties:
-        action:
-          const: sources
-    then:
-      anyOf:
-      - required: [memory_ref]
-      - required: [tier, filename]
-    else:
-      required: [tier]
+  - {"if": {"properties": {"action": {"const": "sources"}}}, "then": {"anyOf": [{"required": ["memory_ref"]}, {"required": ["tier", "filename"]}]}, "else": {"required": ["tier"]}}
   additionalProperties: false
 version: 1.9.0
 enabled: true

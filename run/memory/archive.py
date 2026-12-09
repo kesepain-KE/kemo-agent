@@ -33,6 +33,24 @@ def _publish(path: Path, body: str) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def publish_duplicate(root, user, payload: dict) -> None:
+    fragment = payload["fragment"]
+    stamp = payload["archived_at"]
+    directory = root / "users" / user / "improve" / "expired_memory" / "duplicates"
+    path = directory / stamp[:7] / f"{fragment['id']}-{payload['archive_key'].split(':', 1)[1][:20]}.md"
+    try:
+        _safe_path(root, path)
+    except ValueError as exc:
+        raise OSError(str(exc)) from exc
+    path.parent.mkdir(parents=True, exist_ok=True)
+    metadata = {key: fragment[key] for key in
+                ("filename", "tier", "domain", "weight", "created_at", "expires_at", "content_hash")}
+    metadata.update(archived_at=stamp, archive_id=payload["archive_key"], merged_into=payload["keep_ref"])
+    body = "---\n" + "\n".join(f"{key}: {json.dumps(value, ensure_ascii=False)}"
+                             for key, value in metadata.items()) + "\n---\n\n" + fragment["content"] + "\n"
+    _publish(path, body)
+
+
 def archive_expired(store, tier: str, filename: str, current) -> dict:
     from run.memory import contains_sensitive_credential, iso, memory_upgrade_threshold
 

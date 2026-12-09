@@ -9,21 +9,13 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from run.memory.sqlite import SqliteMemoryStore
 
-from datetime import date, datetime, timedelta
-import json
-import math
+from datetime import datetime
 from pathlib import Path
 import sqlite3
 from typing import Any
 
-from run.memory.store import connection, database_path
-from run.memory.sqlite_support import (
-    content_hash as _hash,
-    entry_from_row as _entry_from_row,
-    filename_key as _filename_key,
-    memory_api as _memory_api,
-    row_meta as _row_meta,
-)
+from run.memory.store import connection
+from run.memory.sqlite_support import memory_api as _memory_api
 
 class ImportantStoreMixin:
     if TYPE_CHECKING:
@@ -77,10 +69,12 @@ class ImportantStoreMixin:
                 continue
             if str(row["tier"]) == "permanent":
                 reasons["source_promoted"] = "来源已转为长期记忆"
-            elif (expires_at := api.parse_time(row["expires_at"])) is None:
-                reasons["invalid_metadata"] = "来源记录异常"
-            elif expires_at <= current:
-                reasons["source_expired"] = "来源记忆已到期"
+            elif row["expires_at"] is not None:
+                expires_at = api.parse_time(row["expires_at"])
+                if expires_at is None:
+                    reasons["invalid_metadata"] = "来源记录异常"
+                elif expires_at <= current:
+                    reasons["source_expired"] = "来源记忆已到期"
             if str(row["content_hash"]) != str(row["expected_hash"]):
                 reasons["source_changed"] = "来源内容已更新"
         return {
@@ -142,73 +136,6 @@ class ImportantStoreMixin:
             )
         return normalized
 
-    def reconcile_important_memory(
-        self,
-        featured_names: list[str],
-        actions: list[dict[str, Any]],
-        *,
-        now: datetime | None = None,
-    ) -> None:
-        api = _memory_api()
-        current = now or api.utc_now()
-        with self._lock, connection(self.root, self.user, write=True) as database:
-            source_ids: set[int] = set()
-            normalized_featured: list[sqlite3.Row] = []
-            for name in featured_names:
-                row = self._row_by_filename(database, name)
-                if row is None or str(row["tier"]) not in api.TEMPORARY_TIERS:
-                    raise api.MemoryError(f"临时重要记忆来源不存在：{name}")
-                normalized_featured.append(row)
-            for action in actions:
-                source = self._row_by_filename(
-                    database,
-                    str(action["filename"]),
-                    tier=str(action["tier"]),
-                )
-                target = self._row_by_filename(
-                    database,
-                    str(action["permanent_filename"]),
-                    tier="permanent",
-                )
-                if source is None or target is None:
-                    raise api.MemoryError("永久记忆协调来源或目标不存在")
-                if int(source["id"]) in source_ids:
-                    raise api.MemoryError("永久记忆协调来源重复")
-                source_ids.add(int(source["id"]))
-                if action["action"] == "merge_permanent":
-                    content = str(action.get("content") or "").strip()
-                    if not content or api.contains_sensitive_credential(content):
-                        raise api.MemoryError("永久记忆融合内容无效")
-                    database.execute(
-                        """
-                        UPDATE memory_fragments SET content=?, content_hash=?,
-                            content_updated_at=?, revision=revision+1 WHERE id=?
-                        """,
-                        (content, _hash(content), api.iso(current), int(target["id"])),
-                    )
-                database.execute(
-                    "DELETE FROM memory_fragments WHERE id=?", (int(source["id"]),)
-                )
-            surviving = [
-                row for row in normalized_featured if int(row["id"]) not in source_ids
-            ]
-            database.execute("DELETE FROM memory_important_sources")
-            database.executemany(
-                """
-                INSERT INTO memory_important_sources(
-                    fragment_id, content_hash, updated_at
-                ) VALUES(?, ?, ?)
-                """,
-                [
-                    (int(row["id"]), str(row["content_hash"]), api.iso(current))
-                    for row in surviving
-                ],
-            )
-            database.execute(
-                "INSERT OR REPLACE INTO memory_meta(key, value) VALUES('important_view_count', ?)",
-                (str(len(surviving)),),
-            )
-
     def integrity_issues(self) -> list[str]:
         api = _memory_api()
         issues: list[str] = []
@@ -224,7 +151,6 @@ class ImportantStoreMixin:
                 """
                 SELECT filename, tier FROM memory_fragments
                 WHERE content='' OR (tier='permanent' AND expires_at IS NOT NULL)
-                   OR (tier!='permanent' AND expires_at IS NULL)
                 """
             ).fetchall()
         issues.extend(f"invalid_row:{row['tier']}/{row['filename']}" for row in rows)

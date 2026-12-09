@@ -412,6 +412,8 @@ _DOMAIN_MODULES = (
     "sqlite",
     "store",
     "work",
+    "defrag",
+    "replacements",
 )
 
 

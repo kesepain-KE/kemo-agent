@@ -67,7 +67,7 @@ class FragmentStoreMixin:
     ) -> dict[str, Any]:
         api = _memory_api()
         rule = self.rules[tier]
-        if rule.days is None:
+        if tier == "permanent":
             raise api.MemoryError(f"永久层不应创建生命周期索引：{tier}")
         source = source_meta or {}
         created_at = api.parse_time(source.get("created_at")) or current
@@ -88,7 +88,7 @@ class FragmentStoreMixin:
             "last_used_at": api.iso(last_used_at) if last_used_at else None,
             "last_weight_date": None,
             "tier_entered_at": api.iso(current),
-            "expires_at": api.iso(current + timedelta(days=rule.days)),
+            "expires_at": api.iso(current + timedelta(days=rule.days)) if rule.days is not None else None,
         }
 
     def _insert_fragment(

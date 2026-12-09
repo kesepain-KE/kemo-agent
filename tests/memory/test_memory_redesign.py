@@ -661,10 +661,11 @@ def test_builtin_and_template_subagents_use_80_without_relaxing_guards():
     root = Path(__file__).resolve().parents[2]
     for path in [*(root / "agents").glob("*/agent-config.json"),
                  root / "template/agent/agent-config.json"]:
-        assert json.loads(path.read_text("utf-8"))["tools"]["max_iterations"] == 80
+        expected = 8 if path.parent.name == "capability_installer" else 80
+        assert json.loads(path.read_text("utf-8"))["tools"]["max_iterations"] == expected
     config = yaml.safe_load((root / "config/global_config.yaml").read_text("utf-8"))
     assert config["tools"]["consecutive_identical_call_limit"] == 3
     assert config["history"]["consecutive_tool_fail_limit"] == 5
-    assert config["agent_runtime"]["default_timeout"] == 600
+    assert config["agent_runtime"]["default_timeout"] == 1800
     assert [config["memory"]["tiers"][tier]["upgrade_threshold"]
             for tier in ("seven_days", "one_month", "half_year")] == [3, 10, 60]

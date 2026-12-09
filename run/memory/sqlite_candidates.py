@@ -473,6 +473,7 @@ class CandidateStoreMixin:
         ):
             raise api.MemoryConfigError(f"{tier} 记忆文件上限必须是非负整数或 null")
         with connection(self.root, self.user) as database:
+            database.execute("BEGIN")
             rows = database.execute(
                 """
                 SELECT * FROM memory_fragments WHERE tier=?
@@ -480,6 +481,19 @@ class CandidateStoreMixin:
                 """,
                 (tier,),
             ).fetchall()
+            historical: dict[int, list[str]] = {}
+            for row in database.execute(
+                """SELECT r.older_id, r.older_text FROM memory_fact_replacements r
+                   JOIN memory_fragments f ON f.id=r.older_id
+                   WHERE f.tier=? AND instr(f.content,r.older_text)>0 ORDER BY r.id""", (tier,),
+            ):
+                historical.setdefault(row["older_id"], []).append(row["older_text"])
+            successors = {
+                row[0] for row in database.execute(
+                    """SELECT r.newer_id FROM memory_fact_replacements r JOIN memory_fragments f ON f.id=r.newer_id
+                       WHERE f.tier=? AND instr(f.content,r.newer_text)>0""", (tier,),
+                )
+            }
         if tier != "permanent" and api.memory_profile(self.config) == "companion":
             priority = {"state": 0, "relation": 1, "fact": 2}
             rows.sort(key=lambda row: (
@@ -492,12 +506,18 @@ class CandidateStoreMixin:
         )
         selected = [_entry_from_row(row) for row in selected_rows]
 
-        def line(item: dict[str, Any]) -> str:
-            if tier == "permanent":
-                return f"- [{item['filename']}] {item['content']}"
-            return f"- [{item['filename']}] (weight={item['weight']}) {item['content']}"
+        def line(row: sqlite3.Row) -> str:
+            weight = "" if tier == "permanent" else f" (weight={row['weight']})"
+            old = historical.get(row["id"], [])
+            note = (
+                "（仅以下原文片段已被替代，作为历史：" + "、".join(f"「{item}」" for item in old) + "）"
+                if old else ""
+            )
+            if row["id"] in successors:
+                note += "（其中有替代事实；作为现状前，须查看动态上下文中该事实是否仍为 current）"
+            return f"- [{row['filename']}]{weight}{note} {row['content']}"
 
-        text = "\n".join(line(item) for item in selected)
+        text = "\n".join(line(row) for row in selected_rows)
         return api.TierPromptSelection(
             tier=tier,
             items=tuple(selected),

@@ -99,7 +99,9 @@ def merge_history_sources(db, source_id, target_id):
     db.execute("INSERT INTO memory_source_state SELECT ? FROM memory_source_state WHERE fragment_id=? "
                "ON CONFLICT DO NOTHING", (target_id, source_id))
     db.execute(f"INSERT INTO memory_source_archives SELECT ?,{_IDENTITY},archive_date,unassigned "
-               "FROM memory_source_archives WHERE fragment_id=? ON CONFLICT DO NOTHING", (target_id, source_id))
+               "FROM memory_source_archives WHERE fragment_id=? "
+               f"ON CONFLICT(fragment_id,{_IDENTITY}) DO UPDATE SET "
+               "unassigned=max(memory_source_archives.unassigned,excluded.unassigned)", (target_id, source_id))
     db.execute(f"INSERT INTO memory_source_cards SELECT ?,{_IDENTITY},card_id,seq,raw_kind,raw_level,evidence_date "
                "FROM memory_source_cards WHERE fragment_id=? ON CONFLICT DO NOTHING", (target_id, source_id))
 
@@ -159,6 +161,22 @@ def _archive_page(db, row, limit, offset):
     ).fetchall()
     return [{**dict(card), "role": "user" if card["raw_kind"] == "user_text" else "assistant"}
             for card in cards[:limit]], offset + limit if len(cards) > limit else None
+
+
+def replacement_evidence(db, fragment_id: int, card_id: str = "", *, include_text: bool = False):
+    """Use the same visibility and ownership rules as the provenance browser."""
+    columns = "m.card_id,c.created_at"
+    if include_text:
+        columns += ",substr(json_extract(c.raw_payload,'$.text'),1,4001) AS content"
+    return db.execute(
+        f"SELECT {columns} FROM memory_source_archives a "
+        "JOIN history.card_sessions s USING (source,session_id,generation) "
+        f"JOIN memory_source_cards m {_CARD_JOIN} "
+        f"WHERE a.fragment_id=? AND s.lifecycle!='deleted' AND s.last_seq>0 AND {_CARD_MATCH} "
+        "AND m.raw_kind='user_text' AND (?='' OR m.card_id=?) "
+        "ORDER BY julianday(c.created_at) DESC,m.seq DESC,m.card_id LIMIT 6",
+        (fragment_id, card_id, card_id),
+    ).fetchall()
 
 
 def read_memory_sources(root, user, *, memory_ref="", tier="", filename="",

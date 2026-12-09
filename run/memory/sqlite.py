@@ -41,8 +41,11 @@ class SqliteMemoryStore(
         revision = (0, 0, "")
         if self.database_path().is_file():
             with connection(self.root, self.user) as db:
-                revision = tuple(db.execute("SELECT count(*),coalesce(sum(revision),0),"
-                    "coalesce(max(content_updated_at),'') FROM memory_fragments").fetchone())
+                revision = tuple(db.execute(
+                    "SELECT count(*),coalesce(sum(revision),0),coalesce(max(content_updated_at),''),"
+                    "(SELECT count(*) FROM memory_fact_replacements),"
+                    "(SELECT coalesce(max(confirmed_at),'') FROM memory_fact_replacements) "
+                    "FROM memory_fragments").fetchone())
         important = self.root / "users" / self.user / "memory_temporary_important.md"
         stamp = (important.stat().st_mtime_ns, important.stat().st_size) if important.is_file() else None
         return revision, stamp

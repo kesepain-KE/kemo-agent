@@ -1,4 +1,4 @@
-"""Atomic maintenance of the user's derived temporary-important memory view."""
+"""Publish the user's derived temporary-important memory view and its sources."""
 
 from __future__ import annotations
 
@@ -71,22 +71,16 @@ def apply_important_memory_view(
     config: dict[str, Any],
     content: str,
     featured: list[dict[str, Any]],
-    reconciliations: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Atomically publish the hot view and reconcile permanent duplicates."""
-
     body = content.strip() or IMPORTANT_MEMORY_PLACEHOLDER
     if contains_sensitive_credential(body):
         raise MemoryError("临时重要记忆包含疑似敏感凭据")
-    if not isinstance(featured, list) or not isinstance(reconciliations, list):
-        raise MemoryError("临时重要记忆来源和永久协调结果必须是数组")
+    if not isinstance(featured, list):
+        raise MemoryError("临时重要记忆来源必须是数组")
 
     store = MemoryStore(root, user, config)
     view_path = important_path(root, user)
     featured_names: list[str] = []
-    actions: list[dict[str, Any]] = []
-    source_keys: set[tuple[str, str]] = set()
-    target_names: set[str] = set()
     reference_corrections: list[dict[str, str]] = []
 
     def resolve_location(tier: str, value: Any, field: str):
@@ -139,73 +133,10 @@ def apply_important_memory_view(
                 raise MemoryError(f"临时重要记忆来源不存在：{tier}/{filename}")
             featured_names.append(location.filename)
 
-        for index, raw in enumerate(reconciliations):
-            if not isinstance(raw, dict):
-                raise MemoryError(f"permanent_reconciliations[{index}] 必须是对象")
-            action = str(raw.get("action") or "").strip().casefold()
-            if action not in {"drop_duplicate", "merge_permanent"}:
-                raise MemoryError(f"permanent_reconciliations[{index}].action 无效")
-            tier = str(raw.get("tier") or "").strip()
-            if tier not in TEMPORARY_TIERS:
-                raise MemoryError(f"permanent_reconciliations[{index}].tier 不是临时层")
-            filename = normalize_memory_filename(raw.get("filename"))
-            source = resolve_location(
-                tier,
-                filename,
-                f"permanent_reconciliations[{index}].filename",
-            )
-            if source is None:
-                raise MemoryError(f"永久协调来源不存在：{tier}/{filename}")
-            source_key = (tier, source.filename)
-            if source_key in source_keys:
-                raise MemoryError(f"永久协调来源重复：{tier}/{source.filename}")
-            source_keys.add(source_key)
-
-            permanent_filename = normalize_memory_filename(
-                raw.get("permanent_filename")
-            )
-            target = resolve_location(
-                "permanent",
-                permanent_filename,
-                f"permanent_reconciliations[{index}].permanent_filename",
-            )
-            if target is None:
-                raise MemoryError(f"永久协调目标不存在：{permanent_filename}")
-            if action == "merge_permanent":
-                merged_content = str(raw.get("content") or "").strip()
-                if not merged_content:
-                    raise MemoryError("永久记忆融合内容不能为空")
-                if contains_sensitive_credential(merged_content):
-                    raise MemoryError("永久记忆融合内容包含疑似敏感凭据")
-                if target.filename in target_names:
-                    raise MemoryError(
-                        f"同一永久记忆不能在单次巡检中重复融合：{target.filename}"
-                    )
-                target_names.add(target.filename)
-            else:
-                merged_content = None
-            actions.append(
-                {
-                    "action": action,
-                    "tier": source.tier,
-                    "filename": source.filename,
-                    "permanent_filename": target.filename,
-                    "content": merged_content,
-                }
-            )
-
-        reconciled_names = {str(item["filename"]) for item in actions}
-        featured_names = list(
-            dict.fromkeys(
-                filename
-                for filename in featured_names
-                if filename not in reconciled_names
-            )
-        )
         previous = view_path.read_bytes() if view_path.is_file() else None
         try:
             _atomic_text(view_path, body)
-            store.reconcile_important_memory(featured_names, actions)
+            featured_names = store.set_important_view_sources(featured_names)
         except Exception:
             if previous is None:
                 view_path.unlink(missing_ok=True)
@@ -216,14 +147,6 @@ def apply_important_memory_view(
     return {
         "featured": featured_names,
         "reference_corrections": reference_corrections,
-        "reconciled": [
-            {
-                "action": item["action"],
-                "filename": item["filename"],
-                "permanent_filename": item["permanent_filename"],
-            }
-            for item in actions
-        ],
     }
 
 
