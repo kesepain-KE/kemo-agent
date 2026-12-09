@@ -1,16 +1,27 @@
-import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Bot, File, ListChecks, NotebookPen, Pin, Terminal, X } from 'lucide-react'
+import { type CSSProperties, type KeyboardEvent, type ReactNode, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { t, useLanguage } from '../../i18n'
 import { useIconReplay } from '../../hooks/useIconReplay'
 import { KemoIcon } from '../../reference/ReferenceIcon'
-import { openWorkspaceAgents, openWorkspaceBlank, openWorkspaceJobs, useWorkspaceStore, type WorkspaceTab } from '../../store/workspace'
+import { openWorkspaceAgents, openWorkspaceBlank, openWorkspaceJobs, openWorkspaceModuleConsole, openWorkspaceStoreTasks, openWorkspaceSummary, useWorkspaceStore, type WorkspaceTab } from '../../store/workspace'
 import { FilePreview } from '../../reference/FilePreview'
+import { GlobalConfirmDialog } from '../GlobalConfirmDialog'
 import { ShellJobs, ShellJobView } from './ShellJobs'
 import { AgentTasks, AgentTaskView } from './AgentTasks'
 import { ScratchNote } from './ScratchNote'
 import styles from './Workspace.module.css'
 
-function icon(tab: WorkspaceTab) { return tab.type === 'blank' ? <NotebookPen size={14} /> : tab.type === 'agents' || tab.type === 'agent-task' ? <Bot size={14} /> : tab.type === 'file' ? <File size={14} /> : tab.type === 'jobs' ? <ListChecks size={14} /> : <Terminal size={14} /> }
+const StoreTasks = lazy(() => import('./StoreTasks').then(module => ({ default: module.StoreTasks })))
+const ModuleConsole = lazy(() => import('./ModuleConsole').then(module => ({ default: module.ModuleConsole })))
+const SessionSummaryCard = lazy(() => import('./SessionSummaryCard').then(module => ({ default: module.SessionSummaryCard })))
+
+const tabIcons = {
+  blank: 'notebookPen', agents: 'bot', 'agent-task': 'bot', file: 'file', jobs: 'tasks', job: 'terminal',
+  'store-tasks': 'packageCheck', 'module-console': 'panelsTopLeft', summary: 'layers',
+} as const
+
+function tabTitle(tab: WorkspaceTab) {
+  return ['file', 'job', 'agent-task'].includes(tab.type) ? tab.title : t(tab.title)
+}
 
 export function WorkspaceLauncher({ user }: { user: string }) {
   useLanguage()
@@ -36,6 +47,9 @@ export function WorkspaceLayout({ user, sessionId, children }: { user: string; s
   const panel = useRef<HTMLElement>(null)
   const [size, setSize] = useState(0)
   const [dragging, setDragging] = useState(false)
+  const [consoleDirtyUser, setConsoleDirtyUser] = useState('')
+  const [confirmCloseUser, setConfirmCloseUser] = useState('')
+  const onConsoleDirty = useCallback((value: boolean) => setConsoleDirtyUser(value ? user : ''), [user])
   const zoom = useIconReplay()
   const zoomLabel = t(workspace?.maximized ? '还原面板' : '最大化面板')
   const open = Boolean(user && workspace?.open && workspace.tabs.length)
@@ -44,6 +58,7 @@ export function WorkspaceLayout({ user, sessionId, children }: { user: string; s
   const width = Math.max(360, Math.min(workspace?.width || 480, maxWidth))
   const tabs = [...(workspace?.tabs || [])].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
 
+  useEffect(() => { setConsoleDirtyUser(''); setConfirmCloseUser('') }, [user])
   useLayoutEffect(() => {
     const element = root.current
     if (!element) return
@@ -69,6 +84,10 @@ export function WorkspaceLayout({ user, sessionId, children }: { user: string; s
       ?.parentElement?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }, [open, size, workspace?.activeId, workspace?.tabs])
   const resize = (value: number) => useWorkspaceStore.getState().patch(user, { width: Math.max(360, Math.min(value, maxWidth)) })
+  const closeTab = (tab: WorkspaceTab) => {
+    if (tab.type === 'module-console' && consoleDirtyUser === user) setConfirmCloseUser(user)
+    else useWorkspaceStore.getState().close(user, tab.id)
+  }
   const tabKey = (event: KeyboardEvent, index: number) => {
     let next = index
     if (event.key === 'ArrowRight') next = (index + 1) % tabs.length
@@ -96,7 +115,7 @@ export function WorkspaceLayout({ user, sessionId, children }: { user: string; s
           resize(event.key === 'Home' ? 360 : event.key === 'End' ? maxWidth : width + (event.key === 'ArrowLeft' ? 24 : -24))
         }
       }} />}
-    <aside ref={panel} className={`${styles.panel} ${overlay ? styles.overlay : ''}`} style={{ width }} inert={!open} aria-hidden={!open}
+    <aside ref={panel} className={`${styles.panel} ${overlay ? styles.overlay : ''}`} style={{ width }} inert={!open} aria-hidden={!open} data-workspace-panel
       role={overlay ? 'dialog' : 'complementary'} aria-label={t('工作面板')} aria-modal={overlay || undefined}
       onKeyDown={event => {
         if (event.key === 'Escape') { event.stopPropagation(); useWorkspaceStore.getState().patch(user, { open: false }) }
@@ -108,27 +127,36 @@ export function WorkspaceLayout({ user, sessionId, children }: { user: string; s
       }}>
       <div className={styles.head}>
         <strong>{t('工作面板')}</strong>
-        <button className={styles.icon} aria-label={t('草稿本')} title={t('草稿本')} onClick={() => openWorkspaceBlank(user)}><KemoIcon name="notebookPen" /></button>
-        <button className={styles.icon} aria-label={t('智能体任务')} title={t('智能体任务')} onClick={() => openWorkspaceAgents(user)}><KemoIcon name="bot" /></button>
-        <button className={styles.icon} aria-label={t('Shell 后台任务')} title={t('Shell 后台任务')} onClick={() => openWorkspaceJobs(user)}><KemoIcon name="tasks" /></button>
-        <button className={styles.icon} aria-label={zoomLabel} title={zoomLabel} data-icon-playing={zoom.playing || undefined}
-          onClick={() => {
-            useWorkspaceStore.getState().patch(user, { maximized: !workspace?.maximized })
-            zoom.replay()
-          }}><KemoIcon key={zoom.iconKey} name={workspace?.maximized ? 'minimize2' : 'maximize2'} /></button>
-        <button className={styles.icon} aria-label={t('收起工作面板')} title={t('收起工作面板')} onClick={() => useWorkspaceStore.getState().patch(user, { open: false })}><KemoIcon name="panelRightClose" /></button>
+        <div className={styles.headActions}>
+          <button type="button" className={styles.icon} aria-label={t('草稿本')} title={t('草稿本')} onClick={() => openWorkspaceBlank(user)}><KemoIcon name="notebookPen" /></button>
+          <button type="button" className={styles.icon} aria-label={t('智能体任务')} title={t('智能体任务')} onClick={() => openWorkspaceAgents(user)}><KemoIcon name="bot" /></button>
+          <button type="button" className={styles.icon} aria-label={t('Shell 后台任务')} title={t('Shell 后台任务')} onClick={() => openWorkspaceJobs(user)}><KemoIcon name="tasks" /></button>
+          <button type="button" className={styles.icon} aria-label={t('能力安装任务')} title={t('能力安装任务')} onClick={() => openWorkspaceStoreTasks(user)}><KemoIcon name="packageCheck" /></button>
+          <button type="button" className={styles.icon} aria-label={t('模块操控台')} title={t('模块操控台')} onClick={() => openWorkspaceModuleConsole(user)}><KemoIcon name="panelsTopLeft" /></button>
+          <button type="button" className={styles.icon} aria-label={t('摘要卡片')} title={t('摘要卡片')} onClick={() => openWorkspaceSummary(user)}><KemoIcon name="layers" /></button>
+          <div className={styles.headControls}>
+            <button type="button" className={styles.icon} aria-label={zoomLabel} title={zoomLabel} data-icon-playing={zoom.playing || undefined}
+              onClick={() => {
+                useWorkspaceStore.getState().patch(user, { maximized: !workspace?.maximized })
+                zoom.replay()
+              }}><KemoIcon key={zoom.iconKey} name={workspace?.maximized ? 'minimize2' : 'maximize2'} /></button>
+            <button type="button" className={styles.icon} aria-label={t('收起工作面板')} title={t('收起工作面板')}
+              onClick={() => useWorkspaceStore.getState().patch(user, { open: false })}><KemoIcon name="panelRightClose" /></button>
+          </div>
+        </div>
       </div>
       <div className={styles.tabs} role="tablist" aria-label={t('工作面板标签')}>
         {tabs.map((tab, index) => <div className={styles.tab} key={tab.id} data-active={tab.id === workspace?.activeId}>
           <button className={styles.tabButton} role="tab" id={`workspace-tab-${index}`} aria-controls={`workspace-pane-${index}`} aria-selected={tab.id === workspace?.activeId}
-            tabIndex={tab.id === workspace?.activeId ? 0 : -1} title={tab.title} onClick={() => useWorkspaceStore.getState().select(user, tab.id)} onKeyDown={event => tabKey(event, index)}>
-            {icon(tab)}<span>{tab.type === 'blank' || tab.type === 'jobs' || tab.type === 'agents' ? t(tab.title) : tab.title}</span>
+            tabIndex={tab.id === workspace?.activeId ? 0 : -1} title={tabTitle(tab)} onClick={() => useWorkspaceStore.getState().select(user, tab.id)} onKeyDown={event => tabKey(event, index)}>
+            <KemoIcon name={tabIcons[tab.type]} size={14} /><span>{tabTitle(tab)}</span>
           </button>
-          <button className={styles.icon} aria-label={`${tab.pinned ? t('取消固定标签') : t('固定标签')} ${tab.title}`} aria-pressed={Boolean(tab.pinned)} onClick={() => useWorkspaceStore.getState().pin(user, tab.id)}><Pin size={12} /></button>
-          <button className={styles.icon} aria-label={`${t('关闭标签')} ${tab.title}`} onClick={() => useWorkspaceStore.getState().close(user, tab.id)}><X size={14} /></button>
+          <button className={styles.icon} aria-label={`${tab.pinned ? t('取消固定标签') : t('固定标签')} ${tabTitle(tab)}`} aria-pressed={Boolean(tab.pinned)}
+            onClick={() => useWorkspaceStore.getState().pin(user, tab.id)}><KemoIcon name="pin" size={12} filled={tab.pinned} /></button>
+          <button className={styles.icon} aria-label={`${t('关闭标签')} ${tabTitle(tab)}`} onClick={() => closeTab(tab)}><KemoIcon name="close" size={14} /></button>
         </div>)}
       </div>
-      {workspace?.notice && <div className={styles.notice} role="status"><span>{t(workspace.notice)}</span><button className={styles.icon} aria-label={t('关闭')} onClick={() => useWorkspaceStore.getState().patch(user, { notice: '' })}><X size={14} /></button></div>}
+      {workspace?.notice && <div className={styles.notice} role="status"><span>{t(workspace.notice)}</span><button className={styles.icon} aria-label={t('关闭')} onClick={() => useWorkspaceStore.getState().patch(user, { notice: '' })}><KemoIcon name="close" size={14} /></button></div>}
       <div className={styles.body}>
         {tabs.map((tab, index) => {
           const active = Boolean(open && tab.id === workspace?.activeId)
@@ -138,10 +166,20 @@ export function WorkspaceLayout({ user, sessionId, children }: { user: string; s
                 : tab.type === 'jobs' ? <ShellJobs user={user} sessionId={sessionId} active={active} />
                   : tab.type === 'agents' ? <AgentTasks user={user} sessionId={sessionId} active={active} />
                     : tab.type === 'agent-task' ? <AgentTaskView user={user} taskId={tab.taskId} sessionId={tab.sessionId} source={tab.source} active={active} />
-                      : <ShellJobView user={user} jobId={tab.jobId} sessionId={tab.sessionId} source={tab.source} active={active} />}
+                      : tab.type === 'job' ? <ShellJobView user={user} jobId={tab.jobId} sessionId={tab.sessionId} source={tab.source} active={active} />
+                        : <Suspense fallback={<p className={styles.hint} role="status">{t('加载中…')}</p>}>
+                          {tab.type === 'store-tasks' ? <StoreTasks key={user} user={user} active={active} />
+                            : tab.type === 'summary'
+                              ? active && <SessionSummaryCard key={sessionId} user={user} sessionId={sessionId} />
+                              : <ModuleConsole user={user} active={active} onDirtyChange={onConsoleDirty} />}
+                        </Suspense>}
           </section>
         })}
       </div>
     </aside>
+    <GlobalConfirmDialog open={!!user && confirmCloseUser === user} title={t('放弃未保存的修改？')}
+      description={t('离开当前页面会丢失未保存的输入。')} icon={<KemoIcon name="arrowLeft" size={19} />}
+      confirmLabel={t('放弃并继续')} onCancel={() => setConfirmCloseUser('')}
+      onConfirm={() => { setConfirmCloseUser(''); setConsoleDirtyUser(''); useWorkspaceStore.getState().close(user, 'module-console') }} />
   </div>
 }

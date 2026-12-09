@@ -1,6 +1,10 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { openWorkspaceBlank, openWorkspaceJobs, openWorkspacePath, useWorkspaceStore } from '../../store/workspace'
+import { openWorkspaceBlank, openWorkspaceJobs, openWorkspacePath, openWorkspaceSummary, useWorkspaceStore } from '../../store/workspace'
+import { refreshSessionSummary } from '../../api/sessionSummary'
+import { server } from '../../test/server'
 import { WorkspaceLauncher, WorkspaceLayout } from './WorkspaceLayout'
 import { ShellJobLink, shellJobId } from './ShellJobLink'
 
@@ -18,6 +22,10 @@ afterEach(() => vi.restoreAllMocks())
 it('opens on an editable scratchpad by default; job lists require an explicit entry and instance console is absent', () => {
   render(<><WorkspaceLauncher user="alice" /><WorkspaceLayout user="alice" sessionId="s1"><span>Chat</span></WorkspaceLayout></>)
   fireEvent.click(screen.getByRole('button', { name: '工作面板' }))
+  const panel = within(screen.getByRole('complementary', { name: '工作面板' }))
+  expect(panel.getAllByRole('button').slice(0, 8).map(button => button.getAttribute('aria-label'))).toEqual([
+    '草稿本', '智能体任务', 'Shell 后台任务', '能力安装任务', '模块操控台', '摘要卡片', '最大化面板', '收起工作面板',
+  ])
   expect(screen.getByRole('tab', { name: '草稿本' })).toHaveAttribute('aria-selected', 'true')
   expect(screen.getByRole('textbox', { name: '草稿内容' })).toBeVisible()
   expect(screen.queryByText('Jobs view')).not.toBeInTheDocument()
@@ -25,6 +33,63 @@ it('opens on an editable scratchpad by default; job lists require an explicit en
   fireEvent.click(screen.getByRole('button', { name: 'Shell 后台任务' }))
   expect(screen.getByText('Jobs view')).toBeVisible()
   expect(useWorkspaceStore.getState().users.alice.activeId).toBe('jobs')
+})
+
+it('refreshes the active summary and ignores another session’s late response', async () => {
+  const requests: string[] = []
+  let stage = 1
+  let release!: () => void
+  let started!: () => void
+  let responded!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  const fetching = new Promise<void>(resolve => { started = resolve })
+  const sent = new Promise<void>(resolve => { responded = resolve })
+  let holdNext = false
+  server.use(http.get('/api/users/alice/sessions/:sessionId/summary-card', async ({ params, request }) => {
+    expect(new URL(request.url).searchParams.get('source')).toBe('web')
+    const id = String(params.sessionId)
+    requests.push(id)
+    const revision = stage
+    if (id === 's1' && holdNext) {
+      started()
+      await pending
+      responded()
+    }
+    const summary = id === 's1' ? {
+      card_id: 'card-1', seq: 12, view_revision: revision, compression_stage: revision, view_tokens: 200,
+      covered_through_seq: 12, absorbed_count: 9, retained_user_seqs: [1], created_at: null,
+      format: 'markdown', checkpoint_text: '## 验收交接 ' + revision,
+    } : null
+    return HttpResponse.json({ session_id: id, source: 'web', has_summary: Boolean(summary), summary,
+      context_stats: { active_tokens: 350, active_cards: 4, last_seq: 14, view_epoch: revision },
+    })
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const layout = (sessionId: string) => (
+    <QueryClientProvider client={client}>
+      <WorkspaceLayout user="alice" sessionId={sessionId}><span>Chat</span></WorkspaceLayout>
+    </QueryClientProvider>
+  )
+  openWorkspaceSummary('alice')
+  const app = render(layout('s1'))
+  expect(await screen.findByRole('heading', { name: '验收交接 1' })).toBeVisible()
+  expect(screen.getByText('第 1 次压缩')).toBeVisible()
+  stage = 2
+  act(() => refreshSessionSummary(client, 'alice', 's1'))
+  expect(await screen.findByRole('heading', { name: '验收交接 2' })).toBeVisible()
+  holdNext = true
+  fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+  try {
+    await fetching
+    app.rerender(layout('s2'))
+    expect(await screen.findByText('当前对话还没有压缩摘要。')).toBeVisible()
+  } finally {
+    release()
+  }
+  await act(async () => { await sent })
+  expect(screen.queryByRole('heading', { name: /验收交接/ })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: '复制 Markdown' })).toBeDisabled()
+  expect(requests).toEqual(['s1', 's1', 's1', 's2'])
 })
 
 it('keeps file state across tab switching and collapse; closing does not send requests', () => {

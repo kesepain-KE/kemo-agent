@@ -15,9 +15,9 @@ function theme() {
   }
 }
 
-export function PluginWebHost({ user, item, page, onDirtyChange, onExpand }: {
+export function PluginWebHost({ user, item, page, onDirtyChange, onExpand, visible = true }: {
   user: string; item: WorkspaceItem; page: WorkspacePage
-  onDirtyChange: (dirty: boolean) => void; onExpand: () => void
+  onDirtyChange: (dirty: boolean) => void; onExpand: () => void; visible?: boolean
 }) {
   const language = useLanguage()
   const iframe = useRef<HTMLIFrameElement>(null)
@@ -26,8 +26,8 @@ export function PluginWebHost({ user, item, page, onDirtyChange, onExpand }: {
   const [ready, setReady] = useState(false)
   const [dirty, setDirty] = useState(false)
   const [revision, setRevision] = useState(item.ui_revision)
-  const callbacks = useRef({ onDirtyChange, onExpand, language })
-  callbacks.current = { onDirtyChange, onExpand, language }
+  const callbacks = useRef({ onDirtyChange, onExpand, language, visible })
+  callbacks.current = { onDirtyChange, onExpand, language, visible }
   const active = useRef<WebInstance | null>(null)
   const send = (message: Record<string, unknown>) => {
     const current = active.current
@@ -105,7 +105,7 @@ export function PluginWebHost({ user, item, page, onDirtyChange, onExpand }: {
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] })
     let polling = false
     const timer = setInterval(() => {
-      if (!subscribed || !current || disposed || polling || document.hidden) return
+      if (!subscribed || !current || disposed || polling || document.hidden || !callbacks.current.visible) return
       polling = true
       const controller = new AbortController()
       controllers.add(controller)

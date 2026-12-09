@@ -9,6 +9,8 @@ import type { ShellOutletContext } from './components/appShellTypes'
 import { ReferencePage } from './reference/ReferencePage'
 import { ModuleWorkbench } from './module-workspace/ModuleWorkbench'
 import { MessageWorkbench } from './module-workspace/MessageWorkbench'
+import { StorePage } from './market/StorePage'
+import { navGroups } from './components/appShellConfig'
 
 afterEach(cleanup)
 
@@ -72,5 +74,12 @@ describe('current UI production routes', () => {
     const route = productionRouter.routes[0].children!.find(item => item.path === 'messages')!
     const loaded = await (route.lazy as () => Promise<{ Component: unknown }>)()
     expect(loaded.Component).toBe(MessageWorkbench)
+  })
+  it('loads capability market after extensions without displacing existing capability links', async () => {
+    const route = productionRouter.routes[0].children!.find(item => item.path === 'store/:section?')!
+    const loaded = await (route.lazy as () => Promise<{ Component: unknown }>)()
+    expect(loaded.Component).toBe(StorePage)
+    expect(navGroups.find(group => group.label === '运行能力')?.items.map(item => item.path))
+      .toEqual(['/agents', '/skills', '/sense', '/expand', '/store'])
   })
 })

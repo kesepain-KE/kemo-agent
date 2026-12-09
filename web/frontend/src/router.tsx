@@ -31,6 +31,7 @@ export const router = createBrowserRouter([
       { path: 'skills', hydrateFallbackElement: routeFallback, lazy: async () => ({ Component: (await import('./reference/ReferencePage')).ReferencePage }) },
       { path: 'sense', hydrateFallbackElement: routeFallback, lazy: async () => ({ Component: (await import('./module-workspace/ModuleWorkbench')).ModuleWorkbench }) },
       { path: 'expand', hydrateFallbackElement: routeFallback, lazy: async () => ({ Component: (await import('./module-workspace/ModuleWorkbench')).ModuleWorkbench }) },
+      { path: 'store/:section?', hydrateFallbackElement: routeFallback, lazy: async () => ({ Component: (await import('./market/StorePage')).StorePage }) },
       { path: 'files', hydrateFallbackElement: routeFallback, lazy: async () => ({ Component: (await import('./reference/FilesPage')).FilesPage }) },
       { path: 'messages', hydrateFallbackElement: routeFallback, lazy: async () => ({ Component: (await import('./module-workspace/MessageWorkbench')).MessageWorkbench }) },
       { path: 'status', hydrateFallbackElement: routeFallback, lazy: async () => ({ Component: (await import('./reference/ReferencePage')).ReferencePage }) },

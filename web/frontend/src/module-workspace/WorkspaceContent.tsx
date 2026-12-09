@@ -10,23 +10,23 @@ import { EmbedHost } from './EmbedHost'
 import type { WorkspaceItem, WorkspacePage } from './types'
 import styles from './Workbench.module.css'
 
-export function WorkspaceContent({ user, item, page, refresh, onDirtyChange, onExpand }: {
+export function WorkspaceContent({ user, item, page, refresh, onDirtyChange, onExpand, active = true }: {
   user: string; item: WorkspaceItem; page: WorkspacePage; refresh: () => Promise<unknown>
-  onDirtyChange: (dirty: boolean) => void; onExpand: () => void
+  onDirtyChange: (dirty: boolean) => void; onExpand: () => void; active?: boolean
 }) {
   useLanguage()
   const [busy, setBusy] = useState(false)
   const panel = useQuery({
     queryKey: ['workspace-panel', user, item.kind, item.scope, item.module],
     queryFn: ({ signal }) => api.panel(user, item, signal),
-    enabled: page.type === 'panel', refetchInterval: 5000, refetchOnWindowFocus: false,
+    enabled: active && page.type === 'panel', refetchInterval: active ? 5000 : false, refetchOnWindowFocus: false,
   })
   const document = useQuery({
     queryKey: ['workspace-document', user, item.key, page.id, item.ui_revision],
     queryFn: ({ signal }) => api.documentPage(user, item, page.id, signal),
-    enabled: page.type === 'markdown' || page.view === 'docs',
+    enabled: active && (page.type === 'markdown' || page.view === 'docs'),
   })
-  if (page.type === 'web') return <PluginWebHost user={user} item={item} page={page} onDirtyChange={onDirtyChange} onExpand={onExpand} />
+  if (page.type === 'web') return <PluginWebHost user={user} item={item} page={page} onDirtyChange={onDirtyChange} onExpand={onExpand} visible={active} />
   if (page.type === 'embed') return <EmbedHost user={user} item={item} page={page} />
   if (page.type === 'panel') return <div className={styles.scrollContent}><ModulePanel
     kind={item.kind} data={panel.data} loading={panel.isLoading} error={panel.error instanceof Error ? panel.error.message : ''}

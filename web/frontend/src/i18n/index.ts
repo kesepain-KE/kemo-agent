@@ -17,11 +17,12 @@ import { settingsMessages } from './settings'
 import { advancedSettingsMessages } from './advancedSettings'
 import { moduleWorkbenchMessages } from './moduleWorkbench'
 import { decisionMessages } from './decisions'
+import { marketMessages } from './market'
 import { languages, normalizeLanguage, type Language } from './locales'
 
 export { languages, normalizeLanguage, type Language } from './locales'
 
-export const catalogs = [coreMessages, appearanceMessages, workspaceMessages, backgroundMessages, workbenchMessages, agentDetailMessages, conversationRecordMessages, historyMarkMessages, scratchMessages, agentBudgetMessages, presenceDispatchMessages, interfaceMessages, pageMessages, settingsMessages, advancedSettingsMessages, moduleWorkbenchMessages, decisionMessages]
+export const catalogs = [coreMessages, appearanceMessages, workspaceMessages, backgroundMessages, workbenchMessages, agentDetailMessages, conversationRecordMessages, historyMarkMessages, scratchMessages, agentBudgetMessages, presenceDispatchMessages, interfaceMessages, pageMessages, settingsMessages, advancedSettingsMessages, moduleWorkbenchMessages, decisionMessages, marketMessages]
 
 export const messages = new Map(
   catalogs.flatMap((group) => group.trim().split('\n').map((row) => {

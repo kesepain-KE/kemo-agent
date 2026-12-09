@@ -9,17 +9,12 @@ import { t, useLanguage } from '../i18n'
 import * as api from './api'
 import type { ImportPreview, ModuleKind, Scope, WorkspaceItem } from './types'
 import { WorkspaceContent } from './WorkspaceContent'
+import { needsPagePermission, PagePermission, permissionLabels } from './PagePermission'
 import styles from './Workbench.module.css'
 
 const scopes: Scope[] = ['global', 'shared', 'user']
 const scopeLabels = { global: '全局', shared: '共享', user: '用户' }
 const scopeIcons = { all: Layers, global: Globe, shared: Users, user: UserRound }
-const permissionLabels: Record<string, string> = {
-  'module.status.read': '读取本模块状态与采集数据',
-  'module.config.read': '读取本模块配置（密钥仅显示是否已设置）',
-  'module.config.write': '修改本模块配置',
-  'module.action.invoke': '执行本模块声明的操作',
-}
 
 export function ModuleWorkbench() {
   const { user } = useOutletContext<ShellOutletContext>()
@@ -231,12 +226,8 @@ function Workbench({ user, kind }: { user: string; kind: ModuleKind }) {
               onClick={() => navigate(() => select(scope, item, entry.id))}>{t(entry.label)}</button>)}
           </nav>
           {item.ui_error ? <div className={styles.error} role="alert">{item.ui_error}</div> : null}
-          {page.type === 'web' && page.permissions?.some(value => !item.granted_permissions.includes(value)) ? <div className={styles.permissionArea}>
-            <ShieldCheck size={20} /><div><strong>{t('插件页面需要授权')}</strong><p>{t('由实例管理员审查后授予本模块能力。')}</p>
-              <ul>{page.permissions.map(value => <li key={value}>{t(permissionLabels[value] || value)}</li>)}</ul>
-              <button type="button" disabled={busy} onClick={() => setDialog('grant')}>{t('审查并授权')}</button>
-            </div>
-          </div> : <div ref={workspace} className={styles.workspace}>
+          {needsPagePermission(item, page) ? <PagePermission page={page} disabled={busy} onGrant={() => setDialog('grant')} />
+            : <div ref={workspace} className={styles.workspace}>
             <div className={styles.workspaceToolbar}><strong>{t(page.label)}{dirty ? <span className={styles.unsaved}> · {t('未保存')}</span> : null}</strong>
               <div className={styles.headerActions}>
                 {page.type === 'web' && item.granted_permissions.length ? <button type="button" onClick={() => setDialog('revoke')} title={t('撤销页面权限')}><ShieldCheck size={14} /></button> : null}

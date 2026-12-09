@@ -8,6 +8,7 @@ export type WorkspaceTab =
   | { id: string; type: 'jobs'; title: string; pinned?: boolean }
   | { id: string; type: 'job'; title: string; jobId: string; sessionId: string; source: string; pinned?: boolean }
   | { id: string; type: 'agents'; title: string; pinned?: boolean }
+  | { id: string; type: 'store-tasks' | 'module-console' | 'summary'; title: string; pinned?: boolean }
   | { id: string; type: 'agent-task'; title: string; taskId: string; sessionId: string; source: string; pinned?: boolean }
 export interface WorkspaceState {
   tabs: WorkspaceTab[]
@@ -83,6 +84,15 @@ export function openWorkspaceJob(user: string, job: { job_id: string; session_id
 }
 export function openWorkspaceAgents(user: string) {
   useWorkspaceStore.getState().openTab(user, { id: 'agents', type: 'agents', title: '智能体任务' })
+}
+export function openWorkspaceStoreTasks(user: string) {
+  useWorkspaceStore.getState().openTab(user, { id: 'store-tasks', type: 'store-tasks', title: '能力安装任务' })
+}
+export function openWorkspaceModuleConsole(user: string) {
+  useWorkspaceStore.getState().openTab(user, { id: 'module-console', type: 'module-console', title: '模块操控台' })
+}
+export function openWorkspaceSummary(user: string) {
+  useWorkspaceStore.getState().openTab(user, { id: 'summary', type: 'summary', title: '摘要卡片' })
 }
 export function openWorkspaceAgentTask(user: string, task: { id: string; agent?: string; source: string; session_id: string }) {
   useWorkspaceStore.getState().openTab(user, {
