@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { UserDecisionCard, UserDecisionCards } from './UserDecisionCards'
+import { UserDecisionCard, UserDecisionCards, useUserDecisions } from './UserDecisionCards'
 import type { UserDecision } from '../api/decisions'
 import { buildUserDraft } from '../pages/settingsSupport'
 
@@ -69,9 +69,13 @@ describe('UserDecisionCard', () => {
     }))
     vi.stubGlobal('fetch', fetch)
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    const view = render(<QueryClientProvider client={client}><UserDecisionCards key="s1" user="alice" sessionId="s1" /></QueryClientProvider>)
+    function Decisions({ sessionId }: { sessionId: string }) {
+      const decisions = useUserDecisions('alice', sessionId, false)
+      return <UserDecisionCards key={sessionId} {...decisions} />
+    }
+    const view = render(<QueryClientProvider client={client}><Decisions sessionId="s1" /></QueryClientProvider>)
     expect(await screen.findByText('数据库方案')).toBeInTheDocument()
-    view.rerender(<QueryClientProvider client={client}><UserDecisionCards key="s2" user="alice" sessionId="s2" /></QueryClientProvider>)
+    view.rerender(<QueryClientProvider client={client}><Decisions sessionId="s2" /></QueryClientProvider>)
     expect(screen.queryByText('数据库方案')).not.toBeInTheDocument()
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
     expect(fetch.mock.calls[0][0]).toContain('/users/alice/sessions/s1/decisions?source=web')

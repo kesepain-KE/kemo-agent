@@ -189,7 +189,7 @@ export function buildHistoryItems(
       const usage = total?.usage ?? selected.usage
       result.push({
         id: `history_usage_${card.integration_id}`, kind: 'usage', planTotal: total ? true : undefined,
-        integrationId: card.integration_id, usage,
+        integrationId: card.integration_id, hasTodo: selected.has_todo, usage,
         elapsedMs: total?.elapsed_ms ?? selected.elapsed_ms, toolCalls: selected.tool_calls, round,
         providerRequestCount: usage.provider_request_count === undefined
           ? undefined

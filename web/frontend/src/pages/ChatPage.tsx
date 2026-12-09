@@ -33,6 +33,7 @@ import { formatBytes, formatDateTime, statusLabel } from '../components/ModuleUi
 import type { ScheduledTaskItem } from '../components/RecentActivityCard'
 import { ReasoningTrace, ToolCallCard, UsageCard } from '../components/RunEventCards'
 import { TaskPlanBubble, taskPlanFromSummary } from '../components/TaskPlanBubble'
+import { useRunTodo } from '../components/RunTodoCard'
 import { UserMessageNavigator, type UserMessageMarker } from '../components/UserMessageNavigator'
 import type { ChatItem, CronTaskSummary, GuidanceMode, InputAttachment, KnowledgeDocumentSummary, MediaArtifact, PlanSummary, RunEvent } from '../types/api'
 import { copyText } from '../utils/clipboard'
@@ -41,6 +42,7 @@ import { randomUUID } from '../randomId'
 import { t , useLanguage } from '../i18n'
 import { chatDraftKey, EMPTY_CHAT_DRAFT, useChatDraftStore, type PendingUploadedFile } from '../store/chatDrafts'
 import { useCompressionStatus } from '../store/compressionStatus'
+import { refreshSessionSummary } from '../api/sessionSummary'
 import { useScratchSender } from '../store/scratchNotes'
 import { mergeHistoryAndLiveItems, shouldPrefetchEarlierHistory } from './chatHistory'
 import { useChatHistory } from './useChatHistory'
@@ -288,6 +290,9 @@ export function ChatPage() {
   const historyQuery = useChatHistory(
     user, sessionId, Boolean(user && sessionId && (hasCommitted || sessionReadable)),
     historyBefore,
+  )
+  const { board: todoBoard, error: todoError } = useRunTodo(
+    user, sessionId || (running ? liveSessionId : ''), running, effectiveRunId, historyQuery.dataUpdatedAt,
   )
   const { fetchNextPage, hasNextPage, isFetching, isFetchingNextPage } = historyQuery
   const historyPageCount = historyQuery.data?.pages.length ?? 0
@@ -762,6 +767,7 @@ export function ChatPage() {
         historyTokensAfter: Number(result.context?.history_tokens_after || 0),
         absorbedCards: Number(result.absorbed_cards || 0), content: compressionText,
       })
+      if (result.compressed) refreshSessionSummary(queryClient, user, sessionId)
       refreshOverview()
     } catch (error) {
       const message = error instanceof Error ? error.message : '手动上下文压缩失败'
@@ -1053,7 +1059,12 @@ export function ChatPage() {
       next.delete(plan.plan_id)
       return next
     })
-    window.requestAnimationFrame(() => taskPlanDockRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
+    window.requestAnimationFrame(() => {
+      const dock = taskPlanDockRef.current
+      const card = dock?.querySelector('[data-task-plan]')
+      if (!dock?.clientHeight || !card) return
+      dock.scrollBy({ top: card.getBoundingClientRect().top - dock.getBoundingClientRect().top, behavior: 'smooth' })
+    })
   }
   const totalRounds = Math.max(
     persistedUserMessages,
@@ -1234,7 +1245,7 @@ export function ChatPage() {
     resolvePlan, revealPlan, showFollowOutput, resumeFollowingOutput, userMessageMarkers, totalRounds,
     navigatingMessage: Boolean(navigationTarget), jumpToUserMessage, runRetryNotice, setRunErrorNotice, runErrorNotice,
     connectionNotice: liveRun?.connectionNotice,
-    taskPlanDockRef, collapsedPlans,
+    taskPlanDockRef, collapsedPlans, todoBoard, todoError,
     planActions, guidancePreviewItem, followUpQueue, queueFollowUp, guideDraft, reorderNextTurnMessages, liveSessionId, removeNextTurnMessage,
     setNextTurnMessageStatus, draft, stopping, pendingUploads, uploading,
     uploadFeedback, setUploadFeedback, setPendingUploads, editingSource, cancelEditAndResend,

@@ -1,5 +1,7 @@
 import { nextLeaseSequence } from '../sessionClient'
-import type { MemorySourcesResponse } from './contracts'
+import type {
+  MemoryComparisonResponse, MemoryDuplicateReport, MemoryMergeResponse, MemoryReplacementResponse, MemorySourcesResponse,
+} from './contracts'
 import type {
   AgentDeleteResponse,
   AgentsResponse,
@@ -651,6 +653,39 @@ export function getMemorySources(user: string, memoryRef: string, { archiveId = 
   const query = new URLSearchParams({ memory_ref: memoryRef, offset: String(offset) })
   if (archiveId) query.set('archive_id', archiveId)
   return requestJson(`/api/users/${encodeURIComponent(user)}/memory/sources?${query}`, { signal, cache: 'no-store' })
+}
+
+type MemoryPair = { older_ref: string; newer_ref: string; snapshot: string }
+
+export function getMemoryComparison(
+  user: string, older_ref: string, newer_ref: string, signal?: AbortSignal,
+): Promise<MemoryComparisonResponse> {
+  const query = new URLSearchParams({ older_ref, newer_ref })
+  return requestJson(`/api/users/${encodeURIComponent(user)}/memory/replacements/preview?${query}`, { signal, cache: 'no-store' })
+}
+
+export function getMemoryDuplicateReport(user: string, signal?: AbortSignal): Promise<MemoryDuplicateReport> {
+  return requestJson(`/api/users/${encodeURIComponent(user)}/memory/duplicates`, { signal, cache: 'no-store' })
+}
+
+export function scanMemoryDuplicates(user: string): Promise<MemoryDuplicateReport> {
+  return requestJson(`/api/users/${encodeURIComponent(user)}/memory/duplicates/scan`, { method: 'POST' })
+}
+
+export function mergeMemoryDuplicate(user: string, pair: MemoryPair): Promise<MemoryMergeResponse> {
+  return requestJson(`/api/users/${encodeURIComponent(user)}/memory/duplicates/merge`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...pair, confirmed: true }),
+  })
+}
+
+export function confirmMemoryReplacement(user: string, pair: MemoryPair & {
+  scope: string; older_text: string; newer_text: string; older_card: string; newer_card: string
+}): Promise<MemoryReplacementResponse> {
+  return requestJson(`/api/users/${encodeURIComponent(user)}/memory/replacements`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...pair, confirmed: true }),
+  })
 }
 
 export async function putMemory(user: string, filename: string, content: string, tier?: string): Promise<MemoryItemResponse> {

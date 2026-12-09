@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { followRun, getCurrentRun, type PersistedRunStatus } from '../api/streamClient'
+import { refreshSessionSummary } from '../api/sessionSummary'
 import { reduceRecoveredRunEvent, restoreRunSnapshot } from '../pages/runRecovery'
 
 import { reorderFollowUps } from './followUpQueue'
@@ -216,7 +217,13 @@ export function useChatRunRegistry(user: string, sessionId: string) {
           user, sessionId, runId: ownedRunId, signal: controller.signal,
           onReset: value => restoreRunSnapshot(queryClient, value, restoreChatRun, controller.signal),
           onConnectionChange: connected => notice(connected ? '' : '连接已断开，正在恢复后台运行进度…'),
-          onEvent: event => updateChatRunItems(user, sessionId, current => reduceRecoveredRunEvent(current, event)),
+          onEvent: event => {
+            if ((event.type === 'context_compression' && event.metadata?.status === 'ready')
+              || ((event.type === 'done' || event.type === 'error') && event.metadata?.committed !== false)) {
+              refreshSessionSummary(queryClient, user, sessionId)
+            }
+            updateChatRunItems(user, sessionId, current => reduceRecoveredRunEvent(current, event))
+          },
         }, snapshot)
         finishChatRun(user, sessionId, true, ownedRunId)
         await queryClient.invalidateQueries({ queryKey: ['history', user, sessionId] })

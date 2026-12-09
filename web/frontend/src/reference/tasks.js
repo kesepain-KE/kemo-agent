@@ -1,6 +1,7 @@
 import { t as tr } from '../i18n'
 import { LIVE_TASKS, h, pageHead, refreshPage, icon, statTile, $$, fill, Current, $, emptyState, makePager, Overlay, mutate, Api, makeSearchBox, statusBadge, fmtRelative, fmtDuration, toast, Store, append, readDetail, fmtDateTime, on, closeOverlays, renderMarkdownWithWidgets } from './shared.js'
 import { taskCleanupButton } from './taskCleanup.js'
+import { CRON_TIMEOUT_ERROR, MAX_CRON_TIMEOUT_SECONDS, cronTimeoutMode, cronTimeoutPatch } from '../cronTimeout'
 /* ============================================================================
    pages/tasks · 任务计划 / 定时任务 / 执行记录
    ========================================================================= */
@@ -313,7 +314,7 @@ export function renderCronView(ctx) {
         onclick: () => { selectedId = t.task_id; ctx.viewState.cronId = selectedId; drawList(); drawDetail(); },
         dataset: { text: (t.title + t.task_id).toLowerCase() },
       },
-        h('div.entry-icon' + (t.status === 'enabled' ? '.success' : t.status === 'failed' ? '.warning' : ''), {
+        h('div.entry-icon' + (t.status === 'enabled' ? '.success' : ['failed', 'timed_out'].includes(t.status) ? '.warning' : ''), {
           style: { width: '30px', height: '30px' },
         }, h('span', { html: icon('clock', 'icon-sm') })),
         h('div', { style: { flex: '1', minWidth: '0' } },
@@ -368,7 +369,12 @@ export function renderCronView(ctx) {
           h('div.desc-row', h('span.desc-key', '任务类型'), h('span.desc-val', CRON_TYPE_LABEL[t.type] || t.type)),
           h('div.desc-row', h('span.desc-key', '下次执行'), h('span.desc-val', t.next_run_at ? fmtDateTime(t.next_run_at) : '—')),
           h('div.desc-row', h('span.desc-key', '上次执行'), h('span.desc-val', t.latest_run_at ? fmtDateTime(t.latest_run_at) : '—')),
+          t.user_defined && h('div.desc-row', h('span.desc-key', tr('单次执行时限')),
+            h('span.desc-val', t.no_timeout ? tr('不限时') : t.timeout ? `${t.timeout} 秒` : tr('继承全局默认'))),
           h('div.desc-row', h('span.desc-key', '上次状态'), h('span.desc-val', statusBadge(t.last_state))),
+          t.last_stop_reason && h('div.desc-row', h('span.desc-key', tr('上次停止原因')),
+            h('span.desc-val', tr(({ timeout: '执行超时', cancelled: '已取消',
+              interrupted_pending_confirmation: '中断，待确认' })[t.last_stop_reason] ?? t.last_stop_reason))),
           h('div.desc-row', h('span.desc-key', tr('来源')), h('span.desc-val', t.user_defined ? '用户创建' : '系统维护（不可编辑）')),
           h('div.desc-row', h('span.desc-key', tr('创建时间')), h('span.desc-val', fmtDateTime(t.created_at))),
         ),
@@ -391,9 +397,14 @@ export function renderCronView(ctx) {
         ? h('button.btn.btn-ghost.btn-sm', { onclick: () => readDetail(() => Api.getCron(Store.user, t.task_id), result => openCronDialog(result.cron_task, ctx)) },
           h('span', { html: icon('edit', 'icon-sm') }), tr('编辑'))
         : null,
-      t.status === 'failed' ? h('button.btn.btn-outline.btn-sm', {
-        onclick: () => mutate(() => Api.updateCron(Store.user, t.task_id, {status:'enabled'}), '任务已重新启用'),
-      }, h('span', { html: icon('rotateCcw', 'icon-sm') }), '重新启用') : null,
+      t.user_defined && ['failed', 'timed_out'].includes(t.status) ? h('button.btn.btn-outline.btn-sm', {
+        onclick: () => {
+          if (t.type === 'once' && !t.next_run_at) {
+            return readDetail(() => Api.getCron(Store.user, t.task_id), result => openCronDialog(result.cron_task, ctx, true));
+          }
+          return mutate(() => Api.updateCron(Store.user, t.task_id, {status:'enabled'}), '任务已重新启用');
+        },
+      }, h('span', { html: icon('rotateCcw', 'icon-sm') }), t.type === 'once' && !t.next_run_at ? tr('重新排期') : tr('重新启用')) : null,
       t.status === 'enabled' ? h('button.btn.btn-outline.btn-sm', {
         onclick: () => mutate(() => Api.updateCron(Store.user, t.task_id, {status:'paused'}), '定时任务已暂停'),
       }, h('span', { html: icon('pause', 'icon-sm') }), tr('暂停')) : null,
@@ -401,7 +412,7 @@ export function renderCronView(ctx) {
         onclick: () => mutate(() => Api.updateCron(Store.user, t.task_id, {status:'enabled'}), '定时任务已恢复'),
       }, h('span', { html: icon('play', 'icon-sm') }), tr('恢复')) : null,
       h('div', { style: { flex: '1' } }),
-      h('button.btn.btn-danger.btn-sm', {
+      t.status !== 'running' && h('button.btn.btn-danger.btn-sm', {
         onclick: async () => {
           const ok = await Overlay.confirm({
             title: '删除定时任务',
@@ -423,7 +434,7 @@ export function renderCronView(ctx) {
 }
 
 /** 创建 / 编辑定时任务对话框 */
-export function openCronDialog(task, ctx) {
+export function openCronDialog(task, ctx, reenable = false) {
   const isEdit = !!task;
   const model = {
     title: task?.title || '',
@@ -440,6 +451,8 @@ export function openCronDialog(task, ctx) {
     start_date: task?.start_date || '',
     end_date: task?.end_date || '',
     max_runs: task?.max_runs ?? '',
+    timeoutMode: cronTimeoutMode(task),
+    timeout: task?.timeout?.toString() || '',
   };
 
   const body = h('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--s-4)' } });
@@ -581,7 +594,7 @@ export function openCronDialog(task, ctx) {
     const errs = [];
     if (!model.title.trim()) errs.push('任务名称不能为空');
     if (!model.prompt.trim()) errs.push('执行内容不能为空');
-    const terminalOnce = task?.type === 'once' && ['completed', 'cancelled'].includes(task.status);
+    const terminalOnce = !reenable && task?.type === 'once' && ['completed', 'cancelled', 'timed_out'].includes(task.status);
     if (model.type === 'once' && !model.next_run_at && !terminalOnce) errs.push('请选择执行时刻');
     if (['daily', 'weekly', 'monthly'].includes(model.type)) {
       const clocks = model.times.length ? model.times : [model.time];
@@ -597,6 +610,7 @@ export function openCronDialog(task, ctx) {
     if (model.type !== 'once' && model.max_runs !== '' && (!Number.isInteger(Number(model.max_runs)) || Number(model.max_runs) < 1)) {
       errs.push('最大执行次数必须是 ≥1 的整数');
     }
+    if (cronTimeoutPatch(model.timeoutMode, model.timeout, task) === null) errs.push(tr(CRON_TIMEOUT_ERROR));
 
     if (errs.length) {
       fill(errorHost, h('div.banner.banner-danger',
@@ -612,12 +626,28 @@ export function openCronDialog(task, ctx) {
     return errs.length === 0;
   }
 
-  body.append(titleField, promptField, typeRow, scheduleHost, errorHost);
+  const timeoutInput = h('div', { hidden: model.timeoutMode !== 'custom' }, h('label.field',
+    h('span.field-label', tr('时限秒数')),
+    h('input.input', { type: 'number', min: 1, max: MAX_CRON_TIMEOUT_SECONDS, step: 1, value: model.timeout,
+      oninput: (e) => { model.timeout = e.target.value; validate(); } }),
+  ));
+  const timeoutMode = h('select.input', {
+    onchange: (e) => {
+      model.timeoutMode = e.target.value;
+      timeoutInput.hidden = model.timeoutMode !== 'custom';
+      validate();
+    },
+  }, h('option', { value: 'inherit' }, tr('继承全局默认')),
+  h('option', { value: 'custom' }, tr('自定义时限')),
+  h('option', { value: 'unlimited' }, tr('不限时')));
+  timeoutMode.value = model.timeoutMode;
+  body.append(titleField, promptField, typeRow, scheduleHost,
+    h('label.field', h('span.field-label', tr('单次执行时限')), timeoutMode), timeoutInput, errorHost);
   drawSchedule();
   validate();
 
   modal = Overlay.modal({
-    title: isEdit ? '编辑定时任务' : '创建定时任务',
+    title: reenable ? tr('重新排期') : isEdit ? '编辑定时任务' : '创建定时任务',
     sub: isEdit ? task.task_id : '提交后由服务端重算 next_run_at',
     body,
     size: 'lg',
@@ -627,9 +657,10 @@ export function openCronDialog(task, ctx) {
         onclick: () => {
           if (!validate()) return;
           const payload = {title: model.title.trim(), prompt: model.prompt.trim(), type: model.type};
-          if (!isEdit) payload.status = 'enabled';
-          if (model.type === 'once') payload.next_run_at = model.next_run_at
-            ? model.next_run_at.slice(0, 19) + (model.next_run_at.length === 16 ? ':00' : '') + '+08:00' : '';
+          if (!isEdit || reenable) payload.status = 'enabled';
+          if (model.type === 'once' && model.next_run_at) {
+            payload.next_run_at = model.next_run_at.slice(0, 19) + (model.next_run_at.length === 16 ? ':00' : '') + '+08:00';
+          }
           if (['daily','weekly','monthly'].includes(model.type)) {
             if (model.times.length) payload.times = [...model.times].sort(); else payload.time = model.time;
             payload.start_date = model.start_date || null; payload.end_date = model.end_date || null;
@@ -638,11 +669,12 @@ export function openCronDialog(task, ctx) {
           if (model.type === 'monthly') payload.month_days = model.month_days;
           if (model.type === 'recurring') payload.interval_seconds = model.interval_seconds;
           if (model.type !== 'once') payload.max_runs = model.max_runs === '' ? null : Number(model.max_runs);
+          Object.assign(payload, cronTimeoutPatch(model.timeoutMode, model.timeout, task));
           void mutate(() => isEdit ? Api.updateCron(Store.user, task.task_id, payload) : Api.createCron(Store.user, payload),
             isEdit ? '定时任务已更新' : '定时任务已创建', () => closeOverlays());
 
         },
-      }, isEdit ? '保存修改' : '创建任务'),
+      }, reenable ? tr('保存并启用') : isEdit ? '保存修改' : '创建任务'),
     ],
   });
   validate();

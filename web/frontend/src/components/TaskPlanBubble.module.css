@@ -297,30 +297,53 @@ details[open] > .stepTitle > span { -webkit-line-clamp: unset; }
 .collapsedSummary > svg,
 .collapsedSummary > strong { flex-shrink: 0; }
 
-/* ---------------------------- 左侧计划悬浮层 ---------------------------- */
+/* 正文和头像左侧的可用宽度，不占聊天布局。 */
+.sideRail {
+  position: absolute;
+  z-index: 20;
+  inset-block: var(--s-6);
+  inset-inline-start: var(--chat-edge-space);
+  width: clamp(0px, calc((100cqw - var(--chat-column-width)) / 2 - var(--chat-avatar-gutter) - var(--chat-avatar-gap) - var(--chat-edge-space)), 360px);
+  pointer-events: none;
+  container: chat-task-rail / inline-size;
+}
 .sideDock {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  position: absolute;
-  z-index: 20;
-  top: var(--s-6);
-  left: var(--chat-edge-space);
-  width: clamp(220px, 24vw, 360px);
-  max-width: calc(100% - 2 * var(--chat-edge-space));
-  max-height: calc(100% - 2 * var(--s-6));
+  gap: 12px;
+  width: 100%;
+  max-height: 100%;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: none;
+  scrollbar-width: thin;
+  pointer-events: auto;
   container: task-plan-side / inline-size;
 }
-.sideDock::-webkit-scrollbar { display: none; }
+.sideDock:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+.sideRail .dockToggle { display: none; }
 
-:global([data-workspace-open="true"]) .sideDock { display: none; }
+:global([data-workspace-open="true"]) .sideRail { display: none; }
 
-@media (min-width: 901px) {
-  :global(.app-shell:not(.sidebar-collapsed)) .sideDock {
-    max-width: calc((100cqw - var(--chat-column-width)) / 2 - var(--chat-avatar-gap) - var(--chat-edge-space));
+@container chat-task-rail (width < 220px) {
+  .sideRail .dockToggle {
+    display: inline-grid;
+    width: 32px;
+    height: 32px;
+    margin-block-start: calc(4px - var(--s-6));
+    margin-inline-start: calc(4px - var(--chat-edge-space));
+    background: var(--surface-elevated);
+    border-color: var(--border-subtle);
+    color: var(--text);
+    pointer-events: auto;
+  }
+  .sideRail[data-open="false"] .sideDock { display: none; }
+  .sideDock {
+    position: absolute;
+    top: 20px;
+    inset-inline-start: 0;
+    width: min(320px, 72vw);
+    max-height: calc(100% - 20px);
+    --run-todo-max-height: min(32dvh, 280px);
   }
 }
 

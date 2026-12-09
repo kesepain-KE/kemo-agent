@@ -18,6 +18,39 @@ export const decisionsSchema = z.object({
   enabled: z.boolean(), revision: z.number().int().nonnegative(), decisions: z.array(userDecisionSchema),
 })
 
+const todoEvidence = z.object({
+  check: z.string(), tool: z.literal('shell'), call_id: z.string(), execution_id: z.string(),
+  seq: z.number().int().positive(), exit_code: z.literal(0),
+})
+export const todoBoardSchema = z.object({
+  run_id: z.string(), integration_id: z.string(), goal: z.string(),
+  goal_revision: z.number().int().positive(), revision: z.number().int().nonnegative(),
+  mode: z.enum(['assisted', 'strict']), needs_review: z.boolean(), finished: z.boolean(),
+  run_status: z.string(), gate_reason: z.string().nullable(),
+  waiting_for_guidance: z.boolean(), end_reason: z.string().nullable(),
+  items: z.array(z.object({
+    id: z.string(), title: z.string(), required: z.boolean(),
+    status: z.enum(['pending', 'in_progress', 'completed', 'blocked', 'skipped', 'cancelled', 'superseded']),
+    reason: z.string(), verification: z.enum(['passed', 'unverified']), evidence: z.array(todoEvidence),
+  })),
+})
+export const todoResponseSchema = z.object({ board: todoBoardSchema.nullable() })
+
+const cardCount = z.number().int().nonnegative()
+const summaryCardSchema = z.object({
+  card_id: z.string(), seq: cardCount, view_revision: cardCount, compression_stage: cardCount,
+  view_tokens: cardCount, covered_through_seq: cardCount, absorbed_count: cardCount,
+  retained_user_seqs: z.array(cardCount), created_at: z.string().nullable(),
+  format: z.enum(['markdown', 'json']), checkpoint_text: z.string(),
+})
+export const sessionSummarySchema = z.object({
+  session_id: z.string(), source: z.string(), has_summary: z.boolean(),
+  summary: summaryCardSchema.nullable(),
+  context_stats: z.object({
+    active_tokens: cardCount, active_cards: cardCount, last_seq: cardCount, view_epoch: cardCount,
+  }),
+}).refine(value => value.has_summary === (value.summary !== null), { path: ['has_summary'] })
+
 const object = z.object({}).passthrough()
 const number = z.number().finite()
 const counts = z.record(z.string(), number)
@@ -86,6 +119,32 @@ const memorySourcesSchema = z.object({
 
 export type MemorySourcesResponse = z.infer<typeof memorySourcesSchema>
 
+const memoryReviewSideSchema = z.object({
+  memory_ref: z.string(), domain: z.string(), content: z.string(), active: z.boolean(),
+  evidence: z.array(z.object({ card_id: z.string(), created_at: z.string(), content: z.string() })),
+})
+const memoryComparisonSchema = z.object({
+  status: z.literal('needs_review'), snapshot: z.string().regex(/^[0-9a-f]{64}$/),
+  can_confirm: z.boolean(), can_merge: z.boolean(),
+  older: memoryReviewSideSchema, newer: memoryReviewSideSchema,
+})
+const memoryDuplicateReportSchema = z.object({
+  pairs: z.array(z.object({ keep_ref: z.string(), duplicate_ref: z.string() })),
+  more: z.boolean(), scanned_at: z.string().nullable(), archive_pending: z.number().int().nonnegative(),
+})
+const memoryMergeSchema = z.object({
+  status: z.literal('merged'), keep_ref: z.string(), duplicate_ref: z.string(),
+  archive_id: z.string(), archive_export: z.enum(['published', 'pending']),
+})
+const memoryReplacementSchema = z.object({
+  status: z.literal('confirmed'), older_ref: z.string(), newer_ref: z.string(),
+})
+
+export type MemoryComparisonResponse = z.infer<typeof memoryComparisonSchema>
+export type MemoryDuplicateReport = z.infer<typeof memoryDuplicateReportSchema>
+export type MemoryMergeResponse = z.infer<typeof memoryMergeSchema>
+export type MemoryReplacementResponse = z.infer<typeof memoryReplacementSchema>
+
 /** Endpoint contracts validate before a page can dereference response fields.
  * Unknown optional extension fields are preserved, never synthesized as data. */
 export function validateApiResponse(path: string, value: unknown): unknown {
@@ -95,7 +154,13 @@ export function validateApiResponse(path: string, value: unknown): unknown {
     : /\/users\/[^/]+\/knowledge$/.test(pathname) ? knowledgeSchema
     : pathname.endsWith('/memory/summary') ? memorySchema
     : pathname.endsWith('/memory/sources') ? memorySourcesSchema
+    : pathname.endsWith('/memory/replacements/preview') ? memoryComparisonSchema
+    : pathname.endsWith('/memory/replacements') ? memoryReplacementSchema
+    : pathname.endsWith('/memory/duplicates/merge') ? memoryMergeSchema
+    : /\/memory\/duplicates(?:\/scan)?$/.test(pathname) ? memoryDuplicateReportSchema
     : /\/sessions\/[^/]+\/decisions$/.test(pathname) ? decisionsSchema
+    : /\/sessions\/[^/]+\/todo$/.test(pathname) ? todoResponseSchema
+    : /\/sessions\/[^/]+\/summary-card$/.test(pathname) ? sessionSummarySchema
     : /\/decisions\/[^/]+\/answer$/.test(pathname) ? z.object({ decision: userDecisionSchema })
     : undefined
   if (!schema) return value

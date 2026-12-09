@@ -1,7 +1,10 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { http, HttpResponse } from 'msw'
+import type { TodoBoard } from '../api/todo'
 import type { ChatItem, HistoryResponse, PlanSummary } from '../types/api'
 import { cardHistory } from '../test/cardHistory'
+import { server } from '../test/server'
 import { AssistantTurn, assistantTurnPropsEqual } from './ChatPageView'
 import { ChatStreamFixture, createChatStreamItems } from '../test/chatStreamFixture'
 import { stripBackendJudgmentAsides } from './assistantOutput'
@@ -32,6 +35,16 @@ function toolItem(id: string): Extract<ChatItem, { kind: 'tool' }> {
     status: 'success',
     arguments: {},
     result: { ok: true },
+  }
+}
+
+function todoBoard(id: string, finished = false): TodoBoard {
+  return {
+    integration_id: id, run_id: `run_${id}`, goal: `目标 ${id}`, goal_revision: 1,
+    revision: 2, mode: 'assisted', needs_review: false, finished, waiting_for_guidance: false,
+    run_status: finished ? 'completed' : 'running', end_reason: null, gate_reason: null,
+    items: [{ id: 'check', title: `步骤 ${id}`, status: 'completed', required: true,
+      reason: '', verification: 'unverified', evidence: [] }],
   }
 }
 
@@ -202,6 +215,88 @@ describe('ChatPageView streaming render boundaries', () => {
     expect(body.querySelector('.tool-call-head')).toBe(tool)
     expect(tool).toHaveAttribute('aria-expanded', 'true')
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('keeps completed steps docked until the run actually ends and only reads the clicked history', async () => {
+    const reads: string[] = []
+    server.use(http.get('/api/users/alice/sessions/offline-stream-fixture/todo', ({ request }) => {
+      const params = new URL(request.url).searchParams
+      const id = params.get('integration_id')!
+      reads.push(`${params.get('source')}:${id}`)
+      return HttpResponse.json({ board: todoBoard(id, true) })
+    }))
+    const recent = buildHistoryItems(cardHistory({
+      messages: [{ role: 'user', content: '普通问题' }, { role: 'assistant', content: '没有清单的正文' }],
+      integrations: [{ integration_number: 1 }],
+    }))
+    const live: ChatItem[] = [
+      { id: 'user-live', kind: 'message', role: 'user', content: '带清单的问题' },
+      { id: 'reply-live', kind: 'message', role: 'assistant', content: '当前回复', streaming: true },
+    ]
+    const view = render(<ChatStreamFixture items={[...recent, ...live]} todoBoard={todoBoard('current')} />)
+    const dock = screen.getByRole('region', { name: '对话任务侧栏' })
+    expect(within(dock).getByText('1/1')).toBeVisible()
+    const stream = view.container.querySelector('.chat-scroll')
+    const composer = view.container.querySelector('.composer-dock')
+
+    const terminal: ChatItem[] = [
+      live[0], { ...live[1] as Extract<ChatItem, { kind: 'message' }>, streaming: false, level: 'final' },
+      { id: 'usage-current', kind: 'usage', integrationId: 'current', usage: {} },
+    ]
+    view.rerender(<ChatStreamFixture items={[...recent, ...terminal]} todoBoard={todoBoard('current', true)} />)
+    expect(dock).not.toBeInTheDocument()
+    expect(view.container.querySelector('.chat-scroll')).toBe(stream)
+    expect(view.container.querySelector('.composer-dock')).toBe(composer)
+    expect(reads).toEqual([])
+    const current = view.container.querySelectorAll<HTMLElement>('.msg.is-assistant')[1]
+    fireEvent.click(within(current).getByRole('button', { name: '展开处理过程' }))
+    expect(await within(current).findByText('步骤 current')).toBeVisible()
+    expect(current.querySelector('.msg-body')?.lastElementChild).toHaveClass('assistant-turn-extras')
+    fireEvent.click(within(current).getByRole('button', { name: '折叠处理过程' }))
+    expect(within(current).queryByRole('region', { name: 'Todo 清单' })).toBeNull()
+
+    const earlier = buildHistoryItems(cardHistory({
+      session_id: 'older',
+      messages: [{ role: 'user', content: '早期提问', integration_id: 'earlier' },
+        { role: 'assistant', content: '中断前留下的正文', integration_id: 'earlier', level: 'interim' }],
+      integrations: [{ integration_id: 'earlier', status: 'limited', has_todo: true }],
+    }))
+    view.rerender(<ChatStreamFixture items={[...earlier, ...recent, ...terminal]} />)
+    const old = view.container.querySelector<HTMLElement>('.msg.is-assistant')!
+    expect(within(old).getByText('中断前留下的正文')).toBeVisible()
+    fireEvent.click(within(old).getByRole('button', { name: '展开处理过程' }))
+    expect(await within(old).findByText('步骤 earlier')).toBeVisible()
+    expect(within(old).queryByText('步骤 current')).toBeNull()
+    expect(reads).toEqual(['web:current', 'web:earlier'])
+  })
+
+  it.each(['live', 'history'])('moves %s media below final text inside the avatar fold', async (source) => {
+    const artifact = { asset_id: 'asset-photo', path: 'photo.png', name: 'photo.png', type: 'image' as const,
+      scope: 'download' as const, mime_type: 'image/png', size: 12, checksum_sha256: '' }
+    const history = cardHistory({
+      messages: [{ role: 'user', content: '检查媒体' }, { role: 'assistant', content: '最终正文' }],
+      integrations: [{ integration_number: 1 }],
+      integration_traces: [{ integration_number: 1, tools: [
+        { call_id: 'tool-image', name: 'file', artifacts: [artifact] },
+      ] }],
+    })
+    const user: ChatItem = { id: 'user-live', kind: 'message', role: 'user', content: '检查媒体' }
+    const interim = reduceRunEvent([user], { type: 'media_output', result: artifact })
+    const view = render(<ChatStreamFixture items={interim} />)
+    expect(screen.getByRole('img', { name: 'photo.png' })).toBeVisible()
+    const items = source === 'history' ? buildHistoryItems(history) : reduceRunEvent(interim, {
+      type: 'done', metadata: { status: 'completed', integration_id: 'media-round', text: '最终正文' }, usage: {},
+    })
+    view.rerender(<ChatStreamFixture items={items} />)
+    const reply = await screen.findByText('最终正文')
+    expect(screen.queryByRole('img', { name: 'photo.png' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '展开处理过程' }))
+    const photo = screen.getByRole('img', { name: 'photo.png' })
+    expect(photo.closest('.assistant-turn-extras')).not.toBeNull()
+    expect(reply.compareDocumentPosition(photo) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '折叠处理过程' }))
+    expect(screen.queryByRole('img', { name: 'photo.png' })).toBeNull()
+    expect(screen.getByText('最终正文')).toBeVisible()
   })
 
   it('copies the latest full reply on demand and uses the latest callback', () => {

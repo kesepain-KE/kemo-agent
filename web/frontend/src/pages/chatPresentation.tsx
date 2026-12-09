@@ -339,7 +339,7 @@ export function ContextCompressionBubble({ item }: { item: Extract<ChatItem, { k
 }
 
 export function buildScheduledTaskItems(tasks: CronTaskSummary[]): ScheduledTaskItem[] {
-  const supportedStatuses = new Set<ScheduledTaskItem['status']>(['enabled', 'running', 'paused', 'failed', 'cancelled', 'disabled'])
+  const supportedStatuses = new Set<ScheduledTaskItem['status']>(['enabled', 'running', 'paused', 'failed', 'timed_out', 'cancelled', 'disabled'])
   const terminalStatuses = new Set(['completed', 'cancelled', 'disabled'])
   return [...tasks]
     .filter((task) => task.user_defined && !terminalStatuses.has(task.status))

@@ -330,6 +330,7 @@ export interface HistoryIntegration {
   integration_number: number
   integration_id: string
   response_closed: boolean
+  has_todo?: boolean
   last_seq: number
   acknowledged_seq: number
   withdrawn?: boolean
@@ -1061,7 +1062,7 @@ export type ChatItem =
       elapsedMs?: number
       mediaInputs?: NativeMediaInput[]
     }
-  | { id: string; kind: 'usage'; integrationId?: string; usage: Record<string, unknown>; elapsedMs?: number; round?: number; toolCalls?: number; providerRequestCount?: number; planTotal?: true }
+  | { id: string; kind: 'usage'; integrationId?: string; hasTodo?: boolean; usage: Record<string, unknown>; elapsedMs?: number; round?: number; toolCalls?: number; providerRequestCount?: number; planTotal?: true }
   | { id: string; kind: 'task_plan'; plan: PlanSummary; presentation?: 'record' | 'reference' }
   | { id: string; kind: 'guidance'; content: string; status: 'submitting' | 'queued' | 'accepted' | 'completed' | 'not_applied' | 'error'; guidanceId?: string; mode?: GuidanceMode; attachments?: InputAttachment[]; finalized?: boolean }
   | {

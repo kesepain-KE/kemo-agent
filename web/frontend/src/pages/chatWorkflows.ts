@@ -1,5 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query'
 import { ApiError, commandPlan, retryPlanStep, streamChat, withdrawIntegration } from '../api/client'
+import { refreshSessionSummary } from '../api/sessionSummary'
 import { t as tr } from '../i18n'
 import type { ChatItem, OverviewResponse, PlanSummary, RunEvent } from '../types/api'
 import { chatDraftKey, type PendingUploadedFile } from '../store/chatDrafts'
@@ -34,6 +35,20 @@ import {
 
 type AnyFn = (...args: any[]) => any
 type MutableValue<T = any> = { current: T }
+
+function recordCompression(client: QueryClient, user: string, sessionId: string, event: RunEvent) {
+  if (event.type !== 'context_compression') return
+  const status = event.metadata?.status
+  useCompressionStatus.getState().setStatus(user, sessionId, {
+    status: status === 'ready' || status === 'failed' ? status : 'started',
+    trigger: String(event.metadata?.trigger || 'automatic'),
+    historyTokensBefore: Math.max(0, Number(event.metadata?.history_tokens_before || 0)),
+    historyTokensAfter: Math.max(0, Number(event.metadata?.history_tokens_after || 0)),
+    absorbedCards: Math.max(0, Number(event.metadata?.absorbed_cards || 0)),
+    content: String(event.content || ''),
+  })
+  if (status === 'ready') refreshSessionSummary(client, user, sessionId)
+}
 
 export interface SendWorkflowDependencies {
   draft: string
@@ -295,17 +310,7 @@ return async (
             if (!updated) void queryClient.invalidateQueries({ queryKey, exact: true })
           }
         }
-        if (event.type === 'context_compression') {
-          const status = String(event.metadata?.status || 'started')
-          useCompressionStatus.getState().setStatus(user, activeSession, {
-            status: status === 'ready' || status === 'failed' ? status : 'started',
-            trigger: String(event.metadata?.trigger || 'automatic'),
-            historyTokensBefore: Math.max(0, Number(event.metadata?.history_tokens_before || 0)),
-            historyTokensAfter: Math.max(0, Number(event.metadata?.history_tokens_after || 0)),
-            absorbedCards: Math.max(0, Number(event.metadata?.absorbed_cards || 0)),
-            content: String(event.content || ''),
-          })
-        }
+        recordCompression(queryClient, user, activeSession, event)
         if (event.type === 'retrying') {
           const failedAttempt = Math.max(1, Number(event.metadata?.failed_attempt || 1))
           const nextAttempt = Math.max(failedAttempt + 1, Number(event.metadata?.next_attempt || failedAttempt + 1))
@@ -398,7 +403,10 @@ return async (
       committed
       && undoneRoundBaselineRef.current?.sessionId === activeSession
     ) undoneRoundBaselineRef.current = null
-    if (committed) await queryClient.invalidateQueries({ queryKey: ['history', user, activeSession] })
+    if (committed) {
+      refreshSessionSummary(queryClient, user, activeSession)
+      await queryClient.invalidateQueries({ queryKey: ['history', user, activeSession] })
+    }
     void queryClient.invalidateQueries({ queryKey: ['runtime-welcome-tokens', user] })
     await queryClient.invalidateQueries({ queryKey: ['tasks', user] })
     refreshOverview()
@@ -591,17 +599,7 @@ const executePlan = async (plan: PlanSummary) => {
       onConnectionChange: connected => setRunErrorNoticeFor(targetUser, activeSession, connected
         ? null : { id: 'connection', message: '连接已断开，正在恢复后台运行进度…' }),
       onEvent: (event) => {
-        if (event.type === 'context_compression') {
-          const status = String(event.metadata?.status || 'started')
-          useCompressionStatus.getState().setStatus(user, activeSession, {
-            status: status === 'ready' || status === 'failed' ? status : 'started',
-            trigger: String(event.metadata?.trigger || 'automatic'),
-            historyTokensBefore: Math.max(0, Number(event.metadata?.history_tokens_before || 0)),
-            historyTokensAfter: Math.max(0, Number(event.metadata?.history_tokens_after || 0)),
-            absorbedCards: Math.max(0, Number(event.metadata?.absorbed_cards || 0)),
-            content: String(event.content || ''),
-          })
-        }
+        recordCompression(queryClient, user, activeSession, event)
         if (!refreshedRunningPlan) {
           refreshedRunningPlan = true
           void queryClient.invalidateQueries({ queryKey: ['tasks', user] })
@@ -679,7 +677,10 @@ const executePlan = async (plan: PlanSummary) => {
       locallyCommittedSessionRef.current = activeSession
       setSessionId(activeSession)
     }
-    if (committed) await queryClient.invalidateQueries({ queryKey: ['history', user, activeSession] })
+    if (committed) {
+      refreshSessionSummary(queryClient, user, activeSession)
+      await queryClient.invalidateQueries({ queryKey: ['history', user, activeSession] })
+    }
     void queryClient.invalidateQueries({ queryKey: ['runtime-welcome-tokens', user] })
     await queryClient.invalidateQueries({ queryKey: ['tasks', user] })
     refreshOverview()

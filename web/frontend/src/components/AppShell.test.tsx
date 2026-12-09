@@ -11,6 +11,7 @@ import { server } from '../test/server'
 import { chatDraftKey, useChatDraftStore } from '../store/chatDrafts'
 import { useCompressionStatus } from '../store/compressionStatus'
 import { useScratchSender } from '../store/scratchNotes'
+import { openWorkspaceSummary, useWorkspaceStore } from '../store/workspace'
 import type { OverviewResponse, SessionSummary } from '../types/api'
 import { forgetSession, readRememberedSession, rememberSession } from '../sessionNavigation'
 import type { ShellOutletContext } from './appShellTypes'
@@ -24,6 +25,7 @@ afterEach(() => {
   useScratchSender.setState({ handlers: {} })
   useChatDraftStore.getState().clearAll()
   useCompressionStatus.setState({ entries: {} })
+  useWorkspaceStore.setState({ users: {} })
   localStorage.removeItem('kemo-last-active-user')
   forgetSession('kesepain')
   forgetSession('reviewer')
@@ -963,7 +965,11 @@ describe('AppShell navigation', () => {
   it('使用新版侧栏图标，选择或重复点击当前入口会重播图标而保留导航链接', async () => {
     renderApp('/chat?user=kesepain&session=s1', <p>对话页</p>, <h1>配置页</h1>)
     const nav = within(screen.getByLabelText('主导航'))
-    expect(nav.getAllByRole('link')).toHaveLength(13)
+    expect(nav.getAllByRole('link').map(link => link.getAttribute('aria-label'))).toEqual([
+      '对话', '任务中枢', '知识库', '记忆', '子智能体', '工具与技能', '感知', '拓展', '能力市场',
+      '文件空间', '外部消息', '运行诊断', '身份与人格', '配置',
+    ])
+    expect(nav.getByRole('link', { name: '能力市场' })).toHaveAttribute('href', '/store?user=kesepain&session=s1')
     expect(nav.getByRole('link', { name: '任务中枢' }).querySelector('.ki-draw-2')).not.toBeNull()
     expect(nav.getByRole('link', { name: '记忆' }).querySelector('.ki-mem-back')).not.toBeNull()
     expect(nav.getByRole('link', { name: '外部消息' }).querySelector('.ki-message-bubble rect')).not.toBeNull()
@@ -2703,6 +2709,15 @@ describe('AppShell navigation', () => {
       { role: 'assistant', content: '上一条回答' },
     ]
     server.use(
+      http.get('/api/users/kesepain/sessions/s1/summary-card', () => HttpResponse.json({
+        session_id: 's1', source: 'web', has_summary: compressionCalled,
+        summary: compressionCalled ? {
+          card_id: 'summary', seq: 2, view_revision: 2, compression_stage: 1, view_tokens: 40,
+          covered_through_seq: 2, absorbed_count: 1, retained_user_seqs: [1], created_at: null,
+          format: 'markdown', checkpoint_text: '## 手动压缩后更新',
+        } : null,
+        context_stats: { active_tokens: 80, active_cards: 2, last_seq: 2, view_epoch: Number(compressionCalled) },
+      })),
       http.get('/api/users/kesepain/sessions/s1/history', () => HttpResponse.json(cardHistory({
         user: 'kesepain', source: 'web', session_id: 's1',
         messages: historyMessages, integrations: [], integration_traces: [],
@@ -2724,6 +2739,8 @@ describe('AppShell navigation', () => {
     )
     renderApp('/chat?user=kesepain&session=s1')
     await screen.findByText('上一条回答')
+    act(() => openWorkspaceSummary('kesepain'))
+    expect(await screen.findByText('当前对话还没有压缩摘要。')).toBeVisible()
 
     expect(screen.queryByRole('button', { name: '展开对话操作' })).not.toBeInTheDocument()
     const input = screen.getByRole('textbox', { name: '消息内容' })
@@ -2739,6 +2756,47 @@ describe('AppShell navigation', () => {
     fireEvent.click(await screen.findByRole('option', { name: /压缩当前上下文/ }))
     await waitFor(() => expect(compressionCalled).toBe(true))
     expect(await screen.findByText('压缩完成')).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: '手动压缩后更新' })).toBeVisible()
+  })
+
+  it('自动压缩 ready 及本轮提交后分别刷新当前会话摘要', async () => {
+    let seq = 3
+    server.use(http.get('/api/users/kesepain/sessions/s1/summary-card', () => HttpResponse.json({
+      session_id: 's1', source: 'web', has_summary: seq >= 5, summary: seq >= 5 ? {
+        card_id: 'summary', seq: 5, view_revision: 2, compression_stage: 1, view_tokens: 40,
+        covered_through_seq: 5, absorbed_count: 2, retained_user_seqs: [1], created_at: null,
+        format: 'markdown', checkpoint_text: '## 自动压缩已提交',
+      } : null,
+      context_stats: { active_tokens: 80, active_cards: 2, last_seq: seq, view_epoch: Number(seq >= 5) },
+    })))
+    const read = globalThis.fetch.bind(globalThis)
+    let stream: ReadableStreamDefaultController<Uint8Array> | undefined
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (!url.endsWith('/api/chat')) return read(input, init)
+      return Promise.resolve(new Response(new ReadableStream<Uint8Array>({ start: value => { stream = value } }), {
+        headers: { 'Content-Type': 'text/event-stream' },
+      }))
+    })
+    renderApp('/chat?user=kesepain&session=s1')
+    const input = await screen.findByRole('textbox', { name: '消息内容' })
+    act(() => openWorkspaceSummary('kesepain'))
+    expect(await screen.findByText('最新卡片 #3')).toBeVisible()
+    fireEvent.change(input, { target: { value: '验证自动压缩' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => expect(stream).toBeDefined())
+    const emit = (type: string, metadata: Record<string, unknown>) =>
+      stream!.enqueue(new TextEncoder().encode('event: ' + type + '\ndata: ' + JSON.stringify({ type, metadata }) + '\n\n'))
+    try {
+      seq = 5
+      await act(async () => { emit('context_compression', { status: 'ready' }) })
+      expect(await screen.findByRole('heading', { name: '自动压缩已提交' })).toBeVisible()
+      seq = 6
+      await act(async () => { emit('done', { committed: true, status: 'completed' }); stream!.close() })
+      expect(await screen.findByText('最新卡片 #6')).toBeVisible()
+    } finally {
+      if (seq !== 6) stream!.close()
+    }
   })
 
   it('/new 直接新建且不关闭被其他窗口占用的旧对话', async () => {

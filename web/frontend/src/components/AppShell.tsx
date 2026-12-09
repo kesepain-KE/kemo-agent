@@ -113,7 +113,7 @@ function SidebarNavLink({ to, icon, label, collapsed, count }: {
       if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
       replay()
     }}>
-    <ReferenceIcon key={iconKey} name={icon} /><span className="nav-label">{label}</span>
+    <ReferenceIcon key={iconKey} name={icon === 'store' ? 'package' : icon} /><span className="nav-label">{label}</span>
     {count ? <span className="nav-count">{count}</span> : null}
   </NavLink>
 }
@@ -882,7 +882,7 @@ export function AppShell() {
         <header className="topbar">
           <button className="icon-btn mobile-only" onClick={() => setMobileSidebarOpen(value => !value)} aria-label={tr('切换导航')} aria-expanded={mobileSidebarOpen}><Menu size={18} /></button>
           {ui.sidebarCollapsed && <button className="icon-btn desktop-only" onClick={ui.toggleSidebar} aria-label={tr("展开侧边栏")}><ReferenceIcon name="panelLeft" /></button>}
-          <div className="topbar-title">{tr(pageTitles[location.pathname] || '对话')}
+          <div className="topbar-title">{tr(pageTitles[location.pathname.startsWith('/store/') ? '/store' : location.pathname] || '对话')}
             {location.pathname === '/chat' && <span className="topbar-sub">{webSessions.find(item => item.session_id === sessionId)?.title || '新对话'}</span>}
           </div>
           <div className="topbar-actions">

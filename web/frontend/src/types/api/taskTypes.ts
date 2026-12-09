@@ -116,6 +116,9 @@ export interface CronTaskSummary {
   end_date?: string
   max_runs?: number
   successful_runs?: number
+  timeout?: number
+  no_timeout?: boolean
+  last_stop_reason?: string
   next_run_at: string
   latest_run_at: string
   created_at: string

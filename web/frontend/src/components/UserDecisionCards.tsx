@@ -86,7 +86,7 @@ export function UserDecisionCard({ decision, onAnswer }: {
   </section>
 }
 
-export function UserDecisionCards({ user, sessionId, running = false }: { user: string; sessionId: string; running?: boolean }) {
+export function useUserDecisions(user: string, sessionId: string, running: boolean) {
   const client = useQueryClient()
   const key = ['user-decisions', user, 'web', sessionId]
   const query = useQuery({
@@ -95,31 +95,38 @@ export function UserDecisionCards({ user, sessionId, running = false }: { user: 
     enabled: Boolean(user && sessionId),
     refetchInterval: 1500,
   })
-  const revision = useRef<number | undefined>(undefined)
+  const revision = useRef<{ user: string; sessionId: string; value: number }>(undefined)
   useEffect(() => {
     const next = query.data?.revision
     if (next === undefined) return
-    if (revision.current !== undefined && revision.current !== next && !running) {
+    const previous = revision.current
+    if (previous?.user === user && previous.sessionId === sessionId && previous.value !== next && !running) {
       // Recovery after a refresh/restart has no browser-owned SSE stream.
       // Reconcile committed answers and final text through normal history.
       void client.invalidateQueries({ queryKey: ['history', user, sessionId] })
     }
-    revision.current = next
+    revision.current = { user, sessionId, value: next }
   }, [client, query.data?.revision, running, sessionId, user])
-  // No placeholderData across identities: an answer always targets the scope
-  // that owns the mounted form, even while the user navigates to another chat.
-  return query.data?.enabled ? <>
-    {query.data.decisions.map(decision => <UserDecisionCard key={decision.decision_id} decision={decision}
-      onAnswer={async answer => {
-        try {
-          await answerDecision(user, sessionId, decision.decision_id, answer)
-          await client.invalidateQueries({ queryKey: ['history', user, sessionId] })
-        } finally {
-          await client.invalidateQueries({ queryKey: key })
-        }
-      }} />)}
-    {query.isError && query.data.decisions.length > 0 && <p className={styles.error} role="alert">
+  return {
+    decisions: query.data?.enabled ? query.data.decisions : [],
+    isError: query.isError,
+    answer: async (decisionId: string, answer: { option_id: string; text: string }) => {
+      try {
+        await answerDecision(user, sessionId, decisionId, answer)
+        await client.invalidateQueries({ queryKey: ['history', user, sessionId] })
+      } finally {
+        await client.invalidateQueries({ queryKey: key })
+      }
+    },
+  }
+}
+
+export function UserDecisionCards({ decisions, isError, answer }: ReturnType<typeof useUserDecisions>) {
+  return <>
+    {decisions.map(decision => <UserDecisionCard key={decision.decision_id} decision={decision}
+      onAnswer={value => answer(decision.decision_id, value)} />)}
+    {isError && decisions.length > 0 && <p className={styles.error} role="alert">
       {t('决策状态刷新失败')}
     </p>}
-  </> : null
+  </>
 }

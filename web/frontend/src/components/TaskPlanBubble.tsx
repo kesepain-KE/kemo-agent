@@ -68,7 +68,7 @@ export function TaskPlanBubble({ title, description = '', status, steps, autoAcc
   const approvalNotice = approvalDate && <>未答复时将于 <time dateTime={approvalDate.toISOString()}>{approvalDate.toLocaleString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</time> 后自动进入执行队列。</>
   const startNotice = (status === 'pending' || (status === 'paused' && !(retryableStep && onRetryStep)))
     ? startBlockedNotice : undefined
-  return <section className={cx(styles.taskPlanBubble, styles[`planStatus_${normalizedStatus}`], collapsed && styles.collapsed, className)} aria-label={`任务计划：${title}`}>
+  return <section data-task-plan="" className={cx(styles.taskPlanBubble, styles[`planStatus_${normalizedStatus}`], collapsed && styles.collapsed, className)} aria-label={`任务计划：${title}`}>
     <div className={styles.header}>
       <div className={styles.headerIdentity}><div className={styles.planIcon}><KemoIcon name="tasks" size={22} /></div><div className={styles.headerText}><h3 className={styles.title} title={title}>{title}</h3>{!collapsed && description && <p className={styles.description} title={description}>{description}</p>}</div></div>
       <div className={styles.headerMeta}><div className={cx(styles.statusPill, styles[`statusPill_${normalizedStatus}`])}><strong>{planLabels[status]}</strong></div><div className={styles.stepCountPill}>{steps.length} 步</div>{onToggleCollapse && <button type="button" className={styles.iconButton} onClick={onToggleCollapse} aria-label={collapsed ? '展开任务计划' : '折叠任务计划'} aria-expanded={!collapsed}><KemoIcon name="chevronDown" size={18} /></button>}</div>

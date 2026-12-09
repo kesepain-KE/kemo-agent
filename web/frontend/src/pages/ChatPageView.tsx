@@ -1,6 +1,6 @@
 import { t as tr, useLanguage } from '../i18n'
 import { Fragment, Suspense, lazy, memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ChevronUp, ListChecks } from 'lucide-react'
+import { ChevronUp, ListChecks, X } from 'lucide-react'
 import { KemoIcon, ReferenceIcon } from '../reference/ReferenceIcon'
 import { AgentComposer } from '../components/AgentComposer'
 import { ComposerContextUsage } from '../components/ComposerContextUsage'
@@ -18,9 +18,11 @@ import { statusLabel } from '../components/ModuleUi'
 import type { ScheduledTaskItem } from '../components/RecentActivityCard'
 import { GuidanceHandoffNotice, ReasoningTrace, ToolCallCard, UsageCard } from '../components/RunEventCards'
 import { TaskPlanBubble, taskPlanFromSummary } from '../components/TaskPlanBubble'
-import { UserDecisionCards } from '../components/UserDecisionCards'
+import { HistoricalRunTodo, RunTodoCard } from '../components/RunTodoCard'
+import { UserDecisionCards, useUserDecisions } from '../components/UserDecisionCards'
 import { UserMessageNavigator, type UserMessageMarker } from '../components/UserMessageNavigator'
 import type { ChatItem, PlanSummary } from '../types/api'
+import type { TodoBoard } from '../api/todo'
 import type { PendingUploadedFile } from '../store/chatDrafts'
 import {
   compactPlanAssistantText,
@@ -71,6 +73,7 @@ interface AssistantTurnProps {
   block: AssistantTurnBlock
   user: string
   sessionId: string
+  finishedTodoId?: string
   dockedPlanId?: string
   running: boolean
   revealItems?: readonly ChatItem[]
@@ -96,6 +99,7 @@ export function assistantTurnPropsEqual(
     || previous.block.planId !== next.block.planId
     || previous.block.planTail !== next.block.planTail
     || previous.sessionId !== next.sessionId
+    || previous.finishedTodoId !== next.finishedTodoId
     || previous.dockedPlanId !== next.dockedPlanId
     || previous.running !== next.running
     || !sameItemSequence(previous.revealItems, next.revealItems)
@@ -207,6 +211,7 @@ export const AssistantTurn = memo(function AssistantTurn({
   block,
   user,
   sessionId,
+  finishedTodoId,
   dockedPlanId,
   running,
   revealItems,
@@ -240,10 +245,15 @@ export const AssistantTurn = memo(function AssistantTurn({
       ? lastFinal : undefined
     : lastFinal
   const copyableMessages = block.planId ? finalAssistantMessage ? [finalAssistantMessage] : [] : assistantMessages
-  const sections = useMemo(
-    () => groupAssistantOutput(block.items, finalAssistantMessage, revealItems),
-    [block.items, finalAssistantMessage, revealItems],
-  )
+  const { sections, media } = useMemo(() => {
+    const media: Extract<ChatItem, { kind: 'media' }>[] = []
+    const items = finalAssistantMessage ? block.items.filter(item => {
+      if (item.kind !== 'media') return true
+      media.push(item)
+      return false
+    }) : block.items
+    return { sections: groupAssistantOutput(items, finalAssistantMessage, revealItems), media }
+  }, [block.items, finalAssistantMessage, revealItems])
   const handoffs = useMemo(() => {
     const byExecution = new Map<string, HandoffItem[]>()
     for (const item of block.items) {
@@ -255,12 +265,21 @@ export const AssistantTurn = memo(function AssistantTurn({
     return byExecution
   }, [block.items])
   const processId = useId()
-  const [openFinalId, setOpenFinalId] = useState<string>()
+  const extrasId = `${processId}-extras`
+  const todoIds = useMemo(() => new Set(block.items.flatMap(item =>
+    item.kind === 'usage' && item.integrationId && (item.hasTodo || item.integrationId === finishedTodoId)
+      ? [item.integrationId] : [],
+  )), [block.items, finishedTodoId])
+  const hasExtras = todoIds.size > 0 || media.length > 0
+  const [openDetails, setOpenDetails] = useState<string>()
   const finalId = finalAssistantMessage?.id
-  const processOpen = finalId !== undefined && openFinalId === finalId
-  const processSections = finalId === undefined ? '' : sections.flatMap((section, index) =>
+  const detailId = finalId ?? todoIds.values().next().value
+  const detailKey = detailId && JSON.stringify([user, sessionId, detailId])
+  const processOpen = detailKey !== undefined && openDetails === detailKey
+  const processSections = finalId === undefined ? [] : sections.flatMap((section, index) =>
     section.kind === 'process' ? [`${processId}-${index}`] : [],
-  ).join(' ')
+  )
+  if (hasExtras) processSections.push(extrasId)
   const processLabel = processOpen ? tr('折叠处理过程') : tr('展开处理过程')
   // Widget fallback parsing is only needed when copying. Do not reparse every
   // completed response (or the growing live response) on each streamed delta.
@@ -324,15 +343,15 @@ export const AssistantTurn = memo(function AssistantTurn({
   }
   return (
     <article className="msg is-assistant">
-      {processSections ? (
+      {processSections.length ? (
         <button
           type="button"
           className="msg-avatar is-assistant assistant-process-toggle"
           aria-label={processLabel}
           title={processLabel}
           aria-expanded={processOpen}
-          aria-controls={processSections}
-          onClick={() => setOpenFinalId(processOpen ? undefined : finalId)}
+          aria-controls={processSections.join(' ')}
+          onClick={() => setOpenDetails(processOpen ? undefined : detailKey)}
         >
           {processOpen ? <ChevronUp size={19} aria-hidden="true" /> : <KemoLogo />}
         </button>
@@ -345,6 +364,13 @@ export const AssistantTurn = memo(function AssistantTurn({
               {section.items.map(renderItem)}
             </div>)}
         {footer}
+        {hasExtras && <div id={extrasId} className="assistant-turn-extras" hidden={!processOpen}>
+          {processOpen && <>
+            {media.map(item => <MediaArtifactCard key={item.id} user={user} artifact={item.artifact} />)}
+            {Array.from(todoIds, id => <HistoricalRunTodo key={id}
+              user={user} sessionId={sessionId} integrationId={id} />)}
+          </>}
+        </div>}
       </div>
     </article>
   )
@@ -356,6 +382,8 @@ interface ChatPageViewProps {
   liveItems: ChatItem[]
   conversationBlocks: ConversationBlock[]
   recentTasks: ScheduledTaskItem[]
+  todoBoard?: TodoBoard | null
+  todoError?: boolean
   tokenTotal?: number
   tokenCacheRate?: number
   outputTokens?: number
@@ -377,7 +405,7 @@ export function ChatPageView(props: ChatPageViewProps) {
     editedSources, running, lastUserMessage, editAndResend, conversationBusy, conversationFeedback, setConversationFeedback, copyMessage, copiedItem,
     resolvePlan, revealPlan, showFollowOutput, resumeFollowingOutput, userMessageMarkers, totalRounds,
     navigatingMessage, jumpToUserMessage, runRetryNotice, setRunErrorNotice, runErrorNotice, connectionNotice,
-    taskPlanDockRef, collapsedPlans,
+    taskPlanDockRef, collapsedPlans, todoBoard = null, todoError = false,
     planActions, guidancePreviewItem, followUpQueue, queueFollowUp, guideDraft, reorderNextTurnMessages, liveSessionId, removeNextTurnMessage,
     setNextTurnMessageStatus, draft, stopping, pendingUploads, uploading,
     uploadFeedback, setUploadFeedback, setPendingUploads, editingSource, cancelEditAndResend,
@@ -386,6 +414,19 @@ export function ChatPageView(props: ChatPageViewProps) {
     knowledgeQuery, referenceKnowledge, referenceKnowledgeDirectory, capabilityDrawerOpen, capabilityItems, expandsQuery, skillsQuery,
     referenceCapability,
   } = props
+  const taskSessionId = sessionId || (running ? liveSessionId : '') || ''
+  const dockScope = JSON.stringify([user, taskSessionId])
+  const decisionProps = useUserDecisions(user, sessionWritable ? taskSessionId : '', running)
+  const activeTodo = todoBoard?.finished ? null : todoBoard
+  const showTodo = Boolean(activeTodo || !todoBoard?.finished && todoError && (
+    running || persistedRunStatus === 'active' || persistedRunStatus === 'result_pending'
+  ))
+  const hasDockCards = showTodo || Boolean(dockedPlan) || decisionProps.decisions.length > 0
+  const [openDockScope, setOpenDockScope] = useState<string>()
+  const dockOpen = hasDockCards && openDockScope === dockScope
+  const dockToggle = useRef<HTMLButtonElement>(null)
+  const dockId = useId()
+  useLayoutEffect(() => { setOpenDockScope(undefined) }, [dockScope, hasDockCards])
   const visibleFollowUpCount = followUpQueue.filter((message: { status: string }) => message.status !== 'guiding').length
   const overviewMatches = overview?.session_id === (sessionId || '')
   const tokenLabel = (value: number | undefined) => (
@@ -403,9 +444,12 @@ export function ChatPageView(props: ChatPageViewProps) {
   const regenerateLastResponseRef = useRef<() => void | Promise<void>>(regenerateLastResponse)
   useLayoutEffect(() => {
     copyMessageRef.current = copyMessage
-    revealPlanRef.current = revealPlan
+    revealPlanRef.current = plan => {
+      if (plan.plan_id === dockedPlan?.plan_id) setOpenDockScope(dockScope)
+      revealPlan(plan)
+    }
     regenerateLastResponseRef.current = regenerateLastResponse
-  }, [copyMessage, regenerateLastResponse, revealPlan])
+  }, [copyMessage, regenerateLastResponse, revealPlan, dockScope, dockedPlan?.plan_id])
   const stableCopyMessage = useCallback((id: string, content: string) => copyMessageRef.current(id, content), [])
   const stableRevealPlan = useCallback((plan: PlanSummary) => revealPlanRef.current(plan), [])
   const stableRegenerateLastResponse = useCallback(() => regenerateLastResponseRef.current(), [])
@@ -430,15 +474,30 @@ export function ChatPageView(props: ChatPageViewProps) {
 return (
   <div className={`chat-layout${showWelcome ? ' welcome-mode' : ''}`}>
     <div className="chat-scroll-stage">
-      <div className={taskPlanStyles.sideDock} ref={taskPlanDockRef}>
+      {hasDockCards && <div className={taskPlanStyles.sideRail} data-open={dockOpen} onKeyDown={event => {
+        if (event.key === 'Escape' && dockOpen && dockToggle.current?.getClientRects().length) {
+          event.stopPropagation()
+          setOpenDockScope(undefined)
+          dockToggle.current.focus({ preventScroll: true })
+        }
+      }}>
+        <button ref={dockToggle} type="button" className={`icon-btn ${taskPlanStyles.dockToggle}`}
+          aria-label={tr('对话任务侧栏')} title={tr('对话任务侧栏')} aria-expanded={dockOpen} aria-controls={dockId}
+          onClick={() => setOpenDockScope(dockOpen ? undefined : dockScope)}>
+          {dockOpen ? <X size={17} aria-hidden="true" /> : <ListChecks size={17} aria-hidden="true" />}
+        </button>
+        <div className={taskPlanStyles.sideDock} ref={taskPlanDockRef} id={dockId}
+          tabIndex={0} role="region" aria-label={tr('对话任务侧栏')}>
+          {showTodo && <RunTodoCard key={activeTodo?.integration_id ?? dockScope} board={activeTodo} error={todoError} />}
           {dockedPlan && <TaskPlanBubble
             className={taskPlanStyles.sideCard}
             {...taskPlanFromSummary(dockedPlan)}
             collapsed={collapsedPlans.has(dockedPlan.plan_id)}
             {...planActions(dockedPlan)}
           />}
-          {sessionWritable && <UserDecisionCards key={`${user}:${sessionId}`} user={user} sessionId={sessionId || ''} running={running} />}
-      </div>
+          <UserDecisionCards key={dockScope} {...decisionProps} />
+        </div>
+      </div>}
       <div className="chat-scroll" ref={scrollRef} onScroll={handleChatScroll} onClickCapture={handleChatContentClick}>
       {showWelcome && (!sessionId || !historyQuery.isLoading) && (
         <section className="welcome"><div className="welcome-inner">
@@ -531,6 +590,7 @@ return (
               block={block}
               user={user}
               sessionId={sessionId || liveSessionId || ''}
+              finishedTodoId={todoBoard?.finished ? todoBoard.integration_id : undefined}
               dockedPlanId={dockedPlan?.plan_id}
               running={running}
               revealItems={turnRevealItems(block.items, revealItems)}
