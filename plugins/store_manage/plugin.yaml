@@ -1,0 +1,19 @@
+name: store_manage
+description: 查看或应用已由当前用户在能力市场确认的受限安装事务。
+input_schema:
+  type: object
+  properties:
+    action:
+      type: string
+      enum:
+      - inspect
+      - apply
+  required:
+  - action
+  additionalProperties: false
+version: 1.0.0
+enabled: true
+entrypoint: tool.py:run
+permission: write
+origin: builtin
+execution_mode: thread

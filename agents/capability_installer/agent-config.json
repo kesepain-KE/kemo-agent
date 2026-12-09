@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "internal_mode": true,
+  "allowed_callers": [],
+  "tools": {
+    "plugins": {"allow": ["store_manage"], "permissions": ["write"]},
+    "max_iterations": 8
+  },
+  "global_knowledge": false,
+  "shared_knowledge": false,
+  "user_knowledge": false,
+  "inherit_main_history": false
+}

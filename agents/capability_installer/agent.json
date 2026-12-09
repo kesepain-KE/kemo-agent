@@ -1,0 +1,6 @@
+{
+  "name": "capability_installer",
+  "version": "1.0.0",
+  "description": "执行用户已经在网页能力市场确认的静态安装、更新和卸载事务。",
+  "trigger": "trigger.md"
+}
