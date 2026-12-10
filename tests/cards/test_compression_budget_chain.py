@@ -623,30 +623,36 @@ def test_single_oversized_card_splits_only_readonly_input_and_preserves_raw(stor
     assert store.raw_page("web", "s1")[0].raw_payload_json == before.cards[0].raw_payload_json
 
 
-@pytest.mark.parametrize(("limits", "extension_limits", "max_tokens", "expected_output", "expected_input", "expected_window"), [
+@pytest.mark.parametrize(("limits", "extension_limits", "max_tokens", "expected_output",
+                          "expected_input", "expected_window", "soft_limit"), [
     ({"max_input_tokens": 7000, "context_window": 6000, "max_output_tokens": 512},
-     {}, None, 512, 5488, 6000),
+     {}, None, 512, 5488, 6000, None),
     ({"max_input_tokens": 1000000, "context_window": 1000000, "max_output_tokens": 384000},
-     {}, None, 384000, 990000, 1000000),
+     {}, None, 384000, 990000, 1000000, None),
     ({}, {"max_input_tokens": 1000000, "context_window": 1000000, "max_output_tokens": 384000},
-     None, 384000, 990000, 1000000),
-    ({}, {"max_input_tokens": 1000000, "max_output_tokens": 384000}, None, 384000, 1000000, 1000000),
-    ({}, {"max_input_tokens": 1000000, "max_output_tokens": 384000}, 16384, 16384, 1000000, 1000000),
-    ({"context_window": 2000000, "max_input_tokens": 1500000}, {}, None, None, 1500000, 2000000),
-    ({}, {"context_window": 2000000}, None, None, 1990000, 2000000),
-    ({}, {}, None, None, 990000, 1000000),
+     None, 384000, 990000, 1000000, None),
+    ({}, {"max_input_tokens": 1000000, "max_output_tokens": 384000}, None, 384000, 1000000, 1000000, None),
+    ({}, {"max_input_tokens": 1000000, "max_output_tokens": 384000}, 16384, 16384, 1000000, 1000000, None),
+    ({"context_window": 2000000, "max_input_tokens": 1500000}, {}, None, None, 1500000, 2000000, None),
+    ({}, {"context_window": 2000000}, None, None, 1990000, 2000000, None),
+    ({}, {}, None, None, 990000, 1000000, None),
+    ({}, {}, None, None, 990000, 1000000, 0),
+    ({}, {}, None, None, 990000, 1000000, 2500),
 ])
 def test_main_runtime_uses_the_effective_output_reservation(
-    root, monkeypatch, limits, extension_limits, max_tokens, expected_output, expected_input, expected_window,
+    root, monkeypatch, limits, extension_limits, max_tokens, expected_output, expected_input, expected_window, soft_limit,
 ):
     path = root / "config/global_config.yaml"
     config = json.loads(path.read_text("utf-8"))
     config["agents"].update(token_limit=1000000, output_reserve=10000)
     path.write_text(json.dumps(config), "utf-8")
-    if max_tokens is not None:
+    if max_tokens is not None or soft_limit is not None:
         user_path = root / "users/alice/user_config.yaml"
         user_config = json.loads(user_path.read_text("utf-8"))
-        user_config["provider"]["max_tokens"] = max_tokens
+        if max_tokens is not None:
+            user_config["provider"]["max_tokens"] = max_tokens
+        if soft_limit is not None:
+            user_config["agents"] = {"max_active_context_tokens": soft_limit}
         user_path.write_text(json.dumps(user_config), "utf-8")
     requests = []
 
@@ -670,7 +676,9 @@ def test_main_runtime_uses_the_effective_output_reservation(
     snapshot = next(event.metadata["context_snapshot"] for event in events if event.type == "context_window")
     assert snapshot["capacity_tokens"] == 1000000
     assert snapshot["input_limit_tokens"] == expected_input
-    assert snapshot["compression_threshold"] == min(int(expected_input * .8), 272_000)
+    cap = 384_000 if soft_limit is None else soft_limit
+    expected_threshold = min(int(expected_input * .8), cap) if cap else int(expected_input * .8)
+    assert snapshot["compression_threshold"] == expected_threshold
     assert snapshot["request_output_limit_tokens"] == expected_output
     assert snapshot["capability_unknown"] is (not limits and not extension_limits)
     assert len(requests) == 1 and requests[0].generation.max_output_tokens == expected_output
@@ -679,6 +687,7 @@ def test_main_runtime_uses_the_effective_output_reservation(
     status = context_status(
         {"user": "alice", "source": "web", "session_id": "capacity"}, root=root)
     assert status["context"]["effective_token_limit"] == expected_input
+    assert status["context"]["compression_threshold"] == expected_threshold
     assert status["context"]["context_window_tokens"] == expected_window
     assert status["policy"]["output_reserve"] == min(expected_output or 10000, 10000)
     assert status["context"]["capability_unknown"] is (not limits and not extension_limits)

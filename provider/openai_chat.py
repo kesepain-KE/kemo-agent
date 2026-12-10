@@ -479,16 +479,15 @@ class OpenAIChatTransport:
                     parse_error=parse_error,
                 )
             )
-        if not self.is_deepseek and not (text or reasoning or tool_calls or refusal):
+        finish_reason = finish.strip() if isinstance(finish := choice.get("finish_reason"), str) else ""
+        if not self.is_deepseek and not (finish_reason or text or reasoning or tool_calls or refusal):
             raise ProviderError("Chat Completions 返回空消息", category="invalid_response")
         missing_deepseek_tool_reasoning = (
             self.is_deepseek
             and bool(tool_calls)
             and not bool(str(reasoning).strip())
         )
-        reasoning_missing_for_tools = (
-            missing_deepseek_tool_reasoning and self.deepseek_tool_reasoning_required
-        )
+        reasoning_missing_for_tools = missing_deepseek_tool_reasoning and self.deepseek_tool_reasoning_required
         reasoning_synthetic = (
             not bool(str(reasoning).strip())
             and not reasoning_missing_for_tools
@@ -516,7 +515,7 @@ class OpenAIChatTransport:
             refusal=refusal,
             annotations=[item for item in annotations if isinstance(item, dict)],
             logprobs=logprobs,
-            finish_reason=str(choice.get("finish_reason") or ""),
+            finish_reason=finish_reason,
             usage=self._usage(data.get("usage"), request, {
                 "text": text,
                 "reasoning": reasoning if not reasoning_synthetic else "",
@@ -641,7 +640,7 @@ class OpenAIChatTransport:
                         continue
                     if choice.get("index", 0) != 0:
                         continue
-                    finish_reason = str(choice.get("finish_reason") or finish_reason)
+                    finish_reason = (finish.strip() or finish_reason) if isinstance(finish := choice.get("finish_reason"), str) else finish_reason
                     delta = (checked_682 if isinstance(checked_682 := choice.get("delta"), dict) else {})
                     reasoning = (chat_reasoning.add(delta) if chat_reasoning is not None
                                  else delta.get("reasoning_content") or "")
@@ -710,7 +709,7 @@ class OpenAIChatTransport:
                         and not tool_parts
                     ),
                 )
-            if not self.is_deepseek and not (text_parts or reasoning_parts or tool_parts or refusal_parts):
+            if not self.is_deepseek and not (finish_reason or text_parts or reasoning_parts or tool_parts or refusal_parts):
                 raise ProviderError("Chat 流未返回正文、思考或工具调用", category="invalid_response")
             chat_state = chat_reasoning.state(request.model or self.model) if chat_reasoning else None
             missing_deepseek_tool_reasoning = (

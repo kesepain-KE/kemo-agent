@@ -329,7 +329,7 @@ Web 服务确认宿主已退出、原会话代际有效且无状态未知的外�
 ### 上下文与注入
 
 <!-- rule:context-budget -->
-[机制] CardStream 配置基线：`agents.token_limit=1000000`、`agents.output_reserve=10000`、`agents.max_active_context_tokens=272000`、`agents.token_compression_ratio=0.3`。自动压缩阈值取有效输入容量的 80% 与正值软上限中的较小值，软上限为 0 时仅按容量比例触发。比例是软目标，实际容量、缩减与原子提交是硬门槛；明确超限才在原整合内压缩恢复，不重跑工具。预防压缩失败而请求仍可用时保留原 VIEW 继续。
+[机制] CardStream 配置基线：`agents.token_limit=1000000`、`agents.output_reserve=10000`、`agents.max_active_context_tokens=384000`、`agents.token_compression_ratio=0.3`。自动压缩阈值取有效输入容量的 80% 与正值软上限中的较小值，软上限为 0 时仅按容量比例触发。比例是软目标，实际容量、缩减与原子提交是硬门槛；明确超限才在原整合内压缩恢复，不重跑工具。预防压缩失败而请求仍可用时保留原 VIEW 继续。
 来源：`config/global_config.yaml`，用户覆盖后以有效配置为准。对话历史由每用户 `cards.sqlite3` 管理，RAW 追加后不可变；VIEW 可压缩。启用软上限时用当前有效历史与触发阈值中的较小值乘比例，固定上下文、动态尾部与工具 Schema 另行计量。候选验证后原子提交，失败不改变已提交 VIEW。上游上下文超限恢复只在请求实际缩小后播报重试，容量不可缩小时保留原超限诊断结束，见 `provider/retry.py` 与 `run/conversation/provider_exchange.py`。当前引擎不读取、迁移或删除旧历史文件；旧 window、轮数配置与 context_manage 已退出运行。
 主请求与子智能体的上下文预留独立于模型生成上限：缺省预留10000，生成上限取显式配置或模型声明；上限未知时省略，不按预留量强制截断正文、思考或工具参数。实际生成上限低于预留量时才减少预留；摘要请求仍按自身输出额度计算容量。历史目标还受剩余容量限制。
 有效输入容量优先采用当前用户所选模型的 max_input_tokens；同时声明总窗口时还受 context_window 减输出预留约束。仅声明最大输入时直接使用，仅有总窗口或仅配置兜底时扣除预留。已知生成上限逐请求按声明总窗口减完整输入占用收紧，包含子智能体参数纠错请求；输出上限未知时仍交上游决定。对话输入坞按模型声明总窗口、独立输入预算、配置 token_limit 的顺序显示用量。

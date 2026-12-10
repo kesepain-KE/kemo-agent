@@ -21,6 +21,7 @@ from tests.cards.test_runtime import call, definition, response, root, run
 from tests.cards.test_store import summary
 from web.app import create_app
 from web.service import WebRunService
+from tests.type_assertions import require_present
 
 
 TOOLS = discover_tools(Path(__file__).resolve().parents[2], "alice")
@@ -468,9 +469,10 @@ def test_provider_retry_exhaustion_preserves_todo_without_replaying_tools(root, 
 
     events = list(run(root, Provider(), tools=[TOOLS.get("todo")]))
     assert n == 3 and events[-1].type == "error" and events[-1].metadata["status"] == "failed"
-    assert events[-1].error["retry_budget_exhausted"]
+    failure = require_present(events[-1].error)
+    assert failure["retry_budget_exhausted"]
     if empty:
-        assert events[-1].error["code"] == "missing_final_answer"
+        assert failure["code"] == "missing_final_answer"
     assert [event.tool_name for event in events if event.type == "tool_call_start"] == ["todo"]
     board = session_todo(root, "alice", "web", "s1")
     assert board["finished"] and board["gate_reason"] == "run_retry_exhausted"
@@ -542,9 +544,11 @@ def test_cancel_wins_before_correction_request_or_limited_commit(root, at_commit
         tool_registry_factory=lambda *_: ToolRegistry({"todo": TOOLS.get("todo")}),
         cancel_event=cancel,
     )
+    event = None
     for event in requests:
         if not at_commit and event.type == "context_window" and len(calls) == 2:
             cancel.set()
+    assert event is not None
     assert len(calls) == (3 if at_commit else 2) and event.metadata["status"] == "cancelled"
     assert session_todo(root, "alice", "web", "s1")["items"][0]["status"] == "pending"
 

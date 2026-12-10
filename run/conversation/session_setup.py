@@ -1,0 +1,96 @@
+"""Session initialization and validated runtime settings for one request."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from run.conversation.runtime_helpers import positive
+
+
+def prepare_session_runtime(request, *, root, user, source, session_id, integration_id,
+                            resume_id, run_id, bind_owned_stop, provider_factory,
+                            tool_registry_factory, cancel_event, usage_total, runtime_state):
+    """Create the integration and validated runtime settings for one request."""
+    from run.cards import CardMeter, CardStore, IntegrationStore
+    from run.config import load_config
+    from run.conversation.media_routing import prepare_provider_request
+    from run.conversation.request_input import request_content_blocks
+    from run.extensions import context_input_budget, model_output_token_limit, resolve_reasoning_selection
+    from run.infra import EngineError
+    from provider.retry import RetryCancelled, RetryManager
+    from run.tools import ToolRuntime, apply_runtime_tool_policy, ToolRegistry
+    from run.conversation.todo import TodoPolicy, TodoStore
+    compress_only = bool(request.get("compress_only"))
+    content_blocks = [] if compress_only else request_content_blocks(request)
+    if not resume_id and not compress_only and not content_blocks and not request.get("uploaded_files"):
+        raise EngineError("请求必须包含非空 prompt、content[] 或 uploaded_files")
+    config = load_config(user, root)
+    configured_provider = config.get("provider") or {}
+    store = CardStore(root, user, meter=CardMeter.for_model(
+        str(configured_provider.get("type") or ""), str(configured_provider.get("model") or "")))
+    if store.ensure_session(source, session_id)["meter_key"] != store.meter.key:
+        store.remeter(source, session_id)
+    integration = IntegrationStore(store, source, session_id, integration_id)
+    runtime_state["integration"] = integration
+    resumed_record = integration.resume_decisions() if resume_id else None
+    if resumed_record is None:
+        integration.start()
+    else:
+        request.update(resumed_record["decision_checkpoint"])
+        run_id = str(request.get("run_id") or (resumed_record.get("todo_board") or {}).get("run_id") or run_id)
+        usage_total.update(resumed_record.get("usage") or {})
+    request["run_id"] = run_id
+    tool_runtime = ToolRuntime(integration, cancel_event=cancel_event)
+    runtime_state["tool_runtime"] = tool_runtime
+    if resume_id:
+        tool_runtime.restore_decisions()
+        if callable(bind_owned_stop):
+            bind_owned_stop(tool_runtime.cancel_decisions)
+    if cancel_event.is_set():
+        raise RetryCancelled("用户停止了当前整合")
+    prepared = prepare_provider_request(
+        request, base=root, user=user, source=source, session_id=session_id,
+        content_blocks=content_blocks, dependencies=SimpleNamespace(provider_factory=provider_factory),
+        cancel_event=cancel_event)
+    config, runtime, provider = prepared.config, prepared.runtime_provider, prepared.provider
+    actual_meter = CardMeter.for_model(str(runtime.get("type") or ""), str(runtime.get("model") or ""))
+    if store.meter != actual_meter:
+        store.meter = actual_meter
+    if store.snapshot(source, session_id).meter_key != actual_meter.key:
+        store.remeter(source, session_id)
+    settings, tool_settings = config.get("agents") or {}, config.get("tools") or {}
+    argument_repairs = tool_settings.get("invalid_tool_arguments_retries", 2)
+    if type(argument_repairs) is not int or not 0 <= argument_repairs <= 5:
+        raise EngineError("tools.invalid_tool_arguments_retries 必须为 0..5 的整数")
+    output_reserve = positive(settings, "output_reserve", 10000)
+    reasoning = resolve_reasoning_selection(config, runtime, provider, cancel_event=cancel_event)
+    max_output_tokens = model_output_token_limit(
+        reasoning.capabilities,
+        configured=(positive(runtime, "max_tokens", output_reserve) if runtime.get("max_tokens") is not None else None))
+    capacity = context_input_budget(
+        positive(settings, "token_limit", 1000000), reasoning.capabilities,
+        output_reserve=min(output_reserve, max_output_tokens) if max_output_tokens else output_reserve,
+    )
+    ratio = settings.get("token_compression_ratio", .3)
+    if isinstance(ratio, bool) or not isinstance(ratio, (float, int)) or not 0 < ratio < 1:
+        raise EngineError("agents.token_compression_ratio 必须在 0 和 1 之间")
+    retry = RetryManager(max_retries=(config.get("provider_runtime") or {}).get("max_retries", 5))
+    if request.get("_auto_retry") is False:
+        retry = RetryManager(max_retries=0)
+    todo_policy = (TodoPolicy.from_config(config) if not compress_only
+                   and source in {"web", "app", "cli"} and not request.get("_task_plan_id") else None)
+    todo_enabled = todo_policy is not None and todo_policy.enabled
+    registry = (apply_runtime_tool_policy(tool_registry_factory(root, user), config, allow_run_todo=todo_enabled)
+                if tool_settings.get("enabled", True) else ToolRegistry({}))
+    todo = (TodoStore(integration, run_id, todo_policy)
+            if todo_enabled and todo_policy is not None and "todo" in registry.tools else None)
+    if (todo_policy and todo_policy.enabled and todo_policy.mode == "strict"
+            and (todo is None or "shell" not in registry.tools)):
+        raise EngineError("严格 Todo 需要当前主对话获准使用 todo 和 shell 工具")
+    return SimpleNamespace(
+        run_id=run_id, compress_only=compress_only, content_blocks=content_blocks,
+        config=config, runtime=runtime, provider=provider,
+        store=store, integration=integration, tool_runtime=tool_runtime, resumed_record=resumed_record,
+        settings=settings, tool_settings=tool_settings, argument_repairs=argument_repairs, output_reserve=capacity["output_reserve"],
+        reasoning=reasoning, max_output_tokens=max_output_tokens, capacity=capacity, input_limit=capacity["effective_token_limit"],
+        ratio=ratio, retry=retry, todo_policy=todo_policy, todo=todo, registry=registry, prepared=prepared,
+    )

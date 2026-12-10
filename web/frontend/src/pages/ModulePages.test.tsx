@@ -80,7 +80,7 @@ describe('current settings and profile pages', () => {
     const ratio = await screen.findByRole('slider', { name: '历史压缩比例' })
     expect(ratio).toHaveValue('0.3')
     const cap = screen.getByRole('spinbutton', { name: '活跃上下文软上限' })
-    expect(cap).toHaveValue(272000)
+    expect(cap).toHaveValue(384_000)
     fireEvent.change(cap, { target: { value: '2500' } })
     fireEvent.change(ratio, { target: { value: '0.4' } })
     fireEvent.click(screen.getByRole('button', { name: '保存记忆与上下文' }))

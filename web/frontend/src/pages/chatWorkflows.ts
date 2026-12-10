@@ -339,8 +339,9 @@ return async (
           terminalReceived = true
           committed = event.metadata?.committed !== false
           successful = isSuccessfulRunCompletion(event)
+          restoreDraftAfterFailure = isFailedRunCompletion(event)
           setRunRetryNoticeFor(targetUser, activeSession, null)
-          if (isFailedRunCompletion(event)) {
+          if (restoreDraftAfterFailure) {
             const failure = event.metadata?.failure && typeof event.metadata.failure === 'object'
               ? event.metadata.failure as Record<string, unknown>
               : undefined
@@ -353,8 +354,6 @@ return async (
           }
           playCompletionSoundOnce(runId, event)
           playFailureSoundOnce(runId, event)
-          const terminalStatus = String(event.metadata?.status || 'completed').toLowerCase()
-          restoreDraftAfterFailure = ['failed', 'error'].includes(terminalStatus)
           const submitted = submittedUploadsRef.current.get(runId) ?? []
           submittedUploadsRef.current.delete(runId)
           if (successful && submitted.length) {

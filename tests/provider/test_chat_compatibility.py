@@ -18,7 +18,7 @@ from provider.chat_compat import (
     ChatCompatibility, chat_url,
 )
 from provider.openai_chat import OpenAIChatTransport
-from provider.protocol.models import KemoResponse, ReasoningItem, TextContent, ToolCallItem, ToolResultItem
+from provider.protocol.models import KemoRequest, KemoResponse, MessageItem, ReasoningItem, TextContent, ToolCallItem, ToolResultItem
 from provider.schema import ChatRequest, ProviderError
 from provider.tokenizer import count_value
 from run.conversation import events_for_protocol_response
@@ -247,6 +247,25 @@ def test_stream_usage_alias_updates_replace_prior_snapshot_and_rederive_stale_to
 def test_envelope_errors_and_empty_outputs_are_not_fabricated_as_success(wire) -> None:
     with pytest.raises(ProviderError):
         OpenAIChatTransport(config())._response(wire, request())
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_finish_reason_without_output_has_an_incomplete_terminal(stream) -> None:
+    bridge = ChatBridgeProvider(config())
+    native = KemoRequest.create(model="vendor/model", input=[MessageItem.text("user", "hello")], stream=stream)
+    wire = (FakeHTTPResponse(
+        b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
+        content_type="text/event-stream",
+    ) if stream else response(reply({"content": None})))
+    with patch("urllib.request.urlopen", return_value=wire):
+        if stream:
+            terminal = list(bridge.stream(native))[-1]
+            assert terminal.type == "response.incomplete"
+            result = terminal.response
+        else:
+            result = bridge.create(native)
+    assert result is not None and result.status == "incomplete" and not result.output
+    assert result.incomplete_details is not None and result.incomplete_details.reason == "empty_output"
 
 
 @pytest.mark.parametrize(("base", "expected"), [

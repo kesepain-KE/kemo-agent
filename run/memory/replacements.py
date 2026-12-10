@@ -62,11 +62,13 @@ def preview_replacement(root, user, older_ref, newer_ref, *, now=None):
                 "content": row["content"], "active": is_active(row, current),
                 "evidence": _evidence(db, row) if history else [],
             })
+        older_times = [parse_time(item["created_at"]) for item in sides[0]["evidence"]]
+        newer_times = [parse_time(item["created_at"]) for item in sides[1]["evidence"]]
         can_confirm = (
             older["domain"] == newer["domain"]
             and all(side["active"] and side["evidence"] for side in sides)
-            and any(parse_time(a["created_at"]) < parse_time(b["created_at"])
-                    for a in sides[0]["evidence"] for b in sides[1]["evidence"])
+            and any(left < right for left in older_times for right in newer_times
+                    if left is not None and right is not None)
         )
         from run.memory.defrag import can_merge_duplicate
         return {"status": "needs_review", "can_confirm": can_confirm,
@@ -94,7 +96,9 @@ def confirm_replacement(root, user, older_ref, newer_ref, *, snapshot, scope,
         if not older_card or not newer_card or not _attach_history(db, root, user):
             raise ValueError("两边都需要有效用户原话")
         left, right = _evidence(db, older, older_card), _evidence(db, newer, newer_card)
-        if not left or not right or parse_time(left[0]["created_at"]) >= parse_time(right[0]["created_at"]):
+        left_time = parse_time(left[0]["created_at"]) if left else None
+        right_time = parse_time(right[0]["created_at"]) if right else None
+        if (left_time is None or right_time is None or left_time >= right_time):
             raise ValueError("两边须各有仍可读取的用户原话，且替代证据必须更晚")
         db.execute(
             """INSERT INTO memory_fact_replacements(

@@ -223,13 +223,13 @@ class SessionServiceMixin:
         pinned: bool | None = None, favorite: bool | None = None,
     ) -> dict[str, Any]:
         name = self.require_user(user)
-        normalized_source = self.require_history_source(source)
+        normalized_source = str(self.require_history_source(source))
         normalized_session = self.require_session_id(session_id)
         if (pinned is None and favorite is None) or any(
             value is not None and not isinstance(value, bool) for value in (pinned, favorite)
         ):
             raise InvalidRequestError("请提供 pinned 或 favorite 布尔值")
-        assert normalized_source is not None
+        normalized_source = str(normalized_source)
         record = update_session_marks(
             self.root, name, normalized_source, normalized_session,
             pinned=pinned, favorite=favorite,
@@ -258,17 +258,19 @@ class SessionServiceMixin:
 
     def session_tags(self, user: str, source: str, session_id: str) -> dict[str, Any]:
         user = self.require_user(user)
-        source = self.require_history_source(source)
+        normalized_source = self.require_history_source(source)
+        assert normalized_source is not None
         session_id = self.require_session_id(session_id)
-        return _history_tag_operation(get_session_tags, self.root, user, source, session_id)
+        return _history_tag_operation(get_session_tags, self.root, user, normalized_source, session_id)
 
     def set_session_tag(self, user: str, tag_id: int, *, source: str, session_id: str,
                         generation: str, selected: bool) -> dict[str, Any]:
         user = self.require_user(user)
-        source = self.require_history_source(source)
+        normalized_source = self.require_history_source(source)
+        assert normalized_source is not None
         session_id = self.require_session_id(session_id)
         return _history_tag_operation(
-            set_session_tag, self.root, user, source, session_id, generation, tag_id, selected,
+            set_session_tag, self.root, user, normalized_source, session_id, generation, tag_id, selected,
         )
 
     @staticmethod

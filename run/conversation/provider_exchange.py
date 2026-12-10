@@ -12,6 +12,7 @@ from events import RunEvent
 from provider.factory import provider_request_slot
 from provider.protocol.diagnostics import safe_invalid_tool_details
 from provider.protocol.enums import IncompleteReason, ResponseStatus
+from provider.protocol.errors import completed_without_output
 from provider.protocol.models import IncompleteDetails, KemoRequest, KemoResponse, ToolCallItem, Usage
 from provider.retry import RetryCancelled, RetryManager, transient
 from provider.schema import ProviderError
@@ -54,6 +55,14 @@ class ProviderResponseError(ProviderError):
         self.code = str(detail.get("code") or "")
         self.retry_scope = detail.get("retry_scope")
         self.failed_request_id = failed_request_id
+
+
+def _missing_final_answer(detail: dict[str, Any]) -> ProviderResponseError:
+    return ProviderResponseError({
+        "category": "provider_incomplete", **detail,
+        "code": "missing_final_answer", "stop_reason": "missing_final_answer",
+        "message": "模型请求已结束，但未返回有效的最终答复。",
+    })
 
 
 def _argument_correction(response: KemoResponse) -> bool:
@@ -139,6 +148,8 @@ def exchange(
                             break
                         if event.type == "error":
                             detail = event.error or {}
+                            if detail.get("stop_reason") == IncompleteReason.EMPTY_OUTPUT:
+                                raise _missing_final_answer(detail)
                             raise ProviderResponseError(detail)
                         break
                     if event.type in {"text_delta", "reasoning_delta"} and event.content:
@@ -181,12 +192,12 @@ def exchange(
                 and not any(isinstance(item, ToolCallItem) for item in response.output)
                 and not final_answer_messages(response)
             ):
-                raise ProviderResponseError({
-                    "message": "Provider 请求已结束，但未提供最终正文；空响应、仅思考或 commentary 不能完成整合",
-                    "category": "provider_incomplete", "code": "missing_final_answer", "retryable": True,
-                })
+                raise _missing_final_answer({"retryable": True})
             return AcceptedResponse(response, attempt + 1, int((time.monotonic() - started) * 1000), request)
-        except Exception as error:
+        except Exception as exc:
+            error = (_missing_final_answer({
+                "category": "protocol_error", "exception_type": type(exc).__name__, "retryable": False,
+            }) if completed_without_output(exc) else exc)
             retryable = transient(error)
             failed_usage = captured[-1].usage if captured else stream_usage
             if media_emitted or attempt >= retry.max_retries or not retryable:
@@ -198,6 +209,8 @@ def exchange(
                 setattr(error, "partial_response", partial)
                 if failed_usage is not None:
                     setattr(error, "failed_usage", failed_usage.model_dump(mode="json", exclude_none=True))
+                if error is not exc:
+                    raise error from exc
                 raise
             failed_request = request
             # A completed failure is durably cached by Kemo under its request ID.

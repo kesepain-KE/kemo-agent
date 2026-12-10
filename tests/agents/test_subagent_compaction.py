@@ -20,6 +20,7 @@ from run.agents.card_stream import SOURCE, agent_store
 from run.cards import CardMeter, CardStore, IntegrationStore, estimate_request_tokens
 from run.cards.meter import request_calibration_key
 from run.conversation.provider_exchange import ProviderResponseError
+from tests.type_assertions import require_present
 from tests.agents.test_general_worker import OUTPUT, REPOSITORY, workspace  # noqa: F401
 from tests.agents.test_subagent_continuation import call, write_plugin
 from tests.media_input_support import PNG, native_blocks
@@ -152,7 +153,7 @@ def test_compaction_reduces_the_actual_child_request_without_touching_raw_or_mem
     assert before.generation == after.generation
     assert after.cards[0] == before.cards[0] and after.cards[0].view_kind == "user_text"
     checkpoint = next(card for card in after.cards if card.view_kind == "summary")
-    assert checkpoint.view_payload["checkpoint"] == MARKER
+    assert require_present(checkpoint.view_payload)["checkpoint"] == MARKER
     assert len(provider.business) == 5 and provider.summaries
     next_request = provider.business[-1]
     assert any("continuation_checkpoint" in item.model_dump_json() and MARKER in item.model_dump_json()
@@ -430,7 +431,7 @@ def test_compacted_child_resumes_in_the_same_store_with_new_model_calibration(sc
         old_view = first_store.snapshot(SOURCE, task_id)
         old_raw = raw_rows(first_store)
         summary = next(card for card in old_view.cards if card.view_kind == "summary")
-        assert old_view.view_epoch > 0 and summary.view_payload["checkpoint"] == MARKER
+        assert old_view.view_epoch > 0 and require_present(summary.view_payload)["checkpoint"] == MARKER
         assert first_store.path == second_store.path
         assert parent_meter.key == meter_a.key == meter_b.key == old_view.meter_key
         assert len({parent_meter.calibration_scope, meter_a.calibration_scope, meter_b.calibration_scope}) == 3

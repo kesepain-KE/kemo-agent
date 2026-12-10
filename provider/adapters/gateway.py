@@ -24,7 +24,7 @@ from provider.adapters.reliability import (
     start_cancel_watcher,
     transport_error,
 )
-from provider.protocol.errors import StreamProtocolError
+from provider.protocol.errors import StreamProtocolError, completed_without_output
 from provider.protocol.assets import AssetDescriptor
 from provider.protocol.diagnostics import safe_provider_body, safe_provider_message
 from provider.protocol.models import (
@@ -538,7 +538,7 @@ class KemoGatewayAdapter:
                         except StopIteration:
                             break
                         except StreamProtocolError as exc:
-                            if not saw_eof:
+                            if not saw_eof or completed_without_output(exc):
                                 raise
                             raise ProviderError(
                                 "Kemo gateway SSE 事件在传输中被截断",

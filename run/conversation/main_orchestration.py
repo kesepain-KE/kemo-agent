@@ -60,9 +60,11 @@ from run.conversation.provider_exchange import ProviderResponseError, exchange
 from run.conversation.provider_events import is_context_length_exceeded
 from run.conversation.request_input import content_display, request_content_blocks
 from run.conversation.request_diagnostics import provider_request_diagnostic, build_conversation_request
+from run.conversation.session_setup import prepare_session_runtime
 from run.conversation.runtime_helpers import (
     close_mailbox as _close, drain as _drain, native_tools as _native_tools,
     positive as _positive, build_failure_metadata, response_payloads,
+    finalize_failure, restore_execution_facts,
     call_is_explicitly_async as _call_is_explicitly_async,
     observed_exchange, account_compression_failure, prepare_runtime_request, request_context_snapshot,
     configure_tool_call, record_tool_result, settle_tool_without_execution, runtime_dynamic_tail,
@@ -101,82 +103,28 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
     overflow_error = None
     preventative_retry_at = 0.0
     started = time.monotonic()
+    runtime_state: dict[str, Any] = {}
     try:
-        compress_only = bool(request.get("compress_only"))
-        content_blocks = [] if compress_only else request_content_blocks(request)
-        if not resume_id and not compress_only and not content_blocks and not request.get("uploaded_files"):
-            raise EngineError("请求必须包含非空 prompt、content[] 或 uploaded_files")
-        config = load_config(user, root)
-        configured_provider = config.get("provider") or {}
-        store = CardStore(root, user, meter=CardMeter.for_model(
-            str(configured_provider.get("type") or ""), str(configured_provider.get("model") or "")))
-        state = store.ensure_session(source, session_id)
-        if state["meter_key"] != store.meter.key:
-            store.remeter(source, session_id)
-        candidate_integration = IntegrationStore(store, source, session_id, integration_id)
-        resumed_record = candidate_integration.resume_decisions() if resume_id else None
-        if resumed_record is None:
-            candidate_integration.start()
-        else:
-            request.update(resumed_record["decision_checkpoint"])
-            run_id = str(request.get("run_id") or (resumed_record.get("todo_board") or {}).get("run_id") or run_id)
-            usage_total.update(resumed_record.get("usage") or {})
-        request["run_id"] = run_id
-        integration = candidate_integration
-        tool_runtime = ToolRuntime(integration, cancel_event=cancel_event)
-        bind_owned_stop = request.get("_bind_owned_stop")
-        if resume_id:
-            tool_runtime.restore_decisions()
-            if callable(bind_owned_stop):
-                bind_owned_stop(tool_runtime.cancel_decisions)
-        if cancel_event.is_set():
-            raise RetryCancelled("用户停止了当前整合")
-        prepared = prepare_provider_request(
-            request, base=root, user=user, source=source, session_id=session_id,
-            content_blocks=content_blocks,
-            dependencies=SimpleNamespace(provider_factory=provider_factory), cancel_event=cancel_event,
+        session = prepare_session_runtime(
+            request, root=root, user=user, source=source, session_id=session_id,
+            integration_id=integration_id, resume_id=resume_id, run_id=run_id,
+            bind_owned_stop=request.get("_bind_owned_stop"), provider_factory=provider_factory,
+            tool_registry_factory=tool_registry_factory, cancel_event=cancel_event, usage_total=usage_total,
+            runtime_state=runtime_state,
         )
-        config, runtime, provider = prepared.config, prepared.runtime_provider, prepared.provider
-        actual_meter = CardMeter.for_model(str(runtime.get("type") or ""), str(runtime.get("model") or ""))
-        if store.meter != actual_meter:
-            # The tokenizer/meter key is intentionally shared across models;
-            # only usage-derived safety calibration follows the active route.
-            store.meter = actual_meter
-        if store.snapshot(source, session_id).meter_key != actual_meter.key:
-            store.remeter(source, session_id)
-        settings, tool_settings = config.get("agents") or {}, config.get("tools") or {}
-        argument_repairs = tool_settings.get("invalid_tool_arguments_retries", 2)
-        if type(argument_repairs) is not int or not 0 <= argument_repairs <= 5:
-            raise EngineError("tools.invalid_tool_arguments_retries 必须为 0..5 的整数")
-        output_reserve = _positive(settings, "output_reserve", 10000)
-        reasoning = resolve_reasoning_selection(config, runtime, provider, cancel_event=cancel_event)
-        max_output_tokens = model_output_token_limit(
-            reasoning.capabilities,
-            configured=(_positive(runtime, "max_tokens", output_reserve)
-                        if runtime.get("max_tokens") is not None else None),
-        )
-        capacity = context_input_budget(
-            _positive(settings, "token_limit", 1000000), reasoning.capabilities,
-            output_reserve=min(output_reserve, max_output_tokens) if max_output_tokens else output_reserve,
-        )
-        input_limit = capacity["effective_token_limit"]
-        output_reserve = capacity["output_reserve"]
+        run_id = session.run_id
+        compress_only, content_blocks = session.compress_only, session.content_blocks
+        config, runtime, provider = session.config, session.runtime, session.provider
+        store = session.store
+        integration, tool_runtime = session.integration, session.tool_runtime
+        assert integration is not None and tool_runtime is not None
+        resumed_record, settings, tool_settings = session.resumed_record, session.settings, session.tool_settings
+        argument_repairs = session.argument_repairs
+        reasoning, max_output_tokens = session.reasoning, session.max_output_tokens
+        capacity, input_limit, output_reserve = session.capacity, session.input_limit, session.output_reserve
+        ratio, retry, todo_policy, todo, registry = session.ratio, session.retry, session.todo_policy, session.todo, session.registry
+        prepared = session.prepared
         context_stats.update(capacity)
-        ratio = settings.get("token_compression_ratio", .3)
-        if isinstance(ratio, bool) or not isinstance(ratio, (float, int)) or not 0 < ratio < 1:
-            raise EngineError("agents.token_compression_ratio 必须在 0 和 1 之间")
-        retry = RetryManager(max_retries=(config.get("provider_runtime") or {}).get("max_retries", 5))
-        if request.get("_auto_retry") is False:
-            retry = RetryManager(max_retries=0)
-        todo_policy = (TodoPolicy.from_config(config) if not compress_only
-                       and source in {"web", "app", "cli"} and not request.get("_task_plan_id") else None)
-        todo_enabled = todo_policy is not None and todo_policy.enabled
-        registry = (apply_runtime_tool_policy(tool_registry_factory(root, user), config, allow_run_todo=todo_enabled)
-                    if tool_settings.get("enabled", True) else ToolRegistry({}))
-        todo = TodoStore(integration, run_id, todo_policy) if todo_enabled and "todo" in registry.tools else None
-        if (todo_policy and todo_policy.enabled and todo_policy.mode == "strict"
-                and (todo is None or "shell" not in registry.tools)):
-            raise EngineError("严格 Todo 需要当前主对话获准使用 todo 和 shell 工具")
         if resumed_record and resumed_record.get("todo_board") and todo is None:
             raise EngineError("恢复的 Run 有未结算的 Todo，但当前配置不允许使用 Todo")
         failures = ConsecutiveToolFailureTracker(
@@ -186,29 +134,8 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
         seen = AttemptToolDedup()
         call_iterations, live_signatures = {}, {}
         async_execution_ids: set[str] = set()
-        prior = []
-        if resume_id:
-            # Restore duplicate protection from execution facts, including
-            # known completed side effects preceding the question. No tool is
-            # invoked again to rebuild its result.
-            with store.db() as db:
-                prior = db.execute(
-                    "SELECT t.*,c.raw_payload FROM card_tool_executions t "
-                    "LEFT JOIN context_cards c ON c.session_key=? AND c.seq=t.last_result_seq "
-                    "WHERE t.integration_id=? ORDER BY t.rowid", (integration.key, integration.id),
-                ).fetchall()
-            for execution in prior:
-                original = json.loads(execution["original_call"])
-                name, arguments = original["name"], original["arguments"]
-                seen.check(name, arguments, identical)
-                if execution["execution_live"]:
-                    live_signatures[tool_call_signature(name, arguments)] = execution["execution_id"]
-                    if _call_is_explicitly_async(SimpleNamespace(name=name, arguments=arguments)):
-                        async_execution_ids.add(execution["execution_id"])
-                elif execution["raw_payload"]:
-                    payload = json.loads(execution["raw_payload"])["result"]
-                    seen.remember(name, arguments, payload, 0,
-                                  retain_failure_for_retry=execution["status"] == "failed")
+        seen, live_signatures, async_execution_ids, prior = restore_execution_facts(
+            store, integration, resume_id, identical)
         memory = MemoryStore(root, user, config)
         bundle = build_prompt_bundle(root, user, config, plugin_manifests=registry.plugin_manifests,
                                      memory_store=memory, source=source, session_id=session_id)
@@ -218,6 +145,7 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
         request["_cardstream_generation"] = integration.generation
         request["_cardstream_meter_key"] = store.meter.key
         coordinator = TaskCoordinator(root, user, source, session_id, run_id, request)
+        bind_owned_stop = request.get("_bind_owned_stop")
         if callable(bind_owned_stop):
             def stop_owned():
                 try:
@@ -228,7 +156,6 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                 finally:
                     if approval_timeout_plan_id is not None:
                         PlanStore(root, user).disarm_approval_timeout(approval_timeout_plan_id)
-
             bind_owned_stop(stop_owned)
         shell = ShellInbox(root, user, source, session_id, root_task_id=coordinator.id)
         descriptors = prepared.uploaded_descriptors
@@ -662,11 +589,13 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                         return
                     continue
                 todo_reason = ""
+                end_reason = ""
                 if end_request is None:
                     revision, todo_reason, proof_seq = todo.gate() if todo is not None else (None, "", 0)
                     if todo_reason:
                         if cancel_event.is_set():
                             raise RetryCancelled("用户停止了当前整合")
+                        assert todo is not None
                         if todo.correct(revision, todo_reason, proof_seq=proof_seq):
                             continuation = True
                             continue
@@ -942,94 +871,21 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
             record_provider_request(usage_total, usage_from_dict(getattr(error, "failed_usage")))
         account_compression_failure(error, usage_total, context_stats)
         cleanup_attempted = True
-        cleanup_errors = []
-        def cleanup(operation):
-            try:
-                return operation()
-            except Exception as cleanup_error:
-                # Retain the primary error and durable execution fence. Never
-                # pretend a failed cleanup committed, nor rerun it in finally.
-                cleanup_errors.append({"exception_type": type(cleanup_error).__name__})
-                return None
-        if integration is not None and not finished:
-            if tool_runtime is not None:
-                cleanup(lambda: tool_runtime.poll_decisions(cancel=True))
-            if request_inflight:
-                cleanup(lambda: integration.request_finished())
-            final_guidance = (preparing_guidance + [entry.item for entry in interrupt_guidance]
-                              + [item for _, item in delayed_guidance]
-                              + (cleanup(lambda: _close(channel)) or []))
-            if "persist_guidance" in locals():
-                final_guidance = cleanup(lambda: persist_guidance(final_guidance)) or final_guidance
-            consumed_guidance.extend(guidance_failure_details(
-                [item for _, item in pending_guidance] + final_guidance,
-            "run_cancelled" if cancel_event.is_set() else "run_failed"))
-            pending_guidance.clear()
-            interrupt_guidance.clear()
-            delayed_guidance.clear()
-            preparing_guidance.clear()
-            cancelled = (isinstance(error, (RetryCancelled, GeneratorExit))
-                         or cancel_event.is_set() or getattr(error, "cancelled", False) is True)
-            if cancelled:
-                cancel_event.set()
-            stop_deadline = time.monotonic() + STOP_CLEANUP_SECONDS
-            terminal_status = "cancelled" if cancelled else "failed"
-            receipt = (cleanup(lambda: coordinator.finish(terminal_status, defer_terminal=True))
-                       if coordinator is not None else None) or {}
-            if cancelled and tool_runtime is not None:
-                stop_events = cleanup(lambda: tool_runtime.drain_stop(deadline=stop_deadline)) or []
-                if isinstance(error, Exception) and not isinstance(error, HOST_CONTROL_EXCEPTIONS):
-                    yield from stop_events
-            live_tools = (cleanup(integration.live_executions) or [])
-            partial_status = bool(receipt or live_tools)
-            partial = final_payload or {"text": "".join(observed_text), "reasoning": "".join(observed_reasoning),
-                                        "incomplete": True}
-            failure_metadata = build_failure_metadata(
-                error, usage=usage_total, context=context_stats,
-                guidance=consumed_guidance, argument_corrections=locals().get("argument_corrections", 0),
-                media_inputs=media.audit if media is not None else [],
-                request_diagnostics=request_diagnostics, receipt=receipt, live_tools=live_tools,
-                cancelled=cancelled,
-                elapsed_ms=round((time.monotonic() - started) * 1000),
-            )
-            if todo is not None and not cancelled and (
-                getattr(error, "retry_budget_exhausted", False)
-                or getattr(error, "code", "") == "invalid_tool_arguments"
-            ):
-                failure_metadata["todo_gate_reason"] = "run_retry_exhausted"
-            cleanup(lambda: integration.finish(
-                failure_metadata["status"],
-                final_payload=partial if partial.get("text") or partial.get("reasoning") else None,
-                metadata=failure_metadata))
-            if not cleanup_errors and coordinator is not None:
-                cleanup(lambda: coordinator.finish(terminal_status))
-            finished = not cleanup_errors
-            if isinstance(error, HOST_CONTROL_EXCEPTIONS) or not isinstance(error, Exception):
-                raise
-            if (cancelled or partial_status) and finished:
-                outcome = (cleanup(lambda: metadata(
-                    failure_metadata["status"], **{
-                        key: value for key, value in failure_metadata.items()
-                        if key not in {"status", "usage", "context", "guidance_details", "media_inputs"}
-                    },
-                )) if "metadata" in locals() else {
-                    **failure_metadata, "integration_id": integration_id,
-                })
-                if outcome is not None:
-                    yield RunEvent(type="done", metadata=outcome)
-                    return
-        if isinstance(error, HOST_CONTROL_EXCEPTIONS) or not isinstance(error, Exception):
-            raise
-        event = error_event(error, phase="cardstream")
-        event.metadata.update(committed=integration is not None, retryable=False,
-                              status="failed", cancelled=cancel_event.is_set(),
-                              integration_id=integration_id, context=context_stats,
-                              media_inputs=copy.deepcopy(media.audit) if media is not None else [],
-                              guidance_details=consumed_guidance, cleanup_errors=cleanup_errors,
-                              terminal_committed=finished)
-        if event.error is not None and event.metadata.get("retryable") is False:
-            event.error["retryable"] = False
-        yield event
+        failed_integration = runtime_state.get("integration")
+        failed_tool_runtime = runtime_state.get("tool_runtime")
+        persist = locals().get("persist_guidance")
+        finished, failure_events = finalize_failure(
+            error, integration=failed_integration, finished=finished, tool_runtime=failed_tool_runtime,
+            request_inflight=request_inflight, preparing_guidance=preparing_guidance,
+            interrupt_guidance=interrupt_guidance, delayed_guidance=delayed_guidance,
+            pending_guidance=pending_guidance, channel=channel, persist_guidance=persist,
+            cancel_event=cancel_event, coordinator=coordinator, media=media, final_payload=final_payload,
+            observed_text=observed_text, observed_reasoning=observed_reasoning, usage_total=usage_total,
+            context_stats=context_stats, request_diagnostics=request_diagnostics, started=started,
+            clock=time.monotonic, consumed_guidance=consumed_guidance, todo=todo, argument_corrections=locals().get("argument_corrections", 0),
+            integration_id=integration_id, metadata=locals().get("metadata"),
+        )
+        yield from failure_events
     finally:
         if not finished and not cleanup_attempted and integration is not None:
             # Generator close is not permission to orphan live execution truth.

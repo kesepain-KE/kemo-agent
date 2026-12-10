@@ -45,16 +45,14 @@ def register_session_routes(app: FastAPI, backend: WebRunService) -> None:
         tag_ids = request.query_params.getlist("tag_id")
         if tag_ids and (len(tag_ids) != 1 or not tag_ids[0].isascii() or not tag_ids[0].isdecimal()):
             raise InvalidRequestError("tag_id 必须是单个正整数")
+        options: dict[str, Any] = {}
+        if favorites_only:
+            options["favorites_only"] = True
+        if tag_id is not None:
+            options["tag_id"] = tag_id
         return await asyncio.to_thread(
-            backend.sessions,
-            user,
-            source=source,
-            query=query,
-            limit=limit,
-            before=before,
-            archive_date=archive_date,
-            **({"favorites_only": True} if favorites_only else {}),
-            **({"tag_id": tag_id} if tag_id is not None else {}),
+            backend.sessions, user, source=source, query=query, limit=limit,
+            before=before, archive_date=archive_date, **options,
         )
 
     @app.get("/api/users/{user}/history/tags", response_model=HistoryTagsResponse)

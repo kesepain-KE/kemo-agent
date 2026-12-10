@@ -1,5 +1,5 @@
 Component: httpx2
-Version: 2.18.0
+Version: 2.18.1
 License: BSD-3-Clause
 Source: https://github.com/pydantic/httpx2
 

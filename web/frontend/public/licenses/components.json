@@ -6377,7 +6377,7 @@
     },
     {
       "name": "filelock",
-      "version": "4.3.3",
+      "version": "4.4.2",
       "license": "MIT",
       "license_expression_raw": "MIT",
       "license_choice": null,
@@ -6393,7 +6393,7 @@
       "review_reason": null,
       "id": "python-filelock",
       "license_text_file": "texts/python-filelock.txt",
-      "license_text_sha256": "sha256:c3a441fbf378846dd0940bb949eac007c7ae27c39a99b6780794421fafa778fe",
+      "license_text_sha256": "sha256:ea7befe90dbc6c98db5e521f3c4e1e6947937fd4146b7cb7536baaf9677cd062",
       "notice_text_file": null,
       "notice_text_sha256": null
     },
@@ -6445,7 +6445,7 @@
     },
     {
       "name": "hf-xet",
-      "version": "1.8.0",
+      "version": "1.8.2",
       "license": "Apache-2.0",
       "license_expression_raw": "Apache-2.0",
       "license_choice": null,
@@ -6461,7 +6461,7 @@
       "review_reason": null,
       "id": "python-hf-xet",
       "license_text_file": "texts/python-hf-xet.txt",
-      "license_text_sha256": "sha256:2ba02c92961c130fa66b103e29331c0e35c9927bbe71654ee1f48687f7ac29cc",
+      "license_text_sha256": "sha256:c8bf05fc1bbc9ae3bae4082cce07598a9a1c1335c7c265d8b86f66285f547be5",
       "notice_text_file": null,
       "notice_text_sha256": null
     },
@@ -6489,7 +6489,7 @@
     },
     {
       "name": "httpcore2",
-      "version": "2.18.0",
+      "version": "2.18.1",
       "license": "BSD-3-Clause",
       "license_expression_raw": "BSD-3-Clause",
       "license_choice": null,
@@ -6505,7 +6505,7 @@
       "review_reason": null,
       "id": "python-httpcore2",
       "license_text_file": "texts/python-httpcore2.txt",
-      "license_text_sha256": "sha256:bd0a8d7c4e773668dc88993c531943ebb3219957f1306a3b4d4e514fa271e591",
+      "license_text_sha256": "sha256:0900224c8610ad15e2f0ed25e6695d59413ab749d7ded76459c26bb6795a8b77",
       "notice_text_file": null,
       "notice_text_sha256": null
     },
@@ -6533,7 +6533,7 @@
     },
     {
       "name": "httpx2",
-      "version": "2.18.0",
+      "version": "2.18.1",
       "license": "BSD-3-Clause",
       "license_expression_raw": "BSD-3-Clause",
       "license_choice": null,
@@ -6549,7 +6549,7 @@
       "review_reason": null,
       "id": "python-httpx2",
       "license_text_file": "texts/python-httpx2.txt",
-      "license_text_sha256": "sha256:87c4ed5aecc817f13af0be350f876aff76d19db7353f91eec27f14ede384e9fd",
+      "license_text_sha256": "sha256:6eff796fb3bfa683b8e8b9002c2d738e59f128daf07fab800474dd6822b24578",
       "notice_text_file": null,
       "notice_text_sha256": null
     },
@@ -6847,7 +6847,7 @@
     },
     {
       "name": "regex",
-      "version": "2026.12.2",
+      "version": "2026.12.8",
       "license": "Apache-2.0 AND CNRI-Python",
       "license_expression_raw": "Apache-2.0 AND CNRI-Python",
       "license_choice": null,
@@ -6863,7 +6863,7 @@
       "review_reason": null,
       "id": "python-regex",
       "license_text_file": "texts/python-regex.txt",
-      "license_text_sha256": "sha256:ba5f1b4f0a76eb439a151e5721fd2e6a0d7c735bdd35492461e55da23036d2eb",
+      "license_text_sha256": "sha256:850a87d34a8abb63befd32575f8f29aba1e55b5eb4c3089f71c238d2278fd37b",
       "notice_text_file": null,
       "notice_text_sha256": null
     },

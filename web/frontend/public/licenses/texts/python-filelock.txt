@@ -1,5 +1,5 @@
 Component: filelock
-Version: 4.3.3
+Version: 4.4.2
 License: MIT
 Source: https://github.com/tox-dev/filelock
 

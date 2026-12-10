@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import copy
+import time
+from types import SimpleNamespace
 import hashlib
 import queue
 import threading
@@ -18,6 +20,10 @@ from provider.protocol.diagnostics import sanitize_provider_diagnostic
 from provider.protocol.models import MessageItem, ReasoningItem, RefusalContent, TextContent, ToolCallItem
 from run.conversation.provider_projection import final_answer_messages
 from run.infra import EngineError
+from provider.retry import RetryCancelled
+from run.retry import HOST_CONTROL_EXCEPTIONS
+from run.tools import STOP_CLEANUP_SECONDS
+from run.conversation.guidance_runtime import guidance_failure_details
 
 if TYPE_CHECKING:
     from run.agents import TaskCoordinator
@@ -217,12 +223,16 @@ def build_failure_metadata(
     """Keep provider evidence and unfinished work in the durable run receipt."""
     unfinished = [*(receipt.get("unfinished_tasks") or []), *live_tools]
     safe_error = sanitize_provider_diagnostic(error_event(error, phase="provider").error)
+    missing_final = getattr(error, "code", None) == "missing_final_answer"
     if isinstance(safe_error, dict) and safe_error.get("phase") == "provider":
-        safe_error["message"] = (
-            "工具参数纠错次数耗尽，未执行被拒绝的工具批次。"
-            if safe_error.get("code") == "invalid_tool_arguments"
-            else "Provider 请求失败；保留错误类别和状态码供诊断"
-        )
+        if missing_final:
+            safe_error["retryable"] = False
+        else:
+            safe_error["message"] = (
+                "工具参数纠错次数耗尽，未执行被拒绝的工具批次。"
+                if safe_error.get("code") == "invalid_tool_arguments"
+                else "Provider 请求失败；保留错误类别和状态码供诊断"
+            )
     return {
         "usage": copy.deepcopy(usage), "context": context,
         "guidance_details": guidance,
@@ -236,6 +246,7 @@ def build_failure_metadata(
         "elapsed_ms": elapsed_ms,
         "status": "partial" if receipt or live_tools else ("cancelled" if cancelled else "failed"),
         "cancelled": cancelled,
+        **({"stop_reason": "missing_final_answer"} if missing_final and not cancelled else {}),
         **({"stop_reason": "stop_exit_unconfirmed"} if cancelled and (receipt or live_tools) else {}),
         "unfinished_tasks": unfinished[:80],
         "unfinished_task_count": int(receipt.get("unfinished_task_count") or 0) + len(live_tools),
@@ -245,6 +256,152 @@ def build_failure_metadata(
         **({"provider_error": error_event(error, phase="provider").error}
            if getattr(error, "cancelled", False) is True else {}),
     }
+
+
+def failure_event(error, *, phase: str, metadata: dict[str, Any] | None = None) -> RunEvent:
+    """Build one terminal error event without duplicating orchestration branches."""
+    event = error_event(error, phase=phase)
+    if metadata:
+        event.metadata.update(metadata)
+    if event.error is not None:
+        event.error["retryable"] = False
+        if event.error.get("code") == "missing_final_answer":
+            event.metadata["stop_reason"] = "missing_final_answer"
+            event.request_id = getattr(error, "failed_request_id", None) or ""
+    return event
+
+
+def partial_done_event(outcome: dict[str, Any]) -> RunEvent:
+    """Expose a missing final answer while preserving partial execution state."""
+    detail = outcome.get("error") if outcome.get("stop_reason") == "missing_final_answer" else None
+    return RunEvent(
+        type="done", metadata=outcome, error=detail,
+        request_id=(outcome.get("failed_request_id") or "") if detail else "")
+
+
+def restore_execution_facts(store, integration, resume_id, identical):
+    """Rebuild duplicate protection from durable facts without replaying tools."""
+    import json
+    from run.retry import AttemptToolDedup
+    from run.tools import tool_call_signature
+    seen = AttemptToolDedup()
+    live_signatures: dict[str, str] = {}
+    async_execution_ids: set[str] = set()
+    prior = []
+    if not resume_id:
+        return seen, live_signatures, async_execution_ids, prior
+    with store.db() as db:
+        prior = db.execute(
+            "SELECT t.*,c.raw_payload FROM card_tool_executions t "
+            "LEFT JOIN context_cards c ON c.session_key=? AND c.seq=t.last_result_seq "
+            "WHERE t.integration_id=? ORDER BY t.rowid", (integration.key, integration.id),
+        ).fetchall()
+    for execution in prior:
+        original = json.loads(execution["original_call"])
+        name, arguments = original["name"], original["arguments"]
+        seen.check(name, arguments, identical)
+        if execution["execution_live"]:
+            live_signatures[tool_call_signature(name, arguments)] = execution["execution_id"]
+            if call_is_explicitly_async(SimpleNamespace(name=name, arguments=arguments)):
+                async_execution_ids.add(execution["execution_id"])
+        elif execution["raw_payload"]:
+            payload = json.loads(execution["raw_payload"])["result"]
+            seen.remember(name, arguments, payload, 0,
+                          retain_failure_for_retry=execution["status"] == "failed")
+    return seen, live_signatures, async_execution_ids, prior
+
+
+def finalize_failure(
+    error, *, integration, finished, tool_runtime, request_inflight,
+    preparing_guidance, interrupt_guidance, delayed_guidance, pending_guidance,
+    channel, persist_guidance, cancel_event, coordinator, media, final_payload,
+    observed_text, observed_reasoning, usage_total, context_stats,
+    request_diagnostics, started, clock, consumed_guidance,
+    todo, argument_corrections, integration_id, metadata,
+) -> tuple[bool, list[RunEvent]]:
+    """Settle durable execution truth after a failed or cancelled run."""
+    cleanup_errors: list[dict[str, str]] = []
+    events: list[RunEvent] = []
+
+    def cleanup(operation):
+        try:
+            return operation()
+        except Exception as cleanup_error:
+            cleanup_errors.append({"exception_type": type(cleanup_error).__name__})
+            return None
+
+    if integration is None or finished:
+        if isinstance(error, HOST_CONTROL_EXCEPTIONS) or not isinstance(error, Exception):
+            raise error
+        return finished, [failure_event(error, phase="cardstream", metadata={
+            "committed": integration is not None, "retryable": False, "status": "failed",
+            "cancelled": cancel_event.is_set(), "integration_id": integration_id, "terminal_committed": finished})]
+    if tool_runtime is not None:
+        cleanup(lambda: tool_runtime.poll_decisions(cancel=True))
+    if request_inflight:
+        cleanup(lambda: integration.request_finished())
+    final_guidance = (preparing_guidance + [entry.item for entry in interrupt_guidance]
+                      + [item for _, item in delayed_guidance]
+                      + (cleanup(lambda: close_mailbox(channel)) or []))
+    if persist_guidance is not None:
+        final_guidance = cleanup(lambda: persist_guidance(final_guidance)) or final_guidance
+    consumed_guidance.extend(guidance_failure_details(
+        [item for _, item in pending_guidance] + final_guidance,
+        "run_cancelled" if cancel_event.is_set() else "run_failed"))
+    pending_guidance.clear(); interrupt_guidance.clear()
+    delayed_guidance.clear(); preparing_guidance.clear()
+    cancelled = (isinstance(error, (RetryCancelled, GeneratorExit))
+                 or cancel_event.is_set() or getattr(error, "cancelled", False) is True)
+    if cancelled:
+        cancel_event.set()
+    stop_deadline = clock() + STOP_CLEANUP_SECONDS
+    terminal_status = "cancelled" if cancelled else "failed"
+    receipt = (cleanup(lambda: coordinator.finish(terminal_status, defer_terminal=True))
+               if coordinator is not None else None) or {}
+    if cancelled and tool_runtime is not None:
+        stop_events = cleanup(lambda: tool_runtime.drain_stop(deadline=stop_deadline)) or []
+        if isinstance(error, Exception) and not isinstance(error, HOST_CONTROL_EXCEPTIONS):
+            events.extend(stop_events)
+    live_tools = cleanup(integration.live_executions) or []
+    partial = final_payload or {"text": "".join(observed_text), "reasoning": "".join(observed_reasoning),
+                                "incomplete": True}
+    failure_metadata = build_failure_metadata(
+        error, usage=usage_total, context=context_stats,
+        guidance=consumed_guidance, argument_corrections=argument_corrections,
+        media_inputs=media.audit if media is not None else [],
+        request_diagnostics=request_diagnostics, receipt=receipt, live_tools=live_tools,
+        cancelled=cancelled, elapsed_ms=round((clock() - started) * 1000),
+    )
+    if todo is not None and not cancelled and (
+        getattr(error, "retry_budget_exhausted", False)
+        or getattr(error, "code", "") == "invalid_tool_arguments"
+    ):
+        failure_metadata["todo_gate_reason"] = "run_retry_exhausted"
+    cleanup(lambda: integration.finish(
+        failure_metadata["status"],
+        final_payload=partial if partial.get("text") or partial.get("reasoning") else None,
+        metadata=failure_metadata))
+    if not cleanup_errors and coordinator is not None:
+        cleanup(lambda: coordinator.finish(terminal_status))
+    finished = not cleanup_errors
+    if isinstance(error, HOST_CONTROL_EXCEPTIONS) or not isinstance(error, Exception):
+        raise error
+    if (cancelled or receipt or live_tools) and finished:
+        excluded = {"status", "usage", "context", "guidance_details", "media_inputs"}
+        outcome = (cleanup(lambda: metadata(failure_metadata["status"], **{
+            key: value for key, value in failure_metadata.items() if key not in excluded
+        })) if metadata is not None else {**failure_metadata, "integration_id": integration_id})
+        if outcome is not None:
+            events.append(partial_done_event(outcome))
+            return finished, events
+    events.append(failure_event(error, phase="cardstream", metadata={
+        "committed": True, "retryable": False, "status": "failed", "cancelled": cancel_event.is_set(),
+        "integration_id": integration_id, "context": context_stats,
+        "media_inputs": copy.deepcopy(media.audit) if media is not None else [],
+        "guidance_details": consumed_guidance, "cleanup_errors": cleanup_errors,
+        "terminal_committed": finished,
+    }))
+    return finished, events
 
 
 def call_is_explicitly_async(call) -> bool:

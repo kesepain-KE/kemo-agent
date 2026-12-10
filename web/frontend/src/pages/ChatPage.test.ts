@@ -422,6 +422,17 @@ describe('reduceRunEvent', () => {
     expect(isFailedRunCompletion({ type: 'error', metadata: { status: 'failed' }, error: { message: 'Provider error' } })).toBe(true)
   })
 
+  it('区分带最终错误的 partial、正常的 partial 和重试过程', () => {
+    const error = { code: 'missing_final_answer', message: '模型未返回有效的最终答复' }
+    const partial = { status: 'partial', committed: true }
+    expect(isFailedRunCompletion({ type: 'done', metadata: partial, error })).toBe(true)
+    expect(isSuccessfulRunCompletion({ type: 'done', metadata: partial, error })).toBe(false)
+    expect(isFailedRunCompletion({ type: 'done', metadata: partial })).toBe(false)
+    expect(isFailedRunCompletion({ type: 'done', metadata: { ...partial, cancelled: true }, error })).toBe(false)
+    expect(isFailedRunCompletion({ type: 'error', metadata: { committed: false, retryable: true }, error })).toBe(false)
+    expect(isSuccessfulRunCompletion({ type: 'done', metadata: { status: 'completed' }, error })).toBe(false)
+  })
+
   it('用户消息导航只收集真实用户气泡并保留历史绝对轮次', () => {
     const markers = buildUserMessageMarkers([
       { id: 'history_18_user', kind: 'message', role: 'user', content: '第十八轮问题' },

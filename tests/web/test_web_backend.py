@@ -471,7 +471,7 @@ class WebBackendTests(unittest.TestCase):
         snapshot = overview.json()["context_snapshot"]
         self.assertEqual(snapshot["capacity_tokens"], 1000000)
         self.assertEqual(snapshot["input_limit_tokens"], 1500000)
-        self.assertEqual(snapshot["compression_threshold"], 272000)
+        self.assertEqual(snapshot["compression_threshold"], 384_000)
         self.assertEqual(snapshot["input_limit_source"], "max_input_tokens")
         self.assertEqual(snapshot["context_window_tokens"], 2000000)
         self.assertEqual(snapshot["context_window_source"], "model")

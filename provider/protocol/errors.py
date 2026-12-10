@@ -4,6 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from pydantic import ValidationError
+
+
+COMPLETED_WITHOUT_OUTPUT = "completed_without_output"
+
 
 class ProtocolError(RuntimeError):
     code = "PROTOCOL_ERROR"
@@ -46,3 +51,10 @@ class AssetNotFoundError(AssetError):
 
 class StreamProtocolError(ProtocolError):
     code = "STREAM_PROTOCOL_ERROR"
+
+
+def completed_without_output(error: BaseException) -> bool:
+    cause = error.__cause__ if isinstance(error, (ProtocolValidationError, StreamProtocolError)) else error
+    return isinstance(cause, ValidationError) and {
+        item["type"] for item in cause.errors(include_input=False, include_url=False)
+    } == {COMPLETED_WITHOUT_OUTPUT}

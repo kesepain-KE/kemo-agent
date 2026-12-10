@@ -1,5 +1,6 @@
 """History tag API and CardStream lifecycle against isolated user databases."""
 import asyncio
+from typing import Any, cast
 from datetime import datetime, timezone
 
 import httpx
@@ -92,7 +93,7 @@ def test_assignments_are_generation_scoped_and_do_not_write_session_metadata(api
     cli = read_tags(request, "same", source="cli").json()
     assert set(web) == {"user", "source", "session_id", "generation", "tags"}
     assert web["generation"] != cli["generation"]
-    assert assign(request, first, web, selected="true").status_code == 400
+    assert assign(request, first, web, selected=cast(Any, "true")).status_code == 400
     assert assign(request, first, {**web, "source": "all"}).status_code == 400
     assert assign(request, first, {**web, "generation": ""}).status_code == 400
     assert assign(request, first, {**web, "generation": cli["generation"]}).status_code == 409

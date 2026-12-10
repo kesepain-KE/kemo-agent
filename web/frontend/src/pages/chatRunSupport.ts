@@ -53,7 +53,7 @@ export function pendingInputAttachment(file: PendingUploadedFile): InputAttachme
 }
 
 export function isSuccessfulRunCompletion(event: RunEvent) {
-  if (event.type !== 'done' || event.metadata?.committed === false) return false
+  if (event.type !== 'done' || event.metadata?.committed === false || event.error) return false
   const status = String(event.metadata?.status || '').toLowerCase()
   return status === 'completed'
 }
@@ -75,11 +75,7 @@ export function isFailedRunCompletion(event: RunEvent) {
   if (metadata.cancelled === true || event.error?.cancelled === true) return false
   const status = String(metadata.status || '').toLowerCase()
   if (NON_FAILURE_RUN_STATUSES.has(status)) return false
-  if (event.type === 'done') return status === 'failed' || status === 'error'
-  if (event.type !== 'error') return false
+  if (event.type !== 'done' && event.type !== 'error') return false
   if (status === 'failed' || status === 'error') return true
-  // The runtime can emit a terminal error without a status field when an
-  // exception escapes the provider adapter.  It is still a failed run unless
-  // explicitly marked as a provisional event.
   return Boolean(event.error) && metadata.terminal !== false
 }

@@ -1,6 +1,7 @@
 """Recovery exercises the real integration; no tools or RAW are replayed."""
 import base64
 import json
+from typing import Any
 
 import pytest
 
@@ -21,6 +22,7 @@ from tests.cards.test_runtime import root
 from tests.cards.test_store import store
 from tests.cards.test_store import add, summary
 from tests.media_input_support import PNG
+from tests.type_assertions import require_present
 
 
 def checkpoint(request, value=None):
@@ -52,8 +54,8 @@ def test_turn_40_keeps_the_original_goal_after_repeated_compaction(store):
     for n in range(1, 40):
         add_turn(n)
     append(40, "user_text", {"text": "第一句话是什么？"}, level="initial")
-    options = dict(system_prompt="Evidence only", dynamic_tail=lambda: {"todo": {"revision": 2}},
-                   tools=[], input_limit=990_000)
+    options: dict[str, Any] = dict(system_prompt="Evidence only", dynamic_tail=lambda: {"todo": {"revision": 2}},
+                                     tools=[], input_limit=990_000)
     uncapped = prepare_request(store, "web", "s1", **options)
     assert uncapped.occupancy.total > 128_000
     assert uncapped.compression_threshold == 792_000 and uncapped.compaction is None
@@ -95,7 +97,7 @@ def test_turn_40_keeps_the_original_goal_after_repeated_compaction(store):
         assert [card.view_kind for card in active.cards if card.tool_call_id == f"callid_{last_turn}"] == [
             "tool_call", "tool_result",
         ]
-        assert "todo" in prepared.snapshot.dynamic_tail.payload_json and '"todo"' not in text
+        assert "todo" in require_present(prepared.snapshot.dynamic_tail).payload_json and '"todo"' not in text
         seen_boundaries.append(checked.seq)
     assert seen_boundaries == sorted(set(seen_boundaries))
     assert [(c.card_id, c.raw_payload_json, c.raw_tokens) for c in store.raw_page("web", "s1", limit=500)] == raw
@@ -128,7 +130,7 @@ def test_compaction_recovers_the_legacy_first_card_as_bounded_text_without_its_m
     assert restored.view_payload is not None and restored.view_payload["text"].startswith("OriginEvidence")
     assert "LastExactWords\n[旧轮次媒体或附件已省略" in restored.view_payload["text"]
     assert "完整内容可查阅历史" in restored.view_payload["text"]
-    assert image not in restored.view_payload_json
+    assert image not in require_present(restored.view_payload_json)
     assert restored.raw_payload == payload
     assert summary_card.view_kind == "summary" and summary_card.compression_stage == 2
     count, rows = search_rows(store.root, "alice", "OriginEvidence", source="web", session_id="s1",

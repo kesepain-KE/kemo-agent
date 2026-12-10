@@ -1,5 +1,5 @@
 Component: hf-xet
-Version: 1.8.0
+Version: 1.8.2
 License: Apache-2.0
 Source: https://github.com/huggingface/xet-core
 

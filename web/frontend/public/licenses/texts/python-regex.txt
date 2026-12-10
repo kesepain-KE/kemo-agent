@@ -1,5 +1,5 @@
 Component: regex
-Version: 2026.12.2
+Version: 2026.12.8
 License: Apache-2.0 AND CNRI-Python
 Source: https://github.com/mrabarnett/mrab-regex
 

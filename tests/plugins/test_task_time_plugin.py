@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from tests.type_assertions import require_present
+
 import tempfile
 import unittest
+from typing import Any, cast
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -163,12 +166,12 @@ class TaskTimePluginOptimizationTests(unittest.TestCase):
             self.assertNotIn("no_timeout", cleared)
             for change in ({"timeout": 5, "no_timeout": True}, {"no_timeout": True, "clear_timeout": True}):
                 with self.subTest(change=change), self.assertRaisesRegex(CronValidationError, "不能同时"):
-                    run("update", task_id=task_id, context=context, **change)
+                    run("update", task_id=task_id, context=context, **cast(Any, change))
             with self.assertRaises(CronValidationError):
                 run("create", title="bad", prompt="x", type="daily", time="09:00", timeout=0, context=context)
 
     def test_task_execution_timeout_does_not_change_tool_write_timeout(self) -> None:
-        definition = discover_tools(PROJECT_ROOT, "alice").get("task_time")
+        definition = require_present(discover_tools(PROJECT_ROOT, "alice").get("task_time"))
         for seconds in (1, 86400):
             with self.subTest(seconds=seconds):
                 self.assertEqual(resolve_tool_timeout(

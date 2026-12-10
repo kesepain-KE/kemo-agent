@@ -423,21 +423,36 @@ describe('Windows run sound', () => {
     expect(play).toHaveBeenCalledOnce()
   })
 
-  it('最终失败 done 后播放失败音效一次，不播放成功音效', async () => {
+  it.each(['failed', 'partial', 'reconnected partial'])('%s 终态显示错误、恢复草稿，只播放失败音效一次', async (mode) => {
     vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Windows NT 10.0; Win64; x64)')
     const play = vi.fn().mockResolvedValue(undefined)
     const AudioMock = vi.fn(function AudioMock(this: { play: typeof play }, _url: string) {
       this.play = play
     })
     vi.stubGlobal('Audio', AudioMock)
+    const partial = mode !== 'failed'
+    const reconnect = mode === 'reconnected partial'
+    const message = partial ? '模型未返回有效的最终答复' : '智能体运行失败'
+    const terminal = {
+      type: 'done',
+      ...(partial ? { error: { code: 'missing_final_answer', message } } : {}),
+      metadata: partial
+        ? { committed: true, status: 'partial', stop_reason: 'missing_final_answer' }
+        : { committed: false, status: 'failed' },
+    }
     let chatRequests = 0
+    let postedRunId = ''
+    let recoveredRunId = ''
     const interceptedFetch = globalThis.fetch.bind(globalThis)
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
       if (!url.endsWith('/api/chat')) return interceptedFetch(input, init)
       chatRequests += 1
+      postedRunId = JSON.parse(String(init?.body)).run_id
       return new Response(
-        'event: done\ndata: {"type":"done","metadata":{"committed":false,"status":"failed"}}\n\n',
+        reconnect
+          ? 'event: reasoning_delta\ndata: {"type":"reasoning_delta","content":"处理中"}\n\n'
+          : `event: done\ndata: ${JSON.stringify(terminal)}\n\n`,
         { headers: { 'Content-Type': 'text/event-stream' } },
       )
     }))
@@ -446,6 +461,14 @@ describe('Windows run sound', () => {
         user: 'kesepain', source: 'web', session_id: 's1',
         messages: [{ role: 'user', content: '失败音效测试已就绪' }], integrations: [], integration_traces: [],
       }))),
+      http.get('/api/runs/:runId', ({ params }) => {
+        recoveredRunId = String(params.runId)
+        return HttpResponse.json({
+          run_id: recoveredRunId, user: 'kesepain', source: 'web', session_id: 's1',
+          cursor: 2, history_seq: 1, events: [], finished: true, stopping: false,
+          snapshot_incomplete: false, terminal,
+        })
+      }),
     )
 
     renderApp('/chat?user=kesepain&session=s1')
@@ -454,7 +477,11 @@ describe('Windows run sound', () => {
     fireEvent.change(input, { target: { value: '触发失败音效' } })
     fireEvent.click(screen.getByRole('button', { name: '发送' }))
 
-    await waitFor(() => expect(chatRequests).toBe(1))
+    expect(await screen.findByText(`最终错误：${message}`)).toBeInTheDocument()
+    await waitFor(() => expect(input).toHaveValue('触发失败音效'))
+    expect(chatRequests).toBe(1)
+    expect(postedRunId).not.toBe('')
+    expect(recoveredRunId).toBe(reconnect ? postedRunId : '')
     await waitFor(() => expect(AudioMock).toHaveBeenCalledOnce())
     expect(String(AudioMock.mock.calls[0][0])).toContain('/api/users/kesepain/failure-sound')
     expect(String(AudioMock.mock.calls[0][0])).not.toContain('/completion-sound')

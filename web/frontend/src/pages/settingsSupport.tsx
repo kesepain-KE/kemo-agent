@@ -245,7 +245,7 @@ export function buildGlobalDraft(config: Record<string, unknown>): GlobalConfigD
   return {
     agents: {
       token_limit: numberValue(agents.token_limit, 1_000_000),
-      max_active_context_tokens: numberValue(agents.max_active_context_tokens, 272000),
+      max_active_context_tokens: numberValue(agents.max_active_context_tokens, 384_000),
       token_compression_ratio: numberValue(agents.token_compression_ratio, 0.3),
       output_reserve: numberValue(agents.output_reserve, 8192),
     },

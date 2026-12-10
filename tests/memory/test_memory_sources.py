@@ -15,6 +15,7 @@ from run.history.session_api import _hide, _purge
 from run.infra import SchemaMigrationError, schema_migration
 from run.memory import MemoryLocation, MemoryStore, extract_card_memory, read_memory_sources, reconcile_memory_sources
 from run.memory.store import _base_schema_requirements, connection, database_path, prepare_memory_v4
+from tests.type_assertions import require_present
 from tests.cards.test_runtime import root
 from tests.card_history_support import seed_history
 
@@ -215,8 +216,8 @@ def test_merging_deduplicates_and_split_never_attributes_old_cards_to_children(r
     store = MemoryStore(root, USER, CONFIG)
     # Register an identical, host-owned source on a second fragment, then merge.
     from run.memory.sources import HistorySourceBatch
-    card = cards[0]
-    generation = CardStore(root, USER).session("web", "merge")["generation"]
+    card = require_present(cards[0])
+    generation = require_present(CardStore(root, USER).session("web", "merge"))["generation"]
     batch = HistorySourceBatch(("web", "merge", generation), "2026-11-01",
                                {card.seq: (card.card_id, card.seq, card.raw_kind, card.raw_level, "2026-11-02")})
     now = datetime.now(timezone.utc)

@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from provider.adapters.gateway import KemoGatewayAdapter
 from provider.protocol.enums import MessagePhase, MessageRole, ResponseStatus, StreamEventType
-from provider.protocol.errors import StreamProtocolError
+from provider.protocol.errors import StreamProtocolError, completed_without_output
 from provider.protocol.models import (
     EmbeddingInput,
     EmbeddingRequest,
@@ -424,6 +424,22 @@ class KemoTransportReliabilityTests(unittest.TestCase):
         with self.assertRaises(StreamProtocolError):
             list(adapter.stream(_request()))
         self.assertEqual(calls, 1)
+
+    def test_empty_completed_sse_at_eof_is_a_protocol_error_not_a_disconnect(self) -> None:
+        adapter = self.make_adapter()
+        request = _request()
+        response = _response(request)
+        frame = {
+            "type": "response.completed", "sequence": 0,
+            "request_id": request.request_id, "response_id": response.id,
+            "response": {**response.model_dump(mode="json"), "output": []},
+        }
+        wire = _HTTPResponse(f"data: {json.dumps(frame)}".encode())
+        with patch.object(adapter, "_open", return_value=wire) as send:
+            with self.assertRaises(StreamProtocolError) as caught:
+                list(adapter.stream(request))
+        self.assertTrue(completed_without_output(caught.exception))
+        send.assert_called_once()
 
     def test_truncated_sse_frame_is_resumed_from_last_complete_event(self) -> None:
         request = _request()

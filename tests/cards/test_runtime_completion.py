@@ -454,6 +454,12 @@ def test_missing_final_body_is_bounded_and_never_a_false_completion(root, monkey
         assert events[-1].error is not None
         assert events[-1].error["code"] == "missing_final_answer"
         assert events[-1].error["attempt_count"] == 6
+        assert events[-1].error["retry_budget_exhausted"] is True
+        assert events[-1].error["retryable"] is False
+        assert events[-1].request_id == requests[-1].request_id
+        assert events[-1].metadata["stop_reason"] == record["stop_reason"] == "missing_final_answer"
+        assert record["error"]["code"] == "missing_final_answer"
+        assert record["error"]["message"] == events[-1].error["message"]
         assert not finals
 
 
@@ -566,6 +572,9 @@ def test_schema_invalid_empty_response_still_fails_without_replay(root):
     assert events[-1].type == "error"
     assert events[-1].error is not None
     assert events[-1].error["exception_type"] == "ValidationError"
+    assert events[-1].error["category"] == "protocol_error"
+    assert events[-1].error["code"] == events[-1].metadata["stop_reason"] == "missing_final_answer"
+    assert events[-1].error["retryable"] is False
     assert not any(card.raw_level == "final" for card in history(root))
 
 

@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 try:
     from jsonschema import Draft202012Validator
@@ -30,6 +31,7 @@ from provider.protocol.enums import (
     ResponseStatus,
     ToolChoiceMode,
 )
+from provider.protocol.errors import COMPLETED_WITHOUT_OUTPUT
 
 
 PROTOCOL_VERSION = "2.0"
@@ -1523,7 +1525,7 @@ class KemoResponse(ExtensionModel):
         if len(ids) != len(set(ids)):
             raise ValueError("response.output item id 不得重复")
         if self.status == ResponseStatus.COMPLETED and not self.output:
-            raise ValueError("completed response 必须包含完成结果")
+            raise PydanticCustomError(COMPLETED_WITHOUT_OUTPUT, "completed response 必须包含完成结果")
         for item in self.output:
             if item.status == ItemStatus.IN_PROGRESS:
                 raise ValueError("终态 output 不得包含 in_progress Item")

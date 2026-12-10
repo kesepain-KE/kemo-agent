@@ -693,7 +693,7 @@ def test_private_http_index_and_packages_use_same_configured_port(market_app):
             else:
                 self.send_error(404)
 
-        def log_message(self, *_args):
+        def log_message(self, format: str, *args: object) -> None:
             pass
 
     with ThreadingHTTPServer((ip, 0), Handler) as server:

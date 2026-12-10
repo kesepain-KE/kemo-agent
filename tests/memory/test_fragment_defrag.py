@@ -17,6 +17,7 @@ from run.memory.replacements import preview_replacement
 from run.memory.store import connection
 from run.memory.work import WorkLedger
 from run.scheduler.runtime_state import SystemCronLease
+from tests.type_assertions import require_present
 from tests.memory.test_fragment_replacements import root, seed
 from web.app import create_app
 from web.service import WebRunService
@@ -103,11 +104,11 @@ def test_failed_merge_transaction_does_not_lose_fragment_or_provenance(root, dup
 def test_stale_merge_is_rejected_after_promotion(root, duplicates):
     store = MemoryStore(root, USER, {})
     preview = preview_replacement(root, USER, KEEP, DUP)
-    store._promote_location(store.locate("重复.md"), "one_month", utc_now())
+    store._promote_location(require_present(store.locate("重复.md")), "one_month", utc_now())
     with pytest.raises(ValueError, match="重新预览"):
         merge_duplicate(root, USER, KEEP, DUP, snapshot=preview["snapshot"])
-    assert store.get_entry("one_month", "重复.md")["content"] == BODY
-    assert store.get_entry("seven_days", "保留.md")["content"] == BODY
+    assert require_present(store.get_entry("one_month", "重复.md"))["content"] == BODY
+    assert require_present(store.get_entry("seven_days", "保留.md"))["content"] == BODY
     assert not WorkLedger(root, USER).pending("archive")
 
 

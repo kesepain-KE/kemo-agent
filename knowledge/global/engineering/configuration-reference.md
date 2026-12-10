@@ -526,7 +526,7 @@ completed_after_timeout；后者仅适用于已有不支持恢复的执行器合
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `token_limit` | int | `1000000` | 框架配置窗口；模型未声明最大输入及上下文窗口时，对话用量浮层和有效输入预算的配置兜底 |
-| `max_active_context_tokens` | int | `272000` | 自动压缩触发阈值的软上限；设为 `0` 时仅按有效输入容量的 80% 触发 |
+| `max_active_context_tokens` | int | `384000` | 自动压缩触发阈值的软上限；设为 `0` 时仅按有效输入容量的 80% 触发 |
 | `token_compression_ratio` | float | `0.3` | 有效历史 Token 的软目标比例；必须实际缩减并装入请求容量，但不因略超比例丢弃有用检查点 |
 | `output_reserve` | int | `10000` | 上下文计算的输出余量；与模型请求的生成上限分开，只有实际生成上限更小时才减少预留 |
 | `compression_timeout_seconds` | number | `180` | 一次完整 CardStream 压缩的总时长上限（秒），所有片段与重试共享，不逐请求重置 |
@@ -943,7 +943,7 @@ memory:
 | 字段 | 类型 | 全局默认值 | 说明 |
 |------|------|-----------|------|
 | `token_limit` | int | 1000000 | 显示窗口容量；模型未声明输入或窗口时的压缩容量兜底 |
-| `max_active_context_tokens` | int | 272000 | 自动压缩触发阈值的软上限；`0` 仅按有效输入容量的 80% 触发 |
+| `max_active_context_tokens` | int | 384000 | 自动压缩触发阈值的软上限；`0` 仅按有效输入容量的 80% 触发 |
 | `token_compression_ratio` | float | 0.3 | 有效历史卡片压缩软目标；最终按实际缩减及完整请求容量验收 |
 | `output_reserve` | int | 10000 | 上下文计算的输出余量，不是模型生成上限 |
 | `compression_timeout_seconds` | number | 180 | 一次完整压缩的总时长上限（秒），分片和重试不重置 |
