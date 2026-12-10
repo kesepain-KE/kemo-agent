@@ -12,7 +12,7 @@ from run.cards import CardStore, session_key
 from run.agents import AgentRunResult
 from run.history import delete_all_sessions, delete_session
 from run.history.session_api import _hide, _purge
-from run.infra import SchemaMigrationError, schema_migration
+from run.infra import SchemaMigrationError, load_simple, schema_migration
 from run.memory import MemoryLocation, MemoryStore, extract_card_memory, read_memory_sources, reconcile_memory_sources
 from run.memory.store import _base_schema_requirements, connection, database_path, prepare_memory_v4
 from tests.type_assertions import require_present
@@ -61,6 +61,14 @@ def _read(root, **query):
 def _count(root, table):
     with connection(root, USER) as db:
         return db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+
+
+@contextmanager
+def _raw_connection(location):
+    """Match production connections when a test inspects the FTS5-backed file."""
+    with closing(sqlite3.connect(location)) as db:
+        load_simple(db)
+        yield db
 
 
 def test_real_executor_filters_bad_references_before_source_write(root):
@@ -188,12 +196,12 @@ def test_move_keeps_sources_and_offline_v4_rollback_preserves_new_memory(root):
     store = MemoryStore(root, USER, CONFIG)
     store.create_fragment("permanent", "升级后.md", "升级完成之后新增的记忆。")
     location = database_path(root, USER)
-    with closing(sqlite3.connect(location)) as db:
+    with _raw_connection(location) as db:
         with pytest.raises(SchemaMigrationError, match="当前支持至 4"):
             with schema_migration(db, target=4, meta_table="memory_meta", required=_base_schema_requirements()):
                 pass
     backup = prepare_memory_v4(location)
-    with closing(sqlite3.connect(location)) as db:
+    with _raw_connection(location) as db:
         with schema_migration(db, target=4, meta_table="memory_meta", required=_base_schema_requirements()):
             assert db.execute("SELECT content FROM memory_fragments WHERE filename='升级后.md'").fetchone()[0] == "升级完成之后新增的记忆。"
     assert backup.is_file()
@@ -203,7 +211,7 @@ def test_move_keeps_sources_and_offline_v4_rollback_preserves_new_memory(root):
     for source, destination in ((location, database_path(target, USER)),
                                 (CardStore(root, USER).path, CardStore(target, USER).path)):
         destination.parent.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(source)) as source_db, closing(sqlite3.connect(destination)) as dest_db:
+        with _raw_connection(source) as source_db, _raw_connection(destination) as dest_db:
             source_db.backup(dest_db)
     moved = _read(target)["archives"][0]
     assert moved["archive_id"] != origin["archive_id"] and moved["cards"] == origin["cards"]
