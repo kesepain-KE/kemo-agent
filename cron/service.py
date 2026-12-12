@@ -7,11 +7,11 @@ from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
-from cron.schedule import compute_next_run, compute_reenabled_run
+from cron.schedule import compute_next_run
 from provider.factory import create_provider
 from run.agents import AgentRunError, AgentRunner
 from run.config import load_config
-from run.scheduler import UNSCHEDULED_STATUSES, CronValidationError, cron_timeout_fields, normalize_task
+from run.scheduler import UNSCHEDULED_STATUSES, CronValidationError, cron_retry_fields, cron_timeout_fields, normalize_task
 from run.tools import ToolRegistry
 
 
@@ -150,6 +150,7 @@ def generate_cron_task(
             end_date=draft.get("end_date", ""),
             max_runs=draft.get("max_runs"),
             **cron_timeout_fields(data, current=existing_task),
+            **cron_retry_fields(data, current=existing_task),
             next_run_at=draft["next_run_at"],
         )
     except CronValidationError as exc:
@@ -188,11 +189,8 @@ def edit_cron_task(
     if "times" in data:
         merged.pop("time", None)
     draft = _draft_from_agent(merged, current=task)
-    status = task["status"]
+    status = data.get("status", task["status"])
     try:
-        if data.get("status") == "enabled" and status == "timed_out" and task["type"] == draft["type"] == "once":
-            draft["next_run_at"] = compute_reenabled_run(draft, previous_status=status)
-            status = "enabled"
         return normalize_task(
             task_id=task.get("task_id"),
             title=str(title),
@@ -208,6 +206,7 @@ def edit_cron_task(
             end_date=draft.get("end_date", ""),
             max_runs=draft.get("max_runs"),
             **cron_timeout_fields(data, current=task),
+            **cron_retry_fields(data, current=task),
             successful_runs=int(task.get("successful_runs") or 0),
             next_run_at=draft["next_run_at"],
             latest_run_at=str(task.get("latest_run_at") or ""),
@@ -215,6 +214,7 @@ def edit_cron_task(
             created_at=str(task.get("created_at") or ""),
             exec_mode=str(task.get("exec_mode") or "agent"),
             last_stop_reason=str(task.get("last_stop_reason") or ""),
+            current=task,
         )
     except CronValidationError as exc:
         raise CronGenerationError(f"任务校验失败：{exc}") from exc

@@ -3,21 +3,20 @@
 from __future__ import annotations
 
 import json
-import math
 import uuid
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime
 from run.modules import ModuleSpecError, read_manifest
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable
 
 from provider.factory import create_provider
 from run.agents import AgentCancelledError, AgentRunner, AgentTimeoutError
 from run.config import DEFAULT_AGENT_TIMEOUT_SECONDS, load_config
-from run.scheduler import CronError, CronStore, CronValidationError, now_beijing
+from run.scheduler import BEIJING, CronConflictError, CronError, CronStore, CronValidationError, now_beijing
 from run.engine import handle_request
 from run.history import close_session, new_conversation_id, queue_memory_extraction, rename_session
 from run.extensions import record_expand_runtime
@@ -28,12 +27,21 @@ from run.extensions import (
     run_module_updater,
 )
 from run.tools import ToolRegistry, discover_tools
+from run.infra import diagnostic_text
+from run.retry.policy import FailureView, raise_if_host_exception
+from cron.attempt import AttemptOutcome, AttemptReceipts
+from cron.history import record_attempt
+from cron.schedule import compute_next_run, is_due, next_retry_at, reconcile_user_edit, user_claim_time
+from cron.timeout import cron_cancellation, cron_task_timeout as cron_task_timeout
 from cron.system_execution import module_data_signature
 from cron.system_tasks import (
     execute_memory_promotion,
     execute_memory_review,
     execute_session_sweep,
 )
+
+_ATTEMPTS_LOCK = threading.RLock()
+_ACTIVE_ATTEMPTS: dict[tuple[Path, str, str], tuple[str, threading.Event]] = {}
 
 
 def _parse_subagent_prompt(prompt: str) -> tuple[str, dict[str, Any]]:
@@ -87,136 +95,101 @@ def _execute_internal_function(
     )
 
 
-def _claim_task(store: CronStore, task_id: str) -> dict[str, Any]:
+def _claim_task(store: CronStore, task_id: str, *, scheduled: bool = False,
+                exec_mode: str | None = None) -> dict[str, Any]:
     def _claim(task: dict[str, Any]) -> dict[str, Any]:
-        if task["status"] != "enabled":
-            raise CronError(f"任务 {task_id} 当前状态为 {task['status']!r}，无法领取")
+        if exec_mode is not None and task["exec_mode"] != exec_mode:
+            raise CronValidationError(f"任务 {task_id} 不是 {exec_mode} 执行模式")
+        status = task["status"]
+        if status not in {"enabled", "retry_wait"} or (
+            (scheduled or status == "retry_wait") and not is_due(user_claim_time(task))
+        ):
+            raise CronConflictError(f"任务 {task_id} 当前状态为 {status!r} 或未到执行时刻，无法领取")
+        if status == "retry_wait":
+            task["retry_attempts"] += 1
+        else:
+            task.update(occurrence_id=uuid.uuid4().hex, retry_attempts=0)
+            task.pop("last_failure", None)
+            task.pop("last_stop_reason", None)
         task["status"] = "running"
         task["attempt_id"] = uuid.uuid4().hex
         task["latest_run_at"] = now_beijing()
+        task["retry_at"] = ""
         return task
 
-    try:
-        return store.update(task_id, _claim)
-    except (CronError, CronValidationError) as exc:
-        raise CronError(f"领取任务失败：{exc}") from exc
+    return store.update(task_id, _claim)
 
 
-def _finish_task(store: CronStore, task: dict[str, Any], *, failed: bool, cancelled: bool = False,
-                 stop_reason: str = "cancelled") -> dict[str, Any]:
+def cancel_user_task(root: Path, user: str, task_id: str) -> tuple[dict[str, Any], bool]:
+    """Request a stop without releasing the claim before the worker exits."""
+    store = CronStore(root, user)
+    with _ATTEMPTS_LOCK:
+        task = store.read(task_id)
+        if task["status"] == "running":
+            active = _ACTIVE_ATTEMPTS.get((store.root, user, task_id))
+            if active is None or active[0] != task.get("attempt_id"):
+                raise CronConflictError("无法确认当前执行归属，不能取消运行中的任务")
+            active[1].set()
+            return task, True
+        if task["status"] == "cancelled":
+            return task, False
+        if task["status"] not in {"enabled", "paused", "retry_wait"}:
+            raise CronConflictError("定时任务已结束，不能取消")
+        return store.update(
+            task_id, lambda item: reconcile_user_edit(item, {**item, "status": "cancelled"}),
+            require_idle=True,
+        ), False
+
+
+def _finish_task(
+    store: CronStore, task: dict[str, Any], outcome: AttemptOutcome, *,
+    cancel_event: threading.Event | None, manual_cancel: threading.Event,
+) -> tuple[dict[str, Any], AttemptOutcome]:
     task_id = task["task_id"]
 
     def _finish(current: dict[str, Any]) -> dict[str, Any]:
-        if task.get("attempt_id") and current.get("attempt_id") != task["attempt_id"]:
+        nonlocal outcome
+        if current["status"] != "running" or current.get("attempt_id") != task["attempt_id"]:
             raise CronError("执行代际已变化，拒绝旧 attempt 写终态")
-        current["latest_run_at"] = now_beijing()
-        if cancelled:
-            current["status"] = "timed_out" if stop_reason == "timeout" else "cancelled"
-            current["last_stop_reason"] = stop_reason
-            current["next_run_at"] = ""
+        if manual_cancel.is_set():
+            outcome = outcome.with_stop("cancelled")
+        elif cancel_event is not None and cancel_event.is_set():
+            outcome = outcome.with_stop(getattr(cancel_event, "stop_reason", "cancelled"))
+        finished = datetime.now(BEIJING)
+        current["latest_run_at"] = finished.isoformat()
+        if outcome.status != "completed":
+            retryable = outcome.can_retry(current)
+            allowed = current["retry_max_retries"] > current["retry_attempts"]
+            current["last_failure"] = outcome.summary(
+                occurred_at=current["latest_run_at"], retryable=retryable,
+                exhausted=retryable and not allowed and current["retry_max_retries"] > 0,
+            )
+            if outcome.reason:
+                current["last_stop_reason"] = outcome.reason
+            else:
+                current.pop("last_stop_reason", None)
+            if retryable and allowed:
+                current.update(status="retry_wait", retry_at=next_retry_at(current, finished))
+            elif outcome.unconfirmed:
+                current.update(status="paused", next_run_at="", last_stop_reason="interrupted_pending_confirmation")
+            else:
+                terminal = outcome.status if outcome.status in {"timed_out", "cancelled"} else "failed"
+                current["status"] = terminal
+                if terminal != "failed" or current["retry_max_retries"]:
+                    current["next_run_at"] = ""
             return current
         current.pop("last_stop_reason", None)
-        if failed:
-            current["status"] = "failed"
-            return current
-        current["successful_runs"] = int(current.get("successful_runs") or 0) + 1
-        if current["type"] == "once":
-            current["status"] = "completed"
-            current["next_run_at"] = ""
-            return current
+        current.pop("last_failure", None)
+        current.update(retry_attempts=0, successful_runs=current["successful_runs"] + 1)
         max_runs = current.get("max_runs")
-        if isinstance(max_runs, int) and current["successful_runs"] >= max_runs:
-            current["status"] = "completed"
-            current["next_run_at"] = ""
-            return current
-        from cron.schedule import compute_next_run
-
-        next_run_at = compute_next_run(current, after=datetime.now().astimezone())
-        current["status"] = "enabled" if next_run_at else "completed"
-        current["next_run_at"] = next_run_at
+        done = current["type"] == "once" or (max_runs is not None and current["successful_runs"] >= max_runs)
+        when = "" if done else compute_next_run(current, after=finished)
+        current.update(status="enabled" if when else "completed", next_run_at=when)
         return current
 
-    try:
-        return store.update(task_id, _finish)
-    except (CronError, CronValidationError) as exc:
-        raise CronError(f"持久化执行状态失败：{exc}") from exc
-
-
-def _revert_claim(store: CronStore, task_id: str) -> dict[str, Any]:
-    def _revert(task: dict[str, Any]) -> dict[str, Any]:
-        task["status"] = "enabled"
-        return task
-
-    try:
-        return store.update(task_id, _revert)
-    except (CronError, CronValidationError):
-        return store.read(task_id)
-
-
-def cron_task_timeout(
-    task: dict[str, Any], config: dict[str, Any], *, default_timeout: float = DEFAULT_AGENT_TIMEOUT_SECONDS,
-) -> float | None:
-    if task.get("no_timeout") is True:
-        return None
-    if (timeout := task.get("timeout")) is not None:
-        return float(timeout)
-    value = (config.get("agent_runtime") or {}).get("default_timeout", default_timeout)
-    if type(value) not in (int, float) or value <= 0 or not math.isfinite(value):
-        raise CronValidationError("agent_runtime.default_timeout 必须是正有限秒数")
-    return float(value)
-
-
-@contextmanager
-def _cron_cancellation(
-    parent: threading.Event | None, timeout: float | None, *, on_timeout: Callable[[], None] | None = None,
-) -> Iterator[threading.Event]:
-    cancel = threading.Event()
-    finished = threading.Event()
-    lock = threading.Lock()
-    deadline = None if timeout is None else time.monotonic() + timeout
-
-    def request_stop(now: float, *, finishing: bool = False) -> None:
-        with lock:
-            if finished.is_set():
-                return
-            if finishing:
-                finished.set()
-            if cancel.is_set():
-                return
-            if parent is not None and parent.is_set():
-                reason = getattr(parent, "stop_reason", "cancelled")
-            elif deadline is not None and now >= deadline:
-                reason = "timeout"
-            else:
-                return
-            setattr(cancel, "stop_reason", reason)
-            cancel.set()
-        if reason == "timeout" and on_timeout is not None:
-            on_timeout()
-
-    def watch() -> None:
-        while not finished.is_set():
-            now = time.monotonic()
-            request_stop(now)
-            if cancel.is_set():
-                return
-            delay = .05 if parent is not None else 60.
-            if deadline is not None:
-                delay = min(delay, max(0., deadline - now))
-            if finished.wait(delay):
-                return
-
-    monitor = None
-    request_stop(time.monotonic())
-    if not cancel.is_set() and (parent is not None or deadline is not None):
-        monitor = threading.Thread(target=watch, daemon=True, name="cron-deadline")
-        monitor.start()
-    try:
-        yield cancel
-    finally:
-        request_stop(time.monotonic(), finishing=True)
-        if monitor is not None:
-            monitor.join()
+    with _ATTEMPTS_LOCK:
+        result = store.update(task_id, _finish)
+    return result, outcome
 
 
 def _execute_claimed_task(
@@ -224,41 +197,55 @@ def _execute_claimed_task(
     root: Path,
     user: str,
     task: dict[str, Any],
-    config: dict[str, Any],
+    config: dict[str, Any] | None,
     provider_factory: Callable[[dict[str, Any]], Any],
     tool_registry_factory: Callable[[Path, str], ToolRegistry],
     cancel_event: threading.Event | None,
+    manual_cancel: threading.Event,
     transport_registry: Any | None = None,
     default_timeout: float = DEFAULT_AGENT_TIMEOUT_SECONDS,
     on_timeout: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     store = CronStore(root, user)
-    task_id = task["task_id"]
-    if cancel_event is not None and cancel_event.is_set():
-        return _revert_claim(store, task_id)
-
+    started_at = datetime.fromisoformat(task["latest_run_at"])
+    started = time.monotonic()
+    receipts = AttemptReceipts()
+    outcome = AttemptOutcome("failed")
     failure: Exception | None = None
     stopped = None
     try:
+        config = config if config is not None else load_config(user, root)
         timeout = cron_task_timeout(task, config, default_timeout=default_timeout)
-        with _cron_cancellation(cancel_event, timeout, on_timeout=on_timeout) as stopped:
+        with cron_cancellation(cancel_event, timeout, manual_cancel=manual_cancel, on_timeout=on_timeout) as stopped:
             if not stopped.is_set():
-                _run_user_attempt(
+                outcome = _run_user_attempt(
                     root=root, user=user, task=task, config=config, provider_factory=provider_factory,
                     tool_registry_factory=tool_registry_factory, cancel_event=stopped,
-                    transport_registry=transport_registry,
+                    transport_registry=transport_registry, receipts=receipts,
                 )
     except Exception as exc:
+        raise_if_host_exception(exc)
         failure = exc
-    reason = getattr(stopped, "stop_reason", "cancelled")
-    result = _finish_task(store, task, failed=failure is not None,
-                          cancelled=stopped is not None and stopped.is_set(), stop_reason=reason)
-    if result["status"] == "timed_out":
+        outcome = AttemptOutcome.exception(exc)
+    if outcome.unconfirmed or (receipts.unconfirmed and outcome.status != "completed"):
+        outcome = replace(outcome, status="failed" if outcome.status == "completed" else outcome.status,
+                          unconfirmed=True)
+    if stopped is not None and stopped.is_set():
+        outcome = replace(outcome, unconfirmed=outcome.unconfirmed or receipts.unconfirmed)
+        outcome = outcome.with_stop(getattr(stopped, "stop_reason", "cancelled"))
+    if receipts.send_unconfirmed:
+        outcome = replace(outcome, status="failed" if outcome.status == "completed" else outcome.status,
+                          failure=FailureView(category="delivery", code="send_unconfirmed", phase="tool",
+                                              retryable=False, retryable_origin="declared"))
+    result, outcome = _finish_task(store, task, outcome,
+        cancel_event=stopped if stopped is not None else cancel_event, manual_cancel=manual_cancel)
+    record_attempt(root, user, task, result, outcome.status, started_at, round((time.monotonic() - started) * 1000))
+    if outcome.status == "timed_out":
         failure = TimeoutError("定时任务执行超时")
     if failure is not None:
         result["_execution_error"] = {
             "type": type(failure).__name__,
-            "message": str(failure)[:1000],
+            "message": diagnostic_text(str(failure))[:1000],
         }
     return result
 
@@ -273,7 +260,8 @@ def _run_user_attempt(
     tool_registry_factory: Callable[[Path, str], ToolRegistry],
     cancel_event: threading.Event,
     transport_registry: Any | None,
-) -> None:
+    receipts: AttemptReceipts,
+) -> AttemptOutcome:
     task_id = task["task_id"]
     exec_mode = task.get("exec_mode", "agent")
     if exec_mode == "subagent":
@@ -288,15 +276,16 @@ def _run_user_attempt(
                 name,
                 input_data,
                 cancel_event=cancel_event,
-                task_id=task_id,
+                task_id=f"agent-task-{task['attempt_id']}",
+                event_callback=receipts.observe,
             )
         except (AgentCancelledError, AgentTimeoutError) as exc:
             if exc.completion_future is not None:
                 wait((exc.completion_future,))
             raise
-        return
+        return AttemptOutcome("completed")
     if exec_mode == "function":
-        _execute_internal_function(
+        result = _execute_internal_function(
             _parse_function_prompt(task["prompt"]),
             root=root,
             user=user,
@@ -304,7 +293,7 @@ def _run_user_attempt(
             provider_factory=provider_factory,
             cancel_event=cancel_event,
         )
-        return
+        return AttemptOutcome.result(result, function=True)
     background_session_id = new_conversation_id()
     background_source = f"background:cron:{task_id}"
     request_payload: dict[str, Any] = {
@@ -312,17 +301,20 @@ def _run_user_attempt(
         "prompt": task["prompt"],
         "source": background_source,
         "session_id": background_session_id,
+        "_subagent_event_callback": receipts.observe,
     }
     if transport_registry is not None:
         request_payload["_transport_registry"] = transport_registry
     try:
-        handle_request(
+        result = handle_request(
             request_payload,
             root=root,
             provider_factory=provider_factory,
             tool_registry_factory=tool_registry_factory,
             cancel_event=cancel_event,
+            event_callback=receipts.observe,
         )
+        return AttemptOutcome.result(result)
     finally:
         try:
             try:
@@ -721,31 +713,38 @@ def execute_cron_task(
     transport_registry: Any | None = None,
     default_timeout: float = DEFAULT_AGENT_TIMEOUT_SECONDS,
     on_timeout: Callable[[], None] | None = None,
+    scheduled: bool = False,
+    expected_exec_mode: str | None = None,
 ) -> dict[str, Any]:
     """根据 ``exec_mode`` 领取并执行一个 cron 任务。"""
-    cfg = config if config is not None else load_config(user, root)
     if system_task is not None:
         return _execute_system_task(
             root=root,
             user=user,
             task=system_task,
-            config=cfg,
+            config=config if config is not None else load_config(user, root),
             provider_factory=provider_factory,
             cancel_event=cancel_event,
         )
-    task = _claim_task(CronStore(root, user), task_id)
-    return _execute_claimed_task(
-        root=root,
-        user=user,
-        task=task,
-        config=cfg,
-        provider_factory=provider_factory,
-        tool_registry_factory=tool_registry_factory,
-        cancel_event=cancel_event,
-        transport_registry=transport_registry,
-        default_timeout=default_timeout,
-        on_timeout=on_timeout,
-    )
+    store = CronStore(root, user)
+    key = store.root, user, task_id
+    with _ATTEMPTS_LOCK:
+        if cancel_event is not None and cancel_event.is_set():
+            return {**store.read(task_id), "_not_started": True}
+        if key in _ACTIVE_ATTEMPTS:
+            raise CronConflictError(f"任务 {task_id} 已有执行，无法领取")
+        task = _claim_task(store, task_id, scheduled=scheduled, exec_mode=expected_exec_mode)
+        manual_cancel = threading.Event()
+        _ACTIVE_ATTEMPTS[key] = task["attempt_id"], manual_cancel
+    try:
+        return _execute_claimed_task(
+            root=root, user=user, task=task, config=config, provider_factory=provider_factory,
+            tool_registry_factory=tool_registry_factory, cancel_event=cancel_event, manual_cancel=manual_cancel,
+            transport_registry=transport_registry, default_timeout=default_timeout, on_timeout=on_timeout,
+        )
+    finally:
+        with _ATTEMPTS_LOCK:
+            del _ACTIVE_ATTEMPTS[key]
 
 
 def execute_subagent_task(
@@ -758,20 +757,8 @@ def execute_subagent_task(
     cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     """显式执行 subagent 模式任务，并拒绝其他模式。"""
-    store = CronStore(root, user)
-    task = store.read(task_id)
-    if task.get("exec_mode") != "subagent":
-        raise CronValidationError(f"任务 {task_id} 不是 subagent 执行模式")
-    cfg = config if config is not None else load_config(user, root)
-    return _execute_claimed_task(
-        root=root,
-        user=user,
-        task=_claim_task(store, task_id),
-        config=cfg,
-        provider_factory=provider_factory,
-        tool_registry_factory=discover_tools,
-        cancel_event=cancel_event,
-    )
+    return execute_cron_task(root=root, user=user, task_id=task_id, config=config,
+                             provider_factory=provider_factory, cancel_event=cancel_event, expected_exec_mode="subagent")
 
 
 def execute_function_task(
@@ -784,17 +771,5 @@ def execute_function_task(
     cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     """显式执行 function 模式任务，并拒绝其他模式。"""
-    store = CronStore(root, user)
-    task = store.read(task_id)
-    if task.get("exec_mode") != "function":
-        raise CronValidationError(f"任务 {task_id} 不是 function 执行模式")
-    cfg = config if config is not None else load_config(user, root)
-    return _execute_claimed_task(
-        root=root,
-        user=user,
-        task=_claim_task(store, task_id),
-        config=cfg,
-        provider_factory=provider_factory,
-        tool_registry_factory=discover_tools,
-        cancel_event=cancel_event,
-    )
+    return execute_cron_task(root=root, user=user, task_id=task_id, config=config,
+                             provider_factory=provider_factory, cancel_event=cancel_event, expected_exec_mode="function")

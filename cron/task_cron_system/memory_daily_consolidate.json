@@ -4,11 +4,13 @@
   "prompt": "",
   "user": "",
   "type": "daily",
-  "next_run_at": "2026-12-09T02:00:00+08:00",
-  "latest_run_at": "2026-12-08T19:08:29.262280+08:00",
+  "next_run_at": "2026-12-13T02:00:00+08:00",
+  "latest_run_at": "2026-12-12T18:12:34.748039+08:00",
   "status": "enabled",
   "created_at": "2026-07-20T20:59:10.106223+08:00",
   "exec_mode": "system",
   "action": "memory_fragment_defrag",
-  "times": ["02:00"]
+  "times": [
+    "02:00"
+  ]
 }

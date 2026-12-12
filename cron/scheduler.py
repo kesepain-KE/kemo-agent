@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import threading
 import time
@@ -12,7 +11,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from cron.executor import execute_cron_task
-from cron.schedule import compute_next_run, is_due
+from cron.schedule import compute_next_run, is_due, user_claim_time
 from provider.factory import create_provider, provider_semaphore_status
 from run.config import memory_review_times, system_update_rate
 from run.scheduler import CronLogAggregator
@@ -311,23 +310,7 @@ def ensure_session_sweep_task(root: Path) -> dict[str, Any]:
 
 
 def cleanup_old_system_tasks(root: Path, user: str) -> int:
-    """删除旧版散落在用户目录、带有 system_key 的系统任务。"""
-    directory = root / "users" / user / "task_cron"
-    if not directory.is_dir():
-        return 0
-    deleted = 0
-    for path in directory.glob("cron_*.json"):
-        try:
-            data = json.loads(path.read_text("utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if isinstance(data, dict) and data.get("system_key"):
-            try:
-                path.unlink()
-                deleted += 1
-            except OSError:
-                pass
-    return deleted
+    return CronStore(root, user).cleanup_legacy_system_tasks()
 
 
 class CronScheduler:
@@ -687,19 +670,17 @@ class CronScheduler:
 
     def _scan_user_tasks(self, user: str, now: datetime) -> int:
         store = CronStore(self.root, user)
-        tasks = sorted(store.list_tasks(), key=lambda task: (str(task.get("next_run_at", "")), str(task.get("task_id", ""))))
+        tasks = sorted(store.list_tasks(), key=lambda task: (
+            task["status"] == "retry_wait", user_claim_time(task), task["task_id"],
+        ))
         executed = 0
         for task in tasks:
             if self._stop_event.is_set():
                 break
-            status = task.get("status", "")
-            if status != "enabled":
-                continue
-            if not is_due(str(task.get("next_run_at") or ""), now=now):
+            if not is_due(user_claim_time(task), now=now):
                 continue
             if self._should_backoff():
                 break
-            task_id = str(task.get("task_id") or "")
             if self.running:
                 executed += int(self._dispatch_user_task(user, task))
             else:
@@ -744,8 +725,8 @@ def recover_all(root: Path) -> list[str]:
     for user in list_users(root):
         try:
             recovered.extend(CronStore(root, user).recover_interrupted())
-        except Exception:
-            pass
+        except OSError as exc:
+            logging.getLogger(__name__).warning("无法读取用户 %s 的定时任务目录（%s）", user, type(exc).__name__)
     try:
         recovered.extend(CronStore(root, "__system__", system=True).recover_interrupted())
     except Exception:

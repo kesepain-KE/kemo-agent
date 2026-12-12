@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from run.scheduler import CRON_RETRY_DEFAULTS
 from web.errors import InvalidRequestError
 
 
@@ -12,6 +13,7 @@ _WRITABLE_FIELDS = frozenset({
     "title", "prompt", "type", "interval_seconds", "time", "times",
     "weekdays", "month_days", "start_date", "end_date", "max_runs",
     "next_run_at", "status", "timeout", "no_timeout", "clear_timeout",
+    *CRON_RETRY_DEFAULTS,
 })
 _TASK_TYPES = frozenset({"once", "daily", "weekly", "monthly", "recurring"})
 _USER_STATUSES = frozenset({"enabled", "paused"})

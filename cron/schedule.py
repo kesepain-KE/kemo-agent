@@ -6,11 +6,13 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from run.scheduler import CronValidationError
+from run.scheduler import CRON_ATTEMPT_FIELDS, CRON_RETRY_DEFAULTS, CronValidationError
 
 
 BEIJING = ZoneInfo("Asia/Shanghai")
 _MAX_CALENDAR_SEARCH_DAYS = 366 * 20
+_SCHEDULE_FIELDS = ("type", "time", "times", "weekdays", "month_days", "interval_seconds",
+                    "start_date", "end_date", "max_runs", "next_run_at")
 
 
 def _as_beijing(value: datetime | None = None) -> datetime:
@@ -153,14 +155,14 @@ def compute_next_run(
     return candidate.isoformat() if candidate is not None else ""
 
 
-def compute_reenabled_run(task: dict[str, Any], *, previous_status: str) -> str:
-    """超时单次任务不能按已到达的时刻重新领取。"""
+def compute_reenabled_run(task: dict[str, Any]) -> str:
+    """Start a new occurrence, never reuse a due time from an ended one."""
     now = _as_beijing()
+    if task["type"] == "once" and (not task.get("next_run_at") or is_due(task["next_run_at"], now=now)):
+        raise CronValidationError("重新启用单次任务需要未来的执行时刻")
     candidate = compute_next_occurrence(task, after=now)
     if candidate is None:
         raise CronValidationError("调度范围内已经没有可执行时间")
-    if previous_status == "timed_out" and task["type"] == "once" and candidate <= now:
-        raise CronValidationError("重新启用单次任务需要未来的执行时刻")
     return candidate.isoformat()
 
 
@@ -173,3 +175,50 @@ def is_due(next_run_at: str, *, now: datetime | None = None) -> bool:
     except CronValidationError:
         return False
     return target <= _as_beijing(now)
+
+
+def user_claim_time(task: dict[str, Any]) -> str:
+    if task["status"] == "retry_wait":
+        return task["retry_at"]
+    return task["next_run_at"] if task["status"] == "enabled" else ""
+
+
+def next_retry_at(task: dict[str, Any], finished: datetime) -> str:
+    delay = min(task["retry_initial_seconds"] * 2 ** task["retry_attempts"], task["retry_max_seconds"])
+    return (_as_beijing(finished) + timedelta(seconds=delay)).isoformat()
+
+
+def reconcile_user_edit(previous: dict[str, Any], task: dict[str, Any]) -> dict[str, Any]:
+    """Preserve an untouched occurrence or reset it under the edit lock."""
+    old, new = previous["status"], task["status"]
+    reset = False
+    if old == "retry_wait":
+        changed = any(previous.get(key) != task.get(key) for key in (*_SCHEDULE_FIELDS, *CRON_RETRY_DEFAULTS))
+        reset = new != old or changed
+        if reset and new in {"enabled", "retry_wait"}:
+            if task["type"] == "once":
+                when = task["next_run_at"]
+                if new == "retry_wait" and is_due(when):
+                    task["status"] = "paused"
+                else:
+                    if new == "enabled" and previous["type"] == "once" and when == previous["next_run_at"]:
+                        raise CronValidationError("重新启用单次任务需要新的未来执行时刻")
+                    task.update(status="enabled", next_run_at=compute_reenabled_run(task))
+            else:
+                when = compute_next_run(task)
+                task.update(status="enabled" if when else "completed", next_run_at=when)
+    if new == "enabled" and old not in {"enabled", "retry_wait"}:
+        if task["type"] == previous["type"] == "once" and old != "paused" and task["next_run_at"] == previous["next_run_at"]:
+            raise CronValidationError("重新启用单次任务需要新的未来执行时刻")
+        task["next_run_at"] = compute_reenabled_run(task)
+        reset = True
+    if new == "cancelled" and old != "cancelled":
+        task.update(next_run_at="", last_stop_reason="cancelled")
+        reset = True
+    if reset:
+        for key in CRON_ATTEMPT_FIELDS:
+            task.pop(key, None)
+        task.update(retry_attempts=0, retry_at="")
+    else:
+        task.update({key: previous[key] for key in CRON_ATTEMPT_FIELDS if key in previous})
+    return task

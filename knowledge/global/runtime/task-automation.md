@@ -33,7 +33,7 @@ deadline 和失败退避仍按下文状态机约束。频率来自有效配置�
 - `no_timeout`：布尔值，为 true 时取消 Cron 总执行时限；不能与 `timeout` 同时存在。
 - 更新时省略时限字段会保留原设置；显式传入 `timeout`、`no_timeout=true` 或 `clear_timeout=true` 可替换或恢复继承，三者互斥。
 - 后台调度、前台扫描和手动执行共用单次执行时限。Cron 到点只发取消信号，执行器仍未返回时保持运行态；工具和子代理的独立预算及退出保护不变。系统维护任务不使用用户 Cron 的时限。
-- Cron 执行器返回后，因时限停止的任务记为 `timed_out`，`last_stop_reason=timeout`，不计入成功次数，不自动重跑；宿主主动停止走原有取消路径。开始下一次前应核对可能已产生的副作用。
+- 因时限停止不计入成功次数。任务确认退出后，默认记为 `timed_out`，`last_stop_reason=timeout`；显式允许超时重试且满足重试条件时进入 `retry_wait`。宿主主动停止仍走取消路径。无法确认执行退出时暂停并等待人工核对。
 
 ### 正确创建管线
 
@@ -61,7 +61,7 @@ deadline 和失败退避仍按下文状态机约束。频率来自有效配置�
 
 日历任务可用 `start_date`、`end_date` 设置首尾包含的北京时间生效日期，并用 `max_runs` 限制成功执行次数；框架维护 `successful_runs`。到达结束日期、没有下一次合法时刻或达到次数上限后，任务自动进入 `completed`。`once` 不能包含重复调度字段；`recurring` 不能包含日历调度字段。
 
-### 当前扁平 Schema
+### 当前扁平 Schema（V2）
 
 ```json
 {
@@ -81,7 +81,14 @@ deadline 和失败退避仍按下文状态机约束。频率来自有效配置�
   "status": "enabled",
   "created_at": "2026-07-23T13:00:00+08:00",
   "exec_mode": "agent",
-  "timeout": 1800
+  "timeout": 1800,
+  "schema_version": 2,
+  "retry_max_retries": 0,
+  "retry_initial_seconds": 60,
+  "retry_max_seconds": 900,
+  "retry_on_timeout": false,
+  "retry_attempts": 0,
+  "retry_at": ""
 }
 ```
 
@@ -100,8 +107,14 @@ deadline 和失败退避仍按下文状态机约束。频率来自有效配置�
 | `start_date` / `end_date` | 可选的北京时间生效日期，首尾包含 |
 | `max_runs` / `successful_runs` | 可选成功次数上限与框架维护的成功次数 |
 | `timeout` / `no_timeout` | 可选单次执行总时限与不限时开关；省略 timeout 且 no_timeout 不为 true 时继承全局默认 |
+| `schema_version` | 用户任务文件版本，当前为 2 |
+| `retry_max_retries` / `retry_initial_seconds` / `retry_max_seconds` / `retry_on_timeout` | 用户可配置的重试策略；默认 0 / 60 / 900 / false |
+| `occurrence_id` / `attempt_id` | 框架维护；同一次计划触发共用 occurrence，每次执行使用新的 attempt |
+| `retry_attempts` / `retry_at` / `last_failure` | 已使用的重试次数、北京时间的下次重试时刻、无错误正文的结构化失败摘要 |
 
-Schema 拒绝未知或废弃字段。不要重新引入旧式嵌套 `schedule` 对象；旧文件由存储层读取时迁移。
+Schema 拒绝未知或废弃字段，用户接口不能写执行代际和失败摘要。启动恢复会升级旧用户任务；直接读取旧文件也使用同一入口。迁移前将原任务文件备份到各用户 `task_cron/.before-v2/`，补齐 V2 字段，保留排期与原状态，旧失败和超时任务不会重跑。
+
+升级前宜等运行中的任务退出。启动时会暂停上次未确认退出的任务，损坏文件保留原样并记录告警，不阻断其他任务恢复。若旧子智能体续跑快照因其定义变化而失效，先核对是否已产生副作用，再决定是否重新派发。
 
 ### 状态机
 
@@ -110,17 +123,26 @@ Schema 拒绝未知或废弃字段。不要重新引入旧式嵌套 `schedule` �
 | `enabled` | 等待调度 | 是 |
 | `paused` | 暂停 | 是 |
 | `running` | 正在执行 | 否，调度器维护 |
+| `retry_wait` | 一次计划触发失败，等待到期重试 | 否，可暂停、取消或修改配置 |
 | `completed` | 单次任务完成 | 否 |
 | `failed` | 最近执行失败；不会被轮询器自动无限重跑，需显式重新启用 | 否 |
 | `timed_out` | 最近执行超时；周期任务需显式重新启用，单次任务需同时重新排期 | 否 |
-| `cancelled` | 已取消的终态 | 否 |
+| `cancelled` | 已取消的终态 | 是，通过取消操作 |
+
+### 用户任务重试
+
+重试仅对显式开启的用户任务生效。第一次失败后等 `retry_initial_seconds`，每次翻倍，最多等 `retry_max_seconds`；`retry_max_retries` 为额外次数，最多 10 次。只重试瞬态失败（连接/传输故障、408、429、上游 5xx 等）；取消、确定性错误、消耗型业务预算耗尽、显式不可重试与投递或退出未确认均不重试。Provider 内层重试耗尽后，若根因仍是瞬态故障，可开始新一次 Cron 执行。
+
+重试沿用同一 `occurrence_id`，另建 `attempt_id` 和 Agent 会话；不恢复旧工具、Todo 或对话。等待期间不会启动同一任务的新周期，容量不足不消耗次数；重试成功后从结束时刻计算下一次，不补跑错过的周期。运行中不能编辑或删除；请求取消后仍保留运行状态，直到退出。等待期间可暂停、取消或删除；修改排期/策略结束旧重试链，只改名称、内容或时限不改原排期。已结束的单次任务须提供新的未来时刻才可启用。
+
+网页编辑器和 `task_time` 开启重试时提示副作用。`external_message` 在实际投递前记录未确认回执；发送开始后没有明确结果（`send_unconfirmed`），即使发送进程已经退出，也不能自动补发。发送前的参数校验失败不算尝试投递。不要从模型正文猜测投递结果。以每日早报为例，技能确认已具备断点状态和稳定投递去重后，可选择 2 次额外重试、300/900 秒退避并开启超时重试。采集阶段恢复与消息幂等由技能使用自己的 `run-state.json` 或业务键处理，框架只负责触发新执行。
 
 RuntimeHost 重启时把遗留 `running` 用户任务改为 `paused`，清空 `next_run_at` 并标记
 `last_stop_reason=interrupted_pending_confirmation`，由用户核对副作用后显式重新启用；不立即重跑。系统任务对账不会把该暂停态重新校准成 enabled；运行状态接口的
 `system_cron.pending_confirmation_count` 暴露待确认数量。
 `cron.enabled=false` 或 `runtime_host.enable_background_scheduler=false` 时不会后台执行。
 
-用户任务和系统任务的执行记录都只写入结构化运行日志数据库 `runtime/logs.sqlite3`。用户任务失败会保存受限异常类型与错误摘要，不保存完整提示词。系统任务仅在 `success` 且结果明确 `data_changed=false` 时省略逐次日志；变化为真或未知的成功、每一次 `partial` / `failed` 都立即尝试落盘，不按错误指纹抑制重复异常。
+用户任务和系统任务的执行记录都只写入结构化运行日志数据库 `runtime/logs.sqlite3`。每次用户任务尝试单独记录，按 `occurrence_id` 分组查看；安排重试记为 `retry_wait`，并保留实际失败终态，成功才增加成功次数。运行诊断展示近期样本、已执行的重试次数、超时触发的重试次数和重试尝试的成功比例。用户任务失败只写受限的结构化摘要，不保存完整提示词或原始响应。系统任务仅在 `success` 且结果明确 `data_changed=false` 时省略逐次日志；变化为真或未知的成功、每一次 `partial` / `failed` 都立即尝试落盘，不按错误指纹抑制重复异常。
 
 调度器另按用户、任务累计一小时统计，默认 `task_cron_system.success_log_flush_seconds=3600`：记录任务 ID、次数、成功率、状态计数、平均/最大耗时和最后一次有界结果摘要。变化和异常也计入同一窗口，不提前结束小时窗口；到期由调度循环冲刷，正常停止强制冲刷，进程异常退出可能丢失未冲刷的内存统计。日志故障不得重跑业务；聚合写入失败保留窗口，仍尝试写当次异常。
 

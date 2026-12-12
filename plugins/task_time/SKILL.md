@@ -49,7 +49,7 @@
 - 新建时不指定：继承 `agent_runtime.default_timeout`（全局初始值 1800 秒）。更新时不指定：保留当前设置。
 - 更新时 `clear_timeout=true`：恢复继承，不与 `timeout` 或 `no_timeout=true` 同传。
 - 超时发送取消信号，不保证不合作的工具或子代理立即退出；它们仍有自己的预算。
-- 超时后记录 `timed_out` 和 `last_stop_reason=timeout`，不自动重跑。周期任务需显式重新启用；单次任务还需提供新的 `next_run_at`。
+- 已确认退出且未配置超时重试时，超时后记录 `timed_out` 和 `last_stop_reason=timeout`。周期任务需显式重新启用；单次任务还需提供新的 `next_run_at`。
 - 自然语言重新排期已超时的单次任务时，将 `time_plan` 输出的新 `next_run_at` 和 `status: "enabled"` 一起提交。重新启用保留 `last_stop_reason` 作为上次停止原因，不代表当前状态。
 
 ## 任务状态
@@ -59,11 +59,21 @@
 | `enabled` | 已启用，等待 cron 调度 |
 | `paused` | 已暂停 |
 | `running` | 正在执行，由 cron 管理 |
+| `retry_wait` | 当前触发等待自动重试 |
 | `failed` | 最近执行失败，由 cron 管理 |
 | `timed_out` | 触发单次执行时限后退出，由 cron 管理 |
 | `completed` | 单次任务已完成，由 cron 管理 |
+| `cancelled` | 已取消，不再重试 |
 
-主智能体通过 `update` 只能设置 `enabled` 或 `paused`；其他运行状态由 cron 模块管理。
+通过 `update` 可以启用、暂停或取消。取消须单独提交 `status=cancelled`，运行中返回 `cancellation_requested=true` 时仍在等待实际退出。
+
+## 失败重试
+
+- `retry_max_retries`：额外执行次数，0–10，默认 0。只有用户明确要求时开启。
+- `retry_initial_seconds` / `retry_max_seconds`：指数退避的首次等待和封顶，默认 60 / 900 秒，范围分别为 1–3600 / 1–86400 秒；后者不得小于前者。
+- `retry_on_timeout`：任务超时且确认退出后可重试，默认关闭。未提交的配置保留原值。
+- 重试在新会话中执行原任务，可能重复发信、写入或产生费用。上次投递未确认时先核对，不自动补发；需要断点续跑和幂等去重的任务由技能或业务自己维护。
+- `retry_wait` 可暂停、取消或删除；修改重试策略或排期会结束旧重试链。未到期不能手动跳过等待。
 
 ## 返回字段
 
@@ -72,7 +82,8 @@
 | `ok` | 全部 | 操作是否成功 |
 | `tasks` | `list` | 过滤后的任务数组 |
 | `total` | `list` | 过滤后的任务数量 |
-| `active` | `list` | 过滤结果中状态为 `enabled` 或 `running` 的任务数量 |
+| `active` | `list` | 过滤结果中状态为 `enabled`、`running` 或 `retry_wait` 的任务数量 |
 | `task` | `get` / `create` / `update` | 单个任务详情 |
+| `occurrences` | `history` | 按一次计划触发分组的执行记录，组内按尝试次数排序 |
 | `task_id`、`deleted` | `delete` | 删除结果 |
 | `error` | 全部 | `ok=false` 时的失败原因 |

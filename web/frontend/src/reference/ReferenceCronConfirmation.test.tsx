@@ -19,6 +19,22 @@ function renderStatus() {
 }
 
 describe('中断系统维护任务待确认', () => {
+  it('调度与维护显示服务端给出的重试统计', async () => {
+    const runtime = await getRuntimeStatus('kesepain', 's1')
+    server.use(http.get('/api/users/kesepain/runtime/status', () => HttpResponse.json({
+      ...runtime, system_cron: { ...runtime.system_cron, user_retry_stats: {
+        sample_size: 6, retry_attempts: 3, timeout_retries: 2, retry_success_rate: 66.7,
+      } },
+    })))
+    renderStatus()
+    fireEvent.click(screen.getByRole('button', { name: '调度与维护' }))
+    expect(await screen.findByText('用户定时任务重试')).toBeVisible()
+    for (const [label, value] of [['统计样本数', '6'], ['重试执行次数', '3'],
+      ['超时重试次数', '2'], ['重试成功率', '66.7%']]) {
+      expect(screen.getByText(label).parentElement).toHaveTextContent(value)
+    }
+  })
+
   it('提示词未返回时仍显示待确认数量和副作用核对提示，不自动恢复任务', async () => {
     const runtime = await getRuntimeStatus('kesepain', 's1')
     let writes = 0

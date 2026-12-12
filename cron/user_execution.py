@@ -2,11 +2,7 @@
 from __future__ import annotations
 import logging
 import threading
-import time
-from datetime import datetime
-from zoneinfo import ZoneInfo
-from cron.system_execution import _system_result_summary
-BEIJING = ZoneInfo("Asia/Shanghai")
+from run.scheduler import CronConflictError, CronNotFoundError
 
 def _report_execution_error(self, user, exc):
     from run.infra import record_runtime_event
@@ -48,11 +44,7 @@ def _execute_user_task(self, user, task, cancel_event):
     from run.config import DEFAULT_AGENT_TIMEOUT_SECONDS
 
     execute_cron_task = runtime.execute_cron_task
-    LogStore = runtime.LogStore
-    executed = 0
     task_id = str(task["task_id"])
-    started_at = datetime.now(BEIJING)
-    started = time.monotonic()
     default_timeout = (self._config.get("agent_runtime") or {}).get("default_timeout", DEFAULT_AGENT_TIMEOUT_SECONDS)
 
     def report_timeout():
@@ -69,56 +61,21 @@ def _execute_user_task(self, user, task, cancel_event):
             transport_registry=self._transport_registry,
             default_timeout=default_timeout,
             on_timeout=report_timeout,
+            scheduled=True,
         )
-        executed += 1
-        result_status = str(result.get("status") or "completed")
-        try:
-            execution_error = result.get("_execution_error")
-            LogStore(self.root).append_cron(
-                {
-                    "schema_version": 1,
-                    "executed_at": started_at.isoformat(),
-                    "user": user,
-                    "task_id": task_id,
-                    "status": (
-                        "success"
-                        if result_status in {"enabled", "completed"}
-                        else result_status
-                    ),
-                    "duration_ms": round(
-                        (time.monotonic() - started) * 1000
-                    ),
-                    "result": _system_result_summary(result),
-                    "error": execution_error if isinstance(execution_error, dict) else None,
-                }
-            )
-        except Exception as log_error:
-            self._report_execution_error(user, log_error)
-        if self.on_task_executed:
-            self.on_task_executed(user, task["task_id"], result)
+    except (CronConflictError, CronNotFoundError):
+        return 0
     except Exception as exc:
-        try:
-            LogStore(self.root).append_cron(
-                {
-                    "schema_version": 1,
-                    "executed_at": started_at.isoformat(),
-                    "user": user,
-                    "task_id": task_id,
-                    "status": "failed",
-                    "duration_ms": round(
-                        (time.monotonic() - started) * 1000
-                    ),
-                    "result": {},
-                    "error": {
-                        "type": type(exc).__name__,
-                        "message": str(exc),
-                    },
-                }
-            )
-        except Exception as log_error:
-            self._report_execution_error(user, log_error)
         self._report_execution_error(user, exc)
-    return executed
+        return 0
+    if result.get("_not_started"):
+        return 0
+    if self.on_task_executed:
+        try:
+            self.on_task_executed(user, task_id, result)
+        except Exception as exc:
+            self._report_execution_error(user, exc)
+    return 1
 
 
 def dispatch_system_scan(self, now):

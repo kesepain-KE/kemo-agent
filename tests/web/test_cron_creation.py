@@ -3,7 +3,7 @@ from __future__ import annotations
 from tests.type_assertions import require_present
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 import tempfile
 import unittest
@@ -11,8 +11,11 @@ from unittest.mock import patch
 
 import httpx
 
+from cron.executor import execute_cron_task
 from cron.scheduler import CronScheduler
-from run.scheduler import CronStore, normalize_task
+from plugins.task_time.tool import run as task_time
+from provider.schema import ProviderError
+from run.scheduler import BEIJING, CronStore, normalize_task
 from web.app import create_app
 from web.service import WebRunService
 
@@ -22,8 +25,11 @@ class CronCreationApiTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="kemo-cron-create-test-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+        (self.root / "config").mkdir()
+        (self.root / "config" / "global_config.yaml").write_text("{}", encoding="utf-8")
         for user in ("alice", "bob"):
             (self.root / "users" / user).mkdir(parents=True)
+            (self.root / "users" / user / "user_config.yaml").write_text("{}", encoding="utf-8")
         self.app = create_app(service=WebRunService(self.root))
         self.base = {"title": "Local test", "prompt": "Fixture only", "type": "daily", "time": "03:30"}
 
@@ -181,10 +187,10 @@ class CronCreationApiTests(unittest.TestCase):
         response = self.request("PUT", endpoint, {"no_timeout": True, "clear_timeout": True})
         self.assertEqual(response.status_code, 400, response.text)
         store = CronStore(self.root, "alice")
-        store.update(task["task_id"], lambda row: {**row, "status": "running", "attempt_id": "in-flight"})
+        store.update(task["task_id"], lambda row: {**row, "status": "running", "attempt_id": "1" * 32})
         self.assertEqual(self.request("PUT", endpoint, {"timeout": 60}).status_code, 409)
         self.assertEqual(self.request("DELETE", endpoint).status_code, 409)
-        self.assertEqual(store.read(task["task_id"])["attempt_id"], "in-flight")
+        self.assertEqual(store.read(task["task_id"])["attempt_id"], "1" * 32)
 
     def test_timed_out_once_requires_new_schedule_to_reenable(self) -> None:
         store = CronStore(self.root, "alice")
@@ -207,3 +213,94 @@ class CronCreationApiTests(unittest.TestCase):
         self.assertEqual(response.json()["cron_task"]["status"], "enabled")
         self.assertEqual(response.json()["cron_task"]["last_stop_reason"], "timeout")
         self.assertTrue(store.read(task["task_id"])["no_timeout"])
+
+    def test_retry_policy_preserves_schedule_and_rejects_unwritable_fields(self) -> None:
+        created = self.create(self.base)
+        self.assertEqual(created.status_code, 200, created.text)
+        task = created.json()["cron_task"]
+        endpoint = f"/api/users/alice/tasks/crons/{task['task_id']}"
+        keys = ("retry_max_retries", "retry_initial_seconds", "retry_max_seconds", "retry_on_timeout")
+        self.assertEqual(tuple(task[key] for key in keys), (0, 60, 900, False))
+        for change in (
+            {"retry_max_retries": True}, {"retry_max_retries": 11}, {"retry_max_retries": 1.5},
+            {"retry_initial_seconds": 100, "retry_max_seconds": 99},
+            {"retry_on_timeout": "false"}, {"retry_on_timeout": None},
+            {"attempt_id": "4" * 32}, {"occurrence_id": "1" * 32}, {"last_failure": {}},
+        ):
+            with self.subTest(change=change):
+                response = self.request("PUT", endpoint, change)
+                self.assertIn(response.status_code, {400, 422}, response.text)
+        policy = dict(zip(keys, (2, 300, 900, True)))
+        updated = self.request("PUT", endpoint, {**policy, "start_date": None, "end_date": None})
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(updated.json()["cron_task"]["next_run_at"], task["next_run_at"])
+        self.assertEqual(self.request("PUT", endpoint, {"timeout": 75}).status_code, 200)
+        detail = self.request("GET", endpoint).json()["cron_task"]
+        self.assertEqual({key: detail[key] for key in policy}, policy)
+        self.assertEqual(detail["next_run_at"], task["next_run_at"])
+
+    def test_waiting_retry_is_visible_and_can_be_cancelled(self) -> None:
+        response = self.create({**self.base, "retry_max_retries": 2})
+        self.assertEqual(response.status_code, 200, response.text)
+        task_id = response.json()["cron_task"]["task_id"]
+        endpoint = f"/api/users/alice/tasks/crons/{task_id}"
+        with patch("cron.executor.handle_request", side_effect=ProviderError(
+            "fixture failure", category="upstream_error", status_code=503,
+        )):
+            waiting = execute_cron_task(root=self.root, user="alice", task_id=task_id, config={})
+        self.assertEqual(waiting["status"], "retry_wait")
+        detail = self.request("GET", endpoint).json()["cron_task"]
+        self.assertEqual(detail["retry_at"], waiting["retry_at"])
+        attempt, = detail["occurrences"][0]["attempts"]
+        self.assertEqual((attempt["attempt_id"], attempt["status"], attempt["attempt_status"]),
+                         (waiting["attempt_id"], "retry_wait", "failed"))
+        self.assertNotIn("error", attempt)
+        status = self.request("GET", "/api/users/alice/runtime/status?sections=maintenance")
+        self.assertEqual(status.status_code, 200, status.text)
+        stats = status.json()["system_cron"]["user_retry_stats"]
+        self.assertEqual((stats["sample_size"], stats["retry_attempts"], stats["retry_success_rate"]), (1, 0, None))
+
+        edited = self.request("PUT", endpoint, {
+            "title": "Only rename", "time": self.base["time"], "start_date": None, "end_date": None, "timeout": 90,
+        })
+        self.assertEqual(edited.status_code, 200, edited.text)
+        self.assertEqual(edited.json()["cron_task"]["retry_at"], waiting["retry_at"])
+        response = self.request("PUT", endpoint, {"status": "cancelled"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertFalse(response.json()["cancellation_requested"])
+        detail = self.request("GET", endpoint).json()["cron_task"]
+        self.assertEqual((detail["status"], detail["retry_at"], detail["next_run_at"]), ("cancelled", "", ""))
+        self.assertEqual(detail["occurrences"][0]["occurrence_id"], waiting["occurrence_id"])
+        self.assertEqual(CronScheduler(self.root).scan_once(), 0)
+
+    def test_edit_pause_and_delete_end_pending_retry_chain(self) -> None:
+        store = CronStore(self.root, "alice")
+        now = datetime.now(BEIJING)
+        context = {"root": str(self.root), "user": "alice"}
+        for action in ("strategy", "reschedule", "pause", "delete"):
+            with self.subTest(action=action):
+                task = store.create(normalize_task(
+                    title=action, prompt="test", user="alice", type="once", retry_max_retries=2,
+                    next_run_at=(now - timedelta(minutes=10)).isoformat(),
+                ))
+                task_id = task["task_id"]
+                endpoint = f"/api/users/alice/tasks/crons/{task_id}"
+                with patch("cron.executor.handle_request", side_effect=ConnectionError("fixture")):
+                    waiting = execute_cron_task(root=self.root, user="alice", task_id=task_id, config={})
+                self.assertEqual(waiting["status"], "retry_wait")
+                if action == "delete":
+                    self.assertEqual(self.request("DELETE", endpoint).status_code, 200)
+                    self.assertEqual(self.request("GET", endpoint).status_code, 404)
+                    continue
+                if action == "strategy":
+                    value = task_time("update", task_id=task_id, retry_max_retries=1, context=context)["task"]
+                else:
+                    change = ({"status": "paused"} if action == "pause" else
+                              {"next_run_at": (now + timedelta(days=1)).isoformat()})
+                    response = self.request("PUT", endpoint, change)
+                    self.assertEqual(response.status_code, 200, response.text)
+                    value = response.json()["cron_task"]
+                self.assertEqual(value["status"], "enabled" if action == "reschedule" else "paused")
+                self.assertEqual((value["retry_at"], value["retry_attempts"]), ("", 0))
+                self.assertNotIn("occurrence_id", value)
+        self.assertEqual(CronScheduler(self.root).scan_once(), 0)

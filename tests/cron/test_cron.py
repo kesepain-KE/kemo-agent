@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 from zoneinfo import ZoneInfo
 
 from cron.executor import cron_task_timeout, execute_cron_task
@@ -28,7 +28,7 @@ from cron.scheduler import (
     ensure_session_sweep_task,
 )
 from cron.service import CronGenerationError, edit_cron_task, generate_cron_task
-from run.scheduler import CronConflictError, CronError, CronStore, CronValidationError, normalize_task
+from run.scheduler import CRON_RETRY_DEFAULTS, CronConflictError, CronError, CronStore, CronValidationError, normalize_task
 from run.infra import LogStore
 
 
@@ -62,6 +62,7 @@ class CronStoreTests(unittest.TestCase):
                 "task_id", "title", "prompt", "user", "type",
                 "interval_seconds", "next_run_at", "latest_run_at",
                 "status", "created_at", "exec_mode", "successful_runs",
+                "schema_version", "retry_attempts", "retry_at", *CRON_RETRY_DEFAULTS,
             },
         )
         self.assertTrue(created["created_at"].endswith("+08:00"))
@@ -157,6 +158,8 @@ class CronStoreTests(unittest.TestCase):
     def test_previous_flat_schema_gains_execution_defaults(self) -> None:
         task = self._task()
         task.pop("exec_mode")
+        for key in ("schema_version", "retry_attempts", "retry_at", *CRON_RETRY_DEFAULTS):
+            task.pop(key)
         directory = self.root / "users" / "alice" / "task_cron"
         directory.mkdir(parents=True)
         path = directory / f"{task['task_id']}.json"
@@ -417,7 +420,7 @@ class ExecutorTests(unittest.TestCase):
     def test_agent_mode_enters_handle_request(self) -> None:
         task = self._create()
         transport_registry = object()
-        with patch("cron.executor.handle_request", return_value={"text": "ok"}) as handled, \
+        with patch("cron.executor.handle_request", return_value={"status": "completed", "text": "ok"}) as handled, \
              patch("cron.executor.queue_memory_extraction") as queued, \
              patch("cron.executor.close_session") as closed:
             result = execute_cron_task(
@@ -478,7 +481,7 @@ class ExecutorTests(unittest.TestCase):
 
     def test_once_completes_and_failure_has_safe_error(self) -> None:
         once = self._create("once")
-        with patch("cron.executor.handle_request", return_value={"text": "ok"}):
+        with patch("cron.executor.handle_request", return_value={"status": "completed", "text": "ok"}):
             completed = execute_cron_task(
                 root=self.root, user="alice", task_id=once["task_id"], config={},
             )
@@ -522,7 +525,7 @@ class ExecutorTests(unittest.TestCase):
 
     def test_success_count_limit_completes_repeating_task(self) -> None:
         task = self._create(max_runs=2)
-        with patch("cron.executor.handle_request", return_value={"text": "ok"}):
+        with patch("cron.executor.handle_request", return_value={"status": "completed", "text": "ok"}):
             first = execute_cron_task(root=self.root, user="alice", task_id=task["task_id"], config={})
             second = execute_cron_task(root=self.root, user="alice", task_id=task["task_id"], config={})
         self.assertEqual(first["status"], "enabled")
@@ -570,7 +573,8 @@ class ExecutorTests(unittest.TestCase):
             "memory_temporary_important",
             {"trigger": "periodic_scan"},
             cancel_event=runner.run.call_args.kwargs["cancel_event"],
-            task_id=task["task_id"],
+            task_id=f"agent-task-{result['attempt_id']}",
+            event_callback=ANY,
         )
         handled.assert_not_called()
         self.assertEqual(result["status"], "enabled")
@@ -616,7 +620,7 @@ class ExecutorTests(unittest.TestCase):
         )
         with patch(
             "cron.executor._execute_internal_function",
-            return_value={"requested": 0},
+            return_value={"status": "skipped", "requested": 0},
         ) as called, patch("cron.executor.handle_request") as handled:
             result = execute_cron_task(
                 root=self.root, user="alice", task_id=task["task_id"], config={},
@@ -1096,6 +1100,8 @@ class SchedulerTests(unittest.TestCase):
         )
         self.assertEqual(cleanup_old_system_tasks(self.root, "alice"), 1)
         self.assertFalse(path.exists())
+        self.assertEqual(json.loads((directory / ".before-v2" / path.name).read_text("utf-8"))["system_key"],
+                         "memory_temporary_important.periodic_scan")
         ensure_memory_maintenance_tasks(self.root, self.config)
         self.assertEqual(CronStore(self.root, "alice").list_tasks(), [])
 
@@ -1119,7 +1125,7 @@ class SchedulerTests(unittest.TestCase):
             transport_registry,
         )
 
-    def test_scan_does_not_retry_failed_user_task(self) -> None:
+    def test_scan_does_not_retry_failed_user_task_with_default_policy(self) -> None:
         store = CronStore(self.root, "alice")
         task = store.create(normalize_task(
             title="failed", prompt="run", user="alice", type="recurring",

@@ -5,15 +5,19 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from cron.schedule import compute_next_run, compute_reenabled_run
+from cron.schedule import compute_next_run, reconcile_user_edit
+from cron.history import group_cron_runs
+from cron.executor import cancel_user_task
 from run.config import validate_user_name
 from run.infra import LogStore
 from run.scheduler import (
-    UNSCHEDULED_STATUSES, CronConflictError, CronNotFoundError, CronStore, cron_timeout_fields, normalize_task,
+    UNSCHEDULED_STATUSES, CronConflictError, CronNotFoundError, CronStore,
+    cron_retry_fields, cron_timeout_fields, normalize_task,
 )
 
 
 SCHEDULE_TYPES = frozenset({"daily", "weekly", "monthly", "once", "recurring"})
+RETRY_NOTICE = "重试会重新执行任务，可能重复发信、写入或产生费用；上次投递未确认时请先核对，不要补发。"
 
 
 def _result(ok: bool, **fields: Any) -> dict[str, Any]:
@@ -140,6 +144,10 @@ def run(
     timeout: int | None = None,
     no_timeout: bool = False,
     clear_timeout: bool = False,
+    retry_max_retries: int | None = None,
+    retry_initial_seconds: int | None = None,
+    retry_max_seconds: int | None = None,
+    retry_on_timeout: bool | None = None,
     status: str = "",
     query: str = "",
     history_limit: int = 0,
@@ -155,6 +163,10 @@ def run(
         raise ValueError(str(exc)) from exc
     store = CronStore(root, user)
     timeout_change = {"timeout": timeout, "no_timeout": no_timeout, "clear_timeout": clear_timeout}
+    retry_change = {key: value for key, value in (
+        ("retry_max_retries", retry_max_retries), ("retry_initial_seconds", retry_initial_seconds),
+        ("retry_max_seconds", retry_max_seconds), ("retry_on_timeout", retry_on_timeout),
+    ) if value is not None}
 
     if action == "list":
         tasks = [_summary(task) for task in store.list_tasks()]
@@ -163,7 +175,7 @@ def run(
         needle = query.strip().casefold()
         if needle:
             tasks = [task for task in tasks if needle in str(task.get("title") or "").casefold()]
-        active = sum(1 for task in tasks if task["status"] in {"enabled", "running"})
+        active = sum(1 for task in tasks if task["status"] in {"enabled", "running", "retry_wait"})
         return _result(True, tasks=tasks, total=len(tasks), active=active)
 
     if action in {"get", "history"}:
@@ -174,10 +186,12 @@ def run(
         except CronNotFoundError:
             return _result(False, error=f"任务不存在: {task_id}")
         if action == "history":
+            runs = _recent_runs(root, user, task_id, history_limit or 10)
             return _result(
                 True,
                 task_id=task_id,
-                runs=_recent_runs(root, user, task_id, history_limit or 10),
+                runs=runs,
+                occurrences=group_cron_runs(runs),
             )
         return _result(True, task=_summary(task, root=root, history_limit=history_limit))
 
@@ -199,22 +213,37 @@ def run(
             end_date=fields.get("end_date", ""), max_runs=fields.get("max_runs"),
             next_run_at=fields["next_run_at"],
             **timeout_fields,
+            **cron_retry_fields(retry_change),
         )
         try:
-            return _result(True, task=_summary(store.create(task)))
+            return _result(True, task=_summary(store.create(task)),
+                           **({"warning": RETRY_NOTICE} if task["retry_max_retries"] else {}))
         except CronConflictError as exc:
             return _result(False, error=str(exc))
 
     if action == "update":
         if not task_id:
             raise ValueError("update 需要 task_id")
+        if status not in {"", "enabled", "paused", "cancelled"}:
+            raise ValueError("status 只能设置 enabled、paused 或 cancelled")
+        if status == "cancelled":
+            if (title or prompt or type or time or times or weekdays or month_days or interval_seconds
+                    or next_run_at or start_date is not None or end_date is not None or max_runs is not None
+                    or clear_max_runs or timeout is not None or no_timeout or clear_timeout or retry_change):
+                raise ValueError("取消任务不能同时修改任务配置")
+            try:
+                task, requested = cancel_user_task(root, user, task_id)
+            except (CronNotFoundError, CronConflictError) as exc:
+                return _result(False, error=str(exc))
+            return _result(True, task=_summary(task), cancellation_requested=requested)
 
         def mutate(current: dict[str, Any]) -> dict[str, Any]:
-            previous_status = current["status"]
+            previous = dict(current)
             timeout_fields = cron_timeout_fields(timeout_change, current=current)
             current.pop("timeout", None)
             current.pop("no_timeout", None)
             current.update(timeout_fields)
+            current.update(cron_retry_fields(retry_change, current=current))
             if title.strip():
                 current["title"] = title.strip()
             if prompt.strip():
@@ -236,12 +265,12 @@ def run(
                 current.update(fields)
             if status:
                 current["status"] = status
-                if status == "enabled" and previous_status != "enabled":
-                    current["next_run_at"] = compute_reenabled_run(current, previous_status=previous_status)
-            return current
+            return reconcile_user_edit(previous, current)
 
         try:
-            return _result(True, task=_summary(store.update(task_id, mutate, require_idle=True)))
+            task = store.update(task_id, mutate, require_idle=True)
+            return _result(True, task=_summary(task),
+                           **({"warning": RETRY_NOTICE} if retry_change and task["retry_max_retries"] else {}))
         except (CronNotFoundError, CronConflictError) as exc:
             return _result(False, error=str(exc))
 

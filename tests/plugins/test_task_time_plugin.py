@@ -227,6 +227,36 @@ class TaskTimePluginOptimizationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "list / get"):
                 run("unknown", context=self.context(root))
 
+    def test_time_plan_and_tool_share_retry_policy_without_moving_schedule(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            context = self.context(root)
+            task = self.create_task(root, "Retry policy")
+            request = "失败后最多重试三次，首次等一分钟"
+            input_data = {"action": "edit", "user_request": request, "edit_request": request,
+                          "current_time_beijing": task["created_at"], "existing_task": task}
+            draft = {"action": "edit", "type": "recurring", "interval_seconds": 300, "prompt": task["prompt"],
+                     "retry_max_retries": 3, "retry_initial_seconds": 60}
+            result = plan_time(SimpleNamespace(run_model=lambda _: SimpleNamespace(data=draft)), input_data)
+            fields = {key: value for key, value in result.data.items() if key != "action"}
+            updated = run("update", task_id=task["task_id"], context=context, **fields)
+            saved = updated["task"]
+            self.assertIn("可能重复发信", updated["warning"])
+            self.assertEqual((saved["retry_max_retries"], saved["retry_initial_seconds"],
+                              saved["retry_max_seconds"], saved["retry_on_timeout"]), (3, 60, 900, False))
+            self.assertEqual(saved["next_run_at"], task["next_run_at"])
+            invalid_policies: tuple[dict[str, Any], ...] = (
+                {"retry_on_timeout": 1}, {"retry_max_retries": True}, {"retry_max_seconds": 59},
+            )
+            for bad in invalid_policies:
+                with self.subTest(bad=bad):
+                    rejected = SimpleNamespace(run_model=lambda _: SimpleNamespace(data={**draft, **bad}))
+                    with self.assertRaises(AgentOutputError):
+                        plan_time(rejected, input_data)
+                    with self.assertRaises(CronValidationError):
+                        run("update", task_id=task["task_id"], context=context, **bad)
+            self.assertEqual(run("get", task_id=task["task_id"], context=context)["task"], saved)
+
     def test_manifest_and_instruction_contract_are_updated(self) -> None:
         manifest = parse_plugin_manifest(
             PROJECT_ROOT / "plugins" / "task_time" / "SKILL.md",

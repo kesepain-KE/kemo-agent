@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
+from shutil import copy2
+from tempfile import mkdtemp
 import threading
 import uuid
 from datetime import date, datetime, timezone
@@ -19,10 +22,21 @@ from run.infra import BoundedReadCache
 BEIJING = ZoneInfo("Asia/Shanghai")
 TASK_ID_RE = re.compile(r"^cron_[0-9a-f]{8}$")
 TASK_STATUSES = frozenset({
-    "enabled", "paused", "running", "completed", "failed", "cancelled", "timed_out",
+    "enabled", "paused", "running", "completed", "failed", "cancelled", "timed_out", "retry_wait",
 })
-UNSCHEDULED_STATUSES = frozenset({"completed", "cancelled", "timed_out"})
+UNSCHEDULED_STATUSES = frozenset({"completed", "cancelled", "timed_out", "failed"})
 MAX_CRON_TIMEOUT_SECONDS = 86400
+CRON_SCHEMA_VERSION = 2
+CRON_RETRY_DEFAULTS = {
+    "retry_max_retries": 0, "retry_initial_seconds": 60,
+    "retry_max_seconds": 900, "retry_on_timeout": False,
+}
+CRON_RETRY_LIMITS = {
+    "retry_max_retries": (0, 10), "retry_initial_seconds": (1, 3600), "retry_max_seconds": (1, 86400),
+}
+CRON_ATTEMPT_FIELDS = ("occurrence_id", "attempt_id", "retry_attempts", "retry_at", "last_failure")
+CRON_FAILURE_TEXT = frozenset({"category", "code", "phase", "exception_type", "retryable_origin", "status", "terminal_event"})
+CRON_FAILURE_FLAGS = frozenset({"retryable", "cancelled", "retry_exhausted", "retry_budget_exhausted"})
 TASK_TYPES = frozenset({"once", "daily", "weekly", "monthly", "recurring"})
 MAX_USER_TASKS = 100
 SYSTEM_EXEC_MODE = "system"
@@ -102,12 +116,34 @@ def cron_timeout_fields(
     return {key: previous[key] for key in ("timeout", "no_timeout") if key in previous}
 
 
+def cron_retry_fields(
+    change: dict[str, Any], *, current: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    previous = current or {}
+    result = {key: change.get(key, previous.get(key, default)) for key, default in CRON_RETRY_DEFAULTS.items()}
+    for key, (minimum, maximum) in CRON_RETRY_LIMITS.items():
+        value = result[key]
+        if type(value) is not int or not minimum <= value <= maximum:
+            raise CronValidationError(f"{key} 必须是 {minimum} 到 {maximum} 的整数")
+    if result["retry_max_seconds"] < result["retry_initial_seconds"]:
+        raise CronValidationError("retry_max_seconds 不能小于 retry_initial_seconds")
+    if type(result["retry_on_timeout"]) is not bool:
+        raise CronValidationError("retry_on_timeout 必须是布尔值")
+    return result
+
+
 def now_beijing() -> str:
     return datetime.now(BEIJING).isoformat()
 
 
 def _generate_task_id() -> str:
     return f"cron_{uuid.uuid4().hex[:8]}"
+
+
+def _valid_task_id(task_id: Any, system: bool) -> bool:
+    return isinstance(task_id, str) and bool(
+        TASK_ID_RE.fullmatch(task_id) or system and SYSTEM_TASK_ID_RE.fullmatch(task_id)
+    )
 
 
 def _task_dir(root: Path, user: str, *, system: bool = False) -> Path:
@@ -143,12 +179,12 @@ def _beijing_iso(value: Any, *, field: str, allow_empty: bool = False) -> str:
         raw = raw[:-1] + "+00:00"
     try:
         parsed = datetime.fromisoformat(raw)
-    except ValueError as exc:
+        # 旧数据中的无时区时间按 UTC 解释；新写入始终转为北京时间。
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(BEIJING).isoformat()
+    except (ValueError, OverflowError) as exc:
         raise CronValidationError(f"{field} 不是有效 ISO 时间：{value!r}") from exc
-    # 旧数据中的无时区时间按 UTC 解释；新写入始终转为北京时间。
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(BEIJING).isoformat()
 
 
 def _calendar_date(value: Any, *, field: str) -> str:
@@ -184,29 +220,61 @@ def _clock_values(data: dict[str, Any]) -> tuple[str, ...]:
     return tuple(normalized)
 
 
+def _validate_retry_state(task: dict[str, Any]) -> None:
+    if type(task.get("schema_version")) is not int or task["schema_version"] != CRON_SCHEMA_VERSION:
+        raise CronValidationError("用户定时任务需要 V2 schema")
+    if not CRON_RETRY_DEFAULTS.keys() <= task.keys():
+        raise CronValidationError("用户定时任务缺少重试配置")
+    cron_retry_fields(task)
+    attempts = task.get("retry_attempts")
+    if type(attempts) is not int or not 0 <= attempts <= CRON_RETRY_LIMITS["retry_max_retries"][1]:
+        raise CronValidationError("retry_attempts 无效")
+    for key in ("occurrence_id", "attempt_id"):
+        if key in task and (not isinstance(task[key], str) or not re.fullmatch(r"[0-9a-f]{32}", task[key])):
+            raise CronValidationError(f"{key} 无效")
+    retry_at = task.get("retry_at")
+    waiting = task["status"] == "retry_wait"
+    if retry_at != _beijing_iso(retry_at, field="retry_at", allow_empty=not waiting) or (not waiting and retry_at):
+        raise CronValidationError("retry_at 只用于等待重试，且必须使用北京时间")
+    failure = task.get("last_failure")
+    if failure is not None:
+        if not isinstance(failure, dict) or set(failure) - (CRON_FAILURE_TEXT | CRON_FAILURE_FLAGS | {"status_code", "occurred_at"}):
+            raise CronValidationError("last_failure 包含未知字段")
+        for key in CRON_FAILURE_TEXT & failure.keys():
+            if not isinstance(failure[key], str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", failure[key]):
+                raise CronValidationError(f"last_failure.{key} 无效")
+        for key in CRON_FAILURE_FLAGS & failure.keys():
+            if type(failure[key]) is not bool:
+                raise CronValidationError(f"last_failure.{key} 必须是布尔值")
+        if "status_code" in failure and (type(failure["status_code"]) is not int or not 100 <= failure["status_code"] <= 599):
+            raise CronValidationError("last_failure.status_code 无效")
+        occurred_at = failure.get("occurred_at")
+        if occurred_at != _beijing_iso(occurred_at, field="last_failure.occurred_at"):
+            raise CronValidationError("last_failure.occurred_at 必须使用北京时间")
+    if waiting and (attempts >= task["retry_max_retries"] or not task.get("occurrence_id") or not task.get("attempt_id")
+                    or not failure or failure.get("retryable") is not True):
+        raise CronValidationError("等待重试需要有效执行代际、可重试失败和剩余次数")
+
+
 def _validate_task(data: dict[str, Any], *, system: bool | None = None) -> None:
     if not isinstance(data, dict):
         raise CronValidationError("任务必须是 JSON 对象")
     system_mode = bool(system) if system is not None else data.get("exec_mode") == SYSTEM_EXEC_MODE
     task_id = data.get("task_id")
-    valid_task_id = (
-        isinstance(task_id, str)
-        and (TASK_ID_RE.fullmatch(task_id) or (system_mode and SYSTEM_TASK_ID_RE.fullmatch(task_id)))
-    )
-    if not valid_task_id:
+    if not _valid_task_id(task_id, system_mode):
         raise CronValidationError(f"task_id 无效：{task_id!r}")
     required_fields = ("title",) if system_mode else ("title", "prompt", "user")
     for field in required_fields:
         if not isinstance(data.get(field), str) or not data[field].strip():
             raise CronValidationError(f"{field} 不能为空")
     task_type = data.get("type")
-    if task_type not in TASK_TYPES:
+    if not isinstance(task_type, str) or task_type not in TASK_TYPES:
         raise CronValidationError(f"type 无效：{task_type!r}")
     status = data.get("status")
-    if status not in TASK_STATUSES:
+    if not isinstance(status, str) or status not in TASK_STATUSES:
         raise CronValidationError(f"任务状态无效：{status!r}")
     exec_mode = data.get("exec_mode")
-    if exec_mode not in (EXEC_MODES | {SYSTEM_EXEC_MODE}):
+    if not isinstance(exec_mode, str) or exec_mode not in EXEC_MODES:
         raise CronValidationError(f"exec_mode 无效：{exec_mode!r}")
     if system_mode and exec_mode != SYSTEM_EXEC_MODE:
         raise CronValidationError("系统任务必须使用 system 执行模式")
@@ -214,8 +282,12 @@ def _validate_task(data: dict[str, Any], *, system: bool | None = None) -> None:
         action = data.get("action")
         if not isinstance(action, str) or not action.strip():
             raise CronValidationError("系统任务需要非空 action")
+        if status == "retry_wait":
+            raise CronValidationError("系统维护任务不使用用户定时任务的重试状态")
     elif exec_mode == SYSTEM_EXEC_MODE:
         raise CronValidationError("system 执行模式只能用于系统任务")
+    else:
+        _validate_retry_state(data)
     if task_type == "recurring":
         interval = data.get("interval_seconds")
         if isinstance(interval, bool) or not isinstance(interval, int) or interval < 1:
@@ -265,7 +337,7 @@ def _validate_task(data: dict[str, Any], *, system: bool | None = None) -> None:
     if (
         max_runs is not None
         and successful_runs >= max_runs
-        and status in {"enabled", "paused", "failed"}
+        and status in {"enabled", "paused", "failed", "retry_wait"}
     ):
         raise CronValidationError("达到 max_runs 的任务必须是 completed 状态")
 
@@ -296,6 +368,7 @@ def _validate_task(data: dict[str, Any], *, system: bool | None = None) -> None:
         allowed.add("action")
     else:
         allowed.update(("timeout", "no_timeout"))
+        allowed.update(("schema_version", *CRON_RETRY_DEFAULTS, *CRON_ATTEMPT_FIELDS))
     if task_type == "recurring":
         allowed.add("interval_seconds")
     elif task_type in {"daily", "weekly", "monthly"}:
@@ -334,13 +407,19 @@ def normalize_task(
     timeout: int | None = None,
     no_timeout: bool = False,
     last_stop_reason: str = "",
+    retry_max_retries: int = 0,
+    retry_initial_seconds: int = 60,
+    retry_max_seconds: int = 900,
+    retry_on_timeout: bool = False,
+    attempt_fields: dict[str, Any] | None = None,
+    current: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """构造仅包含精简 schema 字段的任务。"""
     now = now_beijing()
     if (
         max_runs is not None
         and successful_runs == max_runs
-        and status in {"enabled", "paused", "failed"}
+        and status in {"enabled", "paused", "failed", "retry_wait"}
     ):
         status = "completed"
         next_run_at = ""
@@ -388,6 +467,13 @@ def normalize_task(
         task["last_stop_reason"] = last_stop_reason
     if exec_mode == SYSTEM_EXEC_MODE:
         task["action"] = action or ""
+    else:
+        settings = {"retry_max_retries": retry_max_retries, "retry_initial_seconds": retry_initial_seconds,
+                    "retry_max_seconds": retry_max_seconds, "retry_on_timeout": retry_on_timeout}
+        task.update(schema_version=CRON_SCHEMA_VERSION, retry_attempts=0, retry_at="")
+        task.update(cron_retry_fields(settings))
+        if attempt_fields:
+            task.update({key: attempt_fields[key] for key in CRON_ATTEMPT_FIELDS if key in attempt_fields})
     if type == "recurring":
         task["interval_seconds"] = 60 if interval_seconds is None else interval_seconds
     elif type in {"daily", "weekly", "monthly"}:
@@ -399,6 +485,9 @@ def normalize_task(
             task["weekdays"] = sorted(set(weekdays or [1]))
         elif type == "monthly":
             task["month_days"] = sorted(set(month_days or [1]))
+    if current is not None:
+        from cron.schedule import reconcile_user_edit
+        reconcile_user_edit(current, task)
     _validate_task(task)
     return task
 
@@ -407,7 +496,7 @@ def _migrate_task(data: dict[str, Any], *, fallback_user: str) -> dict[str, Any]
     """将旧嵌套 schema 或不规范时间转换为当前精简 schema。"""
     schedule = (checked_361 if isinstance(checked_361 := data.get("schedule"), dict) else {})
     task_type = str(data.get("type") or schedule.get("type") or "recurring")
-    status = str(data.get("status") or "enabled")
+    status = str(data.get("status", "enabled"))
     last_stop_reason = str(data.get("last_stop_reason") or "")
     next_run_at = data.get("next_run_at") or schedule.get("start_at") or (
         "" if status in UNSCHEDULED_STATUSES
@@ -446,6 +535,8 @@ def _migrate_task(data: dict[str, Any], *, fallback_user: str) -> dict[str, Any]
         timeout=data.get("timeout"),
         no_timeout=data.get("no_timeout", False),
         last_stop_reason=last_stop_reason,
+        attempt_fields={"attempt_id": value} if isinstance(value := data.get("attempt_id"), str)
+        and re.fullmatch(r"[0-9a-f]{32}", value) else None,
     )
 
 
@@ -472,6 +563,8 @@ class CronStore:
         self._lock = _store_lock(self.root, lock_user)
 
     def _path(self, task_id: str) -> Path:
+        if not _valid_task_id(task_id, self._system):
+            raise CronNotFoundError("定时任务 ID 无效")
         return self._dir / f"{task_id}.json"
 
     def _with_runtime(self, task: dict[str, Any]) -> dict[str, Any]:
@@ -482,21 +575,73 @@ class CronStore:
             task,
         )
 
+    def _backup_before_v2(self) -> None:
+        backup = self._dir / ".before-v2"
+        if backup.is_dir():
+            return
+        stage = Path(mkdtemp(prefix=".before-v2-", dir=self._dir))
+        for original in self._dir.glob("cron_*.json"):
+            copy2(original, stage / original.name)
+        stage.rename(backup)
+
+    def cleanup_legacy_system_tasks(self) -> int:
+        """Back up the user directory before removing obsolete system definitions."""
+        with self._lock:
+            obsolete = []
+            for path in self._dir.glob("cron_*.json"):
+                try:
+                    data = json.loads(path.read_text("utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if isinstance(data, dict) and data.get("system_key"):
+                    obsolete.append(path)
+            if obsolete:
+                self._backup_before_v2()
+            for path in obsolete:
+                path.unlink()
+            return len(obsolete)
+
     def _load(self, path: Path, *, migrate: bool = True, include_runtime: bool = True) -> dict[str, Any]:
         try:
             data = json.loads(path.read_text("utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, ValueError) as exc:
             raise CronError(f"任务文件损坏：{path.stem}（{exc}）") from exc
         if not isinstance(data, dict):
             raise CronError(f"任务文件损坏：{path.stem}（根节点不是对象）")
+        version = data.get("schema_version")
+        if not self._system and version is not None and (
+            type(version) is not int or version not in {1, CRON_SCHEMA_VERSION}
+        ):
+            raise CronValidationError(f"不支持的 Cron schema：{version!r}")
         try:
             _validate_task(data, system=self._system)
             return self._with_runtime(data) if include_runtime else data
         except CronValidationError:
-            if not migrate:
+            if not migrate or (not self._system and version == CRON_SCHEMA_VERSION):
                 raise
-        migrated = _migrate_task(data, fallback_user=self.user)
+        migrated = None
+        if not self._system:
+            # V1 has no retry authority, even if fields with these names were present.
+            if data.get("status") == "retry_wait":
+                raise CronValidationError("旧定时任务不能恢复未知来源的重试")
+            flat = {**data, **CRON_RETRY_DEFAULTS, "schema_version": CRON_SCHEMA_VERSION,
+                    "retry_attempts": 0, "retry_at": ""}
+            flat.pop("last_failure", None)
+            flat.pop("occurrence_id", None)
+            try:
+                _validate_task(flat, system=False)
+            except CronValidationError:
+                pass  # Legacy nested schedules still need normalization.
+            else:
+                migrated = flat
+        if migrated is None:
+            try:
+                migrated = _migrate_task(data, fallback_user=self.user)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise CronValidationError(f"无法迁移定时任务：{path.stem}（{type(exc).__name__}）") from exc
         _validate_task(migrated, system=self._system)
+        if not self._system:
+            self._backup_before_v2()
         _atomic_write(path, migrated)
         return self._with_runtime(migrated) if include_runtime else migrated
 
@@ -596,16 +741,21 @@ class CronStore:
             for path in sorted(self._dir.glob(pattern), key=lambda item: item.name):
                 try:
                     data = self._load(path)
-                except (CronError, CronValidationError):
+                    if data.get("status") != "running":
+                        continue
+                    data["status"] = "paused"
+                    data["last_stop_reason"] = "interrupted_pending_confirmation"
+                    data.setdefault("attempt_id", uuid.uuid4().hex)
+                    data["next_run_at"] = ""
+                    if not self._system:
+                        data.update(retry_at="", retry_attempts=0)
+                    _validate_task(data, system=self._system)
+                    _atomic_write(path, data)
+                except (CronError, OSError) as exc:
+                    logging.getLogger(__name__).warning(
+                        "定时任务恢复失败，已跳过 %s/%s（%s）", self.user, path.stem, type(exc).__name__,
+                    )
                     continue
-                if data.get("status") != "running":
-                    continue
-                data["status"] = "paused"
-                data["last_stop_reason"] = "interrupted_pending_confirmation"
-                data.setdefault("attempt_id", uuid.uuid4().hex)
-                data["next_run_at"] = ""
-                _validate_task(data, system=self._system)
-                _atomic_write(path, data)
                 clear_cron_runtime(self.root, self.user, self._system, str(data["task_id"]))
                 recovered.append(str(data.get("task_id") or path.stem))
         return recovered

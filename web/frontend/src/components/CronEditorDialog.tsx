@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { TimerReset } from 'lucide-react'
 import type { CronTaskSummary } from '../types/api'
 import { CRON_TIMEOUT_ERROR, MAX_CRON_TIMEOUT_SECONDS, cronTimeoutMode, cronTimeoutPatch, type CronTimeoutMode } from '../cronTimeout'
+import { CRON_RETRY_NOTICE, cronRetryDraft, cronRetryNumbers, cronRetryPatch } from '../cronRetry'
 import { GlobalConfirmDialog } from './GlobalConfirmDialog'
 
 const list = (text: string) => [...new Set(text.split(/[,，\s]+/).filter(Boolean).map(Number))].sort((a, b) => a - b)
@@ -33,6 +34,7 @@ export function CronEditorDialog({ task, pending, error, onSave, onClose }: {
   const [max, setMax] = useState(task?.max_runs ? String(task.max_runs) : '')
   const [timeoutMode, setTimeoutMode] = useState(() => cronTimeoutMode(task))
   const [seconds, setSeconds] = useState(task?.timeout?.toString() || '')
+  const [retry, setRetry] = useState(() => cronRetryDraft(task))
   const [validation, setValidation] = useState('')
   const submit = async () => {
     const body: Record<string, unknown> = { title: title.trim(), type }
@@ -40,18 +42,23 @@ export function CronEditorDialog({ task, pending, error, onSave, onClose }: {
     if (max && (!Number.isInteger(Number(max)) || Number(max) < 1)) { setValidation('最大成功执行次数必须是大于等于 1 的整数，或留空表示不限。'); return }
     const timeout = cronTimeoutPatch(timeoutMode, seconds, task)
     if (timeout === null) { setValidation(tr(CRON_TIMEOUT_ERROR)); return }
+    const retryFields = cronRetryPatch(retry, task)
+    if (typeof retryFields === 'string') { setValidation(tr(retryFields)); return }
     if (type === 'recurring' && (!Number.isInteger(Number(interval)) || Number(interval) < 60)) { setValidation('重复间隔不能小于 60 秒'); return }
     if (!task || prompt.trim()) body.prompt = prompt
     if (type === 'once') {
-      const unscheduled = task?.type === 'once' && ['completed', 'cancelled', 'timed_out'].includes(task.status)
+      const unscheduled = task?.type === 'once' && (['completed', 'failed', 'cancelled', 'timed_out'].includes(task.status) ||
+        task.status === 'paused' && !task.next_run_at)
       if (!next && !unscheduled) { setValidation('请选择单次执行时间'); return }
-      if (next) body.next_run_at = `${next}:00+08:00`
+      if (next && (task?.type !== 'once' || next !== beijingDateTimeInput(task.next_run_at))) {
+        body.next_run_at = `${next}:00+08:00`
+      }
     } else {
       if (type === 'recurring') body.interval_seconds = Number(interval)
       else {
         const values = [...new Set(times.split(/[,，\s]+/).filter(Boolean))].sort()
         if (!values.length || values.some(time => !/^([01]\d|2[0-3]):[0-5]\d$/.test(time))) { setValidation('执行时刻应为 HH:MM，多个以逗号分隔'); return }
-        if (values.length === 1) body.time = values[0]
+        if (values.length === 1 && !(type === task?.type && task.times?.length === 1)) body.time = values[0]
         else body.times = values
         if (type === 'weekly' || type === 'monthly') {
           const values = list(days)
@@ -65,7 +72,7 @@ export function CronEditorDialog({ task, pending, error, onSave, onClose }: {
       body.max_runs = max ? Number(max) : null
     }
     setValidation('')
-    await onSave({ ...body, ...timeout })
+    await onSave({ ...body, ...timeout, ...retryFields })
   }
   const fieldStyle = { display: 'grid', gap: 6 } as const
   return <GlobalConfirmDialog open title={task ? '编辑定时任务' : '新建定时任务'} icon={<TimerReset size={22} />}
@@ -93,6 +100,19 @@ export function CronEditorDialog({ task, pending, error, onSave, onClose }: {
       {timeoutMode === 'custom' && <label style={fieldStyle}>{tr('时限秒数')}
         <input type="number" min={1} max={MAX_CRON_TIMEOUT_SECONDS} step={1} value={seconds} onChange={e => setSeconds(e.target.value)} />
       </label>}
+      <fieldset style={fieldStyle}>
+        <legend>{tr('失败重试')}</legend>
+        {cronRetryNumbers.map(([key, label, min, max], i) => (i === 0 || Number(retry.retry_max_retries) > 0) &&
+          <label key={key} style={fieldStyle}>{tr(label)}
+            <input type="number" min={min} max={max} step={1} value={retry[key]}
+              onChange={e => setRetry({ ...retry, [key]: e.target.value })} />
+          </label>)}
+        {Number(retry.retry_max_retries) > 0 && <>
+          <label><input type="checkbox" checked={retry.retry_on_timeout}
+            onChange={e => setRetry({ ...retry, retry_on_timeout: e.target.checked })} /> {tr('超时后重试')}</label>
+          <small>{tr(CRON_RETRY_NOTICE)}</small>
+        </>}
+      </fieldset>
     </div>}
     error={validation || error} pending={pending} confirmLabel={tr("保存")} pendingLabel={tr("正在保存…")}
     onCancel={onClose} onConfirm={() => { void submit().catch(() => undefined) }} />

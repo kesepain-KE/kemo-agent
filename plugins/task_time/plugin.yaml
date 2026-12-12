@@ -85,11 +85,30 @@ input_schema:
     clear_timeout:
       type: boolean
       description: update 时清除任务级超时设置，恢复继承全局默认
+    retry_max_retries:
+      type: integer
+      minimum: 0
+      maximum: 10
+      description: 额外执行次数，默认 0。仅按用户明确要求开启；重试会重新执行任务，可能重复产生副作用。
+    retry_initial_seconds:
+      type: integer
+      minimum: 1
+      maximum: 3600
+      description: 首次重试等待秒数，默认 60。
+    retry_max_seconds:
+      type: integer
+      minimum: 1
+      maximum: 86400
+      description: 指数退避封顶秒数，默认 900，不小于首次间隔。
+    retry_on_timeout:
+      type: boolean
+      description: 是否在任务超时且执行已确认退出后重试，默认关闭。
     status:
       type: string
       enum:
       - enabled
       - paused
+      - cancelled
       description: update 可设置的任务状态
     query:
       type: string
