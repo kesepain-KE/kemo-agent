@@ -18,5 +18,11 @@ uvicorn>=0.27.0,<0.52.0
 tavily-python>=0.7.0,<0.8.0
 psutil>=5.9.0,<8.0.0
 
+# Pin transitive runtime inputs used by the verified offline license snapshot.
+filelock==4.4.2
+huggingface-hub==2.6.0
+idna==3.21
+regex==2026.12.8
+
 # SQLite FTS5/simple 使用 Python SQLite 扩展加载能力和随包携带的原生库，
 # 不需要额外的 pip 分词包；系统运行库要求见 run/infra/sqlite_simple/README.md。
