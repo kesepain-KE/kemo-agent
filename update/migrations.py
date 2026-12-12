@@ -39,14 +39,7 @@ class DatabaseBackups:
     dry_run: bool = False
 
 
-def backup_runtime_databases(*, root: Path = ROOT, dry_run: bool) -> DatabaseBackups:
-    """Finish all per-database snapshots before any update initialization.
-
-    This is not a cross-database transaction snapshot. Updates must already
-    have stopped application writers. Never prune these recovery artifacts.
-    """
-
-    root = root.resolve()
+def runtime_database_paths(root: Path) -> tuple[Path, ...]:
     paths = [
         user / relative
         for user in _user_directories(root)
@@ -59,6 +52,13 @@ def backup_runtime_databases(*, root: Path = ROOT, dry_run: bool) -> DatabaseBac
     log_path = root / "runtime/logs.sqlite3"
     if log_path.is_file():
         paths.append(log_path)
+    return tuple(paths)
+
+
+def backup_runtime_databases(*, root: Path = ROOT, dry_run: bool) -> DatabaseBackups:
+    """Finish all SQLite snapshots before initialization, with writers stopped."""
+    root = root.resolve()
+    paths = runtime_database_paths(root)
     if dry_run:
         print(f"[dry-run] 将在初始化前使用 SQLite backup API 备份 {len(paths)} 个现有数据库")
         return DatabaseBackups(root, None, dry_run=True)

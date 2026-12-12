@@ -368,6 +368,19 @@ def main(argv, *, on_ready):
         self.assertEqual(result.version, '1.3.0')
         self.assertEqual(result.checksum, digest(archive.read_bytes()))
 
+    def test_release_must_include_global_config_and_stale_cleanup_keeps_it(self):
+        name = 'config/global_config.yaml'
+        old = self.install()
+        original = (self.root / name).read_bytes()
+        bundle = self.bundle('1.3.1')
+        del bundle.files[name]
+        archive = self.base / 'missing-config.zip'
+        with self.assertRaisesRegex(DeployError, 'Release missing required file: config/global_config.yaml'):
+            write_bundle(bundle.files, bundle.version, archive)
+        changes, _ = sync.plan(self.root, bundle, self.doc, old)
+        self.assertNotIn(name, [change.name for change in changes])
+        self.assertEqual((self.root / name).read_bytes(), original)
+
     def test_bundle_installs_the_bundled_fd_as_executable_on_unix(self):
         unix = 'run/infra/fd_assets/linux-x64/fd'
         win = 'run/infra/fd_assets/windows-x64/fd.exe'

@@ -104,7 +104,10 @@ def npm_inventory(installed: Path):
     if packages[''].get('dependencies') != project.get('dependencies'):
         raise DeployError('Frontend package.json production dependencies do not match the lock')
     closure = npm_closure(packages, project['dependencies'])
-    required = {path for path, row in packages.items() if path and not row.get('dev') and not row.get('optional')}
+    required = {
+        path for path, row in packages.items()
+        if path and not any(row.get(flag) for flag in ('dev', 'optional', 'devOptional'))
+    }
     if closure != required:
         raise DeployError('npm production closure differs from the lock classification: ' + ', '.join(sorted(closure ^ required)))
     rows, audit = [], []

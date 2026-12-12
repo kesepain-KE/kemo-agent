@@ -99,6 +99,8 @@ def test_core_cli_completes_database_backups_before_all_initializers(tmp_path):
     from unittest.mock import Mock
     from update import cli
     from update.constants import MODULES
+    from update.file_plan import FilePlan
+    from update.wizard_engine import UpdatePlan
 
     originals = setup_databases(tmp_path)
     version = {
@@ -108,6 +110,13 @@ def test_core_cli_completes_database_backups_before_all_initializers(tmp_path):
     events = []
     real_backup = migrations.backup_runtime_databases
     prepared = []
+    source = Path(__file__).resolve().parents[2]
+    plan = UpdatePlan(
+        tmp_path, source, "offline-test", "1.0.0", "1.0.0", ("core",),
+        FilePlan(tmp_path), None,
+        tuple(db_path(tmp_path, kind).relative_to(tmp_path).as_posix() for kind in KINDS),
+        False, True, (), (), {},
+    )
 
     def backup(**kwargs):
         result = real_backup(**kwargs)
@@ -131,15 +140,12 @@ def test_core_cli_completes_database_backups_before_all_initializers(tmp_path):
             _print_platform_warning=Mock(),
             load_local_version_document=Mock(return_value=version),
             load_remote_version_document=Mock(return_value=version),
-            should_update=Mock(return_value=True),
             require_commands=Mock(),
             require_stopped_runtime=Mock(),
-            clone_latest=Mock(return_value=Path(__file__).resolve().parents[2]),
+            clone_latest=Mock(return_value=source),
             load_source_version_document=Mock(return_value=version),
             source_revision=Mock(return_value="offline-test"),
-            run_modules=Mock(return_value=[{
-                "module": "core", "status": "ok", "details": [], "warnings": [],
-            }]),
+            prepare_plan=Mock(return_value=plan),
             refresh_dependencies=Mock(),
             finalize_version_document=Mock(),
         ),
@@ -148,7 +154,7 @@ def test_core_cli_completes_database_backups_before_all_initializers(tmp_path):
         patch.object(cli, "initialize_user_memory_databases", side_effect=initialize("memory")),
         patch.object(cli, "initialize_runtime_state_databases", side_effect=initialize("runtime")),
     ):
-        assert cli.main(["--module", "core", "--yes"], root=tmp_path) == 0
+        assert cli.main(["--module", "core", "--yes", "--force"], root=tmp_path) == 0
     assert events == ["backup_complete", "skeleton", "memory", "runtime"]
 
 

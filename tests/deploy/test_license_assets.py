@@ -22,7 +22,7 @@ try:
 finally:
     sys.path.remove(str(ROOT / 'deploy'))
 
-VERSION = '2.1.0'
+VERSION = '2.2.0'
 BODY = 'texts/vendored-example.txt'
 ASSET = 'provider/assets/example.bin'
 
@@ -127,6 +127,7 @@ def test_pack_writes_identical_release_bytes_for_all_channels_only_when_reviewed
     files = candidate(pending=pending)
     files.update({
         'version.json': json_bytes({'version': VERSION}),
+        'config/global_config.yaml': b'{}\n',
         'start_web.py': b'# fixture',
         'setup.py': b'# fixture',
         'deploy/deploy.py': b'# fixture',

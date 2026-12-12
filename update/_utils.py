@@ -12,11 +12,14 @@ import sys
 import tempfile
 import urllib.request
 from pathlib import Path
-from typing import Iterable
+from typing import TYPE_CHECKING, Iterable, Iterator
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 
 ROOT = Path(__file__).resolve().parent.parent
+
+if TYPE_CHECKING:
+    from .file_plan import FilePlan
 
 
 class UpdateError(RuntimeError):
@@ -300,25 +303,28 @@ def write_yaml_atomic(path: Path, data: dict) -> None:
 
 def write_json_atomic(path: Path, data: dict) -> None:
     """Write a JSON object atomically without exposing a partial manifest."""
+    write_bytes_atomic(path, (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode())
+
+
+def write_bytes_atomic(path: Path, data: bytes, *, mode: int | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_name = ""
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            newline="\n",
+            mode="wb",
             dir=path.parent,
             prefix=f".{path.name}.",
             suffix=".tmp",
             delete=False,
         ) as handle:
             temporary_name = handle.name
-            json.dump(data, handle, ensure_ascii=False, indent=2)
-            handle.write("\n")
+            handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
+        if mode is not None:
+            os.chmod(temporary_name, mode)
         os.replace(temporary_name, path)
-    except Exception:
+    except BaseException:
         if temporary_name:
             try:
                 Path(temporary_name).unlink(missing_ok=True)
@@ -389,7 +395,7 @@ def _parse_excludes(excludes: Iterable[str]) -> tuple[set[str], set[str]]:
     directories: set[str] = set()
     files: set[str] = set()
     for pattern in excludes:
-        normalized = pattern.replace("\\", "/")
+        normalized = os.path.normcase(pattern).replace("\\", "/")
         if normalized.startswith("./"):
             normalized = normalized[2:]
         if normalized.endswith("/"):
@@ -400,7 +406,7 @@ def _parse_excludes(excludes: Iterable[str]) -> tuple[set[str], set[str]]:
 
 
 def _is_excluded(rel: str, dir_patterns: set[str], file_patterns: set[str]) -> bool:
-    normalized = rel.replace("\\", "/")
+    normalized = os.path.normcase(rel).replace("\\", "/")
     if normalized.startswith("./"):
         normalized = normalized[2:]
     if normalized in file_patterns:
@@ -412,6 +418,7 @@ def _is_excluded(rel: str, dir_patterns: set[str], file_patterns: set[str]) -> b
         return True
     for pattern in dir_patterns:
         if "/" in pattern:
+            pattern = pattern.lstrip("/")
             if normalized == pattern or normalized.startswith(pattern + "/"):
                 return True
         elif pattern in parts:
@@ -426,6 +433,18 @@ def _short(path: Path) -> str:
         return str(path)
 
 
+def walk_tree(root: Path, excludes: Iterable[str]) -> Iterator[tuple[Path, list[Path]]]:
+    patterns = _parse_excludes(excludes)
+    for parent, dirs, files in os.walk(root):
+        directory = Path(parent)
+        dirs[:] = sorted(name for name in dirs if not _is_excluded(
+            (directory / name).relative_to(root).as_posix(), *patterns,
+        ))
+        yield directory, [directory / name for name in sorted(files) if not _is_excluded(
+            (directory / name).relative_to(root).as_posix(), *patterns,
+        )]
+
+
 def _walk_sync(
     source: Path,
     target: Path,
@@ -433,6 +452,7 @@ def _walk_sync(
     dir_patterns: set[str],
     file_patterns: set[str],
     dry_run: bool,
+    plan: FilePlan | None,
 ) -> None:
     for root, dirs, files in os.walk(str(source)):
         root_path = Path(root)
@@ -454,14 +474,7 @@ def _walk_sync(
             relative_file = f"{relative}/{filename}" if relative else filename
             if _is_excluded(relative_file, dir_patterns, file_patterns):
                 continue
-            source_file = root_path / filename
-            target_file = target_dir / filename
-            if target_file.is_file() and tree_digest(source_file) == tree_digest(target_file):
-                continue
-            if dry_run:
-                print(f"[dry-run]  复制  {_short(source_file)} -> {_short(target_file)}")
-            else:
-                shutil.copy2(source_file, target_file, follow_symlinks=False)
+            copy_file_safe(root_path / filename, target_dir / filename, dry_run=dry_run, plan=plan)
 
 
 def _walk_delete(
@@ -471,6 +484,7 @@ def _walk_delete(
     dir_patterns: set[str],
     file_patterns: set[str],
     dry_run: bool,
+    plan: FilePlan | None,
 ) -> None:
     if not target.is_dir():
         return
@@ -487,14 +501,18 @@ def _walk_delete(
                 continue
             if not (source / relative_file).exists():
                 target_file = root_path / filename
-                if dry_run:
+                if plan is not None:
+                    plan.delete(target_file)
+                elif dry_run:
                     print(f"[dry-run]  删除  {_short(target_file)}")
                 else:
                     target_file.unlink()
         if relative and not _is_excluded(relative, dir_patterns, file_patterns):
             if not (source / relative).exists():
                 try:
-                    if dry_run:
+                    if plan is not None:
+                        plan.remove_empty(root_path)
+                    elif dry_run:
                         print(f"[dry-run]  删除目录  {_short(root_path)}")
                     else:
                         root_path.rmdir()
@@ -509,20 +527,25 @@ def sync_directory(
     delete: bool = False,
     excludes: Iterable[str] = (),
     dry_run: bool = False,
+    plan: FilePlan | None = None,
 ) -> None:
     if not source.is_dir():
         raise UpdateError(f"源目录不存在: {source}")
+    if plan is not None:
+        excludes = (*excludes, "__pycache__/")
     directory_patterns, file_patterns = _parse_excludes(excludes)
     action = "同步 (含删除)" if delete else "同步"
-    print(f"  {action}  {_short(source)} -> {_short(target)}")
-    if not dry_run:
+    if plan is None:
+        print(f"  {action}  {_short(source)} -> {_short(target)}")
+    if not dry_run and plan is None:
         target.mkdir(parents=True, exist_ok=True)
     _walk_sync(
         source,
         target,
         dir_patterns=directory_patterns,
         file_patterns=file_patterns,
-        dry_run=dry_run,
+        dry_run=dry_run or plan is not None,
+        plan=plan,
     )
     if delete:
         _walk_delete(
@@ -531,13 +554,18 @@ def sync_directory(
             dir_patterns=directory_patterns,
             file_patterns=file_patterns,
             dry_run=dry_run,
+            plan=plan,
         )
 
 
-def copy_file_safe(source: Path, target: Path, *, dry_run: bool = False) -> bool:
+def copy_file_safe(
+    source: Path, target: Path, *, dry_run: bool = False, plan: FilePlan | None = None
+) -> bool:
     """Copy one file if it exists and differs, returning whether it changed."""
     if not source.is_file():
         return False
+    if plan is not None:
+        return plan.copy(source, target)
     if target.is_file() and tree_digest(source) == tree_digest(target):
         return False
     if dry_run:
@@ -580,6 +608,7 @@ def sync_directory_except(
     *,
     delete: bool = True,
     dry_run: bool = False,
+    plan: FilePlan | None = None,
 ) -> None:
     """Synchronize a directory while preserving selected relative paths."""
     sync_directory(
@@ -588,6 +617,7 @@ def sync_directory_except(
         delete=delete,
         excludes=except_relative,
         dry_run=dry_run,
+        plan=plan,
     )
 
 

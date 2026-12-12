@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-import copy
 import difflib
-import json
 from pathlib import Path
 import yaml
+from .file_plan import FilePlan
 
 from ._utils import (
     UpdateError,
     ask_choice,
-    compare_versions,
     copy_file_safe,
     paths_differ,
     redact_json,
@@ -23,6 +21,7 @@ from ._utils import (
     write_yaml_atomic,
     yellow,
 )
+from .config_defaults import merge_remote_defaults, migrate_global_config_defaults
 from .constants import KEMO_BRIDGE_EXPAND
 
 
@@ -242,20 +241,6 @@ def _yaml_diff(source: Path, target: Path) -> str:
     )
 
 
-def _merge_remote_defaults(source: object, target: object) -> object:
-    """Add remote defaults recursively while preserving every local value."""
-
-    if not isinstance(source, dict) or not isinstance(target, dict):
-        return copy.deepcopy(target)
-    merged = copy.deepcopy(source)
-    for key, value in target.items():
-        if key in merged:
-            merged[key] = _merge_remote_defaults(merged[key], value)
-        else:
-            merged[key] = copy.deepcopy(value)
-    return merged
-
-
 def _root_version(root: Path) -> str:
     path = root / "version.json"
     if not path.is_file():
@@ -265,41 +250,6 @@ def _root_version(root: Path) -> str:
     except (OSError, ValueError, UpdateError):
         return ""
     return str(value or "").strip()
-
-
-def _migrate_global_config_defaults(
-    merged: dict,
-    *,
-    source_json: dict,
-    target_json: dict,
-    source_version: str,
-    target_version: str,
-) -> dict:
-    """Migrate exact legacy defaults without replacing operator customizations."""
-
-    if not source_version or not target_version:
-        return merged
-    try:
-        is_legacy_upgrade = (
-            compare_versions(target_version, "1.3.1") <= 0
-            and compare_versions(source_version, "1.3.2") >= 0
-        )
-    except UpdateError:
-        return merged
-    if not is_legacy_upgrade:
-        return merged
-    source_cron = source_json.get("cron")
-    target_cron = target_json.get("cron")
-    merged_cron = merged.get("cron")
-    if (
-        isinstance(source_cron, dict)
-        and isinstance(target_cron, dict)
-        and isinstance(merged_cron, dict)
-        and source_cron.get("session_idle_close_seconds") == 5400
-        and target_cron.get("session_idle_close_seconds") == 86400
-    ):
-        merged_cron["session_idle_close_seconds"] = 5400
-    return merged
 
 
 def _update_global_config(
@@ -371,10 +321,10 @@ def _update_global_config(
     if choice == "k":
         return False, "保留本地 config/global_config.yaml"
     if choice == "m":
-        merged = _merge_remote_defaults(source_json, target_json)
+        merged = merge_remote_defaults(source_json, target_json)
         if not isinstance(merged, dict):
             raise UpdateError("Merged global configuration must be an object")
-        merged = _migrate_global_config_defaults(
+        merged = migrate_global_config_defaults(
             merged,
             source_json=source_json,
             target_json=target_json,
@@ -399,6 +349,7 @@ def _sync_cron_directory(
     dry_run: bool,
     details: list[str],
     warnings: list[str],
+    plan: FilePlan | None = None,
 ) -> bool:
     """Update Cron code while preserving system task runtime state.
 
@@ -414,7 +365,7 @@ def _sync_cron_directory(
         warnings.append("源缺少目录: cron/")
         return False
     changed = False
-    if not target.is_dir() or _preserved_directory_differs(
+    if plan is not None or not target.is_dir() or _preserved_directory_differs(
         source, target, (f"{CRON_RUNTIME_DIRECTORY}/",)
     ):
         sync_directory(
@@ -423,6 +374,7 @@ def _sync_cron_directory(
             delete=True,
             excludes=(f"{CRON_RUNTIME_DIRECTORY}/",),
             dry_run=dry_run,
+            plan=plan,
         )
         changed = True
 
@@ -431,7 +383,7 @@ def _sync_cron_directory(
     if not source_runtime.is_dir():
         warnings.append("源缺少目录: cron/task_cron_system/")
         return changed
-    if not dry_run:
+    if not dry_run and plan is None:
         target_runtime.mkdir(parents=True, exist_ok=True)
     for source_file in sorted(source_runtime.glob("*.json")):
         target_file = target_runtime / source_file.name
@@ -454,7 +406,9 @@ def _sync_cron_directory(
             current_data = None
         if current_data == merged:
             continue
-        if dry_run:
+        if plan is not None:
+            plan.write_json(target_file, merged)
+        elif dry_run:
             print(f"[dry-run]  更新 Cron 定义并保留运行状态  {target_file}")
         else:
             write_json_atomic(target_file, merged)
@@ -472,13 +426,14 @@ def _sync_directory_if_changed(
     dry_run: bool,
     details: list[str],
     warnings: list[str],
+    plan: FilePlan | None = None,
 ) -> bool:
     if not source.is_dir():
         warnings.append(f"源缺少目录: {relative}/")
         return False
-    if target.is_dir() and not paths_differ(source, target):
+    if plan is None and target.is_dir() and not paths_differ(source, target):
         return False
-    sync_directory(source, target, delete=True, dry_run=dry_run)
+    sync_directory(source, target, delete=True, dry_run=dry_run, plan=plan)
     details.append(f"覆盖目录: {relative}/")
     return True
 
@@ -491,12 +446,13 @@ def _sync_file_if_changed(
     dry_run: bool,
     details: list[str],
     warnings: list[str],
+    plan: FilePlan | None = None,
 ) -> bool:
     source = source_root / relative
     if not source.is_file():
         warnings.append(f"源缺少文件: {relative}")
         return False
-    if not copy_file_safe(source, target_root / relative, dry_run=dry_run):
+    if not copy_file_safe(source, target_root / relative, dry_run=dry_run, plan=plan):
         return False
     details.append(f"覆盖文件: {relative}")
     return True
@@ -513,6 +469,7 @@ def _update_builtin_global_expand(
     dry_run: bool,
     details: list[str],
     warnings: list[str],
+    plan: FilePlan | None = None,
 ) -> bool:
     """Install one built-in Expand without overwriting local configuration or runtime data."""
 
@@ -527,7 +484,7 @@ def _update_builtin_global_expand(
         if not (source / name).is_file():
             warnings.append(f"源缺少文件: {relative}/{name}")
             continue
-        if copy_file_safe(source / name, target / name, dry_run=dry_run):
+        if copy_file_safe(source / name, target / name, dry_run=dry_run, plan=plan):
             changed = True
 
     # Built-in panel values are user-owned after first initialization.  Seed
@@ -540,6 +497,7 @@ def _update_builtin_global_expand(
             source_panel_values,
             target_panel_values,
             dry_run=dry_run,
+            plan=plan,
         ):
             changed = True
 
@@ -547,7 +505,9 @@ def _update_builtin_global_expand(
         obsolete = target / name
         if not obsolete.is_file():
             continue
-        if dry_run:
+        if plan is not None:
+            plan.delete(obsolete)
+        elif dry_run:
             print(f"[dry-run]  删除旧文件  {relative}/{name}")
         else:
             obsolete.unlink()
@@ -601,7 +561,9 @@ def _update_builtin_global_expand(
         except Exception:
             target_manifest_value = None
         if target_manifest_value != manifest:
-            if dry_run:
+            if plan is not None:
+                plan.write_yaml(target_manifest, manifest, merge=True)
+            elif dry_run:
                 print(f"[dry-run]  更新  {relative}/module.yaml")
             else:
                 write_yaml_atomic(target_manifest, manifest)
@@ -612,10 +574,10 @@ def _update_builtin_global_expand(
     if not source_input.is_file():
         warnings.append(f"源缺少文件: {relative}/input_data.md")
     elif relative == KEMO_GRAPH_EXPAND:
-        if copy_file_safe(source_input, target_input, dry_run=dry_run):
+        if copy_file_safe(source_input, target_input, dry_run=dry_run, plan=plan):
             changed = True
     elif not target_input.is_file():
-        if copy_file_safe(source_input, target_input, dry_run=dry_run):
+        if copy_file_safe(source_input, target_input, dry_run=dry_run, plan=plan):
             changed = True
 
     if changed:
@@ -653,6 +615,7 @@ def update(
     dry_run: bool = False,
     assume_yes: bool = False,
     replace_global_config: bool = False,
+    plan: FilePlan | None = None,
 ) -> dict:
     """Update core framework paths while preserving runtime-owned data."""
     details: list[str] = []
@@ -667,6 +630,7 @@ def update(
             dry_run=dry_run,
             details=details,
             warnings=warnings,
+            plan=plan,
         )
 
     for relative in FILES:
@@ -677,12 +641,11 @@ def update(
             dry_run=dry_run,
             details=details,
             warnings=warnings,
+            plan=plan,
         )
 
-    readme_source = next(
-        (name for name in ("README.md", "readme.md") if (source_root / name).is_file()),
-        None,
-    )
+    root_files = {entry.name for entry in source_root.iterdir() if entry.is_file()}
+    readme_source = next((name for name in ("README.md", "readme.md") if name in root_files), None)
     if readme_source:
         changed |= _sync_file_if_changed(
             source_root,
@@ -691,6 +654,7 @@ def update(
             dry_run=dry_run,
             details=details,
             warnings=warnings,
+            plan=plan,
         )
     else:
         warnings.append("源缺少文件: README.md/readme.md")
@@ -703,6 +667,7 @@ def update(
             ["out/"],
             delete=True,
             dry_run=dry_run,
+            plan=plan,
         )
         details.append("覆盖目录: message/（保留 out/）")
         changed = True
@@ -717,6 +682,7 @@ def update(
             dry_run=dry_run,
             details=details,
             warnings=warnings,
+            plan=plan,
         )
 
     changed |= _sync_cron_directory(
@@ -725,6 +691,7 @@ def update(
         dry_run=dry_run,
         details=details,
         warnings=warnings,
+        plan=plan,
     )
 
     for relative, excludes in RUNTIME_PRESERVING_DIRECTORIES.items():
@@ -732,7 +699,7 @@ def update(
         if not source.is_dir():
             warnings.append(f"源缺少目录: {relative}/")
             continue
-        directory_changed = _preserved_directory_differs(
+        directory_changed = plan is not None or _preserved_directory_differs(
             source, target_root / relative, excludes
         )
         if not directory_changed:
@@ -743,6 +710,7 @@ def update(
             delete=True,
             excludes=excludes,
             dry_run=dry_run,
+            plan=plan,
         )
         details.append(
             f"覆盖目录: {relative}/（保留 {', '.join(excludes)}）"
@@ -760,20 +728,19 @@ def update(
             dry_run=dry_run,
             details=details,
             warnings=warnings,
+            plan=plan,
         )
 
-    config_changed, config_detail = _update_global_config(
-        source_root,
-        target_root,
-        dry_run=dry_run,
-        assume_yes=assume_yes,
-        replace_global_config=replace_global_config,
-    )
-    changed |= config_changed
-    if config_detail.startswith("源缺少"):
-        warnings.append(config_detail)
-    else:
-        details.append(config_detail)
+    if plan is None:
+        config_changed, config_detail = _update_global_config(
+            source_root, target_root, dry_run=dry_run, assume_yes=assume_yes,
+            replace_global_config=replace_global_config,
+        )
+        changed |= config_changed
+        if config_detail.startswith("源缺少"):
+            warnings.append(config_detail)
+        else:
+            details.append(config_detail)
 
     if warnings:
         status = "partial"

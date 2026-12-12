@@ -6,7 +6,7 @@ import shutil
 import time
 from pathlib import Path
 
-from ._utils import green, sync_directory, yellow
+from ._utils import UpdateError, _is_excluded, _parse_excludes, green, sync_directory, walk_tree, yellow
 from .constants import (
     BACKUP_EXCLUDES,
     BACKUP_ABSENT_FILE_MARKERS,
@@ -16,10 +16,25 @@ from .constants import (
     ROLLBACK_MANAGED_PATHS,
     ROOT,
 )
+from .file_plan import regular_path
 from .plugins import runtime_excludes
 
 
-def make_backup(*, root: Path = ROOT, dry_run: bool = False) -> Path | None:
+def _extra_files(excludes: tuple[str, ...], planned_paths: tuple[str, ...]) -> set[str]:
+    patterns = _parse_excludes(excludes)
+    return set(BACKUP_INCLUDED_FILES).union(name for name in planned_paths if _is_excluded(name, *patterns))
+
+
+def backup_source_size(root: Path, *, planned_paths: tuple[str, ...] = ()) -> int:
+    excludes = (*BACKUP_EXCLUDES, *runtime_excludes(root))
+    total = sum(path.stat().st_size for _, paths in walk_tree(root, excludes) for path in paths)
+    return total + sum((root / name).stat().st_size for name in _extra_files(excludes, planned_paths)
+                       if (root / name).is_file())
+
+
+def make_backup(
+    *, root: Path = ROOT, dry_run: bool = False, planned_paths: tuple[str, ...] = (),
+) -> Path | None:
     timestamp = time.strftime("%Y%m%d-%H%M%S") + f"-{time.time_ns() % 1_000_000:06d}"
     backup_dir = root / ".backups" / f"update-{timestamp}"
     if dry_run:
@@ -29,13 +44,14 @@ def make_backup(*, root: Path = ROOT, dry_run: bool = False) -> Path | None:
     backup_dir.mkdir(parents=True, exist_ok=False)
     try:
         sync_directory(root, backup_dir, delete=False, excludes=excludes)
-        for relative in BACKUP_INCLUDED_FILES:
+        for relative in sorted(_extra_files(excludes, planned_paths)):
             source = root / relative
+            regular_path(root, source)
             if source.is_file():
                 target = backup_dir / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, target, follow_symlinks=False)
-            else:
+            elif relative in BACKUP_ABSENT_FILE_MARKERS:
                 marker = backup_dir / BACKUP_ABSENT_FILE_MARKERS[relative]
                 marker.parent.mkdir(parents=True, exist_ok=True)
                 marker.touch()
@@ -65,11 +81,32 @@ def prune_backups(*, root: Path = ROOT) -> None:
         print(yellow(f"已移除旧备份: {old}"))
 
 
-def restore_backup(*, backup_dir: Path, root: Path = ROOT) -> None:
+def restore_backup(
+    *, backup_dir: Path, root: Path = ROOT, written_paths: tuple[str, ...] | None = None,
+) -> None:
     """Restore source files while preserving deployment-owned runtime data."""
 
     if not backup_dir.is_dir():
         raise FileNotFoundError(f"备份不存在: {backup_dir}")
+    if written_paths is not None:
+        for name in reversed(dict.fromkeys(written_paths)):
+            source, target = backup_dir / name, root / name
+            regular_path(root, target)
+            if name == "web/frontend/dist/":
+                if source.is_dir():
+                    sync_directory(source, target, delete=True)
+                elif target.is_dir():
+                    if not target.resolve().is_relative_to(root.resolve()):
+                        raise UpdateError(f"不能删除安装目录外的构建产物：{target}")
+                    shutil.rmtree(target)
+            elif name.endswith("/"):
+                target.mkdir(parents=True, exist_ok=True)
+            elif source.is_file():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, target, follow_symlinks=False)
+            else:
+                target.unlink(missing_ok=True)
+        return
     excludes = (
         *BACKUP_EXCLUDES,
         *runtime_excludes(root, snapshot=backup_dir),

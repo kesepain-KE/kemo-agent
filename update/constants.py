@@ -57,7 +57,7 @@ RUNTIME_EXCLUDES = (
     "users/",
     "store/data/",
     "skills/",
-    "runtime/",
+    "/runtime/",
     "tmp/",
     "message/out/",
     "cron/task_cron_system/",
@@ -68,6 +68,7 @@ RUNTIME_EXCLUDES = (
     "web/node_modules/",
     "web/frontend/node_modules/",
     "kemo.yaml",
+    "config/message_config.json",
     "config/module_ui_grants.json",
     "__pycache__/",
     ".module.execution.lock",
@@ -139,6 +140,8 @@ ROLLBACK_MANAGED_PATHS = (
 # whitelist so unrelated operator files are never deleted.
 ROLLBACK_MANAGED_FILES = (
     "version.json",
+    "config/global_config.yaml",
+    ".kemo-source-update.json",
     "cli.py",
     "events.py",
     "setup.py",

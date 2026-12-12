@@ -7,6 +7,8 @@ from pathlib import Path, PurePosixPath
 from .common import DeployError, target
 from .yamllite import loads
 
+GLOBAL_CONFIG = 'config/global_config.yaml'
+
 PROTECTED = (
     'users/', 'runtime/', 'tmp/', 'kemo.yaml', '.git/', '.venv/', 'venv/',
     '.kemo-deploy/', '.kemo-install.json', '.update.lock', '.update.maintenance',
@@ -92,7 +94,7 @@ def protected(name: str, extra=()) -> bool:
 
 
 def merge_file(name: str) -> bool:
-    if name == 'config/global_config.yaml':
+    if name == GLOBAL_CONFIG:
         return True
     parts: tuple[str, ...] = PurePosixPath(name).parts
     expand_manifest = (

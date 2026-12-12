@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from .common import DeployError, digest, relative, version
-from .policy import plugin_origin, preserved_seed, protected
+from .policy import GLOBAL_CONFIG, plugin_origin, preserved_seed, protected
 
 MAX_ARCHIVE = 512 * 1024 * 1024
 MAX_EXPANDED = 768 * 1024 * 1024
@@ -127,7 +127,9 @@ def parse_archive(data: bytes, expected_version: str | None = None) -> Bundle:
             root_doc = json.loads(files.get('version.json', b'{}'))
             if not isinstance(root_doc, dict) or root_doc.get('version') != actual or expected_version and actual != expected_version:
                 raise DeployError('Package filename/request/manifest/framework version mismatch')
-            for required in ('start_web.py', 'setup.py', 'requirements.txt', 'deploy/deploy.py', 'deploy/deploy.yaml', 'deploy/core/cli.py', 'deploy/core/common.py', 'web/frontend/dist/index.html'):
+            for required in (GLOBAL_CONFIG, 'start_web.py', 'setup.py', 'requirements.txt',
+                             'deploy/deploy.py', 'deploy/deploy.yaml', 'deploy/core/cli.py',
+                             'deploy/core/common.py', 'web/frontend/dist/index.html'):
                 if required not in files:
                     raise DeployError(f'Release missing required file: {required}')
             # Reject a file which is also used as another file's parent.

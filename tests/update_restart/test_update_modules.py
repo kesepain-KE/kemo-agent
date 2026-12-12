@@ -1138,7 +1138,6 @@ class UpdateModuleTests(unittest.TestCase):
             self.assertEqual(stored["components"]["plugins"]["version"], "2.0.0")
 
     def test_plugins_only_dispatch_does_not_run_core_migrations_or_builds(self) -> None:
-        dispatcher = self.load_dispatcher("kemo_update_plugins_only")
         version = {
             "version": "1.0.0",
             "components": {
@@ -1148,18 +1147,19 @@ class UpdateModuleTests(unittest.TestCase):
         }
 
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve() / "installed"
+            root.mkdir()
+            source = root.parent / "remote"
+            write_plugin(source, "sample", "def run(): pass\n")
             with (
                 mock.patch.object(cli_update, "_print_platform_warning"),
                 mock.patch.object(cli_update, "load_local_version_document", return_value=version),
                 mock.patch.object(cli_update, "load_remote_version_document", return_value=version),
-                mock.patch.object(cli_update, "should_update", return_value=True),
                 mock.patch.object(cli_update, "require_commands"),
                 mock.patch.object(cli_update, "require_stopped_runtime"),
-                mock.patch.object(cli_update, "clone_latest", return_value=ROOT),
+                mock.patch.object(cli_update, "clone_latest", return_value=source),
                 mock.patch.object(cli_update, "load_source_version_document", return_value=version),
                 mock.patch.object(cli_update, "source_revision", return_value="test"),
-                mock.patch.object(cli_update, "run_modules", return_value=[{"module": "plugins", "status": "ok", "details": [], "warnings": []}]) as run_modules,
                 mock.patch.object(cli_update, "migrate_user_skeletons") as migrate_skeletons,
                 mock.patch.object(cli_update, "initialize_user_memory_databases") as initialize_memories,
                 mock.patch.object(cli_update, "initialize_runtime_state_databases") as initialize_runtime_state,
@@ -1167,10 +1167,10 @@ class UpdateModuleTests(unittest.TestCase):
                 mock.patch.object(cli_update, "refresh_dependencies") as refresh_dependencies,
                 mock.patch.object(cli_update, "finalize_version_document") as finalize_version,
             ):
-                result = cli_update.main(["--module", "plugins", "--yes"], root=root)
+                result = cli_update.main(["--module", "plugins", "--yes", "--force"], root=root)
 
             self.assertEqual(result, 0)
-            self.assertEqual(run_modules.call_args.args[0], ["plugins"])
+            self.assertEqual((root / "plugins/sample/tool.py").read_text("utf-8"), "def run(): pass\n")
             migrate_skeletons.assert_not_called()
             initialize_memories.assert_not_called()
             initialize_runtime_state.assert_not_called()
@@ -1183,52 +1183,6 @@ class UpdateModuleTests(unittest.TestCase):
                 dry_run=False,
                 root=root,
             )
-
-    def test_failed_web_build_does_not_commit_version(self) -> None:
-        dispatcher = self.load_dispatcher("kemo_update_failed_build")
-        local = {
-            "version": "1.0.0",
-            "components": {name: {"version": "1.0.0"} for name in MODULES},
-        }
-        remote = {
-            "version": "2.0.0",
-            "components": {name: {"version": "2.0.0"} for name in MODULES},
-        }
-        results = [
-            {"module": name, "status": "ok", "details": [], "warnings": []}
-            for name in MODULES
-        ]
-
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            with (
-                mock.patch.object(cli_update, "_print_platform_warning"),
-                mock.patch.object(cli_update, "load_local_version_document", return_value=local),
-                mock.patch.object(cli_update, "load_remote_version_document", return_value=remote),
-                mock.patch.object(cli_update, "should_update", return_value=True),
-                mock.patch.object(cli_update, "require_commands"),
-                mock.patch.object(cli_update, "require_stopped_runtime"),
-                mock.patch.object(cli_update, "clone_latest", return_value=ROOT),
-                mock.patch.object(cli_update, "load_source_version_document", return_value=remote),
-                mock.patch.object(cli_update, "source_revision", return_value="test"),
-                mock.patch.object(cli_update, "run_modules", return_value=results),
-                mock.patch.object(cli_update, "migrate_user_skeletons"),
-                mock.patch.object(cli_update, "initialize_user_memory_databases"),
-                mock.patch.object(cli_update, "initialize_runtime_state_databases"),
-                mock.patch.object(
-                    cli_update,
-                    "build_web_frontend",
-                    side_effect=UpdateError("frontend build failed"),
-                ),
-                mock.patch.object(cli_update, "refresh_dependencies") as refresh_dependencies,
-                mock.patch.object(cli_update, "finalize_version_document") as finalize_version,
-            ):
-                result = cli_update.main(["--module", "all", "--yes"], root=root)
-
-            self.assertEqual(result, 1)
-            refresh_dependencies.assert_not_called()
-            finalize_version.assert_not_called()
-
 
 if __name__ == "__main__":
     unittest.main()

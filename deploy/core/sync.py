@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .common import DeployError, atomic, digest, json_bytes, read_json, target, version_key
 from .config import merge_defaults
-from .policy import local_module, merge_file, preserved_seed, protected, user_plugin_directories
+from .policy import GLOBAL_CONFIG, local_module, merge_file, preserved_seed, protected, user_plugin_directories
 from .source import Bundle
 from .yamllite import dumps, loads
 
@@ -116,7 +116,7 @@ def plan(root: Path, bundle: Bundle, config: dict, old: dict, overwrite=False) -
                         merged = merge_defaults(defaults, local)
                     if not isinstance(merged, dict):
                         raise DeployError("Merged configuration must be a mapping")
-                    if name == 'config/global_config.yaml':
+                    if name == GLOBAL_CONFIG:
                         merged = _migrate_global_config_defaults(
                             merged,
                             defaults,
@@ -140,7 +140,7 @@ def plan(root: Path, bundle: Bundle, config: dict, old: dict, overwrite=False) -
         if before != data:
             changes.append(Change(name, data, bundle.modes[name]))
     for name, old_hash in previous.items():
-        if name in bundle.files or protected(name, extras):
+        if name.casefold() == GLOBAL_CONFIG or name in bundle.files or protected(name, extras):
             continue
         path = target(root, name)
         if path.is_file():

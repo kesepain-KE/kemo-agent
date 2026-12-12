@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from ._utils import copy_file_safe, paths_differ, sync_directory
+from .file_plan import FilePlan
 
 
 MODULE_NAME = "web"
@@ -53,6 +54,7 @@ def update(
     dry_run: bool = False,
     assume_yes: bool = False,
     legacy_core_compat: bool = True,
+    plan: FilePlan | None = None,
 ) -> dict:
     """Replace web/ while preserving dependency and build-product directories."""
     del assume_yes
@@ -71,6 +73,7 @@ def update(
         delete=True,
         excludes=WEB_EXCLUDES,
         dry_run=dry_run,
+        plan=plan,
     )
     details = ["完全同步 web/（保留 node_modules/ 与 dist/）"]
     warnings: list[str] = []

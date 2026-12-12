@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from ._utils import UpdateError, copy_file_safe, paths_differ, read_json, sync_directory
+from .file_plan import FilePlan
 
 
 MODULE_NAME = "agents"
@@ -31,6 +32,7 @@ def update(
     *,
     dry_run: bool = False,
     assume_yes: bool = False,
+    plan: FilePlan | None = None,
 ) -> dict:
     """Merge remote built-in agents without deleting local-only agent packages."""
     del assume_yes
@@ -51,8 +53,8 @@ def update(
     runtime_source = source_agents / "_runtime"
     runtime_target = target_agents / "_runtime"
     if runtime_source.is_dir():
-        if not runtime_target.is_dir() or paths_differ(runtime_source, runtime_target):
-            sync_directory(runtime_source, runtime_target, delete=True, dry_run=dry_run)
+        if plan is not None or not runtime_target.is_dir() or paths_differ(runtime_source, runtime_target):
+            sync_directory(runtime_source, runtime_target, delete=True, dry_run=dry_run, plan=plan)
             details.append("覆盖 agents/_runtime/")
             changed = True
     else:
@@ -60,7 +62,7 @@ def update(
 
     init_source = source_agents / "__init__.py"
     if init_source.is_file():
-        if copy_file_safe(init_source, target_agents / "__init__.py", dry_run=dry_run):
+        if copy_file_safe(init_source, target_agents / "__init__.py", dry_run=dry_run, plan=plan):
             details.append("覆盖 agents/__init__.py")
             changed = True
     else:
@@ -71,11 +73,11 @@ def update(
             continue
         target_agent = target_agents / source_agent.name
         existed = target_agent.is_dir()
-        if target_agent.is_dir() and not paths_differ(source_agent, target_agent):
+        if plan is None and target_agent.is_dir() and not paths_differ(source_agent, target_agent):
             continue
         local_version = _agent_version(target_agent) if target_agent.is_dir() else ""
         remote_version = _agent_version(source_agent)
-        sync_directory(source_agent, target_agent, delete=True, dry_run=dry_run)
+        sync_directory(source_agent, target_agent, delete=True, dry_run=dry_run, plan=plan)
         action = "更新" if existed else "新增"
         version_note = ""
         if local_version or remote_version:

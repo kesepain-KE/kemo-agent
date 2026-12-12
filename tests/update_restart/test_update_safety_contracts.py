@@ -5,6 +5,7 @@ from typing import Any
 import ast
 import yaml
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -57,16 +58,15 @@ def _copy_updater(target: Path) -> None:
 
 def _create_remote_repository(
     root: Path,
-    boards: dict[str, str],
+    files: dict[str, str],
     *,
     version: str = "2.0.0",
 ) -> Path:
     remote = root / "remote"
     remote.mkdir()
     _write_json(remote / "version.json", _version_document(version))
-    _write(remote / "update" / "__init__.py", "")
-    for name, source in boards.items():
-        _write(remote / "update" / f"{name}.py", source)
+    for name, content in files.items():
+        _write(remote / name, content)
 
     subprocess.run(
         ["git", "init", "-b", "main"],
@@ -134,6 +134,7 @@ def _run_updater(
         timeout=timeout,
         encoding="utf-8",
         errors="replace",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"},
     )
 
 
@@ -493,96 +494,24 @@ class UpdateSafetyContractTests(unittest.TestCase):
             )
             self.assertEqual(stored["runtime"]["max_workers"], 8)
 
-    def test_failed_board_stops_following_boards_and_restores_previous_tree(self) -> None:
+    def test_real_clone_preview_uses_installed_rules_without_running_downloaded_updater(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             target = root / "installed"
             target.mkdir()
             _copy_updater(target)
             _write_json(target / "version.json", _version_document("1.0.0"))
-            _write(target / "sentinel.txt", "old")
-
-            boards = {
-                "core": (
-                    "def update(source_root, target_root, **kwargs):\n"
-                    "    (target_root / 'sentinel.txt').write_text('new', encoding='utf-8')\n"
-                    "    return {'module': 'core', 'status': 'failed', 'details': [], 'warnings': ['test failure']}\n"
-                ),
-                "agents": (
-                    "def update(source_root, target_root, **kwargs):\n"
-                    "    (target_root / 'following-board-ran.txt').write_text('bad', encoding='utf-8')\n"
-                    "    return {'module': 'agents', 'status': 'ok', 'details': [], 'warnings': []}\n"
-                ),
-                "plugins": "def update(*args, **kwargs):\n    return {'module': 'plugins', 'status': 'ok', 'details': [], 'warnings': []}\n",
-                "web": "def update(*args, **kwargs):\n    return {'module': 'web', 'status': 'ok', 'details': [], 'warnings': []}\n",
-            }
-            remote = _create_remote_repository(root, boards)
-
-            result = _run_updater(target, remote, "--module", "all")
-
-            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual((target / "sentinel.txt").read_text(encoding="utf-8"), "old")
-            self.assertFalse((target / "following-board-ran.txt").exists())
-
-    def test_failed_update_does_not_delete_unmanaged_local_root_paths(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            target = root / "installed"
-            target.mkdir()
-            _copy_updater(target)
-            _write_json(target / "version.json", _version_document("1.0.0"))
-            _write(target / "custom-local" / "operator.txt", "keep")
-
-            boards = {
-                "core": (
-                    "def update(source_root, target_root, **kwargs):\n"
-                    "    (target_root / 'run').mkdir(parents=True, exist_ok=True)\n"
-                    "    (target_root / 'run' / 'new.py').write_text('new', encoding='utf-8')\n"
-                    "    return {'module': 'core', 'status': 'failed', 'details': [], 'warnings': ['test failure']}\n"
-                ),
-                "agents": "def update(*args, **kwargs):\n    return {'module': 'agents', 'status': 'ok', 'details': [], 'warnings': []}\n",
-                "plugins": "def update(*args, **kwargs):\n    return {'module': 'plugins', 'status': 'ok', 'details': [], 'warnings': []}\n",
-                "web": "def update(*args, **kwargs):\n    return {'module': 'web', 'status': 'ok', 'details': [], 'warnings': []}\n",
-            }
-            remote = _create_remote_repository(root, boards)
-
-            result = _run_updater(target, remote, "--module", "all")
-
-            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(
-                (target / "custom-local" / "operator.txt").read_text(encoding="utf-8"),
-                "keep",
-            )
-
-    def test_failed_update_removes_new_managed_root_files_only(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            target = root / "installed"
-            target.mkdir()
-            _copy_updater(target)
-            _write_json(target / "version.json", _version_document("1.0.0"))
-            _write(target / "operator-note.txt", "keep")
-
-            boards = {
-                "core": (
-                    "def update(source_root, target_root, **kwargs):\n"
-                    "    (target_root / 'README_EN.md').write_text('new release file', encoding='utf-8')\n"
-                    "    return {'module': 'core', 'status': 'failed', 'details': [], 'warnings': ['test failure']}\n"
-                ),
-                "agents": "def update(*args, **kwargs):\n    return {'module': 'agents', 'status': 'ok', 'details': [], 'warnings': []}\n",
-                "plugins": "def update(*args, **kwargs):\n    return {'module': 'plugins', 'status': 'ok', 'details': [], 'warnings': []}\n",
-                "web": "def update(*args, **kwargs):\n    return {'module': 'web', 'status': 'ok', 'details': [], 'warnings': []}\n",
-            }
-            remote = _create_remote_repository(root, boards)
-
-            result = _run_updater(target, remote, "--module", "all")
-
-            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertFalse((target / "README_EN.md").exists())
-            self.assertEqual(
-                (target / "operator-note.txt").read_text(encoding="utf-8"),
-                "keep",
-            )
+            _write(target / "web/obsolete.py", "# old source\n")
+            remote = _create_remote_repository(root, {
+                "web/example.py": "# new source\n",
+                "update/__init__.py": "raise RuntimeError('downloaded updater must not run')\n",
+            })
+            before = {path: path.read_bytes() for path in target.rglob("*") if path.is_file()}
+            result = _run_updater(target, remote, "--module", "web", "--dry-run", "--skip-web-build")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("新增：web/example.py", result.stdout)
+            self.assertIn("删除：web/obsolete.py", result.stdout)
+            self.assertEqual({path: path.read_bytes() for path in target.rglob("*") if path.is_file()}, before)
 
     def test_update_lock_rejects_a_live_second_holder_and_releases_cleanly(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

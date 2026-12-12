@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ._utils import UpdateError, copy_file_safe, paths_differ, read_yaml, sync_directory
+from .file_plan import FilePlan
 
 MODULE_NAME = "plugins"
 META = "plugin.yaml"
@@ -71,6 +72,7 @@ def update(
     *,
     dry_run: bool = False,
     assume_yes: bool = False,
+    plan: FilePlan | None = None,
 ) -> dict:
     del assume_yes
     source, target = source_root / "plugins", target_root / "plugins"
@@ -97,7 +99,7 @@ def update(
     details = []
     changed = False
     for path in sorted(source.glob("*.py")):
-        if copy_file_safe(path, target / path.name, dry_run=dry_run):
+        if copy_file_safe(path, target / path.name, dry_run=dry_run, plan=plan):
             details.append(f"更新插件框架: {path.name}")
             changed = True
     for name, directory in sorted(incoming.items()):
@@ -106,9 +108,9 @@ def update(
             details.append(f"保留用户插件: {name}")
             continue
         excludes = (*local_data_excludes(directory), *local_data_excludes(destination))
-        if destination.is_dir() and not paths_differ(directory, destination, excludes=excludes):
+        if plan is None and destination.is_dir() and not paths_differ(directory, destination, excludes=excludes):
             continue
-        sync_directory(directory, destination, delete=True, excludes=excludes, dry_run=dry_run)
+        sync_directory(directory, destination, delete=True, excludes=excludes, dry_run=dry_run, plan=plan)
         details.append(f"更新内置插件或共用实现: {name}")
         changed = True
     for name, origin in sorted(origins.items()):
@@ -123,8 +125,11 @@ def update(
             sync_directory(
                 Path(empty), directory, delete=True,
                 excludes=local_data_excludes(directory), dry_run=dry_run,
+                plan=plan,
             )
-        if not dry_run and not any(directory.iterdir()):
+        if plan is not None:
+            plan.remove_empty(directory)
+        elif not dry_run and not any(directory.iterdir()):
             directory.rmdir()
         details.append(f"删除已移除的内置插件: {name}")
         changed = True

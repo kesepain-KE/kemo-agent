@@ -15,6 +15,7 @@ from pathlib import Path
 
 from ._utils import UpdateError
 from .constants import MODULES, REMOTE_UPDATE_PACKAGE
+from .file_plan import FilePlan
 
 
 def _clear_remote_update_package() -> None:
@@ -82,30 +83,35 @@ def run_modules(
     assume_yes: bool,
     replace_global_config: bool = False,
     stop_on_failure: bool = True,
+    plan: FilePlan | None = None,
 ) -> list[dict]:
     """Run boards in order and stop at the first failed/partial board."""
 
     results: list[dict] = []
-    remote_package = load_remote_update_package(source_root)
+    # Preview and execution use installed rules. Downloaded Python is data until
+    # the confirmed files are installed, not an executable preflight hook.
+    package = __package__ if plan is not None else load_remote_update_package(source_root)
     try:
         for name in module_names:
             label, configured_import_path = MODULES[name]
             board_name = configured_import_path.rsplit(".", 1)[-1]
-            import_path = f"{remote_package}.{board_name}"
-            print(f"\n{'=' * 50}")
-            print(f"  板块: {label}")
-            print(f"{'=' * 50}")
+            import_path = f"{package}.{board_name}"
+            if plan is None:
+                print(f"\n{'=' * 50}")
+                print(f"  板块: {label}")
+                print(f"{'=' * 50}")
             try:
                 importlib.invalidate_caches()
                 module = importlib.import_module(import_path)
-                result = _call_board_update(
-                    module,
-                    source_root=source_root,
-                    target_root=target_root,
-                    dry_run=dry_run,
-                    assume_yes=assume_yes,
-                    replace_global_config=replace_global_config,
-                )
+                if plan is not None:
+                    kwargs = {"legacy_core_compat": False} if name == "web" else {}
+                    result = module.update(source_root, target_root, dry_run=True, plan=plan, **kwargs)
+                else:
+                    result = _call_board_update(
+                        module, source_root=source_root, target_root=target_root,
+                        dry_run=dry_run, assume_yes=assume_yes,
+                        replace_global_config=replace_global_config,
+                    )
                 if not isinstance(result, dict):
                     raise UpdateError(f"{import_path}.update() 未返回字典")
                 status = str(result.get("status", ""))
@@ -125,5 +131,6 @@ def run_modules(
             if stop_on_failure and result.get("status") in {"failed", "partial"}:
                 break
     finally:
-        _clear_remote_update_package()
+        if plan is None:
+            _clear_remote_update_package()
     return results
