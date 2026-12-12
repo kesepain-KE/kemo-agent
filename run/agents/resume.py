@@ -120,12 +120,14 @@ def resume_task(scheduler, task_id, *, source, session_id, guidance="", timeout=
                     "started_at": record.get("started_at"), "finished_at": record.get("finished_at"),
                     "root_task_id": record.get("root_task_id"),
                     "result": record.get("result"), "usage": record.get("usage"),
+                    "result_integrity": record.get("result_integrity"),
                     "budget": record.get("budget"), "stop_reason": record.get("stop_reason"),
                 })
                 record.update(
                     **ownership, status="queued", execution_live=True,
                     run_count=task.run_count, resumable=False, delivered=False, handled=False,
-                    result=None, error=None, started_at="", finished_at="", updated_at=now(),
+                    result=None, result_integrity=None, error=None,
+                    started_at="", finished_at="", updated_at=now(),
                     round_history=history, owner=_OWNER, pid=os.getpid(),
                     process_started=parent["process_started"],
                     stop_reason=None, budget=task.progress["budget"], progress={},

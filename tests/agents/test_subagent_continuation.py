@@ -13,15 +13,17 @@ import pytest
 from plugins.subagent_dispatch.tool import run as dispatch
 from provider.protocol.enums import MessageRole, ResponseStatus
 from provider.protocol.models import Item, JsonContent, KemoResponse, MessageItem, ToolCallItem, ToolResultItem, Usage
-from run.agents import AgentQueueError, AgentRunner, AgentScheduler, AgentTimeoutError
+from run.agents import (
+    AgentQueueError, AgentRunError, AgentRunner, AgentScheduler, AgentTaskNotFoundError, AgentTimeoutError,
+)
 from run.agents.card_stream import SOURCE, agent_store, integration_id, read_checkpoint
-from run.agents.conclusions import conclusion_data, delivery
+from run.agents.conclusions import conclusion_data, delivery, notification
 from run.agents.continuation import CheckpointStore, MAX_RESUME_ROUNDS, definition_digest
 from run.agents.queue_models import AgentTask
 from run.agents import TaskCoordinator, TaskLedger
 from run.cards import CardStore
 from run.cards.assembly import DynamicTail, RequestSnapshot
-from tests.agents.test_general_worker import OUTPUT, workspace  # noqa: F401
+from tests.agents.test_general_worker import OUTPUT, TASK_RESULT, workspace  # noqa: F401
 from tests.agents.test_subagent_runtime import MockProvider
 
 
@@ -450,22 +452,133 @@ def test_business_result_fields_survive_delivery_with_credentials_redacted():
 
 def test_schema_business_fields_survive_scheduler_and_durable_delivery(workspace):
     root, config = workspace
-    schema_path = root / "agents/general_worker/schema.json"
-    schema = json.loads(schema_path.read_text("utf-8"))
-    schema["output_schema"] = {"type": "object", "additionalProperties": True}
-    schema_path.write_text(json.dumps(schema), "utf-8")
-    data = {"messages": ["confirmed"], "input": {"filename": "source.txt"},
+    data = {**TASK_RESULT, "messages": ["confirmed"], "input": {"filename": "source.txt"},
             "metadata": {"count": 1, "api_key": "never-publish"},
             "agent": "business agent",
             "data": {"messages": ["nested business data"]}}
     expected = {**data, "metadata": {"count": 1, "api_key": "[redacted]"}}
-    scheduler, coordinator, _, task_id = start(root, config, Provider([data]), timeout=5)
+    scheduler, coordinator, _, task_id = start(root, config, Provider([data]), timeout=5, legacy=False)
     try:
-        assert scheduler.wait(task_id, 5, source="web", session_id="scope").data == data
-        assert delivery(scheduler.get(task_id, source="web", session_id="scope"))["data"] == expected
+        result = scheduler.wait(task_id, 5, source="web", session_id="scope")
+        assert result.data == data
+        assert result.metadata["structured_output_transport"] == "text"
+        reply = delivery(scheduler.get(task_id, source="web", session_id="scope"))
+        assert reply["status"] == "completed"
+        assert reply["data"] == expected
+        assert reply["result_integrity"] == {"state": "complete"}
         record = coordinator.ledger.get(task_id, "web", "scope")
         assert record["result"] == expected
-        assert delivery(record)["data"] == expected
+        assert record["result_integrity"] == {"state": "complete"}
+        assert notification(record)["result"] == expected
+    finally:
+        scheduler.close(wait=True, cancel_pending=True)
+
+
+def test_large_worker_receipt_is_typed_and_full_result_can_be_read_after_exit(workspace, monkeypatch):
+    root, config = workspace
+    candidates = [{"title": f"候选 {i}"} for i in range(81)]
+    data = {"direction": "agents", "candidates": candidates,
+            "note": "长" * 26000, "api_key": "private-result-sentinel",
+            "details/source~name": {"owner": "alice"}}
+    expected = {**data, "api_key": "[redacted]"}
+    provider = Provider([data])
+    scheduler, coordinator, _, task_id = start(root, config, provider, timeout=5, legacy=False)
+    try:
+        assert scheduler.wait(task_id, 5, source="web", session_id="scope").data == data
+        record = coordinator.ledger.get(task_id, "web", "scope")
+        integrity = record["result_integrity"]
+        assert record["status"] == "completed"
+        assert record["result"]["candidates"] == candidates[:80]
+        assert integrity["state"] == "truncated"
+        assert {"path": "/candidates", "total": 81, "returned": 80} in integrity["omissions"]
+        assert any(item["path"] == "/note" and item["total"] == len(data["note"])
+                   and item["returned"] == len(record["result"]["note"]) for item in integrity["omissions"])
+        live = delivery(scheduler.get(task_id, source="web", session_id="scope"))
+        assert live["result_integrity"] == integrity and live["data"] == record["result"]
+        notice = coordinator.notifications()
+        assert notice is not None
+        [receipt] = json.JSONDecoder().raw_decode(notice["content"].split("\n", 1)[1])[0]
+        assert receipt["ok"] and receipt["status"] == "completed"
+        assert receipt["result_integrity"] == integrity
+        assert receipt["result"] == record["result"]
+    finally:
+        scheduler.close(wait=True, cancel_pending=True)
+
+    # Reading uses the durable task and existing private checkpoint, never the old runner.
+    runner = AgentRunner(root, "alice", config=config, provider_factory=lambda _: provider)
+    restarted = AgentScheduler.from_runner(runner)
+    monkeypatch.setattr("plugins.subagent_dispatch.tool.get_agent_scheduler", lambda *a, **k: restarted)
+    context = {"root": str(root), "user": "alice", "source": "web", "session_id": "scope"}
+    try:
+        status = dispatch("status", task_id=task_id, context=context)
+        assert status["result_integrity"] == integrity and status["data"] == record["result"]
+        item = dispatch("read_result", task_id=task_id, result_pointer="/candidates/80", context=context)
+        assert item["data"] == candidates[80]
+        assert dispatch("read_result", task_id=task_id, result_pointer="/details~1source~0name",
+                        context=context)["data"] == data["details/source~name"]
+        for override in ({"user": "bob"}, {"session_id": "other"}, {"source": "cli"}):
+            with pytest.raises(AgentTaskNotFoundError):
+                dispatch("read_result", task_id=task_id, context={**context, **override})
+        first = dispatch("read_result", task_id=task_id, context=context)
+        assert first["format"] == "json_chunk" and first["next_offset"] is not None
+        second = dispatch("read_result", task_id=task_id, offset=first["next_offset"], context=context)
+        assert second["next_offset"] is None
+        full = first["json_chunk"] + second["json_chunk"]
+        assert json.loads(full) == expected
+        assert "private-result-sentinel" not in full
+        assert len(provider.requests) == 1
+    finally:
+        restarted.close(wait=True, cancel_pending=True)
+
+
+@pytest.mark.parametrize(("text", "message"), [
+    ('{"direction":"agents","candidates":[{"title":"私有候选标记"}]', "疑似被截断"),
+    ('{"direction":"agents"} trailing broken {"candidates":"私有候选标记"', "包含额外结构"),
+])
+def test_truncated_worker_object_stays_failed_with_private_raw_output(workspace, text, message):
+    root, config = workspace
+    provider = Provider([[MessageItem.text(MessageRole.ASSISTANT, text, phase="final_answer")]])
+    scheduler, coordinator, _, task_id = start(root, config, provider, timeout=5, legacy=False)
+    try:
+        with pytest.raises(AgentQueueError, match=message):
+            scheduler.wait(task_id, 5, source="web", session_id="scope")
+        record = coordinator.ledger.get(task_id, "web", "scope")
+        reply = notification(record)
+        assert reply["status"] == "failed" and not reply["ok"]
+        assert reply["error"]["exception_type"] == "AgentOutputError"
+        assert reply["error"]["code"] == "invalid_agent_output"
+        assert "私有候选标记" not in json.dumps(reply, ensure_ascii=False)
+        cards = agent_store(root, "alice", task_id).raw_page(SOURCE, task_id)
+        assert any(text in repr(card.raw_payload) for card in cards)
+        with pytest.raises(AgentRunError, match="仅已完成"):
+            dispatch("read_result", task_id=task_id, context={
+                "root": str(root), "user": "alice", "source": "web", "session_id": "scope",
+            })
+        assert len(provider.requests) == 1
+    finally:
+        scheduler.close(wait=True, cancel_pending=True)
+
+
+def test_resume_rejects_previous_worker_output_contract(workspace):
+    root, config = workspace
+    path = root / "agents/general_worker/schema.json"
+    current = path.read_text("utf-8")
+    schema = json.loads(current)
+    schema["output_schema"] = {
+        "type": "object", "properties": {"summary": {"type": "string"}},
+        "required": ["summary"], "additionalProperties": False,
+    }
+    path.write_text(json.dumps(schema), "utf-8")
+    provider = Provider([])
+    scheduler, coordinator, ownership, task_id, checkpoint = legacy_task(root, config, provider, [])
+    original = checkpoint.path.read_bytes()
+    path.write_text(current, "utf-8")
+    try:
+        with pytest.raises(ValueError, match="定义已改变"):
+            scheduler.resume(task_id, source="web", session_id="scope", ownership=ownership)
+        assert coordinator.ledger.get(task_id, "web", "scope")["run_count"] == 1
+        assert checkpoint.path.read_bytes() == original
+        assert not provider.requests
     finally:
         scheduler.close(wait=True, cancel_pending=True)
 

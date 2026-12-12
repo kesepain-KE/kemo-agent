@@ -257,7 +257,8 @@ def run_model(
                     name=_STRUCTURED_OUTPUT_TOOL_NAME,
                     description="提交符合输出 Schema 的最终结构化结果。",
                     parameters=definition.output_schema,
-                    strict=True,
+                    # Open objects use non-strict transport; local schema validation still applies.
+                    strict=definition.output_schema.get("additionalProperties") is not True,
                 )
             )
         tool_definitions, request_max_tokens = wrap_request(context, tail, tool_definitions)

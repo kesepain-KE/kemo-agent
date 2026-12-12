@@ -221,11 +221,11 @@ class ContinuationState:
 
     def partial(self, agent, model=""):
         from run.agents.contracts import AgentRunResult
-        from run.agents.conclusions import conclusion_data
+        from run.agents.public_trace import redact_business_data
         with self.lock:
             if self.enabled:
                 self._persist_locked()
-            data = conclusion_data(self.payload.get("conclusion"))
+            data = redact_business_data(self.payload.get("conclusion"))
             if not isinstance(data, dict):
                 data = {"status": "partial", "summary": "尚未形成可交付结论。",
                         "remaining": ["本轮停止，任务尚未完成；继续前核对已执行操作和后台作业。"]}

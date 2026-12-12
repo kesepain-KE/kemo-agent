@@ -22,6 +22,44 @@ _SECRET_TEXT = re.compile(
 )
 
 
+def _normalized_key(name: str) -> str:
+    return re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name).lower().replace("-", "_")
+
+
+def _redact_text(text: str) -> str:
+    return _SECRET_TEXT.sub("[redacted]", redact_diagnostic_text(text))
+
+
+def _embedded_container(text: str) -> dict | list | None:
+    if text.lstrip().startswith(("{", "[")):
+        try:
+            value = json.loads(text)
+        except (ValueError, RecursionError):
+            return None
+        if isinstance(value, (dict, list)):
+            return value
+    return None
+
+
+def redact_business_data(value: Any) -> Any:
+    """Redact a validated business result before selecting or shortening it."""
+    if isinstance(value, dict):
+        return {
+            key: "[redacted]" if _SECRET.search(_normalized_key(key))
+            else redact_business_data(child)
+            for key, child in value.items()
+            if _redact_text(key) == key
+        }
+    if isinstance(value, (list, tuple)):
+        return [redact_business_data(child) for child in value]
+    if isinstance(value, str):
+        if (parsed := _embedded_container(value)) is not None:
+            data = redact_business_data(parsed)
+            return value if data == parsed else json.dumps(data, ensure_ascii=False)
+        return _redact_text(value)
+    return value
+
+
 def public_tool_data(value: Any, *, hide_private_fields: bool = True) -> Any:
     """Keep useful call data without publishing secrets or unbounded output.
 
@@ -43,7 +81,7 @@ def public_tool_data(value: Any, *, hide_private_fields: bool = True) -> Any:
                     result["truncated"] = True
                     break
                 name = str(key)[:160]
-                normalized = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name).lower().replace("-", "_")
+                normalized = _normalized_key(name)
                 if hide_private_fields and normalized in _PRIVATE:
                     continue
                 budget[0] -= len(name)
@@ -64,15 +102,9 @@ def public_tool_data(value: Any, *, hide_private_fields: bool = True) -> Any:
             limit = max(0, budget[0])
             # Tools may return JSON as a string; preserve its type while still
             # filtering sensitive nested fields, not just credential-shaped text.
-            if len(item) <= limit and item.lstrip().startswith(("{", "[")):
-                try:
-                    parsed = json.loads(item)
-                except (ValueError, RecursionError):
-                    pass
-                else:
-                    if isinstance(parsed, (dict, list)):
-                        return json.dumps(visit(parsed, depth + 1), ensure_ascii=False)
-            text = _SECRET_TEXT.sub("[redacted]", redact_diagnostic_text(item[:limit]))
+            if len(item) <= limit and (parsed := _embedded_container(item)) is not None:
+                return json.dumps(visit(parsed, depth + 1), ensure_ascii=False)
+            text = _redact_text(item[:limit])
             budget[0] -= len(text)
             return text + ("…[truncated]" if len(item) > limit else "")
         if isinstance(item, (bool, int, float)) or item is None:

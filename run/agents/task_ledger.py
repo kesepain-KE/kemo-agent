@@ -13,6 +13,7 @@ import stat
 import threading
 import uuid
 import weakref
+from collections.abc import Collection
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
@@ -338,6 +339,32 @@ class TaskLedger:
             return self.decode(db.execute("SELECT * FROM agent_tasks WHERE id=? AND source=? AND session=?",
                                           (task_id, source, session_id)).fetchone())
 
+    def read_completed_result(
+        self, task_id: str, source: str, session_id: str, *,
+        allowed_agents: Collection[str],
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        from run.agents.card_stream import agent_store, read_checkpoint
+        from run.agents.contracts import AgentRunError
+        from run.agents.continuation import TASK_ID
+        from run.agents.queue import AgentTaskNotFoundError
+
+        record = self.peek(task_id, source, session_id) if TASK_ID.fullmatch(task_id) else None
+        if not record or record["agent"] not in allowed_agents:
+            raise AgentTaskNotFoundError(f"未知子代理任务：{task_id}")
+        if record["status"] != "completed" or record.get("execution_live"):
+            raise AgentRunError("仅已完成且确认退出的本地子任务可回读结论")
+        try:
+            saved = read_checkpoint(agent_store(self.root, self.user, task_id),
+                                    task_id, record["run_count"])
+        except ValueError as exc:
+            raise AgentRunError("该子任务没有可回读的完整结论") from exc
+        data = saved.get("conclusion")
+        if (saved.get("source"), saved.get("session_id"), saved.get("agent")) != (
+            source, session_id, record["agent"],
+        ) or not isinstance(data, dict):
+            raise AgentRunError("该子任务没有可回读的完整结论")
+        return record, data
+
     def execution_records(self, source, session_id):
         if not self.path.exists():
             return []
@@ -531,11 +558,11 @@ class TaskLedger:
         # Raw runner metadata contains tool traces and reasoning. Persist only
         # output data and reliable numeric usage. Tool details use the separate
         # bounded public event projection, never raw runner metadata.
-        from run.agents.conclusions import conclusion_data
-        public_result = None
+        from run.agents.conclusions import project_conclusion
+        public_result, integrity = None, None
         if isinstance(result, dict):
             data = result["data"] if "agent" in result and "data" in result else result
-            public_result = conclusion_data(data)
+            public_result, integrity = project_conclusion(data)
         metadata = getattr(task.result, "metadata", None)
         plan = metadata.get("plan") if isinstance(metadata, dict) else None
         usage = result.get("usage") if isinstance(result, dict) else (task.resume_state or {}).get("usage")
@@ -561,7 +588,8 @@ class TaskLedger:
                 elapsed_ms += max(0, round((datetime.fromisoformat(end) - datetime.fromisoformat(snapshot["started_at"])).total_seconds() * 1000))
             record.update(status=actual, started_at=snapshot["started_at"],
                           finished_at="" if live else snapshot["finished_at"],
-                          result=public_result, error=safe(error) if error else None,
+                          result=public_result, result_integrity=integrity,
+                          error=safe(error) if error else None,
                           usage={k: v for k, v in (usage or {}).items()
                                  if isinstance(v, (int, float)) and not isinstance(v, bool)},
                           execution_live=live, run_count=task.run_count,

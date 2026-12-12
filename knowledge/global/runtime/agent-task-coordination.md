@@ -243,6 +243,14 @@ reparse point 的拒绝规则不放宽，跨进程写事务仍由 SQLite 协调�
 均不返回运行时封装中的工具卡片、tool_calls、事件、原始 metadata 或私有对话。
 业务 `data` 按原输出 Schema 保留字段，不能因名称为 `messages`、`input` 或 `metadata`
 而删除根层或嵌套内容；仍递归脱敏凭据并限制大小、深度和条目数。
+任务执行状态与结果预览完整性独立：`result_integrity.state` 为 `complete`、`truncated`
+或旧记录的 `unknown`。`truncated` 时，`omissions` 用 JSON Pointer 指明缺项位置并列出
+原有与实际返回的条目数（字符串用字符数）；不把占位字符串混进对象数组。
+同一用户、来源和会话内，`subagent_dispatch(action=read_result)` 可从已有检查点回读
+已完成的公开本地子任务结论。可用 `result_pointer` 选字段，超长选择按 `next_offset` 续读。
+回读仍递归脱敏；外部代理、未完成或没有可用检查点的任务不会返回私有卡片原文。
+结构化提交的传输规则对各代理一致：明确声明 `additionalProperties: true` 的输出用非严格
+传输，其余保持原严格设置，本地 Schema 和专用执行器的业务校验均保留。
 后台通知继续每批最多四项，保留原提交序号；旧运行时封装先解出业务 `data` 再投影。
 公开工具事件仍保存在现有任务账本并由认证网页详情展示，不进入默认主模型上下文。
 

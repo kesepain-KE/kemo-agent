@@ -9,7 +9,8 @@ from typing import Any, Callable, Literal
 from events import RunEvent
 from provider.protocol.diagnostics import safe_provider_message
 from run.agents.contracts import (
-    AgentCancelledError, AgentInputError, AgentRunResult, AgentTimeoutError, AgentToolLimitError, bounded_schema_hint,
+    AgentCancelledError, AgentInputError, AgentOutputError, AgentRunResult,
+    AgentTimeoutError, AgentToolLimitError, bounded_schema_hint,
 )
 from run.retry import HOST_CONTROL_EXCEPTIONS
 
@@ -44,8 +45,9 @@ _ERROR_DETAIL_FIELDS = (
 def _agent_task_error_detail(error: BaseException) -> dict[str, Any]:
     """Keep a bounded, classified error snapshot for scheduler clients."""
 
+    fallback = error.fallback_message if isinstance(error, AgentOutputError) else "子代理任务失败"
     detail: dict[str, Any] = {
-        "message": safe_provider_message(str(error), "子代理任务失败"),
+        "message": safe_provider_message(str(error), fallback),
         "exception_type": type(error).__name__,
         "stop_reason": ("tool_budget_exhausted" if isinstance(error, AgentToolLimitError)
                         else "timeout" if isinstance(error, AgentTimeoutError)

@@ -17,7 +17,8 @@ from plugins.expand_call.tool import run as expand_call
 from plugins.subagent_dispatch.tool import run as dispatch
 from provider.schema import ChatResponse, ToolCall
 from run.agents import (
-    AgentError, AgentInputError, AgentManifestError, AgentRunner, AgentScheduler, discover_agents,
+    AgentError, AgentInputError, AgentManifestError, AgentOutputError, AgentRunner, AgentScheduler,
+    discover_agents,
 )
 from run.agents import ExternalAgentError, validate_json_schema
 from tests.agents.test_subagent_hotplug import ScriptedProvider
@@ -27,6 +28,15 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 OUTPUT = {
     "status": "completed", "summary": "done", "results": ["processed"],
     "verification": ["checked"], "remaining": [], "artifacts": [],
+}
+TASK_RESULT = {
+    "direction": "agents",
+    "candidates": [{
+        "title": "示例事件", "event_date": "2026-12-11", "scores": [1, 2],
+        "verified": True, "note": None,
+    }],
+    "sources_checked": ["https://example.com"],
+    "failed_sources": [],
 }
 
 
@@ -88,10 +98,89 @@ def test_discovery_defaults_and_strict_input(workspace):
     assert not definition.capabilities.inherit_main_history
     assert not definition.capabilities.inherit_current_request
     validate_json_schema({"task": "read files"}, definition.input_schema)
-    validate_json_schema(OUTPUT, definition.output_schema)
+    assert definition.output_schema == {"type": "object", "additionalProperties": True}
+    for result in ({}, TASK_RESULT, OUTPUT):
+        validate_json_schema(result, definition.output_schema)
+    for result in ([], "text", None):
+        with pytest.raises(AgentInputError):
+            validate_json_schema(result, definition.output_schema)
     for payload in ({}, {"task": ""}, {"task": "   "}, {"task": "a", "allowed_tools": ["*"]}):
         with pytest.raises(AgentInputError):
             validate_json_schema(payload, definition.input_schema)
+
+
+def test_general_worker_accepts_task_defined_structured_output(workspace):
+    root, config = workspace
+    provider = ScriptedProvider([ChatResponse(text="", tool_calls=[
+        ToolCall("submit", "submit_structured_output", TASK_RESULT),
+    ])])
+    runner = AgentRunner(root, "alice", config=config, provider_factory=lambda _: provider)
+
+    result = runner.run(
+        "general_worker", {"task": "返回 direction 和 candidates 对象数组"},
+        structured_output_tool=True,
+    )
+
+    assert result.data == TASK_RESULT
+    assert result.metadata["structured_output_transport"] == "tool"
+    [request] = provider.requests
+    assert request.tools is not None
+    [tool] = request.tools
+    assert tool["function"]["name"] == "submit_structured_output"
+    assert tool["function"]["strict"] is False
+    assert tool["function"]["parameters"] == runner.registry.get("general_worker").output_schema
+    assert "这六个字段是默认建议，不是必填项" in request.messages[0]["content"]
+
+
+def test_general_worker_rejects_multiple_structured_submissions(workspace):
+    root, config = workspace
+    provider = ScriptedProvider([ChatResponse(text="", tool_calls=[
+        ToolCall(f"submit-{i}", "submit_structured_output", TASK_RESULT) for i in range(2)
+    ])])
+    runner = AgentRunner(root, "alice", config=config, provider_factory=lambda _: provider)
+
+    with pytest.raises(AgentOutputError, match="必须且只能调用一次"):
+        runner.run("general_worker", {"task": "返回候选"}, structured_output_tool=True)
+
+    assert len(provider.requests) == 1
+
+
+def test_open_task_plan_uses_nonstrict_transport_but_validates_business_output(workspace):
+    root, config = workspace
+    shutil.copytree(REPOSITORY / "agents/task_plan", root / "agents/task_plan")
+    provider = ScriptedProvider([ChatResponse(text="", tool_calls=[
+        ToolCall("submit", "submit_structured_output", {"action": "edit", "steps": []}),
+    ])])
+    runner = AgentRunner(root, "alice", config=config, provider_factory=lambda _: provider)
+
+    with pytest.raises(AgentOutputError, match="action 与请求不一致"):
+        runner.run("task_plan", {"action": "create", "goal": "核对此计划"}, structured_output_tool=True)
+    [request] = provider.requests
+    assert request.tools is not None
+    [tool] = request.tools
+    assert tool["function"]["name"] == "submit_structured_output"
+    assert tool["function"]["strict"] is False
+
+
+@pytest.mark.parametrize(("text", "message"), [
+    ('[{"title":"候选"}]', "必须是 JSON 对象"),
+    ('{"score":NaN}', "非有限数值"),
+    ('{"score":1e999}', "非有限数值"),
+    ('{"direction":"agents"} {"other":true}', "包含额外结构"),
+    ('{"direction":"agents"} null', "多个 JSON 值"),
+    ('{"direction":"agents"} "未闭合', "包含额外结构"),
+    ('```json\n{"direction":"agents"}', "代码围栏未配对"),
+])
+def test_general_worker_rejects_invalid_text_output(workspace, text, message):
+    root, config = workspace
+    provider = ScriptedProvider([ChatResponse(text=text)])
+    runner = AgentRunner(root, "alice", config=config, provider_factory=lambda _: provider)
+
+    with pytest.raises(AgentOutputError, match=message) as caught:
+        runner.run("general_worker", {"task": "返回候选"})
+
+    assert caught.value.raw_text == text
+    assert len(provider.requests) == 1
 
 
 def test_wildcard_plugins_follow_user_policy_disable_and_hotplug(workspace):
@@ -168,7 +257,7 @@ def test_string_pattern_validation_reports_bad_input_and_bad_schema():
         validate_json_schema("a", {"type": "string", "pattern": "["})
 
 
-@pytest.mark.parametrize("action", ["list", "call", "create", "status", "cancel"])
+@pytest.mark.parametrize("action", ["list", "call", "create", "status", "read_result", "cancel"])
 def test_dispatch_refuses_trusted_child_context_before_any_side_effect(action):
     with pytest.raises(AgentError, match="不能创建、调度或管理"):
         dispatch(action, context={"caller": "subagent"})

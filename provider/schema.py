@@ -30,6 +30,7 @@ class ProviderError(RuntimeError):
         code: str
         cancelled: bool
         failed_usage: dict[str, Any]
+        retryable_origin: str
         retry_exhausted: bool
         retry_attempts: int
         retry_max_attempts: int

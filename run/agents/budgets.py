@@ -317,7 +317,7 @@ def stopped_result(context, usage, response_ids, *, conclusion=None):
 def execution_error_detail(exc, context):
     """All exits retain known usage; only budget stops gain resume authority."""
     from provider.protocol.diagnostics import safe_provider_message
-    from run.agents.contracts import AgentCancelledError, AgentTimeoutError
+    from run.agents.contracts import AgentCancelledError, AgentOutputError, AgentTimeoutError
     reason = ("tool_budget_exhausted" if isinstance(exc, AgentToolLimitError)
               else "timeout" if isinstance(exc, AgentTimeoutError)
               else "cancelled" if isinstance(exc, AgentCancelledError)
@@ -327,7 +327,8 @@ def execution_error_detail(exc, context):
         capture_budget(context)
         if getattr(exc, "partial_result", None) is None:
             setattr(exc, "partial_result", state.partial(context.definition.name))
-    detail = {"error": safe_provider_message(str(exc), "子代理运行失败"),
+    fallback = exc.fallback_message if isinstance(exc, AgentOutputError) else "子代理运行失败"
+    detail = {"error": safe_provider_message(str(exc), fallback),
               "exception_type": type(exc).__name__, "stop_reason": reason,
               "budget": context.budget.snapshot()}
     for key in ("category", "code", "status_code", "retryable", "retry_after_ms",

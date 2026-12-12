@@ -16,7 +16,7 @@ from run.agents import AgentRunner, AgentScheduler
 from run.agents.contracts import AgentInputError
 from run.agents.queue import _agent_task_error_detail
 from run.agents.task_ledger import TaskLedger
-from run.engine import handle_request
+from run.engine import handle_request, iter_request_events
 from run.tools import ToolDefinition, ToolRegistry, tool_result_payload
 from tests.media_input_support import PROJECT, MediaProvider, make_root
 
@@ -343,13 +343,17 @@ def test_task_plan_corrected_input_persists_once_in_the_same_main_run(tmp_path, 
         source='test', execution_mode='thread', _callable=dispatch.run,
     )
     try:
-        result = handle_request(
+        events = list(iter_request_events(
             {'user': 'alice', 'source': 'web', 'session_id': 'input-preflight', 'prompt': 'Create a demo plan'},
             root=tmp_path, provider_factory=lambda _: main_provider,
             tool_registry_factory=lambda *_: ToolRegistry({definition.name: definition}),
-        )
+        ))
+        assert not any(event.type == "error" for event in events)
+        [done] = [event for event in events if event.type == "done"]
+        result = done.metadata
         assert result['status'] == 'limited'
         assert result['requested_stop_reason'] == 'task_plan_approval_required'
+        assert result['awaiting_user_approval'] is True
         assert len(main_provider.requests) == 2 and len(child_provider.requests) == 1
         assert len(scheduler._tasks) == 1
         task = next(iter(scheduler._tasks.values()))

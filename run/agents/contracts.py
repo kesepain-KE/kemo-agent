@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -275,6 +276,9 @@ def bounded_schema_hint(value: dict[str, Any], *, limit: int = 600) -> dict[str,
 
 
 class AgentOutputError(AgentRunError):
+    code = "invalid_agent_output"
+    fallback_message = "子代理最终输出未通过校验"
+
     def __init__(self, message: str, *, raw_text: str = "") -> None:
         super().__init__(message)
         self.raw_text = str(raw_text or "")
@@ -518,45 +522,53 @@ def validate_json_schema(
                 )
 
 
+def _finite_json_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise AgentOutputError("子代理 JSON 包含非有限数值")
+    return value
+
+
 def _parse_json_object(text: str) -> dict[str, Any]:
     cleaned = text.strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
-        cleaned = re.sub(r"\s*```$", "", cleaned)
+    decoder = json.JSONDecoder(parse_float=_finite_json_float, parse_constant=_finite_json_float)
     try:
-        value = json.loads(cleaned)
+        value = decoder.decode(cleaned)
     except json.JSONDecodeError as original_error:
-        decoder = json.JSONDecoder()
-        candidate_starts = [match.start() for match in re.finditer(r"\{", cleaned)]
-        candidate_errors: list[json.JSONDecodeError] = []
-        for start in candidate_starts:
-            try:
-                candidate, _ = decoder.raw_decode(cleaned, start)
-            except json.JSONDecodeError as candidate_error:
-                candidate_errors.append(candidate_error)
-                continue
-            if isinstance(candidate, dict):
-                return candidate
-        if not candidate_starts:
+        start = re.search(r"[\[\]{}]", cleaned)
+        if start is None:
             raise AgentOutputError("子代理响应中没有 JSON 对象") from None
-        diagnostic_error = (
-            max(candidate_errors, key=lambda error: error.pos)
-            if candidate_errors
-            else original_error
-        )
-        candidate = cleaned[candidate_starts[0] :].rstrip()
-        likely_truncated = (
-            not candidate.endswith("}")
-            or "unterminated string" in diagnostic_error.msg.casefold()
-            or diagnostic_error.pos >= max(0, len(candidate) - 2)
-        )
-        if likely_truncated:
-            raise AgentOutputError(
-                f"子代理 JSON 疑似被截断：{diagnostic_error}"
-            ) from diagnostic_error
-        raise AgentOutputError(
-            f"子代理 JSON 无效：{diagnostic_error}"
-        ) from diagnostic_error
+        if cleaned.startswith('"') or (original_error.msg == "Extra data" and start.start() > 0):
+            raise AgentOutputError("子代理输出必须是 JSON 对象") from None
+        # Allow surrounding prose, but never promote a nested object from a broken container.
+        try:
+            value, end = decoder.raw_decode(cleaned, start.start())
+        except json.JSONDecodeError as error:
+            closer = "}" if start[0] == "{" else "]"
+            likely_truncated = (
+                not cleaned.endswith(closer)
+                or "unterminated string" in error.msg.casefold()
+                or error.pos >= len(cleaned) - 2
+            )
+            label = "疑似被截断" if likely_truncated else "无效"
+            raise AgentOutputError(f"子代理 JSON {label}：{error}") from error
+        prefix = cleaned[:start.start()].split("```")
+        suffix = cleaned[end:].strip().split("```")
+        if len(prefix) != 1 or len(suffix) != 1:
+            if (len(prefix) != 2 or prefix[1].strip().casefold() not in {"", "json"}
+                    or len(suffix) != 2 or suffix[0]):
+                raise AgentOutputError("子代理 JSON 代码围栏未配对")
+        tail = suffix[-1].strip()
+        if tail.startswith(('"', ',', ':')) or re.search(r"[\[\]{}]", tail):
+            raise AgentOutputError("子代理 JSON 对象后包含额外结构")
+        if tail:
+            try:
+                _, tail_end = decoder.raw_decode(tail)
+            except json.JSONDecodeError:
+                pass
+            else:
+                if tail_end == len(tail) or tail[tail_end].isspace():
+                    raise AgentOutputError("子代理最终输出包含多个 JSON 值")
     if not isinstance(value, dict):
         raise AgentOutputError("子代理输出必须是 JSON 对象")
     return value

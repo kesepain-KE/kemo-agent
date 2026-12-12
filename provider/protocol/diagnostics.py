@@ -389,7 +389,7 @@ def incomplete_retry_metadata(
         or fallback_error_code in _NON_RETRYABLE_INCOMPLETE_CODES
     )
     declared = source.get("retryable")
-    if deterministic or deterministic_fallback:
+    if deterministic or deterministic_fallback or fallback_retryable is False:
         retryable = False
     elif isinstance(declared, bool):
         retryable = declared

@@ -1,5 +1,5 @@
 name: subagent_dispatch
-description: 发现和调度当前用户可用的公开子代理。call/resume 成功入队即回执，仍是主任务的必要依赖；框架会自动续接真实结果，无需轮询。主对话所属的本地模型循环没有任务总时限；显式 cancel 请求中断，是否退出以状态为准。
+description: 发现和调度当前用户可用的公开子代理。call/resume 成功入队即回执，仍是主任务的必要依赖；框架会自动续接真实结果，无需轮询。若本地子任务的结果预览截断，用 read_result 按原 task_id 回读。主对话所属的本地模型循环没有任务总时限；显式 cancel 请求中断，是否退出以状态为准。
 input_schema:
   type: object
   properties:
@@ -13,6 +13,7 @@ input_schema:
       - guide
       - split
       - status
+      - read_result
       - cancel
     agent:
       type: string
@@ -125,7 +126,15 @@ input_schema:
       description: split 时由主智能体明确给出的 1..8 个完整 input；原任务须已停止或失败且实际退出。只拆剩余工作，不重做已完成副作用
     task_id:
       type: string
-      description: resume/status/cancel 时使用的原任务 ID
+      description: resume/status/read_result/cancel 时使用的原任务 ID
+    result_pointer:
+      type: string
+      maxLength: 2048
+      description: read_result 可选的 JSON Pointer，例如 /candidates/80；省略读取完整结论
+    offset:
+      type: integer
+      minimum: 0
+      description: read_result 返回 json_chunk 时，用同一个 result_pointer 和 next_offset 续读；首次省略
   required:
   - action
   additionalProperties: false

@@ -113,6 +113,8 @@ def run(
     guidance: str = "",
     max_tool_calls: int | None = None,
     tasks: list[dict[str, Any]] | None = None,
+    result_pointer: str = "",
+    offset: int = 0,
     *,
     context: dict[str, Any],
 ) -> dict[str, Any]:
@@ -129,6 +131,16 @@ def run(
     if isinstance(context.get("task_ownership"), dict):
         event_options["ownership"] = context["task_ownership"]
     public = {definition.name: definition for definition in _public(root, user)}
+    if action == "read_result":
+        from run.agents import TaskLedger, conclusion_page
+
+        source, session_id = _require_control_scope(context)
+        record, data = TaskLedger(root, user).read_completed_result(
+            task_id, source, session_id, allowed_agents=public,
+        )
+        return {"ok": True, "task_id": task_id, "agent": record["agent"],
+                "task_status": record["status"], "run_count": record["run_count"],
+                **conclusion_page(data, result_pointer, offset)}
     config = load_config(user, root)
     if action == "list":
         agents = [

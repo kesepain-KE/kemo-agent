@@ -1026,8 +1026,9 @@ class SubAgentRuntimeTests(unittest.TestCase):
         provider = MockProvider(
             text=(
                 "摘要如下：\n"
+                "```json\n"
                 + json.dumps(SUMMARY, ensure_ascii=False)
-                + "\n以上为完整结果。"
+                + "\n```\n以上为完整结果。"
             )
         )
         with patch.dict(os.environ, {"KEMO_API_KEY": "secret"}, clear=False):
@@ -1117,6 +1118,7 @@ class SubAgentRuntimeTests(unittest.TestCase):
             provider.requests[0].tools[-1].name,
             "submit_structured_output",
         )
+        self.assertTrue(provider.requests[0].tools[-1].strict)
 
     def test_history_summary_safely_truncates_slightly_overlong_fields(self) -> None:
         title = "历史摘要轻微超长内容会安全截断处理结果"

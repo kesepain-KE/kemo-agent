@@ -121,6 +121,7 @@ class KemoNetworkRetryPolicy:
             raise error
         if failed_attempt >= self.max_attempts:
             error.retry_budget_exhausted = True
+            error.retryable_origin = "inner_budget"
             raise error
         self.wait_before_retry(
             error,

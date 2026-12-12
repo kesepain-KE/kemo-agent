@@ -283,7 +283,7 @@ def test_plan_heartbeat_allows_progress_only_until_plan_is_persisted(tmp_path, m
         assert events[-1].metadata["stop_reason"] == "task_plan_approval_required"
         plan, = PlanStore(tmp_path, "alice").list_plans(**SCOPE)
         assert plan["status"] == "pending" and events[-1].metadata["plan_id"] == plan["plan_id"]
-        records, _ = TaskLedger(tmp_path, "alice").records(**SCOPE)
+        records, _ = TaskLedger(tmp_path, "alice").records(source=SCOPE["source"], session_id=SCOPE["session_id"])
         record = next(r for r in records if r["agent"] == "task_plan")
         assert record["plan"]["plan_id"] == plan["plan_id"] and record["card_result_seq"]
         assert any(e.type == "tool_call_result" and e.tool_call_id == "callid_effect_1"

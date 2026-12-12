@@ -115,6 +115,11 @@
 - `status`：用原 `task_id` 立即查询；加 `wait=true` 可续等终态，`timeout` 为 1～60 秒的整数，默认 30，只约束查询。
   `wait_outcome=finished` 表示已到终态，仍须查看原 `status` 和 `error`；`timeout` 返回最后快照，不取消或重新派发子任务。
   除 `call`、`resume`、`status` 外，其他 action 忽略 `wait`。
+- `read_result`：同一对话内可按原 `task_id` 回读已完成、已有持久化结论的公开本地子任务。
+  `result_integrity.state=truncated` 时，按 `omissions` 给出的 JSON Pointer 选择所需字段，
+  如 `result_pointer=/candidates/80`；省略则读结论根对象。短结果返回 `data`，
+  长结果返回 `json_chunk`，沿用同一 Pointer 和 `next_offset` 读至其为 null 后拼接解析。
+  不因预览缺项重新派发任务；回读只给脱敏业务结论，不给执行轨迹或私有上下文。
 - `resume`：继续同一对话空间内已“超时停止”“工具额度停止”或符合条件的 `output_truncated`
   且可恢复的任务；使用原 task_id，
   可附 guidance 限定剩余工作；旧 timeout 和 wait 不再为这类任务设置总时限或同步等待。

@@ -218,7 +218,9 @@ def agent_response_error(response, continuation, agent, model) -> AgentProviderE
     """Preserve the terminal Provider error and explicit truncation resume contract."""
     if (provider_error := response.error) is not None:
         retryable = None
-        if "retryable" in provider_error.model_fields_set:
+        if provider_error.details.get("retryable") is False:
+            retryable = False
+        elif "retryable" in provider_error.model_fields_set:
             retryable = provider_error.retryable
         elif isinstance(declared := provider_error.details.get("retryable"), bool):
             retryable = declared
