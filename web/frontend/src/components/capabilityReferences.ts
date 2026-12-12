@@ -1,5 +1,7 @@
-import type { ExpandsResponse, SkillsResponse } from '../types/api'
+import type { ExpandsResponse, PackageReferenceIdentity, SkillsResponse } from '../types/api'
 import type { CapabilityReferenceItem } from './CapabilityReferenceDrawer'
+import type { PackageReference, ReferenceCandidate } from '../market/api'
+import type { DraftPackageReference } from '../store/chatDrafts'
 
 const referenceTypeLabels = {
   expand: '拓展',
@@ -68,4 +70,44 @@ export function capabilityReferencePrompt(item: CapabilityReferenceItem): string
     ? `拓展 ${item.scope}:${item.name}，`
     : item.kind === 'plugin' ? `插件 ${item.name}，` : ''
   return `当前已指定能力“${item.title || item.name}”（${identity}${instructions}），请在执行任务之前优先读取能力操作手册及相关文档，充分使用指定的能力。`
+}
+
+export const packageReferenceMarker = (key: string) => `[能力包引用 ${key}]`
+
+export function packageReferenceDraft(
+  item: PackageReference, candidate: ReferenceCandidate, clientReferenceId: string,
+): DraftPackageReference {
+  const key = `${item.source_id}:${item.package_id}`
+  const name = item.name.replace(/\s+/g, ' ').trim()
+  return {
+    key,
+    line: `${packageReferenceMarker(key)} 当前指定已安装能力包「${name}」v${candidate.version}。请按需查阅受管清单；引用不代表额外授权。`,
+    intent: {
+      binding_id: candidate.binding_id,
+      expected_binding_revision: candidate.binding_revision,
+      client_reference_id: clientReferenceId,
+    },
+  }
+}
+
+export function packageReferencesFromHistory(text: string, snapshots: PackageReferenceIdentity[]): DraftPackageReference[] {
+  const lines = text.split('\n').map(line => line.trim())
+  return snapshots.map((snapshot) => {
+    const key = `${snapshot.source_id}:${snapshot.package_id}`
+    const marker = packageReferenceMarker(key)
+    return {
+      key,
+      line: lines.find(line => line.startsWith(marker)) ?? `${marker} v${snapshot.version}`,
+      intent: {
+        binding_id: snapshot.binding_id,
+        expected_binding_revision: snapshot.binding_revision,
+        client_reference_id: snapshot.client_reference_id,
+      },
+    }
+  })
+}
+
+export function withPackageReferenceLines(text: string, references: DraftPackageReference[]) {
+  const lines = new Set(text.split('\n').map(line => line.trim()))
+  return [text, ...references.map(value => value.line).filter(line => !lines.has(line))].filter(Boolean).join('\n')
 }

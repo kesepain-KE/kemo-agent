@@ -1,8 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { createMemoryRouter, Outlet, RouterProvider } from 'react-router-dom'
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ShellOutletContext } from '../components/appShellTypes'
 import { server } from '../test/server'
 import { StorePage } from './StorePage'
@@ -41,6 +41,133 @@ function serveCatalog() {
 }
 
 describe('capability market frontend', () => {
+  beforeEach(() => {
+    server.use(http.post(base + '/sources/refresh-due', () => HttpResponse.json({ results: [] })))
+  })
+
+  it('refreshes published indexes once, preserves search, and brings an out-of-range page back', async () => {
+    let removed = false
+    let complete!: () => void
+    const wait = new Promise<void>(resolve => { complete = resolve })
+    const calls: URLSearchParams[] = []
+    const refresh = vi.fn(async () => {
+      await wait
+      removed = true
+      return HttpResponse.json({ results: [{ source_id: 'example', outcome: 'refreshed' }] })
+    })
+    server.use(
+      http.get(base + '/catalog', ({ request }) => {
+        calls.push(new URL(request.url).searchParams)
+        const packages = !removed ? [entry] : calls.at(-1)?.get('page') === '2' ? [] : [{ ...entry, name: '保留的能力' }]
+        return HttpResponse.json({ packages, total: removed ? 1 : 19, total_pages: removed ? 1 : 2 })
+      }),
+      http.get(base + '/favorites', () => HttpResponse.json({ favorites: [] })),
+      http.post(base + '/sources/refresh', refresh),
+    )
+    mount()
+    const button = screen.getByRole('button', { name: '刷新索引源' })
+    const local = screen.getByRole('button', { name: '导入本地能力包' })
+    expect(button.compareDocumentPosition(local) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await screen.findByRole('button', { name: '园艺记事' })
+    await waitFor(() => expect(button).toBeEnabled())
+    fireEvent.change(screen.getByRole('textbox', { name: '搜索能力' }), { target: { value: 'garden' } })
+    fireEvent.click(screen.getByRole('button', { name: '搜索' }))
+    fireEvent.click(await screen.findByRole('button', { name: '下一页' }))
+    await waitFor(() => expect(calls.at(-1)?.get('page')).toBe('2'))
+    fireEvent.click(button)
+    expect(button).toBeDisabled()
+    expect(button).toHaveAttribute('aria-busy', 'true')
+    fireEvent.click(button)
+    try { await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1)) } finally { complete() }
+    expect(await screen.findByText('已刷新发布索引')).toBeVisible()
+    expect(await screen.findByRole('button', { name: '保留的能力' })).toBeVisible()
+    expect(calls.at(-1)?.get('q')).toBe('garden')
+    expect(calls.at(-1)?.get('page')).toBe('1')
+    expect(screen.queryByRole('button', { name: '园艺记事' })).not.toBeInTheDocument()
+  })
+
+  it('chooses a binding scope after selecting a local ZIP, outside the discovery toolbar', async () => {
+    serveCatalog()
+    const preview = vi.fn(({ request }: { request: Request }) => {
+      expect(new URL(request.url).searchParams.get('binding_scope')).toBe('shared')
+      return HttpResponse.json({
+        preview_id: 'local-preview', action: 'install', name: entry.name, version: entry.version,
+        install_scope: 'user', binding_scope: 'shared', targets: ['users/alice/user_skills/user_create/garden'],
+      })
+    })
+    server.use(http.post(base + '/packages/local/preview', preview))
+    mount()
+    await waitFor(() => expect(screen.getByRole('button', { name: '导入本地能力包' })).toBeEnabled())
+    expect(screen.queryByRole('combobox', { name: /绑定作用域/ })).not.toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('选择 ZIP'), {
+      target: { files: [new File(['zip'], 'garden.zip', { type: 'application/zip' })] },
+    })
+    const dialog = within(screen.getByRole('dialog', { name: '导入本地能力包' }))
+    expect(dialog.getByText('garden.zip')).toBeVisible()
+    expect(preview).not.toHaveBeenCalled()
+    const scope = dialog.getByRole('combobox', { name: '绑定作用域' })
+    expect(scope).toHaveValue('user')
+    fireEvent.change(scope, { target: { value: 'shared' } })
+    fireEvent.click(dialog.getByRole('button', { name: '预览安装' }))
+
+    const confirmation = await screen.findByRole('dialog', { name: '安装 · 园艺记事' })
+    expect(confirmation).toHaveTextContent('安装作用域：用户')
+    expect(confirmation).toHaveTextContent('绑定作用域：共享')
+    expect(preview).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('dialog', { name: '导入本地能力包' })).not.toBeInTheDocument()
+  })
+
+  it('checks due sources only while visible and leaves the old snapshot non-installable', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    let stale = false
+    const check = vi.fn(() => {
+      stale = true
+      return HttpResponse.json({ results: [{ source_id: 'example', outcome: 'failed' }] })
+    })
+    const listing = () => stale ? { ...entry, status: 'unavailable' } : entry
+    server.use(
+      http.post(base + '/sources/refresh-due', check),
+      http.get(base + '/catalog', () => HttpResponse.json({
+        packages: [listing()], total: 1, total_pages: 1,
+        source_errors: stale ? [{ source_id: 'example', status: 'stale', message: '模拟断线' }] : [],
+      })),
+      http.get(base + '/favorites', () => HttpResponse.json({ favorites: [] })),
+      http.get(base + '/packages/example/garden', () => HttpResponse.json({ package: listing(), versions: [] })),
+    )
+    try {
+      mount()
+      await screen.findByRole('button', { name: '安装' })
+      expect(check).not.toHaveBeenCalled()
+      visibility.mockReturnValue('visible')
+      act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+      expect(await screen.findByText(/模拟断线.*正在显示上次成功刷新的内容/)).toBeVisible()
+      expect(screen.getByRole('button', { name: '来源不可用' })).toBeDisabled()
+      fireEvent.click(screen.getByRole('button', { name: '园艺记事' }))
+      expect(within(await screen.findByRole('dialog')).getByRole('button', { name: '查看安装选项' })).toBeDisabled()
+      expect(check).toHaveBeenCalledTimes(1)
+    } finally { visibility.mockRestore() }
+  })
+
+  it('shows removed favorites without erasing the saved record', async () => {
+    let removed = false
+    const forget = vi.fn(() => {
+      removed = true
+      return HttpResponse.json({ ok: true })
+    })
+    server.use(
+      http.get(base + '/favorites', () => HttpResponse.json({
+        favorites: removed ? [] : [{ source_id: 'example', package_id: 'garden', source_state: 'unlisted' }],
+      })),
+      http.delete(base + '/favorites/example/garden', forget),
+    )
+    mount('/store/favorites?user=alice')
+    expect(await screen.findByText(/当前索引不再列出/)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '取消收藏' }))
+    expect(await screen.findByText('暂无收藏')).toBeVisible()
+    expect(forget).toHaveBeenCalledTimes(1)
+  })
+
   it('combines the Other tag with types, and opens method text without installing', async () => {
     const item = { ...entry, tags: ['其他', '园艺'], method: { document: 'METHOD.md' } }
     const calls: URLSearchParams[] = []
@@ -59,12 +186,14 @@ describe('capability market frontend', () => {
     )
     mount()
     await screen.findByRole('button', { name: '查看方法' })
-    fireEvent.click(screen.getByRole('button', { name: '技能' }))
-    fireEvent.click(screen.getByRole('button', { name: '其他' }))
-    fireEvent.change(await screen.findByRole('combobox', { name: '添加标签' }), { target: { value: '园艺' } })
+    const filters = within(screen.getByRole('group', { name: '能力类型' }))
+    expect(screen.queryByText('添加标签')).not.toBeInTheDocument()
+    expect(within(screen.getByRole('article')).getByText('园艺')).toBeVisible()
+    fireEvent.click(filters.getByRole('button', { name: '技能' }))
+    fireEvent.click(filters.getByRole('button', { name: '其他' }))
     await waitFor(() => {
       expect(calls.at(-1)?.get('kinds')).toBe('skill')
-      expect(calls.at(-1)?.getAll('tags')).toEqual(['其他', '园艺'])
+      expect(calls.at(-1)?.getAll('tags')).toEqual(['其他'])
     })
     fireEvent.click(await screen.findByRole('button', { name: '查看方法' }))
     const dialog = await screen.findByRole('dialog')
@@ -90,6 +219,33 @@ describe('capability market frontend', () => {
     expect(router.state.location.search).toBe('?user=alice&session=alpha')
     fireEvent.click(nav.getByRole('link', { name: '关于' }))
     expect(await screen.findByRole('link', { name: '下载模板' })).toHaveAttribute('href', '/market/kemo-market-template.zip')
+    expect(screen.getByRole('img', { name: 'Kemo Index Market' })).toBeVisible()
+    expect(screen.getByRole('heading', { name: '自建仓库' })).toBeVisible()
+    expect(screen.getByRole('link', { name: '下载索引模板' })).toHaveAttribute('href', '/market/kemo-index-template.json')
+    expect(screen.getByRole('heading', { name: '提交社区市场' })).toBeVisible()
+    expect(screen.getByRole('link', { name: '提交收录申请' })).toHaveAttribute('href',
+      'https://github.com/kesepain-KE/kemo-index-market/issues/new?template=plugin-add.yml')
+  })
+
+  it('keeps project links, downloads, and repository copy available on the About page', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    try {
+      mount('/store/about?user=alice')
+      const about = within(screen.getByRole('region', { name: '关于能力市场' }))
+      expect(about.getAllByRole('heading', { level: 2 }).map(heading => heading.textContent))
+        .toEqual(['关于能力市场', '项目入口', '发布自己的能力包', '开源许可'])
+      expect(about.getByRole('link', { name: 'Kemo Agent' })).toHaveAttribute('target', '_blank')
+      expect(about.getByRole('link', { name: '下载索引模板' })).toHaveAttribute('download')
+      expect(about.getByRole('link', { name: '下载模板' })).toHaveAttribute('download')
+      fireEvent.click(about.getByRole('button', { name: '复制仓库地址格式' }))
+      expect(await about.findByRole('status')).toHaveTextContent('已复制')
+      expect(writeText).toHaveBeenCalledWith('https://github.com/OWNER/REPO')
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    }
   })
 
   it('submits search explicitly, combines types, resets pagination and blocks unsafe links', async () => {
@@ -181,7 +337,9 @@ describe('capability market frontend', () => {
       mount()
       const preview = async () => {
         fireEvent.click(await screen.findByRole('button', { name: '安装' }))
-        fireEvent.click(await screen.findByRole('button', { name: '预览安装' }))
+        const button = await screen.findByRole('button', { name: '预览安装' })
+        await waitFor(() => expect(button).toBeEnabled())
+        fireEvent.click(button)
         return within(await screen.findByRole('dialog', { name: '安装 · 园艺记事' }))
       }
       let form = await preview()
@@ -281,6 +439,7 @@ describe('capability market frontend', () => {
     fireEvent.click(editor.getByRole('button', { name: '取消' }))
 
     expect(await within(screen.getByRole('article', { name: '安装统计' })).findByText('安装成功')).toBeVisible()
+    expect(screen.queryByText('近 30 天趋势')).not.toBeInTheDocument()
     expect(await within(screen.getByRole('article', { name: '诊断' })).findByText('ready')).toBeVisible()
     const backup = within(screen.getByRole('article', { name: '备份与导入' }))
     expect(backup.getByRole('button', { name: '选择 ZIP' })).toBeEnabled()

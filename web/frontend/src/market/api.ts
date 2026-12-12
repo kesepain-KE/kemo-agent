@@ -40,6 +40,7 @@ const catalogEntry = z.object({
 })
 const detailSchema = z.object({
   package: catalogEntry,
+  bound_scopes: z.array(scope).optional(),
   description: optString,
   versions: z.array(catalogEntry),
   network_domains: strings.default([]),
@@ -66,7 +67,7 @@ const questions = z.object({
   required: strings.default([]),
   properties: z.record(z.string(), question),
 })
-const taskActionType = z.enum(['install', 'update', 'uninstall', 'repair'])
+const taskActionType = z.enum(['install', 'update', 'uninstall', 'repair', 'materialize'])
 const previewSchema = z.object({
   preview_id: z.string(),
   action: taskActionType,
@@ -75,6 +76,7 @@ const previewSchema = z.object({
   package_sha256: optString,
   expires_at: optString,
   install_scope: scope,
+  binding_scope: scope.optional(),
   permissions: strings.default([]),
   network_domains: strings.default([]),
   targets: strings.default([]),
@@ -95,17 +97,37 @@ const taskSchema = z.object({
   can_cancel: z.boolean().optional(), can_retry: z.boolean().optional(), retry_requires_confirmation: z.boolean().optional(),
   can_clear: z.boolean().optional(),
 })
+const sourceState = z.enum(['listed', 'unlisted', 'unavailable'])
 const binding = key.extend({
   id: z.string(), name: optString, source_name: optString, version: z.string(), install_scope: scope,
   status: z.string(), ownership: z.enum(['store', 'manual', 'external']),
   enabled: z.boolean().optional(), installed_at: optString, last_task_id: optString,
   available_version: optString, restart_required: z.boolean().optional(), kinds: z.array(kind).default([]),
+  source_state: sourceState.optional(),
+  binding_scope: scope.optional(), bound_user: z.string().nullish(), revision: count.optional(),
+  can_manage: z.boolean().optional(), component_count: count.optional(), needs_materialization: z.boolean().optional(),
+  reference_status: optString, unavailable_reason: z.string().nullish(),
+})
+const referenceCandidate = z.object({
+  binding_id: z.string(), binding_revision: z.number().int().positive(), binding_scope: scope,
+  version: z.string(), status: z.string(), referenceable: z.boolean(),
+  component_count: count, unavailable_reason: z.string().nullish(),
+})
+const packageReference = key.extend({
+  name: z.string(), default_binding_id: z.string().nullable(), candidates: z.array(referenceCandidate).nonempty(),
 })
 const source = z.object({
   id: z.string(), name: z.string(), url: z.string(), enabled: z.boolean(),
-  status: optString, last_error: optString, last_refreshed_at: optString, package_count: count.optional(),
+  status: optString, last_error: optString, package_count: count.optional(),
+  last_successful_at: z.string().nullish(), has_snapshot: z.boolean().optional(), partial: z.boolean().optional(),
 })
 const sourceInput = source.pick({ name: true, url: true, enabled: true })
+const refreshResults = z.object({
+  results: z.array(z.object({
+    source_id: z.string(), source: source.optional(),
+    outcome: z.enum(['refreshed', 'failed', 'skipped', 'busy', 'in_progress', 'changed']),
+  })),
+})
 const installerAgent = z.object({
   name: z.string(), eligible: z.boolean(), reason: optString, model: optString, version: optString,
   execution: optString, tools: strings.default([]),
@@ -116,7 +138,6 @@ const settings = z.object({ agent_name: z.string(), default_agent_name: z.string
 const stats = z.object({
   succeeded: count, failed: count, cancelled: count, updates: count,
   queue_peak: count, average_duration_seconds: z.number().nonnegative().optional(),
-  trend: z.array(z.object({ date: z.string(), succeeded: count, failed: count, cancelled: count })).default([]),
 })
 const diagnostics = z.object({ checks: z.array(z.object({ name: z.string(), status: z.string(), detail: optString, suggestion: optString })) })
 const backupPreview = z.object({ preview_id: z.string(), version: z.union([z.string(), z.number()]).optional(), changes: strings, conflicts: strings })
@@ -132,10 +153,13 @@ export type Task = z.infer<typeof taskSchema>
 export type Binding = z.infer<typeof binding>
 export type Source = z.infer<typeof source>
 export type SourceInput = z.infer<typeof sourceInput>
+export type RefreshResults = z.infer<typeof refreshResults>['results']
 export type Settings = z.infer<typeof settings>
 export type Stats = z.infer<typeof stats>
 export type Diagnostics = z.infer<typeof diagnostics>
 export type BackupPreview = z.infer<typeof backupPreview>
+export type PackageReference = z.infer<typeof packageReference>
+export type ReferenceCandidate = z.infer<typeof referenceCandidate>
 type Answer = string | number | boolean | string[]
 export interface ConfirmTask {
   preview_id: string
@@ -179,9 +203,12 @@ const execute = (user: string, path: string, init: RequestInit) => read(user, pa
 
 export const marketKey = (user: string) => ['market', user] as const
 export const tasksKey = (user: string) => [...marketKey(user), 'tasks'] as const
+export const packageReferencesKey = (user: string) => [...marketKey(user), 'package-references'] as const
 export const marketUnavailable = (error: unknown) => error instanceof ApiError
   && (error.status === 501 || (error.status === 404
     && (error.code === 'request_failed' || (error.code === 'not_found' && error.message === '接口不存在'))))
+export const packageNoLongerListed = (error: unknown) => error instanceof ApiError
+  && error.code === 'package_not_found'
 const errorLabels: Record<string, string> = {
   queue_full: '安装队列已满，请稍后重试。',
   invalid_answers: '答案未通过服务端校验。',
@@ -216,8 +243,7 @@ export function getCatalog(user: string, filter: CatalogFilters, signal: AbortSi
   if (filter.compatible) params.set('compatible', 'true')
   return read(user, `/catalog?${params}`, z.object({
     packages: z.array(catalogEntry), total: count, total_pages: count,
-    available_tags: strings.default([]),
-    source_errors: z.array(z.object({ source_id: z.string(), source_name: optString, message: z.string() })).default([]),
+    source_errors: z.array(z.object({ source_id: z.string(), source_name: optString, message: z.string(), status: optString })).default([]),
   }), { signal })
 }
 export const getPackage = (user: string, sourceId: string, id: string, signal: AbortSignal) =>
@@ -225,11 +251,17 @@ export const getPackage = (user: string, sourceId: string, id: string, signal: A
 export const getMethod = (user: string, item: CatalogEntry, signal: AbortSignal) =>
   read(user, `${packagePath(item.source_id, item.id)}/method?version=${segment(item.version)}`,
     z.object({ text: z.string(), sha256: z.string() }), { signal })
-export const previewPackage = (user: string, item: CatalogEntry, install_scope: Scope) =>
-  read(user, `${packagePath(item.source_id, item.id)}/preview`, previewSchema, json('POST', { version: item.version, install_scope }))
-export const previewLocal = (user: string, file: File) => read(user, '/packages/local/preview', previewSchema, upload(file))
+export const previewPackage = (user: string, item: CatalogEntry, install_scope: Scope, binding_scope: Scope = 'user') =>
+  read(user, `${packagePath(item.source_id, item.id)}/preview`, previewSchema,
+    json('POST', { version: item.version, install_scope, ...(binding_scope === 'user' ? {} : { binding_scope }) }))
+export const previewLocal = (user: string, file: File, bindingScope: Scope = 'user') =>
+  read(user, '/packages/local/preview' + (bindingScope === 'user' ? '' : `?binding_scope=${segment(bindingScope)}`), previewSchema, upload(file))
 export const previewBinding = (user: string, id: string, action: 'update' | 'uninstall' | 'repair') =>
   read(user, `${bindingPath(id)}/preview-${action}`, previewSchema, json('POST'))
+export const previewMaterialization = (user: string, id: string) =>
+  read(user, `/package-bindings/${segment(id)}/materialize/preview`, previewSchema, json('POST'))
+export const getPackageReferences = (user: string, signal: AbortSignal) =>
+  read(user, '/package-references', z.object({ packages: z.array(packageReference) }), { signal })
 export const confirmTask = (user: string, input: ConfirmTask) =>
   read(user, '/tasks', z.object({ store_task_id: z.string() }), json('POST', input))
 export const getTasks = (user: string, signal: AbortSignal) => read(user, '/tasks', z.object({
@@ -245,13 +277,15 @@ export const previewRetry = (user: string, id: string) =>
 export const getBindings = (user: string, signal: AbortSignal) =>
   read(user, '/installations', z.object({ installations: z.array(binding), restart_required: z.boolean().optional() }), { signal })
 export const getFavorites = (user: string, signal: AbortSignal) => read(user, '/favorites', z.object({
-  favorites: z.array(key.extend({ package: catalogEntry.optional() })),
+  favorites: z.array(key.extend({ package: catalogEntry.optional(), source_state: sourceState.optional() })),
 }), { signal })
 export const setFavorite = (user: string, item: Pick<CatalogEntry, 'id' | 'source_id'>, saved: boolean) =>
   execute(user, saved ? `/favorites/${segment(item.source_id)}/${segment(item.id)}` : '/favorites',
     saved ? json('DELETE') : json('POST', { source_id: item.source_id, package_id: item.id }))
 export const getSources = (user: string, signal: AbortSignal) =>
   read(user, '/sources', z.object({ sources: z.array(source) }), { signal })
+export const refreshSources = (user: string, force: boolean) =>
+  read(user, force ? '/sources/refresh' : '/sources/refresh-due', refreshResults, json('POST'))
 export const saveSource = (user: string, input: SourceInput, id?: string) =>
   execute(user, id ? sourcePath(id) : '/sources', json(id ? 'PATCH' : 'POST', input))
 export const sourceAction = (user: string, id: string, action: 'refresh' | 'remove') =>

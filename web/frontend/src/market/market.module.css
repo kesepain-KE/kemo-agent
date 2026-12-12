@@ -53,11 +53,10 @@
   border: 1px solid var(--border); border-radius: var(--r-sm); color: var(--text-primary); background: var(--bg-surface); font: inherit;
 }
 .filterSelect { width: min(160px, 100%); }
-.filterKinds, .tags, .links, .recordActions, .options { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-.filterKinds button { font-size: .83rem; min-height: 31px; border-radius: var(--r-full); }
+.tags, .links, .recordActions, .options { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.filterKinds { display: flex; align-items: center; gap: 6px; min-width: 0; overflow-x: auto; margin: -4px; padding: 4px; }
+.filterKinds button { flex: none; max-width: none; white-space: nowrap; font-size: .83rem; min-height: 31px; border-radius: var(--r-full); }
 .filterKinds button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-contrast); }
-.tagFilters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; padding-inline-start: 6px; border-inline-start: 1px solid var(--border); }
-.tagFilters :is(button, select) { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .check, .options label { display: flex; width: fit-content; align-items: center; gap: 8px; color: var(--text-secondary); font-size: .88rem; }
 .check input, .options input { accent-color: var(--accent); }
 
@@ -118,8 +117,15 @@
 .problem > svg, .notice > svg { flex: 0 0 auto; color: var(--text-secondary); }
 .caution { display: block; }
 .caution ul { margin: 7px 0 0; padding-inline-start: 1.35em; }
-.steps { margin: 0; padding-inline-start: 1.35em; list-style: decimal; }
-.steps li + li { margin-block-start: 4px; }
+.publishPath {
+  display: grid; gap: var(--s-2); margin-inline: var(--s-5); padding-block: var(--s-4);
+  min-width: 0; overflow-wrap: anywhere;
+}
+.publishPath + .publishPath { border-top: 1px solid var(--border-subtle); }
+.publishHeading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--s-2) var(--s-4); }
+.publishHeading h3 { margin: 0; font-size: var(--t-sm); font-weight: 650; }
+.publishPath :is(p, pre) { margin: 0; }
+.publishPath p, .publishPath small { color: var(--text-secondary); }
 .content > .notice { margin-bottom: 15px; }
 .muted, .field small { margin: 0; color: var(--text-secondary); }
 .record { padding: 16px; }
@@ -142,10 +148,6 @@
 .metricGrid > div { min-width: 0; padding: 7px; background: var(--bg-inset); border-radius: var(--r-sm); }
 .metricGrid dt { color: var(--text-secondary); font-size: .78rem; }
 .metricGrid dd { margin: 2px 0 0; font-weight: 700; }
-.trend { overflow: auto; max-height: 250px; margin-top: 8px; }
-.trend > div { display: flex; align-items: center; gap: 8px; min-height: 26px; font-size: .78rem; }
-.trendTrack { flex: 1 1 50px; height: 6px; border-radius: var(--r-full); background: var(--bg-inset); }
-.trendTrack i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
 
 .dialog {
   width: min(calc(100% - 28px), 580px); max-height: min(86dvh, 780px); margin: auto;

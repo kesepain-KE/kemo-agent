@@ -244,16 +244,24 @@ export const AssistantTurn = memo(function AssistantTurn({
         .some(item => item.kind === 'execution_marker')
       ? lastFinal : undefined
     : lastFinal
-  const copyableMessages = block.planId ? finalAssistantMessage ? [finalAssistantMessage] : [] : assistantMessages
+  const todoIds = useMemo(() => new Set(block.items.flatMap(item =>
+    item.kind === 'usage' && item.integrationId && (item.hasTodo || item.integrationId === finishedTodoId)
+      ? [item.integrationId] : [],
+  )), [block.items, finishedTodoId])
+  const stoppedTodo = !block.planId && lastUsage?.integrationId && todoIds.has(lastUsage.integrationId)
+    && (lastUsage.runStatus === 'limited' || lastUsage.runStatus === 'partial') ? lastUsage : undefined
+  const foldProcess = Boolean(finalAssistantMessage || stoppedTodo)
+  const showRetry = block.planId ? Boolean(finalAssistantMessage) : assistantMessages.length > 0
+  const copyableReply = finalAssistantMessage?.content.trim() ? finalAssistantMessage : undefined
   const { sections, media } = useMemo(() => {
     const media: Extract<ChatItem, { kind: 'media' }>[] = []
-    const items = finalAssistantMessage ? block.items.filter(item => {
+    const items = foldProcess ? block.items.filter(item => {
       if (item.kind !== 'media') return true
       media.push(item)
       return false
     }) : block.items
     return { sections: groupAssistantOutput(items, finalAssistantMessage, revealItems), media }
-  }, [block.items, finalAssistantMessage, revealItems])
+  }, [block.items, finalAssistantMessage, foldProcess, revealItems])
   const handoffs = useMemo(() => {
     const byExecution = new Map<string, HandoffItem[]>()
     for (const item of block.items) {
@@ -266,39 +274,25 @@ export const AssistantTurn = memo(function AssistantTurn({
   }, [block.items])
   const processId = useId()
   const extrasId = `${processId}-extras`
-  const todoIds = useMemo(() => new Set(block.items.flatMap(item =>
-    item.kind === 'usage' && item.integrationId && (item.hasTodo || item.integrationId === finishedTodoId)
-      ? [item.integrationId] : [],
-  )), [block.items, finishedTodoId])
   const hasExtras = todoIds.size > 0 || media.length > 0
   const [openDetails, setOpenDetails] = useState<string>()
-  const finalId = finalAssistantMessage?.id
-  const detailId = finalId ?? todoIds.values().next().value
+  const detailId = finalAssistantMessage?.id ?? stoppedTodo?.integrationId ?? todoIds.values().next().value
   const detailKey = detailId && JSON.stringify([user, sessionId, detailId])
   const processOpen = detailKey !== undefined && openDetails === detailKey
-  const processSections = finalId === undefined ? [] : sections.flatMap((section, index) =>
+  const processSections = !foldProcess ? [] : sections.flatMap((section, index) =>
     section.kind === 'process' ? [`${processId}-${index}`] : [],
   )
   if (hasExtras) processSections.push(extrasId)
   const processLabel = processOpen ? tr('折叠处理过程') : tr('展开处理过程')
-  // Widget fallback parsing is only needed when copying. Do not reparse every
-  // completed response (or the growing live response) on each streamed delta.
-  const hasAssistantText = copyableMessages.some((item) => Boolean(item.content))
-  const copyAssistantText = () => {
-    const text = copyableMessages.map((item) => copyableAssistantText(
-      item.level === 'final' ? stripBackendJudgmentAsides(item.content) : item.content,
-    )).filter(Boolean).join('\n\n')
-    return copyMessage(assistantCopyId, text)
-  }
-  const assistantCopyId = copyableMessages.at(-1)?.id || block.id
+  const replyCopied = copyableReply?.id === copiedItem
   const hasPlanBubble = useMemo(
     () => block.items.some((item) => item.kind === 'task_plan'),
     [block.items],
   )
-  const footer = (footerUsage.length > 0 || copyableMessages.length > 0) && (
+  const footer = (footerUsage.length > 0 || showRetry) && (
     <div className="assistant-turn-footer">
       {footerUsage.length > 0 && <div className="assistant-turn-usage">{footerUsage.map((item) => <UsageCard key={item.id} item={item} />)}</div>}
-      {copyableMessages.length > 0 && (
+      {showRetry && (
         <div className="assistant-turn-actions">
           <button
             type="button"
@@ -310,9 +304,15 @@ export const AssistantTurn = memo(function AssistantTurn({
           >
             <KemoIcon name="refresh" size={14} />
           </button>
-          <button className={`assistant-turn-copy ${copiedItem === assistantCopyId ? 'copy-feedback' : ''}`} onClick={() => void copyAssistantText()} disabled={!hasAssistantText} aria-label="复制智能体回复">
-            <KemoIcon name={copiedItem === assistantCopyId ? 'check' : 'copy'} size={13} />{copiedItem === assistantCopyId ? tr('已复制') : tr('复制')}
-          </button>
+          {copyableReply && (
+            <button type="button" className={`assistant-turn-copy ${replyCopied ? 'copy-feedback' : ''}`}
+              aria-label="复制智能体回复" onClick={() => {
+                const text = copyableAssistantText(stripBackendJudgmentAsides(copyableReply.content))
+                if (text) void copyMessage(copyableReply.id, text)
+              }}>
+              <KemoIcon name={replyCopied ? 'check' : 'copy'} size={13} />{replyCopied ? tr('已复制') : tr('复制')}
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -357,10 +357,13 @@ export const AssistantTurn = memo(function AssistantTurn({
         </button>
       ) : <span className="msg-avatar is-assistant" title="kemo-agent"><KemoLogo /></span>}
       <div className="msg-body">
+        {stoppedTodo && <p className="assistant-turn-status" role="status">
+          {tr(stoppedTodo.runStatus === 'limited' ? '受限结束' : '部分完成')}
+        </p>}
         {sections.map((section, index) => section.kind === 'standalone'
           ? renderItem(section.entry)
           : <div key={section.items[0].item.id} id={`${processId}-${index}`} className="assistant-processing"
-              hidden={finalId !== undefined && !processOpen}>
+              hidden={foldProcess && !processOpen}>
               {section.items.map(renderItem)}
             </div>)}
         {footer}
@@ -412,7 +415,7 @@ export function ChatPageView(props: ChatPageViewProps) {
     regenerateLastResponse, uploadFiles, setCapabilityDrawerOpen,
     setKnowledgeDrawerOpen, sendGuidance, send, stopCurrentRun, knowledgeDrawerOpen,
     knowledgeQuery, referenceKnowledge, referenceKnowledgeDirectory, capabilityDrawerOpen, capabilityItems, expandsQuery, skillsQuery,
-    referenceCapability,
+    packagesQuery, referencePackage, initializePackage, restoreFollowUp, referenceCapability,
   } = props
   const taskSessionId = sessionId || (running ? liveSessionId : '') || ''
   const dockScope = JSON.stringify([user, taskSessionId])
@@ -637,6 +640,10 @@ return (
           <button type="button" onClick={() => setConversationFeedback(null)} aria-label={tr('关闭')}>×</button>
         </div>
       ) : null}
+      {conversationFeedback?.tone === 'success' ? <div className="run-retry-bubble" role="status">
+        <span>{conversationFeedback.text}</span>
+        <button type="button" onClick={() => setConversationFeedback(null)} aria-label={tr('关闭')}>×</button>
+      </div> : null}
       {runRetryNotice ? (
         <div className="run-retry-bubble" role="status" aria-live="polite">
           <span>运行出现问题，正在自动重试（本次错误第 {runRetryNotice.nextAttempt}/{runRetryNotice.maxAttempts} 次）</span>
@@ -653,6 +660,7 @@ return (
         followUpCount={visibleFollowUpCount}
         followUpContent={<FollowUpQueue embedded user={user} messages={followUpQueue} canGuide={sessionWritable && running && !stopping}
           onGuide={(message) => { void sendGuidance(message) }}
+          onRestore={restoreFollowUp}
           onRemove={(id) => removeNextTurnMessage(user, liveSessionId, id)}
           onRetry={(id) => setNextTurnMessageStatus(user, liveSessionId, id, 'queued')}
           onReorder={(id, targetId) => reorderNextTurnMessages(user, liveSessionId, id, targetId)} />}
@@ -721,18 +729,23 @@ return (
     <CapabilityReferenceDrawer
       open={capabilityDrawerOpen}
       items={capabilityItems}
+      packages={packagesQuery?.data?.packages}
       loading={{
+        package: packagesQuery?.isLoading,
         expand: expandsQuery.isLoading || expandsQuery.isFetching,
         skill: skillsQuery.isLoading || skillsQuery.isFetching,
         plugin: skillsQuery.isLoading || skillsQuery.isFetching,
       }}
       error={{
+        package: packagesQuery?.isError,
         expand: expandsQuery.isError,
         skill: skillsQuery.isError,
         plugin: skillsQuery.isError,
       }}
       onClose={() => setCapabilityDrawerOpen(false)}
       onReference={referenceCapability}
+      onPackageReference={referencePackage}
+      onMaterialize={initializePackage}
     />
   </div>
 )

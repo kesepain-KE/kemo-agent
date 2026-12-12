@@ -10,7 +10,7 @@ import { scheduleRestartReturn } from '../pages/restartReturn'
 import { KemoIcon } from '../reference/ReferenceIcon'
 import { openWorkspaceAgentTask, openWorkspaceStoreTasks } from '../store/workspace'
 import * as api from './api'
-import { kindMeta, MarketDate, MarketEmpty, MarketProblem, marketPath, scopeLabels } from './shared'
+import { kindMeta, MarketDate, MarketEmpty, MarketProblem, marketPath, referenceStatusLabels, scopeLabels, sourceStateLabel } from './shared'
 import styles from './market.module.css'
 
 const statusLabels: Record<string, string> = {
@@ -51,10 +51,11 @@ export function Installed({ user, sessionId, chatRunning, search, onPreview }: P
     if (waiting === false) void refreshInstallations()
   }, [waiting, refreshInstallations])
   const mayRestart = tasks.isSuccess && !tasks.data.queue_active && !chatRunning
-  const preview = async (binding: api.Binding, action: 'update' | 'uninstall' | 'repair') => {
+  const preview = async (binding: api.Binding, action: 'update' | 'uninstall' | 'repair' | 'materialize') => {
     if (busy) return
     setBusy(true); setError(null)
-    try { onPreview(await api.previewBinding(user, binding.id, action)) }
+    try { onPreview(await (action === 'materialize'
+      ? api.previewMaterialization(user, binding.id) : api.previewBinding(user, binding.id, action))) }
     catch (cause) { setError(cause) }
     finally { setBusy(false) }
   }
@@ -101,18 +102,23 @@ export function Installed({ user, sessionId, chatRunning, search, onPreview }: P
     </MarketEmpty>}
     {!!rows.length && <div className={styles.installedList}>{rows.map(row => {
       const original = [...new Set(row.kinds.map(kind => originalRoutes[kind]).filter(Boolean))]
-      const mutable = ['installed', 'broken'].includes(row.status)
+      const mutable = row.can_manage !== false && ['installed', 'broken'].includes(row.status)
+      const sourceLabel = sourceStateLabel(row.source_state)
       return <article key={row.id} className={styles.record}>
         <div><h3>{row.name || row.package_id}</h3><p>{row.source_name || row.source_id} · {row.version ? 'v' + row.version : '—'} · {t(scopeLabels[row.install_scope])} · <MarketDate value={row.installed_at} /></p>
+          {row.binding_scope && <p>{t('绑定作用域')}：{t(scopeLabels[row.binding_scope])}{row.bound_user ? ` · ${row.bound_user}` : ''}{row.component_count != null ? ` · ${row.component_count} ${t('个组件')}` : ''}</p>}
           <div className={styles.tags}>
             <span>{t(statusLabels[row.status] ?? row.status)}</span>
+            {sourceLabel && <span>{t(sourceLabel)}</span>}
             {row.enabled != null && <span>{t(row.enabled ? '已启用' : '已禁用')}</span>}
             {row.kinds.map(kind => <span key={kind}>{t(kindMeta[kind][0])}</span>)}
             {needsRestart && row.restart_required && <span>{t('需要重启')}</span>}
+            {row.reference_status && row.reference_status !== 'ready' && <span title={row.unavailable_reason ?? undefined}>
+              {t(referenceStatusLabels[row.reference_status] ?? row.reference_status)}</span>}
           </div>
         </div>
         <div className={styles.recordActions}>
-          {row.last_task_id && <button type="button" onClick={() => {
+          {row.can_manage !== false && row.last_task_id && <button type="button" onClick={() => {
             const task = tasks.data?.tasks.find(item => item.store_task_id === row.last_task_id || item.agent_task_id === row.last_task_id)
             if (task?.agent_task_id && task.source === 'store' && task.session_id) {
               openWorkspaceAgentTask(user, { id: task.agent_task_id, agent: task.agent_name, source: task.source, session_id: task.session_id })
@@ -126,6 +132,9 @@ export function Installed({ user, sessionId, chatRunning, search, onPreview }: P
           </>}
           {mutable && row.available_version && <button type="button" disabled={busy} onClick={() => void preview(row, 'update')}>
             {t('更新')} · v{row.available_version}</button>}
+          {row.reference_status === 'conflict' && <Link className={styles.button} to={marketPath('advanced', search) + '#store-diagnostics'}>{t('诊断')}</Link>}
+          {row.needs_materialization && row.reference_status === 'needs_materialization' && <button type="button" disabled={busy}
+            onClick={() => void preview(row, 'materialize')}>{t('初始化')}</button>}
           {mutable && <button type="button" disabled={busy} onClick={() => void preview(row, 'uninstall')}>{t('卸载')}</button>}
         </div>
       </article>

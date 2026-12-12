@@ -8,7 +8,7 @@ import { server } from '../test/server'
 import { AssistantTurn, assistantTurnPropsEqual } from './ChatPageView'
 import { ChatStreamFixture, createChatStreamItems } from '../test/chatStreamFixture'
 import { stripBackendJudgmentAsides } from './assistantOutput'
-import { buildHistoryItems, reduceRunEvent } from './chatState'
+import { buildHistoryItems, reduceRunEvent, resetCurrentRoundItemsForRetry } from './chatState'
 
 const probes = vi.hoisted(() => ({ partition: vi.fn(), copy: vi.fn() }))
 vi.mock('./chatState', async (importOriginal) => {
@@ -263,12 +263,37 @@ describe('ChatPageView streaming render boundaries', () => {
     }))
     view.rerender(<ChatStreamFixture items={[...earlier, ...recent, ...terminal]} />)
     const old = view.container.querySelector<HTMLElement>('.msg.is-assistant')!
-    expect(within(old).getByText('中断前留下的正文')).toBeVisible()
+    expect(within(old).getByRole('status')).toHaveTextContent('受限结束')
+    expect(within(old).getByText('中断前留下的正文')).not.toBeVisible()
     fireEvent.click(within(old).getByRole('button', { name: '展开处理过程' }))
+    expect(within(old).getByText('中断前留下的正文')).toBeVisible()
     expect(await within(old).findByText('步骤 earlier')).toBeVisible()
     expect(within(old).queryByText('步骤 current')).toBeNull()
     expect(reads).toEqual(['web:current', 'web:earlier'])
   })
+
+  it.each([['limited', '受限结束'], ['partial', '部分完成']])(
+    'collapses unfinished Todo output on a live %s event without promoting it to a final answer', async (status, label) => {
+      const user: ChatItem = { id: 'user-live', kind: 'message', role: 'user', content: '检查更新' }
+      const note: ChatItem = { id: 'note', kind: 'message', role: 'assistant', content: '看起来已更新完成', level: 'interim' }
+      const tool = toolItem('last-tool')
+      const items = [user, note, tool]
+      const view = render(<ChatStreamFixture items={items} todoBoard={todoBoard('stopped')} />)
+      expect(await screen.findByText('看起来已更新完成')).toBeVisible()
+      const terminal = reduceRunEvent(items, {
+        type: 'done', metadata: { status, integration_id: 'stopped',
+          todo_gate_reason: 'todo_ended', usage: { total_tokens: 12 } },
+        usage: status === 'limited' ? { total_tokens: 12 } : undefined,
+      })
+      view.rerender(<ChatStreamFixture items={terminal} todoBoard={{ ...todoBoard('stopped', true), run_status: status }} />)
+      const turn = view.container.querySelector<HTMLElement>('article.msg.is-assistant')!
+      expect(within(turn).getByRole('status')).toHaveTextContent(label)
+      expect(screen.getByText('看起来已更新完成')).not.toBeVisible()
+      expect(screen.queryByRole('button', { name: /file/ })).not.toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: '对话任务侧栏' })).not.toBeInTheDocument()
+      expect(terminal).not.toContainEqual(expect.objectContaining({ level: 'final' }))
+    },
+  )
 
   it.each(['live', 'history'])('moves %s media below final text inside the avatar fold', async (source) => {
     const artifact = { asset_id: 'asset-photo', path: 'photo.png', name: 'photo.png', type: 'image' as const,
@@ -341,6 +366,35 @@ describe('ChatPageView streaming render boundaries', () => {
     expect(view.container.textContent).not.toContain('第二次调用')
     fireEvent.click(screen.getByRole('button', { name: '复制智能体回复' }))
     expect(copyMessage).toHaveBeenCalledWith('answer-backend-aside', stripBackendJudgmentAsides(content))
+  })
+
+  it('copies only the confirmed reply after a retry, with widget text instead of its JSON', () => {
+    const copyMessage = vi.fn()
+    const user: ChatItem = { id: 'retry-question', kind: 'message', role: 'user', content: '核对结果' }
+    const show = (items: ChatItem[], running: boolean) => <AssistantTurn
+      block={{ id: 'retry-turn', kind: 'assistant', items }}
+      user="alice" sessionId="session-1" running={running} conversationBusy=""
+      lastUserMessage={user} copiedItem="" copyMessage={copyMessage}
+      resolvePlan={plan => plan} revealPlan={vi.fn()} regenerateLastResponse={vi.fn()} handleWidgetAction={vi.fn()} />
+    let items = reduceRunEvent([user], { type: 'text_delta', content: '重试前的草稿', response_id: 'r1', item_id: 'draft' })
+    items = resetCurrentRoundItemsForRetry(items)
+    items = reduceRunEvent(items, { type: 'text_delta', content: '重试中的临时正文', response_id: 'r2', item_id: 'interim' })
+    items = reduceRunEvent(items, { type: 'text_delta', content: '生成中的结果', response_id: 'r3', item_id: 'answer' })
+    const view = render(show(items, true))
+    expect(screen.getByText('重试前的草稿')).toBeVisible()
+    expect(screen.queryByRole('button', { name: '复制智能体回复' })).not.toBeInTheDocument()
+
+    const finalText = '已核对。\n\n```kemo-widget\n' + JSON.stringify({
+      schema_version: 1, id: 'check', component: 'callout', props: { content: '核对通过' }, fallback_text: '核对结果：通过。',
+    }) + '\n```'
+    const completed = reduceRunEvent(items, {
+      type: 'done', metadata: { status: 'completed', text: finalText, final_item_ids: ['answer'] },
+    })
+    view.rerender(show(completed, false))
+    expect(probes.copy).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '复制智能体回复' }))
+    expect(probes.copy.mock.calls).toEqual([[finalText]])
+    expect(copyMessage.mock.calls).toEqual([[expect.any(String), '已核对。\n\n核对结果：通过。']])
   })
 
   it.each([
@@ -599,7 +653,7 @@ describe('ChatPageView streaming render boundaries', () => {
       expect(screen.getByText(content)).toBeVisible()
     }
     fireEvent.click(screen.getByRole('button', { name: '复制智能体回复' }))
-    expect(copyMessage).toHaveBeenCalledWith('history_card-10_assistant', '第一段临时正文\n\n第二段临时正文\n\n最终正文')
+    expect(copyMessage).toHaveBeenCalledWith('history_card-10_assistant', '最终正文')
   })
 
   it('keeps an unfinished turn in its streamed event order', () => {
@@ -673,6 +727,8 @@ describe('ChatPageView streaming render boundaries', () => {
     expect(screen.getByRole('button', { name: /file/ }).querySelector('.tool-call-status'))
       .toHaveAccessibleName('超时后未确认退出')
     expect(screen.queryByRole('button', { name: '展开处理过程' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '复制智能体回复' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重试智能体回复' })).toBeInTheDocument()
   })
 
   it('keeps final response statistics visible without an empty process disclosure', () => {

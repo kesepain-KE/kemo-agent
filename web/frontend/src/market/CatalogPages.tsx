@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { DocumentMarkdown } from '../components/DocumentMarkdown'
@@ -6,7 +6,8 @@ import { t, useLanguage } from '../i18n'
 import { KemoIcon } from '../reference/ReferenceIcon'
 import * as api from './api'
 import type { CatalogEntry, CatalogFilters, Kind, Preview, Scope } from './api'
-import { availableScopes, FavoriteEmpty, kindMeta, MarketDate, MarketDialog, MarketEmpty, MarketProblem, marketPath, scopeLabels } from './shared'
+import { availableScopes, FavoriteEmpty, kindMeta, MarketDate, MarketDialog, MarketEmpty, MarketProblem, marketPath, scopeLabels, sourceStateLabel } from './shared'
+import { useMarketRefresh } from './useMarketRefresh'
 import styles from './market.module.css'
 
 const sourceLabels = { official: '官方', third_party: '第三方', local: '本地' } as const
@@ -123,14 +124,18 @@ function PackageCard({ item, favorite, favoriteDisabled, onFavorite, onOpen, sea
     </div>
     <div className={styles.cardFooter}>
       <small title={`${t('兼容范围')} · ${item.compatibility}`}>{item.compatibility}</small>
-      {action === '已安装' || action === '更新' ? <Link className={styles.button} to={marketPath('installed', search)}>{t(action)}</Link>
+      {action === '已安装' || action === '更新' ? <div className={styles.inlineActions}>
+        <Link className={styles.button} to={marketPath('installed', search)}>{t(action)}</Link>
+        <button type="button" onClick={() => onOpen(true)}>{t('新增绑定')}</button>
+      </div>
         : <button type="button" disabled={action !== '安装' && action !== '查看方法'} onClick={() => onOpen(true)}>{t(action)}</button>}
     </div>
   </article>
 }
 
-function PackageDialog({ user, item, configure, onClose, onPreview }: {
-  user: string; item: CatalogEntry; configure: boolean; onClose: () => void; onPreview: (preview: Preview) => void
+function PackageDialog({ user, item, configure, onClose, onMissing, onPreview }: {
+  user: string; item: CatalogEntry; configure: boolean; onClose: () => void; onMissing: () => void
+  onPreview: (preview: Preview) => void
 }) {
   const [version, setVersion] = useState(item.version)
   const [wantedScope, setScope] = useState<Scope | ''>('')
@@ -140,26 +145,35 @@ function PackageDialog({ user, item, configure, onClose, onPreview }: {
     queryKey: [...api.marketKey(user), 'package', item.source_id, item.id],
     queryFn: ({ signal }) => api.getPackage(user, item.source_id, item.id, signal), retry: false,
   })
-  const current = [detail.data?.package, ...(detail.data?.versions || []), item]
-    .find(value => value?.version === version) || item
-  const versions = [...new Set([item.version, detail.data?.package.version, ...(detail.data?.versions.map(value => value.version) || [])]
-    .filter((value): value is string => value !== undefined))]
+  useEffect(() => {
+    if (!busy && api.packageNoLongerListed(detail.error)) onMissing()
+  }, [busy, detail.error, onMissing])
+  const listings = detail.data ? [detail.data.package, ...detail.data.versions] : [item]
+  const current = listings.find(value => value.version === version) ?? listings[0]
+  const versions = [...new Set(listings.map(value => value.version))]
+  const action = packageAction(current)
+  const bindingScopes = (current.primary_kind === 'message_route' ? ['user'] as const : ['user', 'shared', 'global'] as const)
+    .filter(value => !detail.data?.bound_scopes?.includes(value))
+  const [wantedBinding, setBinding] = useState<Scope>('user')
+  const bindingScope = bindingScopes.includes(wantedBinding) ? wantedBinding : bindingScopes[0]
+  const canPreview = detail.isSuccess && !detail.isFetching && (action === '安装' || Boolean(detail.data.bound_scopes)
+    && ['已安装', '更新'].includes(action))
   const scopes = availableScopes(current.primary_kind, current.supported_scopes)
   const scope = wantedScope && scopes.includes(wantedScope) ? wantedScope : scopes[0]
   const method = useQuery({
     queryKey: [...api.marketKey(user), 'method', current.source_id, current.id, current.version],
     queryFn: ({ signal }) => api.getMethod(user, current, signal),
-    enabled: packageAction(current) === '查看方法', retry: false,
+    enabled: detail.isSuccess && packageAction(current) === '查看方法', retry: false,
   })
-  const versionPicker = <label className={styles.field}>{t('版本')}<select value={version} disabled={busy}
+  const versionPicker = <label className={styles.field}>{t('版本')}<select value={current.version} disabled={busy}
     onChange={event => { setVersion(event.target.value); setScope(''); setError(null) }}>
     {versions.map(value => <option key={value} value={value}>v{value}</option>)}
   </select></label>
   const preview = async () => {
-    if (!scope || busy || packageAction(current) !== '安装') return
+    if (!scope || !bindingScope || busy || !canPreview) return
     setBusy(true); setError(null)
     try {
-      const result = await api.previewPackage(user, current, scope)
+      const result = await api.previewPackage(user, current, scope, bindingScope)
       onPreview(result)
       onClose()
     } catch (cause) { setError(cause) }
@@ -172,8 +186,8 @@ function PackageDialog({ user, item, configure, onClose, onPreview }: {
       {versionPicker}
       {detail.isError && <MarketProblem error={detail.error} retry={() => void detail.refetch()} />}
       {packageAction(current) !== '查看方法' ? <p className={styles.muted}>{t(packageAction(current))}</p>
-        : method.isPending ? <p className={styles.muted} role="status">{t('加载中…')}</p>
-          : method.isError ? <MarketProblem error={method.error} retry={() => void method.refetch()} />
+        : method.isError ? <MarketProblem error={method.error} retry={() => void method.refetch()} />
+          : !method.data ? <p className={styles.muted} role="status">{t('加载中…')}</p>
             : <>
               <pre className={styles.methodDocument}>{method.data.text}</pre>
               <dl className={styles.facts}><div><dt>SHA-256</dt><dd><code>{method.data.sha256}</code></dd></div></dl>
@@ -203,26 +217,51 @@ function PackageDialog({ user, item, configure, onClose, onPreview }: {
           {!scopes.length && <option value="">{t('不支持的作用域')}</option>}
           {scopes.map(value => <option key={value} value={value}>{t(scopeLabels[value])}</option>)}
         </select></label>
+        <label className={styles.field}>{t('绑定作用域')}<select value={bindingScope || ''} disabled={!bindingScopes.length || busy}
+          onChange={event => setBinding(event.target.value as Scope)}>
+          {!bindingScopes.length && <option value="">{t('所有可用作用域已有绑定')}</option>}
+          {bindingScopes.map(value => <option key={value} value={value}>{t(scopeLabels[value])}</option>)}
+        </select></label>
       </div>
       {error != null && <MarketProblem error={error} />}
       <div className={styles.dialogActions}>
         <button type="button" disabled={busy} onClick={onClose}>{t('关闭')}</button>
-        <button type="button" className={styles.primaryButton} disabled={busy || !scope || packageAction(current) !== '安装'}
+        <button type="button" className={styles.primaryButton} disabled={busy || !scope || !bindingScope || !canPreview}
           onClick={() => void preview()}>{t(busy ? '正在验证安装包…' : configure ? '预览安装' : '查看安装选项')}</button>
       </div>
     </div>
   </MarketDialog>
 }
 
-function FilterKinds({ value, onChange }: { value: Kind[]; onChange: (value: Kind[]) => void }) {
-  return <div className={styles.filterKinds} role="group" aria-label={t('能力类型')}>
-    {(Object.keys(kindMeta) as Kind[]).map(kind => {
-      const [label, icon] = kindMeta[kind]
-      const selected = value.includes(kind)
-      return <button type="button" key={kind} aria-pressed={selected} onClick={() => onChange(api.kinds
-        .filter(entry => entry === kind ? !selected : value.includes(entry)))}><KemoIcon name={icon} size={14} />{t(label)}</button>
-    })}
-  </div>
+function LocalImportDialog({ user, file, onClose, onPreview }: {
+  user: string; file: File; onClose: () => void; onPreview: (preview: Preview) => void
+}) {
+  const [bindingScope, setBindingScope] = useState<Scope>('user')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<unknown>(null)
+  const preview = async () => {
+    if (busy) return
+    setError(null); setBusy(true)
+    try {
+      onPreview(await api.previewLocal(user, file, bindingScope))
+      onClose()
+    } catch (cause) { setError(cause) }
+    finally { setBusy(false) }
+  }
+  return <MarketDialog title={t('导入本地能力包')} onClose={onClose} busy={busy}>
+    <form className={styles.dialogBody} onSubmit={event => { event.preventDefault(); void preview() }}>
+      <p><code>{file.name}</code></p>
+      <label className={styles.field}>{t('绑定作用域')}<select value={bindingScope} disabled={busy}
+        onChange={event => setBindingScope(event.target.value as Scope)}>
+        {(Object.keys(scopeLabels) as Scope[]).map(value => <option key={value} value={value}>{t(scopeLabels[value])}</option>)}
+      </select></label>
+      {error != null && <MarketProblem error={error} />}
+      <div className={styles.dialogActions}>
+        <button type="button" disabled={busy} onClick={onClose}>{t('取消')}</button>
+        <button type="submit" className={styles.primaryButton} disabled={busy}>{t(busy ? '正在验证安装包…' : '预览安装')}</button>
+      </div>
+    </form>
+  </MarketDialog>
 }
 
 export function CatalogPages({ user, section, search, onPreview }: {
@@ -231,8 +270,9 @@ export function CatalogPages({ user, section, search, onPreview }: {
   const [draft, setDraft] = useState('')
   const [filter, setFilter] = useState(initialFilter)
   const [selected, setSelected] = useState<{ item: CatalogEntry; configure: boolean } | null>(null)
-  const [localBusy, setLocalBusy] = useState(false)
-  const [localError, setLocalError] = useState<unknown>(null)
+  const [localFile, setLocalFile] = useState<File | null>(null)
+  const [detailRemoved, setDetailRemoved] = useState(false)
+  const [catalogLoaded, setCatalogLoaded] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
   const queryClient = useQueryClient()
   const favoritesKey = [...api.marketKey(user), 'favorites']
@@ -241,6 +281,16 @@ export function CatalogPages({ user, section, search, onPreview }: {
     queryKey: [...api.marketKey(user), 'catalog', filter],
     queryFn: ({ signal }) => api.getCatalog(user, filter, signal), enabled: discover, retry: false,
   })
+  useEffect(() => {
+    if (catalog.isSuccess) setCatalogLoaded(true)
+  }, [catalog.isSuccess])
+  const indexRefresh = useMarketRefresh(user, discover && catalogLoaded)
+  const totalPages = catalog.data?.total_pages
+  useEffect(() => {
+    if (totalPages && filter.page > totalPages) {
+      setFilter(current => current === filter ? { ...current, page: totalPages } : current)
+    }
+  }, [totalPages, filter])
   const favorites = useQuery({
     queryKey: favoritesKey,
     queryFn: ({ signal }) => api.getFavorites(user, signal), enabled: !discover || catalog.isSuccess, retry: false,
@@ -249,22 +299,10 @@ export function CatalogPages({ user, section, search, onPreview }: {
     mutationFn: ({ item, saved }: { item: Pick<CatalogEntry, 'source_id' | 'id'>; saved: boolean }) => api.setFavorite(user, item, saved),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: favoritesKey }),
   })
-  const readLocal = async (file: File) => {
-    setLocalError(null); setLocalBusy(true)
-    try { onPreview(await api.previewLocal(user, file)) }
-    catch (cause) { setLocalError(cause) }
-    finally { setLocalBusy(false) }
-  }
   const setFilters = (value: Partial<CatalogFilters>) => setFilter(current => ({ ...current, page: 1, ...value }))
   const query = discover ? catalog : favorites
   const saved = favorites.data?.favorites || []
-  const tags = [...new Set(discover ? catalog.data?.available_tags || []
-    : saved.flatMap(row => row.package?.tags || []))]
-  const tagOptions = tags.filter(value => value !== api.otherTag && !filter.tags.includes(value))
   const otherSelected = filter.tags.includes(api.otherTag)
-  const toggleTag = (tag: string) => setFilter(current => ({
-    ...current, page: 1, tags: current.tags.includes(tag) ? current.tags.filter(value => value !== tag) : [...current.tags, tag],
-  }))
   const rows = discover ? catalog.data?.packages || [] : saved.flatMap(({ package: item }) =>
     item && filter.kinds.every(value => value === item.primary_kind || item.kinds.includes(value))
       && filter.tags.every(value => item.tags.includes(value)) ? [item] : [])
@@ -274,13 +312,21 @@ export function CatalogPages({ user, section, search, onPreview }: {
       <div><h2>{t(discover ? '发现能力' : '收藏')}</h2>
         <p>{t(discover ? '按名称、作者或能力类型查找。' : '将感兴趣的能力留到下次。')}</p></div>
       {discover && <>
-        <input ref={fileRef} type="file" accept=".zip,application/zip" hidden aria-label={t('导入本地能力包')} onChange={event => {
+        <input ref={fileRef} type="file" accept=".zip,application/zip" hidden aria-label={t('选择 ZIP')} onChange={event => {
           const file = event.currentTarget.files?.[0]
           event.currentTarget.value = ''
-          if (file) void readLocal(file)
+          if (file) setLocalFile(file)
         }} />
-        <button type="button" disabled={!catalog.data || localBusy} onClick={() => fileRef.current?.click()}>
-          <KemoIcon name="upload" />{t(localBusy ? '正在验证安装包…' : '导入本地能力包')}</button>
+        <div className={styles.inlineActions}>
+          <button type="button" aria-label={t('刷新索引源')} aria-busy={indexRefresh.busy}
+            disabled={api.marketUnavailable(catalog.error) || indexRefresh.busy}
+            onClick={() => void indexRefresh.refresh(true)}>
+            <KemoIcon name="refresh" />
+            {t(indexRefresh.busy ? '正在刷新…' : '刷新')}
+          </button>
+          <button type="button" disabled={!catalog.data} onClick={() => fileRef.current?.click()}>
+            <KemoIcon name="upload" />{t('导入本地能力包')}</button>
+        </div>
       </>}
     </div>
     <div className={styles.filterBox}>
@@ -306,34 +352,39 @@ export function CatalogPages({ user, section, search, onPreview }: {
           {Object.entries(sortOptions).map(([key, label]) => <option key={key} value={key}>{t(label)}</option>)}
         </select>
       </div>}
-      <div className={styles.filterKinds}>
-        <FilterKinds value={filter.kinds} onChange={kinds => setFilters({ kinds })} />
-        <div className={styles.tagFilters} role="group" aria-label={t('能力标签')}>
-          <button type="button" aria-pressed={otherSelected} disabled={!otherSelected && filter.tags.length >= 20}
-            onClick={() => toggleTag(api.otherTag)}><KemoIcon name="tag" size={14} />{t(api.otherTag)}</button>
-          {filter.tags.filter(tag => tag !== api.otherTag).map(tag => <button key={tag} type="button" aria-pressed="true"
-            onClick={() => toggleTag(tag)}>{tag}<KemoIcon name="close" size={13} /></button>)}
-          {(tagOptions.length > 0 || filter.tags.some(tag => tag !== api.otherTag)) &&
-            <select className={styles.filterSelect} aria-label={t('添加标签')} value="" disabled={filter.tags.length >= 20 || !tagOptions.length}
-              onChange={event => { if (event.target.value) toggleTag(event.target.value) }}>
-              <option value="">{t('添加标签')}</option>
-              {tagOptions.map(tag => <option key={tag} value={tag}>{tag}</option>)}
-            </select>}
-        </div>
+      <div className={styles.filterKinds} role="group" aria-label={t('能力类型')}>
+        {api.kinds.map(kind => {
+          const [label, icon] = kindMeta[kind]
+          const selected = filter.kinds.includes(kind)
+          return <button type="button" key={kind} aria-pressed={selected}
+            onClick={() => setFilters({ kinds: api.kinds.filter(value => value === kind ? !selected : filter.kinds.includes(value)) })}>
+            <KemoIcon name={icon} size={14} />{t(label)}
+          </button>
+        })}
+        <button type="button" aria-pressed={otherSelected} onClick={() => setFilters({ tags: otherSelected ? [] : [api.otherTag] })}>
+          <KemoIcon name="tag" size={14} />{t(api.otherTag)}
+        </button>
       </div>
       {discover && <label className={styles.check}><input type="checkbox" checked={filter.compatible}
         onChange={event => setFilters({ compatible: event.target.checked })} />{t('仅显示兼容能力')}</label>}
     </div>
-    {localError != null && <MarketProblem error={localError} />}
+    {discover && indexRefresh.error != null && <MarketProblem error={indexRefresh.error} />}
+    {discover && indexRefresh.notice && <p className={styles.notice}
+      role={indexRefresh.notice.failed ? 'alert' : 'status'}>{t(indexRefresh.notice.message)}</p>}
+    {detailRemoved && <p className={styles.notice} role="status">{t('当前索引不再列出')}</p>}
     {toggle.isError && <MarketProblem error={toggle.error} />}
     {discover && favorites.isError && <MarketProblem error={favorites.error} retry={() => void favorites.refetch()} />}
-    {query.isPending ? <p className={styles.muted} role="status">{t('加载中…')}</p> : null}
+    {(query.isPending || (discover && indexRefresh.busy && !rows.length)) &&
+      <p className={styles.muted} role="status">{t('加载中…')}</p>}
     {query.isError && <MarketProblem error={query.error} retry={() => void query.refetch()} />}
     {discover && catalog.data?.source_errors.length ? <div className={styles.caution} role="status">
       <strong>{t('部分索引源暂不可用')}</strong>
-      <ul>{catalog.data.source_errors.map(row => <li key={row.source_id}>{row.source_name || row.source_id}：{row.message}</li>)}</ul>
+      <ul>{catalog.data.source_errors.map(row => <li key={row.source_id}>
+        {row.source_name || row.source_id}：{row.message}
+        {row.status === 'stale' && <> · {t('正在显示上次成功刷新的内容')}</>}
+      </li>)}</ul>
     </div> : null}
-    {query.isSuccess && !rows.length && !missing.length && (discover
+    {query.isSuccess && !rows.length && !missing.length && !(discover && indexRefresh.busy) && (discover
       ? <MarketEmpty title={t('没有匹配的能力')}>
         <Link to={marketPath('advanced', search)}>{t('索引源')}</Link>
       </MarketEmpty>
@@ -346,11 +397,12 @@ export function CatalogPages({ user, section, search, onPreview }: {
         const favorite = saved.some(row => row.source_id === item.source_id && row.package_id === item.id)
         return <PackageCard key={JSON.stringify([item.source_id, item.id])} item={item} search={search}
           favorite={favorite} favoriteDisabled={!favorites.data || toggle.isPending}
-          onOpen={configure => setSelected({ item, configure })}
+          onOpen={configure => { setDetailRemoved(false); setSelected({ item, configure }) }}
           onFavorite={() => toggle.mutate({ item, saved: favorite })} />
       })}
       {missing.map(row => <article key={JSON.stringify([row.source_id, row.package_id])} className={styles.card}>
-        <div className={styles.cardContent}><h3>{row.package_id}</h3><p>{row.source_id} · {t('来源不可用')}</p>
+        <div className={styles.cardContent}><h3>{row.package_id}</h3>
+          <p>{row.source_id} · {t(sourceStateLabel(row.source_state) ?? '来源不可用')}</p>
           <button type="button" disabled={toggle.isPending} onClick={() => toggle.mutate({
             item: { id: row.package_id, source_id: row.source_id }, saved: true,
           })}>{t('取消收藏')}</button>
@@ -363,6 +415,8 @@ export function CatalogPages({ user, section, search, onPreview }: {
       <button type="button" disabled={filter.page >= catalog.data!.total_pages} onClick={() => setFilters({ page: filter.page + 1 })}>{t('下一页')}<KemoIcon name="chevronRight" /></button>
     </div>}
     {selected && <PackageDialog user={user} item={selected.item} configure={selected.configure}
+      onMissing={() => { setSelected(null); setDetailRemoved(true) }}
       onClose={() => setSelected(null)} onPreview={onPreview} />}
+    {localFile && <LocalImportDialog user={user} file={localFile} onClose={() => setLocalFile(null)} onPreview={onPreview} />}
   </section>
 }

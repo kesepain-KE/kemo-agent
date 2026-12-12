@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "packages": [
+    {
+      "id": "replace-with-capability-id",
+      "name": "能力名称",
+      "summary": "简要介绍能力。",
+      "primary_kind": "skill",
+      "version": "1.0.0",
+      "compatibility": ">=2.2.0,<3.0.0",
+      "supported_scopes": ["user"],
+      "package_url": "https://github.com/OWNER/REPO/releases/download/v1.0.0/package.zip",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ]
+}

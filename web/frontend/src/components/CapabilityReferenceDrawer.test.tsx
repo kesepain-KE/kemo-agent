@@ -32,6 +32,7 @@ describe('CapabilityReferenceDrawer', () => {
     render(<CapabilityReferenceDrawer open items={items} onClose={() => undefined} onReference={onReference} />)
     const drawer = screen.getByRole('dialog', { name: '能力引用' })
 
+    fireEvent.click(within(drawer).getByRole('tab', { name: '拓展' }))
     expect(within(drawer).getByRole('navigation', { name: '拓展层级' })).toHaveTextContent('全部全局共享用户')
     fireEvent.click(within(drawer).getByRole('tab', { name: '技能' }))
     const skillScopes = within(drawer).getByRole('navigation', { name: '技能层级' })
@@ -56,6 +57,7 @@ describe('CapabilityReferenceDrawer', () => {
     const sharedOnly = items.filter((item) => item.kind === 'expand' && item.scope === 'shared')
     render(<CapabilityReferenceDrawer open items={sharedOnly} onClose={() => undefined} onReference={() => undefined} />)
     const drawer = screen.getByRole('dialog', { name: '能力引用' })
+    fireEvent.click(within(drawer).getByRole('tab', { name: '拓展' }))
     const scopes = within(drawer).getByRole('navigation', { name: '拓展层级' })
     expect(scopes).toHaveTextContent('共享')
     expect(within(scopes).queryByRole('button', { name: '全局' })).not.toBeInTheDocument()

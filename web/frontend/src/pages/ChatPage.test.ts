@@ -12,6 +12,79 @@ import type { ChatItem, CronTaskSummary, HistoryResponse, MediaArtifact, PlanSum
 import { resetProviderResponseForRetry } from './chatState'
 import { splitInlineWidgets } from '../components/Chat/inlineWidgetProtocol'
 import { mergeHistoryAndLiveItems, shouldPrefetchEarlierHistory } from './chatHistory'
+import { chatDraftKey, useChatDraftStore } from '../store/chatDrafts'
+import { packageReferenceDraft } from '../components/capabilityReferences'
+
+it('过期能力包引用保留正文、附件和旧修订，用户重选后才提交新修订', async () => {
+  const base = { binding_id: 'notes-user', binding_scope: 'user' as const, version: '1.0.0',
+    binding_revision: 1, status: 'ready', referenceable: true, component_count: 1 }
+  const latest = { ...base, version: '1.1.0', binding_revision: 2 }
+  const pkg = { source_id: 'local', package_id: 'notes', name: '调研笔记包',
+    default_binding_id: latest.binding_id, candidates: [latest] as [typeof latest] }
+  const old = packageReferenceDraft(pkg, base, 'original-reference')
+  const draft = `整理草稿\n${old.line}`
+  const upload = { path: 'notes.txt', name: 'notes.txt', size: 6 }
+  const key = chatDraftKey('kesepain', 's1')
+  useChatDraftStore.getState().setMessage(key, draft, [old])
+  useChatDraftStore.getState().setPendingUploads(key, [upload])
+  const requests: Record<string, unknown>[] = []
+  server.use(
+    http.get('/api/users/kesepain/store/package-references', () => HttpResponse.json({ packages: [pkg] })),
+    http.post('/api/chat', async ({ request }) => {
+      requests.push(await request.json() as Record<string, unknown>)
+      if (requests.length === 1) return HttpResponse.json({
+        error: { code: 'reference_version_conflict', message: '安装绑定已更新，请重新选择后发送' },
+      }, { status: 409 })
+      return new HttpResponse('event: done\ndata: {"type":"done","metadata":{"status":"completed","committed":true}}\n\n',
+        { headers: { 'Content-Type': 'text/event-stream' } })
+    }),
+  )
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const view = render(h(QueryClientProvider, { client },
+    h(MemoryRouter, { initialEntries: ['/chat?user=kesepain&session=s1'] },
+      h(Routes, null, h(Route, { path: '/', element: h(AppShell) },
+        h(Route, { path: 'chat', element: h(ChatPage) }))),
+    ),
+  ))
+  try {
+    const input = await screen.findByRole('textbox', { name: '消息内容' })
+    await waitFor(() => expect(input).toBeEnabled())
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await screen.findByText('安装绑定已更新，请重新选择后发送')
+    await waitFor(() => expect(input).toHaveValue(draft))
+    expect(useChatDraftStore.getState().drafts[key]).toMatchObject({
+      text: draft, pendingUploads: [upload], packageReferences: [old],
+    })
+    expect(requests).toHaveLength(1)
+    expect(requests[0]).toMatchObject({ prompt: draft, uploaded_files: ['notes.txt'], capability_references: [old.intent] })
+    fireEvent.click(screen.getByRole('button', { name: /引用能力|能力引用/ }))
+    fireEvent.click(await screen.findByRole('button', { name: '引用 调研笔记包' }))
+    expect(input).toHaveValue(`整理草稿\n${packageReferenceDraft(pkg, latest, 'unused').line}`)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(requests[1]).toMatchObject({
+      uploaded_files: ['notes.txt'],
+      capability_references: [{ binding_id: base.binding_id, expected_binding_revision: 2 }],
+    }))
+  } finally {
+    view.unmount()
+    client.clear()
+    useChatDraftStore.getState().clearDraft(key)
+  }
+})
+
+it('从历史回读原绑定修订，不凭相同引用文本生成绑定', () => {
+  const content = '请整理\n[能力包引用 local:notes] 原始说明'
+  const snapshot = { binding_id: 'old-binding', binding_revision: 3, source_id: 'local',
+    package_id: 'notes', version: '1.0.0', client_reference_id: 'old-reference' }
+  const messages = buildHistoryItems(cardHistory({ messages: [
+    { role: 'user', content, integration_number: 1 },
+    { role: 'user', content, capability_references: [snapshot], integration_number: 2 },
+  ] })).filter(item => item.kind === 'message')
+  expect(messages[0]).not.toHaveProperty('packageReferences')
+  expect(messages[1]).toMatchObject({ packageReferences: [{ key: 'local:notes', intent: {
+    binding_id: 'old-binding', expected_binding_revision: 3, client_reference_id: 'old-reference',
+  } }] })
+})
 
 it('ChatPage 把 Alt 和 Ctrl 引导原样发到当前运行，入队不等于已应用', async () => {
   let stream: ReadableStreamDefaultController<Uint8Array> | undefined

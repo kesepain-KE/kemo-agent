@@ -16,7 +16,11 @@ export const kindMeta = {
   super_workflow: ['超级工作流', 'workflow'],
 } as const
 export const scopeLabels: Record<Scope, string> = { user: '用户', shared: '共享', global: '全局' }
-export const actionLabels = { install: '安装', update: '更新', uninstall: '卸载', repair: '修复' } as const
+export const actionLabels = { install: '安装', update: '更新', uninstall: '卸载', repair: '修复', materialize: '初始化' } as const
+export const referenceStatusLabels: Record<string, string> = {
+  ready: '已就绪', needs_materialization: '待初始化', restart_required: '待重启',
+  conflict: '资源冲突', broken: '安装异常', stale: '当前版本不可用',
+}
 const supportedScopes: Record<Exclude<Kind, 'super_workflow'>, Scope[]> = {
   knowledge: ['user', 'shared'], agent: ['user'], tool: ['shared'], skill: ['user', 'shared'],
   sense: ['global'], expand: ['user', 'shared'], message_route: ['user'],
@@ -91,4 +95,10 @@ export function DownloadAction({ url, children }: { url: string; children: React
 export function MarketDate({ value }: { value?: string }) {
   const date = value ? new Date(value) : null
   return date && Number.isFinite(date.getTime()) ? <time dateTime={value}>{date.toLocaleDateString(document.documentElement.lang || 'zh-CN')}</time> : <>—</>
+}
+
+export function sourceStateLabel(state?: 'listed' | 'unlisted' | 'unavailable') {
+  if (state === 'unlisted') return '当前索引不再列出'
+  if (state === 'unavailable') return '来源不可用'
+  return null
 }

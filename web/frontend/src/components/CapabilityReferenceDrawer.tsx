@@ -6,6 +6,7 @@ import {
   Boxes,
   Layers3,
   LoaderCircle,
+  Package,
   PlugZap,
   Quote,
   Search,
@@ -13,10 +14,13 @@ import {
   UserRound,
   X,
 } from 'lucide-react'
+import type { PackageReference, ReferenceCandidate } from '../market/api'
+import { referenceStatusLabels } from '../market/shared'
 import styles from './CapabilityReferenceDrawer.module.css'
 
 export type CapabilityKind = 'expand' | 'skill' | 'plugin'
 export type CapabilityScope = 'global' | 'shared' | 'user'
+type ReferenceTab = 'package' | CapabilityKind
 
 export interface CapabilityReferenceItem {
   id: string
@@ -32,13 +36,15 @@ export interface CapabilityReferenceItem {
 
 type ScopeFilter = 'all' | CapabilityScope
 
-const kindLabels: Record<CapabilityKind, string> = {
+const kindLabels: Record<ReferenceTab, string> = {
+  package: '能力包',
   expand: '拓展',
   skill: '技能',
   plugin: '插件',
 }
 
 const kindIcons = {
+  package: Package,
   expand: Boxes,
   skill: BookOpenCheck,
   plugin: PlugZap,
@@ -58,7 +64,8 @@ const scopeIcons = {
 
 const scopeOrder: readonly CapabilityScope[] = ['global', 'shared', 'user']
 
-const emptyHelp: Record<CapabilityKind, string> = {
+const emptyHelp: Record<ReferenceTab, string> = {
+  package: '可前往能力市场安装能力包。',
   expand: '可前往拓展页面接入拓展模块。',
   skill: '可前往技能页面安装共享技能或用户技能。',
   plugin: '可前往技能与插件页面检查全局插件。',
@@ -67,22 +74,29 @@ const emptyHelp: Record<CapabilityKind, string> = {
 export interface CapabilityReferenceDrawerProps {
   open: boolean
   items: CapabilityReferenceItem[]
-  loading?: Partial<Record<CapabilityKind, boolean>>
-  error?: Partial<Record<CapabilityKind, boolean>>
+  packages?: PackageReference[]
+  loading?: Partial<Record<ReferenceTab, boolean>>
+  error?: Partial<Record<ReferenceTab, boolean>>
   onClose: () => void
   onReference: (item: CapabilityReferenceItem) => void
+  onPackageReference?: (item: PackageReference, candidate: ReferenceCandidate) => void
+  onMaterialize?: (bindingId: string) => void
 }
 
 export function CapabilityReferenceDrawer({
   open,
   items,
+  packages = [],
   loading = {},
   error = {},
   onClose,
   onReference,
+  onPackageReference,
+  onMaterialize,
 }: CapabilityReferenceDrawerProps) {
   useLanguage()
-  const [kind, setKind] = useState<CapabilityKind>('expand')
+  const [kind, setKind] = useState<ReferenceTab>('package')
+  const [selected, setSelected] = useState<Record<string, string>>({})
   const [scope, setScope] = useState<ScopeFilter>('all')
   const [query, setQuery] = useState('')
   const searchRef = useRef<HTMLInputElement>(null)
@@ -103,7 +117,8 @@ export function CapabilityReferenceDrawer({
   useEffect(() => {
     if (open) requestAnimationFrame(() => searchRef.current?.focus())
     else {
-      setKind('expand')
+      setKind('package')
+      setSelected({})
       setScope('all')
       setQuery('')
     }
@@ -113,13 +128,15 @@ export function CapabilityReferenceDrawer({
     if (!scopeOptions.includes(scope)) setScope(scopeOptions[0] ?? 'all')
   }, [scope, scopeOptions])
 
-  const selectKind = (value: CapabilityKind) => {
+  const selectKind = (value: ReferenceTab) => {
     setKind(value)
     setScope('all')
   }
   const KindIcon = kindIcons[kind]
   const busy = Boolean(loading[kind])
   const failed = Boolean(error[kind])
+  const packageItems = kind === 'package' ? packages.filter(item =>
+    `${item.name} ${item.package_id} ${item.source_id}`.toLocaleLowerCase().includes(normalizedQuery)) : []
 
   return createPortal(<>
     <aside
@@ -133,14 +150,14 @@ export function CapabilityReferenceDrawer({
       <div className="drawer-head">
         <div className={styles.headerLead}>
           <span className={styles.headerIcon}><KindIcon size={18} /></span>
-          <span className="context-drawer-heading"><strong>引用能力</strong><span>{items.length} 项可引用能力</span></span>
+          <span className="context-drawer-heading"><strong>引用能力</strong><span>{items.length + packages.length} 项能力</span></span>
         </div>
         <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭能力引用"><X size={17} /></button>
       </div>
 
       <div className={`drawer-body ${styles.body}`}>
         <nav className={styles.kindTabs} aria-label="能力类型" role="tablist">
-          {(Object.keys(kindLabels) as CapabilityKind[]).map((value) => {
+          {(Object.keys(kindLabels) as ReferenceTab[]).map((value) => {
             const Icon = kindIcons[value]
             return <button
               key={value}
@@ -178,6 +195,35 @@ export function CapabilityReferenceDrawer({
         <div className={styles.results}>
           {busy && <div className={styles.empty}><LoaderCircle className={styles.spinning} size={22} /><strong>正在加载{kindLabels[kind]}</strong></div>}
           {failed && !busy && <div className={styles.empty}><KindIcon size={22} /><strong>{kindLabels[kind]}加载失败</strong><span>{tr("关闭后重新打开即可再次加载。")}</span></div>}
+          {!busy && !failed && packageItems.map(item => {
+            const key = `${item.source_id}:${item.package_id}`
+            const bindingId = selected[key] ?? item.default_binding_id ?? item.candidates[0].binding_id
+            const candidate = item.candidates.find(value => value.binding_id === bindingId)
+            const awaiting = candidate?.status === 'needs_materialization'
+            const status = candidate?.status ?? 'stale'
+            return <article className={styles.packageCard} key={key}>
+              <Package size={18} />
+              <div className={styles.packageCopy}>
+                <strong>{item.name}</strong>
+                {candidate && <small>v{candidate.version} · {tr(scopeLabels[candidate.binding_scope])} · {candidate.component_count} {tr('个组件')}</small>}
+                <small title={item.source_id}>{item.source_id} · {tr(referenceStatusLabels[status] ?? status)}</small>
+                {candidate?.unavailable_reason && <small>{candidate.unavailable_reason}</small>}
+                {(item.candidates.length > 1 || !candidate) && <select aria-label={`${item.name} 的安装绑定`} value={candidate ? bindingId : ''}
+                  onChange={event => setSelected(current => ({ ...current, [key]: event.target.value }))}>
+                  {!candidate && <option value="">{tr('请选择')}</option>}
+                  {item.candidates.map(value => <option key={value.binding_id} value={value.binding_id}>
+                    {tr(scopeLabels[value.binding_scope])} · v{value.version} · {tr(referenceStatusLabels[value.status] ?? value.status)}
+                  </option>)}
+                </select>}
+              </div>
+              {awaiting && onMaterialize
+                ? <button type="button" className={styles.initialize} onClick={() => onMaterialize(bindingId)}>{tr('初始化后引用')}</button>
+                : <button type="button" className={styles.referenceButton} aria-label={`引用 ${item.name}`}
+                  disabled={!candidate?.referenceable} onClick={() => candidate && onPackageReference?.(item, candidate)}>
+                  <Quote size={14} /><span>{tr('引用')}</span>
+                </button>}
+            </article>
+          })}
           {!busy && !failed && filteredItems.map((item) => {
             const ScopeIcon = scopeIcons[item.scope]
             return <article className={styles.capabilityCard} key={item.id}>
@@ -193,10 +239,10 @@ export function CapabilityReferenceDrawer({
               </button>
             </article>
           })}
-          {!busy && !failed && filteredItems.length === 0 && <div className={styles.empty}>
+          {!busy && !failed && filteredItems.length === 0 && packageItems.length === 0 && <div className={styles.empty}>
             <KindIcon size={22} />
-            <strong>{kindItems.length === 0 ? `暂无${kindLabels[kind]}` : `没有匹配的${kindLabels[kind]}`}</strong>
-            <span>{kindItems.length === 0 ? emptyHelp[kind] : `请调整搜索词或切换${kindLabels[kind]}层级。`}</span>
+            <strong>{(kind === 'package' ? packages : kindItems).length ? `没有匹配的${kindLabels[kind]}` : `暂无${kindLabels[kind]}`}</strong>
+            <span>{(kind === 'package' ? packages : kindItems).length ? '请调整搜索词。' : emptyHelp[kind]}</span>
           </div>}
         </div>
       </div>

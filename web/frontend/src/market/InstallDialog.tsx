@@ -132,6 +132,7 @@ export function InstallDialog({ user, preview, onClose, onQueued }: {
     <form className={styles.dialogBody} onSubmit={event => void submit(event)}>
       <p>{preview.version && <>v{preview.version} · </>}{t('安装作用域')}：{t(scopeLabels[preview.install_scope])}
         {preview.restart_required && <> · {t('需要重启')}</>}</p>
+      {preview.binding_scope && <p>{t('绑定作用域')}：{t(scopeLabels[preview.binding_scope])}</p>}
       <dl className={styles.facts}>{items.filter(([, values]) => values.length > 0).map(([label, values]) =>
         <div key={label}><dt>{t(label)}</dt><dd>{values.map((value, index) => <div key={index}>{value}</div>)}</dd></div>)}
         {preview.package_sha256 && <div><dt>SHA-256</dt><dd><code>{preview.package_sha256}</code></dd></div>}

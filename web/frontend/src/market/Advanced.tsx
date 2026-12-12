@@ -6,10 +6,13 @@ import { GlobalConfirmDialog } from '../components/GlobalConfirmDialog'
 import { t, useLanguage } from '../i18n'
 import { KemoIcon } from '../reference/ReferenceIcon'
 import * as api from './api'
-import { DownloadAction, MarketDate, MarketDialog, MarketPanel, MarketPanelRow, MarketProblem } from './shared'
+import { DownloadAction, MarketDialog, MarketPanel, MarketPanelRow, MarketProblem } from './shared'
 import styles from './market.module.css'
 
 const emptySource: api.SourceInput = { name: '', url: '', enabled: true }
+const sourceLabels: Record<string, string> = {
+  ready: '可用', pending: '等待刷新', stale: '旧快照', error: '来源不可用',
+}
 
 function SourceEditor({ user, source, onClose, onSaved }: {
   user: string; source?: api.Source; onClose: () => void; onSaved: () => void
@@ -111,23 +114,13 @@ function StatsView({ stats }: { stats: api.Stats }) {
     ['安装成功', stats.succeeded], ['失败', stats.failed], ['已取消', stats.cancelled],
     ['更新次数', stats.updates], ['队列峰值', stats.queue_peak], ['平均耗时（秒）', stats.average_duration_seconds],
   ] as const
-  const peak = Math.max(1, ...stats.trend.map(day => day.succeeded + day.failed + day.cancelled))
-  return <>
-    <dl className={styles.metricGrid}>{metrics.map(([label, value]) => <div key={label}>
-      <dt>{t(label)}</dt><dd>{value?.toLocaleString(language, { maximumFractionDigits: 1 }) ?? '—'}</dd>
-    </div>)}</dl>
-    {stats.trend.length > 0 && <details>
-      <summary>{t('近 30 天趋势')}</summary>
-      <div className={styles.trend}>{stats.trend.slice(-30).map(day => <div key={day.date}>
-        <MarketDate value={day.date} /><span className={styles.trendTrack} aria-hidden="true"><i
-          style={{ width: `${(day.succeeded + day.failed + day.cancelled) * 100 / peak}%` }} /></span>
-        <span aria-label={`${t('安装成功')} / ${t('失败')} / ${t('已取消')}`}>{day.succeeded} / {day.failed} / {day.cancelled}</span>
-      </div>)}</div>
-    </details>}
-  </>
+  return <dl className={styles.metricGrid}>{metrics.map(([label, value]) => <div key={label}>
+    <dt>{t(label)}</dt><dd>{value?.toLocaleString(language, { maximumFractionDigits: 1 }) ?? '—'}</dd>
+  </div>)}</dl>
 }
 
 export function Advanced({ user }: { user: string }) {
+  const language = useLanguage()
   const client = useQueryClient()
   const { hash } = useLocation()
   const [editing, setEditing] = useState<api.Source | 'new' | null>(null)
@@ -161,8 +154,12 @@ export function Advanced({ user }: { user: string }) {
   const modify = (source: api.Source, action: 'refresh' | 'remove' | 'toggle') => run('source', async () => {
     if (action === 'toggle') await api.saveSource(user, { name: source.name, url: source.url, enabled: !source.enabled }, source.id)
     else if (action === 'refresh') {
-      try { await api.sourceAction(user, source.id, action) }
+      try {
+        await api.sourceAction(user, source.id, action)
+        setNotice('已刷新发布索引')
+      }
       finally { refresh() }
+      return
     } else await api.sourceAction(user, source.id, action)
     setRemove(null); refresh()
   })
@@ -186,8 +183,13 @@ export function Advanced({ user }: { user: string }) {
         </div>}>
           <strong>{source.name}</strong>
           <span>{t(source.enabled ? '已启用' : '已禁用')} · {api.httpUrl(source.url) ? new URL(source.url).host : '—'}
-            {' · '}{source.package_count ?? '—'} · <MarketDate value={source.last_refreshed_at} />{source.status && ` · ${source.status}`}</span>
+            {' · '}{source.package_count ?? '—'}
+            {source.enabled && source.status && ` · ${t(sourceLabels[source.status] ?? source.status)}`}</span>
+          <span>{source.last_successful_at ? t('上次成功：{time}', {
+            time: new Date(source.last_successful_at).toLocaleString(language),
+          }) : t('尚未成功刷新')}</span>
           {source.last_error && <p className={styles.fieldError}>{source.last_error}</p>}
+          {source.enabled && source.partial && <p className={styles.muted}>{t('发布索引中有部分来源或能力暂不可用。')}</p>}
         </MarketPanelRow>)}
       </MarketPanel>
       {(canChooseAgent || settings.isError) &&
