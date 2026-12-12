@@ -193,9 +193,10 @@ const dataTablePropsSchema = z.object({
     key: z.string().trim().regex(/^[A-Za-z0-9_.-]{1,64}$/),
     label: z.string().trim().min(1).max(120),
     align: z.enum(['left', 'center', 'right']).optional(),
+    group: shortTextSchema.optional(),
     sortable: z.boolean().optional(),
     hidden: z.boolean().optional(),
-  }).strip()).min(1).max(12),
+  }).strip()).min(1).max(12).refine((columns) => new Set(columns.map((column) => column.key)).size === columns.length, '列键不能重复'),
   rows: z.array(z.record(tableCellSchema)).min(1).max(1_000),
   searchable: z.boolean().optional(),
   page_size: z.number().int().min(5).max(100).optional(),
@@ -440,7 +441,7 @@ const carouselPropsSchema = z.object({
   start_index: z.number().int().min(0).max(49).optional(),
 }).strict()
 const orbitColorSchema = z.enum(['blue', 'cyan', 'amber', 'violet', 'rose', 'green', 'slate'])
-const interactiveVisualPropsSchema = z.object({
+const orbitVisualPropsSchema = z.object({
   title: shortTextSchema.optional(),
   description: bodyTextSchema.optional(),
   kind: z.literal('orbit'),
@@ -459,6 +460,19 @@ const interactiveVisualPropsSchema = z.object({
   }).strict()).min(1).max(16),
   time_label: z.string().trim().max(80).optional(),
 }).strict()
+
+export const coefficientRange = { min: -20, max: 20, step: .1 }
+const coefficientSchema = z.number().finite().min(coefficientRange.min).max(coefficientRange.max).multipleOf(coefficientRange.step)
+const functionVisualPropsSchema = z.object({
+  title: shortTextSchema.optional(),
+  description: bodyTextSchema.optional(),
+  kind: z.literal('function'),
+  coefficients: z.tuple([coefficientSchema, coefficientSchema, coefficientSchema]).default([1, 0, 0]),
+  x_range: z.tuple([z.number().finite().min(-1_000).max(1_000), z.number().finite().min(-1_000).max(1_000)])
+    .refine(([min, max]) => max - min >= .1, '横轴范围长度至少为 0.1').default([-5, 5]),
+}).strict()
+
+const interactiveVisualPropsSchema = z.discriminatedUnion('kind', [orbitVisualPropsSchema, functionVisualPropsSchema])
 
 const genericCardPropsSchema = z.object({
   title: z.string().trim().max(MAX_TITLE_CHARS).optional(),

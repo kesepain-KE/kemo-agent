@@ -56,6 +56,47 @@
   overflow-anchor: none;
 }
 
+.mathDisplay {
+  max-width: 100%;
+  overflow-x: auto;
+  padding-block: .25em;
+  scrollbar-width: thin;
+}
+
+.mathDisplay :global(.katex-display) {
+  width: max-content;
+  min-width: 100%;
+  margin: .65em 0;
+}
+
+.mathFallback {
+  white-space: pre-wrap;
+}
+
+.alert {
+  --alert-color: var(--brand);
+  margin-block: 1em;
+  padding: .65em .9em;
+  border-inline-start: 3px solid var(--alert-color);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--alert-color) 7%, var(--surface));
+}
+
+.alert[data-kind="tip"] { --alert-color: var(--green); }
+.alert[data-kind="warning"] { --alert-color: var(--amber); }
+.alert[data-kind="caution"] { --alert-color: var(--red); }
+.alert[data-kind="important"] { --alert-color: var(--brand-2); }
+
+.alertLabel {
+  display: flex;
+  gap: .45em;
+  align-items: center;
+  color: var(--alert-color);
+  font-weight: 700;
+}
+
+.alert > :last-child { margin-bottom: 0; }
+
 .mermaid,
 .mermaidLoading {
   margin: 0.8em 0;
@@ -95,8 +136,10 @@
 
 .tableWrap {
   max-width: 100%;
+  max-height: min(58vh, 32rem);
   margin: 0.7em 0;
-  overflow-x: auto;
+  overflow: auto;
+  scrollbar-width: thin;
   border: 1px solid var(--line);
   border-radius: var(--radius-control);
 }
@@ -105,17 +148,25 @@
   width: 100%;
   min-width: max-content;
   margin: 0;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
 }
 
 .tableWrap th,
 .tableWrap td {
+  min-width: 4rem;
+  max-width: 24rem;
   padding: 8px 12px;
   border-right: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
   text-align: left;
   font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+  vertical-align: top;
 }
+
+.tableWrap tbody tr:nth-child(even) { background: var(--surface-2); }
+.tableWrap:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 
 .tableWrap th:last-child,
 .tableWrap td:last-child {
@@ -127,6 +178,9 @@
 }
 
 .tableWrap th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   background: var(--surface-2);
   color: var(--muted);
   font-size: 0.6875rem;

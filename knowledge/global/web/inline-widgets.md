@@ -92,6 +92,13 @@
 通过 `generic-card` 展示标量、嵌套对象、普通列表和对象数组表格。开放名称只影响声明式展示，
 不解释或执行 props 中的程序代码。
 
+## 正文 Markdown
+
+- 短表格用 Markdown，支持列对齐、转义的竖线和单元格内公式；复杂对比用下面的 `data-table`。
+- 数学公式用 `$…$` 或 `\(…\)`（行内），`$$…$$` 或 `\[…\]`（独立公式）。多行推导的开始和结束定界符各占一行；也可用 `math` 代码围栏。
+- 关键说明可用 `> [!NOTE]`、`[!TIP]`、`[!IMPORTANT]`、`[!WARNING]`、`[!CAUTION]`：标记独占引用首行，内容写在后续引用行。脚注用 `[^1]` 与 `[^1]: 说明`。
+- `mermaid` 图和 `kemo-widget` 声明闭合后可在流式回复中展示，无须等待整条回复结束。普通代码、脚本或 HTML 不作为自定义组件执行。
+
 ### `comparison-card`
 
 用于前后对比、方案比较、成绩变化和性能差异。
@@ -173,8 +180,9 @@
 用于最多 12 列、1000 行的结构化数据，渲染器内置本地筛选、排序、分页和列显隐。
 
 - `title?`、`description?`、`caption?`
-- `columns`: `{key, label, align?, sortable?, hidden?}`，`align` 为 `left|center|right`
-- `rows`: 单元格只能是字符串、有限数字、布尔值或 `null`
+- `columns`: `{key, label, align?, sortable?, hidden?, group?}`，`key` 不重复，`align` 为 `left|center|right`。
+  相邻且 `group` 相同的可见列合并一级表头，例如“一季度”“二季度”都写 `"group":"上半年"`。
+- `rows`: 单元格只能是字符串、有限数字、布尔值或 `null`；字符串保留换行。
 - `searchable?`：显示全文筛选框
 - `page_size?`：每页 5～100 行，默认 20
 
@@ -261,16 +269,35 @@
 
 ### `interactive-visual`
 
-用于学习型解释中需要“看见变化并操作”的安全可视化。当前 `kind` 固定为 `orbit`，适合讲解轨道、
-周期、相对运动和对象关系；正文中仍要用自然语言说明模型假设和结论，不能把动画当作精确物理仿真。
+用于学习型解释中需要“看见变化并操作”的可视化。`kind` 为 `orbit` 或 `function`。
+操作只更新当前消息里的图示，不写入会话，也不触发工具或网络请求。应提供能独立表达结论的 `fallback.text`。
+
+**`orbit`**：观察轨道、周期和对象关系。正文说明模型假设，不把示意动画当作精确物理仿真。
 
 - `title?`、`description?`、`time_label?`
 - `center?: {label, tone?}`
 - `bodies`：1～16 个对象，每项为
   `{label, orbit: 1..8, radius?: 3..16, period?: >0, angle?: -360..360, color?: blue|cyan|amber|violet|rose|green|slate, detail?}`
-- 页面提供暂停/播放、重置、时间滑块、速度选择、图例点选和对象详情；这些状态只存在当前消息的本地
-  React 状态，不写入会话，也不会触发工具或网络请求。
-- 组件仍必须提供准确的 `fallback.text`；非 Web 客户端或组件失败时，fallback 应能独立表达关键结论。
+- 页面提供暂停/播放、重置、时间滑块、速度选择、图例点选和对象详情。
+
+**`function`**：调整二次函数 `y = ax² + bx + c` 的系数及横坐标，实时查看曲线和取值。`a = 0` 可演示一次或常数函数。
+
+- `title?`、`description?`
+- `coefficients?`：`[a, b, c]`，每项在 −20 至 20 之间、步长 0.1，默认 `[1, 0, 0]`。
+- `x_range?`：`[min, max]`，端点在 −1000 至 1000 之间，范围长度至少 0.1，默认 `[-5, 5]`。
+- 只接受上述数值参数，不接受任意表达式或脚本。
+
+```kemo-widget
+{
+  "protocol": "kemo-ui",
+  "schema_version": "1.0",
+  "surface": "inline",
+  "id": "quadratic-shape",
+  "component": "interactive-visual",
+  "props": {"kind": "function", "title": "观察抛物线", "coefficients": [1, 0, 0], "x_range": [-5, 5]},
+  "fallback": {"text": "y = x² 的顶点在原点。保持 b、c 为 0 时，a 的符号决定抛物线的开口方向。"}
+}
+```
 
 ### `ui-card`：组合式市场组件
 

@@ -1,23 +1,24 @@
 import { t as tr, useLanguage } from '../../i18n'
-import { createContext, type HTMLAttributes, type ReactNode, memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, type HTMLAttributes, type ReactNode, memo, useContext, useEffect, useId, useRef, useState } from 'react'
 import { KemoIcon } from '../../reference/ReferenceIcon'
 import ReactMarkdown, { type Components, type UrlTransform } from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
-import rehypeKatex from 'rehype-katex'
+import remarkMath from '@ziloen/remark-math'
+import remarkCjkFriendly from 'remark-cjk-friendly/parseOnly'
 import type { Schema } from 'hast-util-sanitize'
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
 import remarkBreaks from 'remark-breaks'
 import remarkEmoji from 'remark-emoji'
 import remarkGfm from '../../markdownLinks'
-import remarkMath from 'remark-math'
 import type { Element, Root } from 'hast'
 import type { PluggableList, Plugin } from 'unified'
-import 'katex/dist/katex.min.css'
+import { MathFormula } from './MathFormula'
+import { MarkdownAlert, rehypeFootnoteLinks, remarkMarkdownExtras, type AlertKind } from './markdownExtras'
 import { randomUUID } from '../../randomId'
 import { copyFeedbackDuration } from '../../utils/copyFeedback'
 import { StreamText, useLiveTextMotion, useStreamResize, useStreamTextStart } from './StreamText'
 import { InlineWidgetBlock, InlineWidgetPending } from './InlineWidget'
-import { splitInlineWidgets, type InlineWidgetAction } from './inlineWidgetProtocol'
+import { splitInlineWidgets, type InlineWidgetAction, type InlineWidgetFence } from './inlineWidgetProtocol'
 import styles from './MarkdownMessage.module.css'
 
 let mermaidReady = false
@@ -42,16 +43,11 @@ const markdownSchema: Schema = {
   attributes: {
     ...defaultSchema.attributes,
     code: [
-      ...(defaultSchema.attributes?.code || []),
       ['className', /^language-./, 'math-inline', 'math-display'],
     ],
-    span: [
-      ...(defaultSchema.attributes?.span || []),
-      ['className', /^hljs-./, 'katex', 'katex-html'],
-    ],
-    div: [
-      ...(defaultSchema.attributes?.div || []),
-      ['className', 'mermaid', 'md-table-wrap'],
+    blockquote: [
+      ...(defaultSchema.attributes?.blockquote || []),
+      ['className', /^markdown-alert-(?:note|tip|important|warning|caution)$/],
     ],
   },
 }
@@ -215,11 +211,55 @@ function CodeBlock({ code, children, preProps }: {
 }
 
 const streamOffset = createContext<number | undefined>(undefined)
+const markdownContext = createContext<{
+  source: string
+  streaming: boolean
+  onWidgetAction?: (action: InlineWidgetAction) => void
+}>({ source: '', streaming: false })
+
+function isClosedFence(node: Element, source: string): boolean {
+  const start = node.position?.start.offset
+  const end = node.position?.end.offset
+  if (start === undefined || end === undefined) return false
+  const block = source.slice(start, end)
+  const open = /^(`{3,}|~{3,})/.exec(block)?.[1]
+  const close = /\n(?:[ \t]*>[ \t]?)*[ \t]*(`{3,}|~{3,})[ \t\r]*$/.exec(block)?.[1]
+  return Boolean(open && close && open[0] === close[0] && close.length >= open.length)
+}
 
 declare module 'hast' {
   interface ElementData {
     streamText?: { text: string; offset: number }
+    inlineWidget?: InlineWidgetFence
   }
+}
+
+const rehypeInlineWidgets: Plugin<[], Root> = () => (tree, file) => {
+  const fences = new Map(splitInlineWidgets(String(file.value))
+    .filter((segment) => segment.type === 'widget').map((segment) => [segment.offset, segment]))
+  const children: Root['children'] = []
+  let prose: Element['children'] = []
+  const flushProse = () => {
+    if (prose.some((node) => node.type !== 'text' || node.value.trim())) children.push({
+      type: 'element', tagName: 'div', properties: { className: ['markdown-text'] }, children: prose,
+    })
+    prose = []
+  }
+  for (const node of tree.children) {
+    if (node.type === 'element' && node.tagName === 'pre') {
+      const offset = node.position?.start.offset
+      const fence = offset === undefined ? undefined : fences.get(offset)
+      if (fence) {
+        flushProse()
+        node.data = { ...node.data, inlineWidget: fence }
+        children.push(node)
+        continue
+      }
+    }
+    if (node.type !== 'doctype') prose.push(node)
+  }
+  flushProse()
+  tree.children = children
 }
 
 const specialText = new Set(['a', 'code', 'pre', 'table', 'math', 'svg'])
@@ -266,25 +306,40 @@ const markdownComponents: Components = {
   },
   table({ node: _node, children, ...props }) {
     return (
-      <div className={styles.tableWrap}>
+      <div className={styles.tableWrap} role="region" aria-label={tr('表格')} tabIndex={0}>
         <table {...props}>{children}</table>
       </div>
     )
   },
-  pre({ node, children, ...props }) {
+  blockquote({ node: _node, className, children, ...props }) {
+    const kind = className?.match(/^markdown-alert-(note|tip|important|warning|caution)$/)?.[1]
+    return kind ? <MarkdownAlert kind={kind as AlertKind}>{children}</MarkdownAlert> : <blockquote {...props}>{children}</blockquote>
+  },
+  code({ node, className, children, ...props }) {
+    return className?.split(' ').includes('math-inline')
+      ? <MathFormula source={codeNodeText(node)} />
+      : <code {...props} className={className}>{children}</code>
+  },
+  pre: function MarkdownPre({ node, children, ...props }) {
+    const { source, streaming, onWidgetAction } = useContext(markdownContext)
+    const widget = node?.data?.inlineWidget
+    if (widget) {
+      return widget.complete
+        ? <InlineWidgetBlock key={widget.key} source={widget.source} blocked={widget.blocked} onAction={onWidgetAction} />
+        : <InlineWidgetPending interrupted={!streaming} />
+    }
     const child = node?.children?.[0]
     if (child?.type === 'element' && child.tagName === 'code') {
       const classes = Array.isArray(child.properties?.className)
         ? child.properties.className.map(String)
         : []
-      if (classes.includes('language-mermaid')) {
-        const textChild = child.children?.[0]
-        const chart = textChild?.type === 'text' ? textChild.value : ''
-        return <MermaidDiagram chart={chart} />
-      }
+      const code = codeNodeText(child).replace(/\n$/, '')
+      if (classes.includes('math-display')) return <MathFormula source={code} display />
+      if (node && classes.includes('language-math') && isClosedFence(node, source)) return <MathFormula source={code} display />
+      if (node && classes.includes('language-mermaid') && isClosedFence(node, source)) return <MermaidDiagram chart={code} />
+      return <CodeBlock code={code} preProps={props}>{children}</CodeBlock>
     }
-    const code = child?.type === 'element' ? codeNodeText(child).replace(/\n$/, '') : ''
-    return <CodeBlock code={code} preProps={props}>{children}</CodeBlock>
+    return <pre {...props}>{children}</pre>
   },
   img({ node: _node, src, alt, ...props }) {
     if (!src) return null
@@ -315,18 +370,35 @@ export interface MarkdownMessageProps {
   inlineWidgets?: boolean
 }
 
-const streamingRemarkPlugins: PluggableList = [[remarkGfm, { singleTilde: false }], remarkMath]
+const streamingRemarkPlugins: PluggableList = [
+  [remarkGfm, { singleTilde: false }], remarkCjkFriendly, [remarkMath, { displayMathInText: true }], remarkMarkdownExtras,
+]
 const staticRemarkPlugins: PluggableList = [...streamingRemarkPlugins, remarkBreaks, remarkEmoji]
-const streamingRehypePlugins: PluggableList = [rehypeStreamText]
-const staticRehypePlugins: PluggableList = [[rehypeSanitize, markdownSchema], rehypeKatex, rehypeHighlight]
-
-const MarkdownText = memo(function MarkdownText({ source, streaming }: { source: string; streaming: boolean }) {
-  return <ReactMarkdown
-    remarkPlugins={streaming ? streamingRemarkPlugins : staticRemarkPlugins}
-    rehypePlugins={streaming ? streamingRehypePlugins : staticRehypePlugins}
-    components={markdownComponents}
-    urlTransform={safeUrlTransform}
-  >{source}</ReactMarkdown>
+const MarkdownText = memo(function MarkdownText({ source, streaming, inlineWidgets, onWidgetAction }: {
+  source: string
+  streaming: boolean
+  inlineWidgets: boolean
+  onWidgetAction?: (action: InlineWidgetAction) => void
+}) {
+  useLanguage()
+  const prefix = 'kemo-md-' + useId().replace(/[^a-zA-Z0-9_-]/g, '') + '-'
+  const rehypePlugins: PluggableList = [
+    [rehypeSanitize, markdownSchema],
+    [rehypeFootnoteLinks, prefix + 'label', markdownSchema.clobberPrefix || ''],
+    ...(inlineWidgets ? [rehypeInlineWidgets] : []),
+    streaming ? rehypeStreamText : [rehypeHighlight, { plainText: ['math', 'mermaid', 'kemo-widget'] }],
+  ]
+  return (
+    <markdownContext.Provider value={{ source, streaming, onWidgetAction }}>
+      <ReactMarkdown
+        remarkPlugins={streaming ? streamingRemarkPlugins : staticRemarkPlugins}
+        remarkRehypeOptions={{ clobberPrefix: prefix, footnoteLabel: tr('脚注'), footnoteBackLabel: tr('返回正文') }}
+        rehypePlugins={rehypePlugins}
+        components={markdownComponents}
+        urlTransform={safeUrlTransform}
+      >{source}</ReactMarkdown>
+    </markdownContext.Provider>
+  )
 })
 
 // The parent keys this mounted memo boundary by message id. Its parsed tree and
@@ -340,24 +412,13 @@ export const MarkdownMessage = memo(function MarkdownMessage({
   const classes = [styles.markdownBody, 'markdown-body', streaming ? styles.streaming : '', className]
     .filter(Boolean)
     .join(' ')
-  const segments = useMemo(() => inlineWidgets ? splitInlineWidgets(content) : null, [content, inlineWidgets])
   useStreamResize(ref, streaming ? onRevealLayout : undefined)
 
   return (
     <div className={classes} ref={ref}>
-      {segments === null ? <MarkdownText source={content} streaming={streaming} /> : segments.map((segment) => segment.type === 'widget'
-        ? segment.complete
-          ? <InlineWidgetBlock key={segment.key} source={segment.source} blocked={segment.blocked} onAction={onWidgetAction} />
-          : <InlineWidgetPending key={segment.key} interrupted={!streaming} />
-        : segment.source
-          ? (
-            <div key={segment.key} className="markdown-text">
-              <streamOffset.Provider value={from === undefined ? undefined : from - segment.offset}>
-                <MarkdownText source={segment.source} streaming={streaming} />
-              </streamOffset.Provider>
-            </div>
-          )
-          : null)}
+      <streamOffset.Provider value={from}>
+        <MarkdownText source={content} streaming={streaming} inlineWidgets={inlineWidgets} onWidgetAction={onWidgetAction} />
+      </streamOffset.Provider>
     </div>
   )
 })

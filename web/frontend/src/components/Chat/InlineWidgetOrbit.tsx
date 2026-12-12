@@ -1,7 +1,7 @@
 import { t as tr, useLanguage } from '../../i18n'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Pause, Play, RotateCcw } from 'lucide-react'
-import type { InlineWidgetDefinition } from './inlineWidgetProtocol'
+import type { ComponentPropsMap } from './inlineWidgetSchemas'
 import { WidgetHeader } from './InlineWidgetPrimitives'
 import styles from './InlineWidget.module.css'
 
@@ -21,9 +21,9 @@ function reducedMotion() {
   return Boolean(window.matchMedia?.(motionQuery).matches)
 }
 
-export function OrbitVisualWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { component: 'interactive-visual' }> }) {
+export function OrbitVisualWidget({ id, props }: { id: string; props: Extract<ComponentPropsMap['interactive-visual'], { kind: 'orbit' }> }) {
   useLanguage()
-  const { title, description, center, bodies, time_label: timeLabel } = widget.props
+  const { title, description, center, bodies, time_label: timeLabel } = props
   // 减弱动效偏好下默认静止，用户仍可手动播放。
   const [playing, setPlaying] = useState(() => !reducedMotion())
   const [speed, setSpeed] = useState(1)
@@ -106,12 +106,12 @@ export function OrbitVisualWidget({ widget }: { widget: Extract<InlineWidgetDefi
       <div className={styles.orbitStage}>
         <svg className={styles.orbitSvg} viewBox="0 0 640 282" role="img" aria-label={`${title || '轨道可视化'}，${bodies.length} 个对象`}>
           <defs>
-            <radialGradient id={`orbit-glow-${widget.id}`}>
+            <radialGradient id={`orbit-glow-${id}`}>
               <stop offset="0%" stopColor="#ffd36a" stopOpacity=".9" />
               <stop offset="100%" stopColor="#ffd36a" stopOpacity="0" />
             </radialGradient>
           </defs>
-          <circle cx={centerX} cy={centerY} r="36" fill={`url(#orbit-glow-${widget.id})`} />
+          <circle cx={centerX} cy={centerY} r="36" fill={`url(#orbit-glow-${id})`} />
           {Array.from({ length: maxOrbit }, (_, index) => (
             <circle className={styles.orbitRing} key={index} cx={centerX} cy={centerY} r={(index + 1) * orbitSpacing} />
           ))}

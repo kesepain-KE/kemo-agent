@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createElement } from 'react'
@@ -284,6 +284,98 @@ describe('MarkdownMessage', () => {
     expect(container.querySelector('.hljs')).not.toBeInTheDocument()
   })
 
+  it.each([false, true])('renders Chinese bold next to punctuation without changing code (streaming=%s)', (streaming) => {
+    const source = '**我更像 Kemo 这套框架的执行者，不是某个单模型。**你看到我“会办事”。\n\n他*（确实）*说了，`**保持原样。**后文`。'
+    const { container } = render(<MarkdownMessage content={source} streaming={streaming} />)
+    expect(container.querySelector('strong')).toHaveTextContent('我更像 Kemo 这套框架的执行者，不是某个单模型。')
+    expect(container.querySelector('em')).toHaveTextContent('（确实）')
+    expect(container.querySelector('code')).toHaveTextContent('**保持原样。**后文')
+    expect(container.querySelector('p')?.textContent).not.toContain('**')
+  })
+
+  it('renders closed LaTeX without waiting for the reply to end and keeps currency and code literal', () => {
+    const source = '价格 $20 到 $40；公式 \\(a^2+b^2=c^2\\) 和 $x^2$。\n\n`\\(not math\\)`\n\n\\[\n\\frac{1}{2}'
+    const { container, rerender } = render(<MarkdownMessage content={source} streaming />)
+    expect(container.querySelectorAll('.katex')).toHaveLength(2)
+    expect(container.querySelector('.katex-display')).not.toBeInTheDocument()
+    expect(container.querySelector('p')).toHaveTextContent('价格 $20 到 $40')
+    expect(container.querySelector('code')).toHaveTextContent('\\(not math\\)')
+    const firstMath = container.querySelector('.katex')
+    const closed = source + '\n\\]\n\n$$\n\\begin{matrix}1&2\\\\3&4\\end{matrix}\n$$\n\n```math\nx^2\n```'
+    rerender(<MarkdownMessage content={closed} streaming />)
+    expect(container.querySelectorAll('.katex-display')).toHaveLength(3)
+    expect(container.querySelector('.katex')).toBe(firstMath)
+    rerender(<MarkdownMessage content={closed} />)
+    expect(container.querySelectorAll('.katex')).toHaveLength(5)
+  })
+
+  it('keeps unsupported LaTeX readable and disallows resource loading from formulas', () => {
+    const { container } = render(<MarkdownMessage content={'$\\unknownMacro{1}$\n\n$\\includegraphics{https://example.com/image.png}$'} />)
+    expect(container.textContent).toContain('\\unknownMacro{1}')
+    expect(container.textContent).toContain('\\includegraphics')
+    expect(container.querySelector('img')).not.toBeInTheDocument()
+  })
+
+  it('parses a streaming Mermaid fence only after it closes', async () => {
+    const source = '```mermaid\nflowchart LR\nA-->B'
+    const { container, rerender } = render(<MarkdownMessage content={source} streaming />)
+    expect(container.querySelector('code')).toHaveTextContent('flowchart LR')
+    expect(renderMermaid).not.toHaveBeenCalled()
+    rerender(<MarkdownMessage content={source + '\n```'} streaming />)
+    await waitFor(() => expect(container.querySelector('svg[aria-label="流程图"]')).toBeInTheDocument())
+    rerender(<MarkdownMessage content={source + '\n```\n\n后续说明'} />)
+    expect(renderMermaid).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([false, true])('preserves Markdown inside GitHub alerts and keeps plain quotes (streaming=%s)', (streaming) => {
+    const { container } = render(<MarkdownMessage streaming={streaming} content={
+      '> [!WARNING]\n> **先保存。**然后退出。\n>\n> - 记录结果\n\n> [!NOTE] 这句话没有单独一行。\n\n> 普通引用'
+    } />)
+    const alert = screen.getByRole('note', { name: '警告' })
+    expect(alert.querySelector('strong')).toHaveTextContent('先保存。')
+    expect(within(alert).getByRole('listitem')).toHaveTextContent('记录结果')
+    expect(alert).not.toHaveTextContent('[!WARNING]')
+    expect(container.querySelectorAll('blockquote')).toHaveLength(2)
+  })
+
+  it('namespaces both directions of footnote links across replies', () => {
+    const { container } = render(<>
+      <MarkdownMessage content={'第一条[^1]\n\n[^1]: 第一个来源'} />
+      <MarkdownMessage content={'第二条[^1]\n\n[^1]: 第二个来源'} streaming />
+    </>)
+    const refs = container.querySelectorAll<HTMLAnchorElement>('a[data-footnote-ref]')
+    expect(refs).toHaveLength(2)
+    expect(refs[0].hash).not.toBe(refs[1].hash)
+    refs.forEach((link, i) => {
+      const item = document.getElementById(link.hash.slice(1))
+      const heading = document.getElementById(link.getAttribute('aria-describedby')!)
+      expect(item).toHaveTextContent(i === 0 ? '第一个来源' : '第二个来源')
+      expect(item?.querySelector('a[data-footnote-backref]')).toHaveAttribute('href', '#' + link.id)
+      expect(heading).toHaveTextContent('脚注')
+      expect(item?.closest('[data-footnotes]')).toContainElement(heading)
+    })
+  })
+
+  it('resolves footnotes and reference links across an inline widget', () => {
+    const widget = JSON.stringify({ id: 'callout', component: 'callout', props: { content: '中间卡片' } })
+    const body = '本文[^1]引用[资料][source]。\n\n```kemo-widget\n' + widget + '\n```\n\n'
+      + '[^1]: 卡片后的脚注。\n\n[source]: https://example.com/'
+    const { container } = render(<MarkdownMessage content={body} />)
+    expect(screen.getByText('中间卡片')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '资料' })).toHaveAttribute('href', 'https://example.com/')
+    const link = container.querySelector<HTMLAnchorElement>('a[data-footnote-ref]')!
+    expect(document.getElementById(link.hash.slice(1))).toHaveTextContent('卡片后的脚注。')
+  })
+
+  it('preserves Markdown table alignment and rich cells in a keyboard-focusable scroll region', () => {
+    render(<MarkdownMessage content={'| 项目 | 公式 |\n| :--- | ---: |\n| A\\|B | $x^2$ |'} />)
+    const region = screen.getByRole('region', { name: '表格' })
+    expect(region).toHaveAttribute('tabindex', '0')
+    expect(within(region).getByText('A|B', { selector: 'td' })).toHaveStyle({ textAlign: 'left' })
+    expect(within(region).getByRole('columnheader', { name: '公式' })).toHaveStyle({ textAlign: 'right' })
+    expect(region.querySelector('td .katex')).toBeInTheDocument()
+  })
+
   it('adds the whole burst in one render, fading in only new text and preserving the static prefix', () => {
     const prefix = '这段已经读过的内容保持稳定。'.repeat(10)
     const added = '清晨河岸轻雾渐散远处鸟鸣掠过桥面天光正一层一层漫上青石而微风摇动瓦檐下的绿叶👨‍👩‍👧‍👦'
@@ -354,7 +446,9 @@ describe('MarkdownMessage', () => {
     for (const tag of ['h1', 'li', 'blockquote']) {
       expect(container.querySelector(tag + ' .stream-text-reveal')).not.toBeNull()
     }
-    expect(container.querySelectorAll('code')).toHaveLength(2)
+    expect(container.querySelectorAll('code')).toHaveLength(1)
+    expect(container.querySelector('.katex')).toBeInTheDocument()
+    expect(container.querySelector('.katex .stream-text-reveal')).toBeNull()
     expect(container.querySelector('code .stream-text-reveal')).toBeNull()
     rerender(<MarkdownMessage content={source} />)
     expect(container.querySelector('.katex')).not.toBeNull()
@@ -685,6 +779,61 @@ describe('MarkdownMessage', () => {
 
     expect(screen.getByText('组件无法预览')).toBeInTheDocument()
     expect(screen.getByText('暂无图表数据')).toBeInTheDocument()
+  })
+
+  it('keeps consecutive ungrouped columns separate while revealing and sorting grouped columns', async () => {
+    const user = userEvent.setup()
+    const widget = JSON.stringify({
+      schema_version: 1, id: 'grouped-table', component: 'data-table',
+      props: {
+        columns: [
+          { key: 'name', label: '项目' },
+          { key: 'region', label: '地区' },
+          { key: 'q1', label: '一季度', group: '上半年' },
+          { key: 'q2', label: '二季度', group: '上半年', hidden: true },
+        ],
+        rows: [['项目 A', '华东', 10, 3], ['项目 B', '华北', 2, 9]],
+      },
+    })
+    render(<MarkdownMessage content={'```kemo-widget\n' + widget + '\n```'} />)
+    const table = within(screen.getByRole('table'))
+    expect(table.getByRole('columnheader', { name: '上半年' })).toHaveAttribute('colspan', '1')
+    await user.click(screen.getByText(/显示列/))
+    await user.click(screen.getByRole('checkbox', { name: '二季度' }))
+    const [top, lower, first] = table.getAllByRole('row')
+    const [project, region, half] = within(top).getAllByRole('columnheader')
+    expect(project).toHaveTextContent('项目')
+    expect(project).toHaveAttribute('rowspan', '2')
+    expect(region).toHaveTextContent('地区')
+    expect(region).toHaveAttribute('rowspan', '2')
+    expect(half).toHaveTextContent('上半年')
+    expect(half).toHaveAttribute('colspan', '2')
+    expect(within(lower).getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual(['一季度', '二季度'])
+    expect(within(first).getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['项目 A', '华东', '10', '3'])
+    await user.click(table.getByRole('button', { name: '一季度' }))
+    expect(table.getByRole('columnheader', { name: '一季度' })).toHaveAttribute('aria-sort', 'ascending')
+    expect(within(table.getAllByRole('row')[2]).getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['项目 B', '华北', '2', '9'])
+  })
+
+  it('changes the function preview locally and keeps slider state through streaming appends', async () => {
+    const onWidgetAction = vi.fn()
+    const widget = JSON.stringify({
+      schema_version: 1, id: 'function-plot', component: 'interactive-visual',
+      props: { kind: 'function', coefficients: [1, 0, 0], x_range: [-4, 4] },
+    })
+    const source = '```kemo-widget\n' + widget + '\n```'
+    const { rerender } = render(<MarkdownMessage content={source} streaming onWidgetAction={onWidgetAction} />)
+    const graph = screen.getByRole('img', { name: '函数曲线' })
+    const before = graph.querySelector('polyline')?.getAttribute('points')
+    fireEvent.change(screen.getByRole('slider', { name: 'x' }), { target: { value: '75' } })
+    expect(screen.getByRole('status')).toHaveTextContent('x = 2 · y = 4')
+    fireEvent.change(screen.getByRole('slider', { name: 'a' }), { target: { value: '2' } })
+    expect(graph.querySelector('polyline')?.getAttribute('points')).not.toBe(before)
+    rerender(<MarkdownMessage content={source + '\n\n结论。'} onWidgetAction={onWidgetAction} />)
+    expect(screen.getByRole('status')).toHaveTextContent('x = 2 · y = 8')
+    await userEvent.click(screen.getByRole('button', { name: '重置参数' }))
+    expect(screen.getByRole('status')).toHaveTextContent('x = 0 · y = 0')
+    expect(onWidgetAction).not.toHaveBeenCalled()
   })
 
   it('caps a single reply at twenty-four rendered widgets', () => {

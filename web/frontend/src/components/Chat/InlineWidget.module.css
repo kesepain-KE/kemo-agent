@@ -150,6 +150,18 @@
 .orbitDetail { margin-top: .65rem; padding: .65rem .75rem; display: grid; gap: .15rem; border-top: 1px solid var(--line); }
 .orbitDetail strong { color: var(--text); font-size: .78rem; }
 .orbitDetail span, .orbitDetail p { margin: 0; color: var(--muted); font-size: .68rem; line-height: 1.55; }
+.functionHeading { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.functionPlot { display: block; width: 100%; max-height: 20rem; margin-block: .6rem; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); }
+.functionPlot g line { stroke: var(--line); }
+.functionPlot text { fill: var(--muted); font-size: 12px; }
+.functionAxis { stroke: var(--line-strong); stroke-width: 1.5; }
+.functionCursor { stroke: var(--green); stroke-dasharray: 4 4; }
+.functionPoint { fill: var(--green); stroke: var(--surface); stroke-width: 2; }
+.functionControls { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); gap: .4rem 1rem; }
+.functionControls label { min-width: 0; grid-template-columns: 1em minmax(0, 1fr) auto; align-items: center; padding-block: .25rem; }
+.functionValue { min-width: 3.5ch; text-align: right; }
+.functionValue, .functionResult { color: var(--text-2); font-variant-numeric: tabular-nums; }
+.functionResult { display: block; margin-top: .55rem; color: var(--green); }
 .chart { position: relative; height: 286px; padding: 8px 8px 0 42px; }
 .chartTicks {
   position: absolute;
@@ -316,13 +328,17 @@
 .dataDetails[open] summary svg, .contentDetails[open] summary svg { transform: rotate(180deg); }
 .dataDetails summary:focus-visible, .contentDetails summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 7px; }
 
-.tableScroll { max-width: 100%; overflow: auto; border: 1px solid var(--line); border-radius: 11px; }
-.tableScroll table { width: 100%; min-width: max-content; margin: 0; border-collapse: collapse; font-size: .72rem; }
+.tableScroll { max-width: 100%; max-height: min(58vh, 32rem); overflow: auto; scrollbar-width: thin; border: 1px solid var(--line); border-radius: 11px; }
+.tableScroll:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.tableScroll table { width: 100%; min-width: max-content; margin: 0; border-collapse: separate; border-spacing: 0; font-size: .72rem; }
 .tableScroll caption { padding: .65rem .75rem; color: var(--muted); text-align: left; font-weight: 700; }
 .tableScroll th, .tableScroll td { max-width: 22rem; padding: .55rem .7rem; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
-.tableScroll th { position: sticky; top: 0; z-index: 1; background: var(--surface-2); color: var(--muted); font-size: .65rem; }
-.tableScroll td { color: var(--text-2); }
-.tableScroll th:last-child, .tableScroll td:last-child { border-right: 0; }
+.tableScroll thead { position: sticky; top: 0; z-index: 1; }
+.tableScroll th { background: var(--surface-2); color: var(--muted); font-size: .65rem; }
+.tableScroll .groupHeader { text-align: center; background: color-mix(in srgb, var(--brand) 7%, var(--surface-2)); color: var(--text); }
+.tableScroll td { color: var(--text-2); white-space: pre-wrap; vertical-align: top; }
+.tableScroll tbody tr:nth-child(even) { background: var(--surface-2); }
+.tableScroll tbody td:last-child { border-right: 0; }
 .tableScroll tbody tr:last-child td { border-bottom: 0; }
 
 .calculationSteps { margin: 0; padding: 0; display: grid; gap: .55rem; list-style: none; counter-reset: widget-step; }

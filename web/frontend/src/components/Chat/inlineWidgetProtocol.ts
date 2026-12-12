@@ -483,6 +483,11 @@ function deriveFallbackText(
   }
   if (component === 'interactive-visual') {
     const value = props as ComponentPropsMap['interactive-visual']
+    if (value.kind === 'function') {
+      const [a, b, c] = value.coefficients
+      return [value.title, value.description, 'y = ax² + bx + c',
+        'a = ' + a + '，b = ' + b + '，c = ' + c, 'x ∈ [' + value.x_range.join(', ') + ']'].filter(Boolean).join('。')
+    }
     const center = value.center?.label || '中心'
     const bodies = value.bodies.map((body) => `${body.label}：第 ${body.orbit} 轨道`).join('；')
     return [value.title, value.description, `${center}，${bodies}`].filter(Boolean).join('。')
@@ -581,9 +586,11 @@ function closesFence(line: string, character: '`' | '~', minimumLength: number):
   return Boolean(match && match[1][0] === character && match[1].length >= minimumLength)
 }
 
+export type InlineWidgetFence = { type: 'widget'; source: string; complete: boolean; blocked: boolean; key: string; offset: number }
+
 export type InlineWidgetSegment =
   | { type: 'markdown'; source: string; key: string; offset: number }
-  | { type: 'widget'; source: string; complete: boolean; blocked: boolean; key: string }
+  | InlineWidgetFence
 
 export function splitInlineWidgets(source: string): InlineWidgetSegment[] {
   if (!source.includes('kemo-widget')) return [{ type: 'markdown', source, key: 'markdown-0', offset: 0 }]
@@ -643,6 +650,7 @@ export function splitInlineWidgets(source: string): InlineWidgetSegment[] {
       complete: span.complete,
       blocked: index >= MAX_WIDGETS_PER_MESSAGE,
       key: `widget-${span.start}`,
+      offset: span.start + (source.slice(span.start, span.bodyStart).match(/^ */)?.[0].length ?? 0),
     })
     cursor = span.end
   }

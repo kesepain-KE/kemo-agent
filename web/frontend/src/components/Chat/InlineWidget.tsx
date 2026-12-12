@@ -1,5 +1,7 @@
 import { t as tr, useLanguage } from '../../i18n'
 import { OrbitVisualWidget } from './InlineWidgetOrbit'
+import { FunctionVisualWidget } from './InlineWidgetFunction'
+import { DataTableWidget } from './InlineWidgetDataTable'
 import { WidgetHeader, displayValue, toneClass } from './InlineWidgetPrimitives'
 import { useMemo, useState } from 'react'
 import { ChevronDown, LoaderCircle, TriangleAlert } from 'lucide-react'
@@ -386,85 +388,6 @@ function CalculationWidget({ widget }: { widget: Extract<InlineWidgetDefinition,
   )
 }
 
-function DataTableWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { component: 'data-table' }> }) {
-  useLanguage()
-  const { title, description, caption, columns, rows, searchable, page_size: pageSize = 20 } = widget.props
-  const [query, setQuery] = useState('')
-  const [sort, setSort] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(null)
-  const [page, setPage] = useState(0)
-  const [visibleKeys, setVisibleKeys] = useState(() => new Set(columns.filter((column) => !column.hidden).map((column) => column.key)))
-  const visibleColumns = columns.filter((column) => visibleKeys.has(column.key))
-  const filteredRows = useMemo(() => {
-    const needle = query.trim().toLocaleLowerCase()
-    const filtered = needle
-      ? rows.filter((row) => columns.some((column) => displayValue(row[column.key]).toLocaleLowerCase().includes(needle)))
-      : rows
-    if (!sort) return filtered
-    return [...filtered].sort((left, right) => {
-      const a = left[sort.key]
-      const b = right[sort.key]
-      const order = typeof a === 'number' && typeof b === 'number'
-        ? a - b
-        : displayValue(a).localeCompare(displayValue(b), 'zh-CN', { numeric: true })
-      return sort.direction === 'asc' ? order : -order
-    })
-  }, [columns, query, rows, sort])
-  const pageCount = Math.max(1, Math.ceil(filteredRows.length / pageSize))
-  const safePage = Math.min(page, pageCount - 1)
-  const displayedRows = filteredRows.slice(safePage * pageSize, (safePage + 1) * pageSize)
-  const toggleSort = (key: string) => {
-    setPage(0)
-    setSort((current) => current?.key === key
-      ? current.direction === 'asc' ? { key, direction: 'desc' } : null
-      : { key, direction: 'asc' })
-  }
-  return (
-    <section className={styles.widget} aria-label={title || caption || '数据表格'}>
-      <WidgetHeader title={title} description={description} />
-      {(searchable || rows.length > pageSize || columns.length > 4) ? (
-        <div className={styles.tableTools}>
-          {searchable ? (
-            <label className={styles.tableSearch}>
-              <span>筛选</span>
-              <input value={query} onChange={(event) => { setQuery(event.target.value); setPage(0) }} placeholder="搜索当前表格" />
-            </label>
-          ) : <span />}
-          {columns.length > 4 ? (
-            <details className={styles.columnPicker}>
-              <summary>显示列（{visibleColumns.length}/{columns.length}）</summary>
-              <div>{columns.map((column) => <label key={column.key}><input type="checkbox" checked={visibleKeys.has(column.key)} onChange={() => setVisibleKeys((current) => {
-                const next = new Set(current)
-                if (next.has(column.key) && next.size > 1) next.delete(column.key)
-                else next.add(column.key)
-                return next
-              })} />{column.label}</label>)}</div>
-            </details>
-          ) : null}
-        </div>
-      ) : null}
-      <div className={styles.tableScroll}>
-        <table>
-          {caption ? <caption>{caption}</caption> : null}
-          <thead><tr>{visibleColumns.map((column) => <th key={column.key} style={{ textAlign: column.align || 'left' }}>
-            {column.sortable === false ? column.label : <button type="button" className={styles.sortButton} onClick={() => toggleSort(column.key)}>{column.label}{sort?.key === column.key ? sort.direction === 'asc' ? ' ↑' : ' ↓' : ''}</button>}
-          </th>)}</tr></thead>
-          <tbody>
-            {displayedRows.map((row, rowIndex) => (
-              <tr key={rowIndex}>
-                {visibleColumns.map((column) => <td key={column.key} style={{ textAlign: column.align || 'left' }}>{displayValue(row[column.key])}</td>)}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <div className={styles.tablePager}>
-        <span>共 {filteredRows.length} 行 · 第 {safePage + 1}/{pageCount} 页</span>
-        <div><button type="button" disabled={safePage <= 0} onClick={() => setPage((value) => Math.max(0, value - 1))}>{tr("上一页")}</button><button type="button" disabled={safePage >= pageCount - 1} onClick={() => setPage((value) => Math.min(pageCount - 1, value + 1))}>{tr("下一页")}</button></div>
-      </div>
-    </section>
-  )
-}
-
 function DetailsWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { component: 'details' }> }) {
   const { title, description, summary, sections, default_open: defaultOpen } = widget.props
   const [open, setOpen] = useState(Boolean(defaultOpen))
@@ -730,7 +653,9 @@ function RenderedInlineWidget({ widget, onAction }: { widget: InlineWidgetDefini
     case 'image': return <ImageWidget widget={widget} />
     case 'gallery': return <GalleryWidget widget={widget} />
     case 'carousel': return <CarouselWidget widget={widget} />
-    case 'interactive-visual': return <OrbitVisualWidget widget={widget} />
+    case 'interactive-visual': return widget.props.kind === 'orbit'
+      ? <OrbitVisualWidget id={widget.id} props={widget.props} />
+      : <FunctionVisualWidget props={widget.props} />
     case 'ui-card': case 'map': case 'media-player': case 'file-list':
     case 'product-grid': case 'order-summary': case 'poll': case 'rating':
       return <ExtendedInlineWidget widget={widget} onAction={onAction} />
