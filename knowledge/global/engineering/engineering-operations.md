@@ -220,6 +220,7 @@ Kemo 网关状态是独立只读连接，未激活不得猜测地址、扫描端
 <!-- rule:tool-result -->
 [机制] 主整合工具回执完整写入 CardStream RAW；主整合 VIEW 与子代理内联结果统一预算为 100,000 JSON 字符（`run/tools/result_limits.py` 的 `MAX_TOOL_RESULT_CHARS`）。前台 Shell 移交成功后，原调用只写移交回执，命令终态另存到同一个后台作业。
 移交回执携带 `job_id`，不伪造退出码；原执行持有者继续接收结果并清理。通过 `shell(status)` 查询实际终态和有界输出，不向原调用补发结果卡。未提交移交时仍走原结果路径。
+工具取消或超时但进程仍未确认退出时，分别记录 `stop_exit_unconfirmed` 或 `timed_out_running`，保持 live 状态；不能提前释放执行槽，也不能把未知存活写成已退出。
 主整合结果 RAW 保留原调用、调用 ID、执行 ID 和状态。已配对的模型回执不重发参数；独立结果在预算内补回原调用，成功的 file.write 只给模型路径、字节数、哈希等短回执。超限时保存完整结果文件，模型收到部分预览、省略标记与路径。旧对话在下一请求前更新 VIEW 并重新计量；子代理请求边界也覆盖包装和续跑结果。主整合导出失败仍保留 RAW 并明示错误，无 RAW 归档的调用缺有效上下文或落文件失败才报 ToolResultTooLargeError。已执行不等于业务成功，原 ok=false 或缺显式 ok=true 不能提升为成功；收到 execution_completed 先核对结果，不要盲目重试。
 <!-- /rule -->
 
@@ -311,7 +312,7 @@ Cron 遗留 running 在重启后进入 paused 待确认，不默认立刻重跑�
 
 <!-- rule:provider-retries -->
 [机制] 主模型单次逻辑请求额外重试基线为 5 次（`provider_runtime.max_retries`）；上限 5 次，子代理单次运行累计额外重试上限为 5 次（`run/retry/policy.py` 的 `MAX_RETRIES`）。
-接受完整响应不恢复单次运行的累计重试额度。Kemo 单次传输独立最多6次尝试，复用同一请求正文与ID；传输预算耗尽不被外层重新放大。主请求的瞬时失败可在同一整合内恢复：中断正文与思考先保存不完整快照，完整失败终态或已有片段时使用新request_id，已执行工具不重跑；已输出媒体不自动重放。Kemo 失败终态中的 `provider_unavailable` 属于可重试的临时故障，即使没有 HTTP 状态码，主请求与子代理也会按现有策略重试；显式 `retryable=false`、取消和已耗尽预算仍阻止重试。auth、内部异常及确定性4xx（408/429除外）立即失败，服务端retryable只能缩小范围；保留Retry-After，服务端等待提示单次最多120秒，不被本地退避上限截短。普通本地退避仍分别最多8秒（RetryManager）和10秒（Kemo HTTP）；等待保留取消和既有期限/次数约束。SystemExit/KeyboardInterrupt/GeneratorExit/MemoryError原样传播。普通 HTTP 400 和413不触发旧轮次恢复；容量在主请求屏障检查，失败不裁掉RAW。实现见 `run/retry/policy.py`、`provider/retry.py`、`provider/adapters/reliability.py` 与 `run/conversation/provider_exchange.py`。
+接受完整响应不恢复单次运行的累计重试额度。内层重试预算耗尽时保留 `retryable_origin=inner_budget`，外层不得把已耗尽的传输预算重新放大。Kemo 单次传输独立最多6次尝试，复用同一请求正文与ID；传输预算耗尽不被外层重新放大。主请求的瞬时失败可在同一整合内恢复：中断正文与思考先保存不完整快照，完整失败终态或已有片段时使用新request_id，已执行工具不重跑；已输出媒体不自动重放。Kemo 失败终态中的 `provider_unavailable` 属于可重试的临时故障，即使没有 HTTP 状态码，主请求与子代理也会按现有策略重试；显式 `retryable=false`、取消和已耗尽预算仍阻止重试。auth、内部异常及确定性4xx（408/429除外）立即失败，服务端retryable只能缩小范围；保留Retry-After，服务端等待提示单次最多120秒，不被本地退避上限截短。普通本地退避仍分别最多8秒（RetryManager）和10秒（Kemo HTTP）；等待保留取消和既有期限/次数约束。SystemExit/KeyboardInterrupt/GeneratorExit/MemoryError原样传播。普通 HTTP 400 和413不触发旧轮次恢复；容量在主请求屏障检查，失败不裁掉RAW。实现见 `run/retry/policy.py`、`provider/retry.py`、`provider/adapters/reliability.py` 与 `run/conversation/provider_exchange.py`。
 仅思考或commentary不作为最终正文。必要依赖尚未结束时可作为阶段响应等待；没有必要依赖却缺少最终交付时，按上述有界额度恢复，耗尽后明确失败。已处理回执不清除最终正文候选；仅真实新引导、未处理结果或后续工具调用使候选转为interim，完成屏障满足后只提交一次final。
 工具调用是当前整合中的中间步骤；运行时执行并回送工具结果，模型据此继续处理。不要等待固定时长，也不要调用或臆造 `submit_final_answer` 一类提交工具。阶段正文与最终正文由 Provider 响应 phase 区分，宿主还会检查必要工具、后台任务和新引导是否收敛；普通回答正文无需另行提交。最终正文直接说明实际结果、核验依据与未完成项；文件证据检查路径及文件状态，测试证据核对 Shell 退出状态。无法完成时如实说明已完成部分和阻塞，不把推断写成执行事实。
 
@@ -329,7 +330,7 @@ Web 服务确认宿主已退出、原会话代际有效且无状态未知的外�
 ### 上下文与注入
 
 <!-- rule:context-budget -->
-[机制] CardStream 配置基线：`agents.token_limit=1000000`、`agents.output_reserve=10000`、`agents.max_active_context_tokens=384000`、`agents.token_compression_ratio=0.3`。自动压缩阈值取有效输入容量的 80% 与正值软上限中的较小值，软上限为 0 时仅按容量比例触发。比例是软目标，实际容量、缩减与原子提交是硬门槛；明确超限才在原整合内压缩恢复，不重跑工具。预防压缩失败而请求仍可用时保留原 VIEW 继续。
+[机制] CardStream 配置基线：`agents.token_limit=1000000`、`agents.output_reserve=10000`、`agents.max_active_context_tokens=384000`、`agents.token_compression_ratio=0.3`。固定比例按有效输入容量的 80% 触发；手动软上限取手填值与 80% 中较小者；Auto 在摘要提交后，由只读决策角色根据压后的完整请求占用、模型容量和 Todo/任务计划选择下一次阈值，参考范围 128K–864K，小窗口下调，不再套固定 80% 或手填上限，并可在同一 run 内更新。运行中切到固定比例只影响新运行。模型硬容量保护、原始历史和普通业务子智能体的压缩预算均保留；活跃上下文软上限的源码默认值必须保持 0，这不是禁止显式配置。排查时对照当前 run 的窗口快照和压缩记录；阈值为空表示暂缓预防性压缩。实际容量、缩减与原子提交是硬门槛；超限恢复不重跑工具，预防压缩失败而请求仍可用时保留原 VIEW。
 来源：`config/global_config.yaml`，用户覆盖后以有效配置为准。对话历史由每用户 `cards.sqlite3` 管理，RAW 追加后不可变；VIEW 可压缩。启用软上限时用当前有效历史与触发阈值中的较小值乘比例，固定上下文、动态尾部与工具 Schema 另行计量。候选验证后原子提交，失败不改变已提交 VIEW。上游上下文超限恢复只在请求实际缩小后播报重试，容量不可缩小时保留原超限诊断结束，见 `provider/retry.py` 与 `run/conversation/provider_exchange.py`。当前引擎不读取、迁移或删除旧历史文件；旧 window、轮数配置与 context_manage 已退出运行。
 主请求与子智能体的上下文预留独立于模型生成上限：缺省预留10000，生成上限取显式配置或模型声明；上限未知时省略，不按预留量强制截断正文、思考或工具参数。实际生成上限低于预留量时才减少预留；摘要请求仍按自身输出额度计算容量。历史目标还受剩余容量限制。
 有效输入容量优先采用当前用户所选模型的 max_input_tokens；同时声明总窗口时还受 context_window 减输出预留约束。仅声明最大输入时直接使用，仅有总窗口或仅配置兜底时扣除预留。已知生成上限逐请求按声明总窗口减完整输入占用收紧，包含子智能体参数纠错请求；输出上限未知时仍交上游决定。对话输入坞按模型声明总窗口、独立输入预算、配置 token_limit 的顺序显示用量。

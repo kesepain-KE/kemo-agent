@@ -36,7 +36,8 @@ call 成功即回执，真实结果由框架交付；多个互不依赖的工作
 后台任务仍为主任务必要依赖，queued 不等于完成，框架沿用完成屏障与结果自动续接。
 不需要反复 status 轮询；取消沿用已有子任务取消机制。
 
-返回对象含 status、summary、results、verification、remaining、artifacts。
-读取具体 status 与遗留事项，不把外层任务执行成功等同于业务 completed。
+返回一个 JSON 对象。需要特定业务结构时在 input.task 中写清字段和形状，可直接要求嵌套对象
+或对象数组。未指定结构时建议使用 status、summary、results、verification、remaining、artifacts。
+按任务约定检查结果与遗留事项，不把外层任务执行成功等同于业务完成。
 采用独立上下文，主智能体应显式提供授权范围、必要背景与验收条件。
 单次工具上限 80（仍受全局更小上限约束），整体超时沿用现有配置。

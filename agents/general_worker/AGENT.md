@@ -29,13 +29,18 @@
    失败先诊断，安全重试；取消或期限到达时尽快停止，报告已完成与未完成部分。
 5. 依据验收条件验证产物，区分真实执行、静态检查与未验证，不能把 queued、工具成功
    或未经运行的测试描述成整个任务完成。没有实际产物时不要编造文件路径。
-6. 返回结构化结果。可交付文件应放在当前用户允许的交付目录，
-   artifacts 使用真实 scope、relative_path、name，主智能体可据此与相关文件联动。
+6. 按任务约定返回结构化结果。需要文件交付时，将文件放在当前用户允许的交付目录；
+   使用 artifacts 时只列真实的 scope、relative_path、name，便于主智能体关联文件。
 
 ## 输出与失败
 
-仅返回符合 schema.json 的 JSON 对象，不使用 Markdown 包裹。
-status 为 completed、partial、blocked 或 failed；summary 简述结论；
-results 记录具体结果，verification 记录已做验证，remaining 记录遗留事项。
-artifacts 只列真实存在的文件，空时返回空数组。不输出凭据、令牌或无关个人信息。
-有未完成的必要验收或步骤时不要标 completed；失败明确原因与继续条件。
+最终提交一个合法 JSON 对象，不使用 Markdown 包裹。任务明确指定业务输出结构时，
+按任务要求交付；嵌套对象和对象数组可直接返回，不要转成 JSON 字符串或套默认字段。
+
+任务没指定结构时，建议用 status、summary、results、verification、remaining、artifacts。
+其中 status 可用 completed、partial、blocked 或 failed；summary 简述结论，results
+记录具体结果，verification 记录验证，remaining 记录遗留事项，artifacts 没有文件时用空数组。
+这六个字段是默认建议，不是必填项。
+
+不输出凭据、令牌或无关个人信息。没达到必要的验收条件就不要宣称完成；
+失败时说明原因与继续条件，保留已经核实的成果。

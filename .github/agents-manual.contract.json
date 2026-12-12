@@ -104,7 +104,7 @@
         {
           "path": "run/tools/runtime.py",
           "symbol": "ToolRuntime._execute",
-          "ast_sha256": "6df07cbb3f5502945be12a7eca865c1f1589211804101ca549636842b3fd5630"
+          "ast_sha256": "3a4ceba31228b9fac5eab8031af0265638ceb6e38c86c1eb934e52b125364aad"
         },
         {
           "path": "run/tools/result_limits.py",
@@ -300,7 +300,7 @@
     },
     {
       "id": "context-budget",
-      "claim": "[机制] CardStream 配置基线：`agents.token_limit={tokens}`、`agents.output_reserve={reserve}`、`agents.max_active_context_tokens={soft_limit}`、`agents.token_compression_ratio={ratio}`。自动压缩阈值取有效输入容量的 80% 与正值软上限中的较小值，软上限为 0 时仅按容量比例触发。",
+      "claim": "[机制] CardStream 配置基线：`agents.token_limit={tokens}`、`agents.output_reserve={reserve}`、`agents.max_active_context_tokens={soft_limit}`、`agents.token_compression_ratio={ratio}`。固定比例按有效输入容量的 80% 触发；手动软上限取手填值与 80% 中较小者；Auto 在摘要提交后，由只读决策角色根据压后的完整请求占用、模型容量和 Todo/任务计划选择下一次阈值，参考范围 128K–864K，小窗口下调，不再套固定 80% 或手填上限，并可在同一 run 内更新。",
       "facts": {
         "tokens": {
           "kind": "yaml",
@@ -346,7 +346,7 @@
         {
           "path": "run/cards/barrier.py",
           "symbol": "prepare_request",
-          "ast_sha256": "abb1daf99d3e948508ce4f19cfe1f1dd379a328b5a516c3295e233df1a7c20b4"
+          "ast_sha256": "106ee67122048c1af42323e391b8f17810f1069558fa74a7ae01a6bc61c98133"
         },
         {
           "path": "run/cards/store.py",
@@ -449,7 +449,7 @@
         {
           "path": "provider/adapters/reliability.py",
           "symbol": "KemoNetworkRetryPolicy.retry_or_raise",
-          "ast_sha256": "2654ed53e386cbb99b7919219c0ca2b0d35668f758a2af26e72da9b343d3350a"
+          "ast_sha256": "feecc43d0f1d40f4b4ef77a9e08a3cd9879383b7d870107c5438859e98b134a4"
         }
       ]
     },
@@ -518,7 +518,7 @@
         {
           "path": "run/retry/tool_dedup.py",
           "symbol": "REEXECUTE_ACTIONS",
-          "ast_sha256": "a846a8409f1032ea56170ba32d55392d81b1a22fd8f23c19f2fe4d9231f79d7a"
+          "ast_sha256": "6745bb0e558bf20d1c0226aa6d66acfb0328ec0cd4e19e35df33f775c3910af0"
         },
         {
           "path": "run/retry/tool_dedup.py",
