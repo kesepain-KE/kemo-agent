@@ -49,6 +49,16 @@ describe('Run Todo', () => {
     expect(within(region).getByText('1/24')).toBeVisible()
   })
 
+  it('distinguishes assisted completion from verified evidence', () => {
+    const todo = board({ mode: 'assisted' })
+    todo.items[0] = { ...todo.items[0], verification: 'unverified', evidence: [] }
+    render(<RunTodoCard board={todo} error={false} />)
+    fireEvent.click(screen.getByText('任务 1'))
+    const completed = within(screen.getByText('任务 1').closest('li')!)
+    expect(completed.getByText('已标记完成，未做客观验收')).toBeVisible()
+    expect(completed.queryByText('暂无验收证据')).not.toBeInTheDocument()
+  })
+
   it('shows the waiting state, then the explicit stop reason without marking open steps complete', () => {
     const { rerender } = render(<RunTodoCard board={board({
       finished: false, run_status: 'waiting', waiting_for_guidance: true,

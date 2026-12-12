@@ -13,14 +13,17 @@ from pathlib import Path
 import re
 from typing import Any
 
-from cron.schedule import compute_next_run, compute_reenabled_run
+from cron.schedule import compute_next_run
+from cron.history import group_cron_runs
+from cron.executor import cancel_user_task
 from run.config import load_config
 from run.scheduler import (
-    UNSCHEDULED_STATUSES,
+    CRON_RETRY_DEFAULTS, UNSCHEDULED_STATUSES,
     CronConflictError,
     CronError,
     CronNotFoundError,
     CronStore,
+    cron_retry_fields,
     cron_timeout_fields,
     normalize_task,
 )
@@ -207,6 +210,11 @@ class TaskServiceMixin(TaskCleanupServiceMixin):
                 summary[field] = task[field]
         if task.get("last_stop_reason"):
             summary["last_stop_reason"] = str(task["last_stop_reason"])
+        if summary["user_defined"]:
+            for field in (*CRON_RETRY_DEFAULTS, "retry_attempts", "retry_at", "occurrence_id", "attempt_id",
+                          "last_failure"):
+                if field in task:
+                    summary[field] = task[field]
         summary["last_state"] = (
             "never" if not task.get("latest_run_at") else str(task.get("status") or "completed")
         )
@@ -290,6 +298,8 @@ class TaskServiceMixin(TaskCleanupServiceMixin):
                     "duration_ms": int(record.get("duration_ms") or 0),
                     "result": _redact_plan_revision(record.get("result")),
                     "error": _redact_plan_revision(record.get("error")),
+                    **{key: record[key] for key in ("occurrence_id", "attempt_id", "run_attempt", "next_retry_at", "attempt_status",
+                                                    "failure_category", "failure_code") if key in record},
                 }
             )
         executions = visible_executions(self.root, name, executions)
@@ -299,7 +309,7 @@ class TaskServiceMixin(TaskCleanupServiceMixin):
             "summary": {
                 "active_plans": sum(item["status"] in active_statuses for item in plans),
                 "waiting_plans": sum(item["status"] in waiting_statuses for item in plans),
-                "enabled_crons": sum(item["status"] == "enabled" for item in crons),
+                "enabled_crons": sum(item["status"] in {"enabled", "retry_wait"} for item in crons),
                 "completed_plans": sum(item["status"] == "completed" for item in plans),
             },
             "plans": plans,
@@ -670,16 +680,18 @@ class TaskServiceMixin(TaskCleanupServiceMixin):
             raise InvalidRequestError("max_runs 必须是 ≥ 1 的整数或 null")
         try:
             timeout_fields = cron_timeout_fields(payload, current=current)
+            retry_fields = cron_retry_fields(payload, current=current)
             schedule_changed = current is None or any(
-                field in payload and payload[field] != current.get(field)
+                field in payload and (
+                    (payload[field] or "") != (current.get(field) or "") if field in {"start_date", "end_date"}
+                    else payload[field] != current.get(field)
+                )
                 for field in ("type", "time", "times", "weekdays", "month_days", "interval_seconds",
                               "start_date", "end_date", "next_run_at")
             )
             reenabled = current is not None and current["status"] != "enabled" and source.get("status") == "enabled"
             status = source.get("status", "enabled")
-            if current is not None and reenabled:
-                source["next_run_at"] = compute_reenabled_run(source, previous_status=current["status"])
-            elif status not in UNSCHEDULED_STATUSES and schedule_changed:
+            if not reenabled and status not in UNSCHEDULED_STATUSES and schedule_changed:
                 source["next_run_at"] = compute_next_run(source)
                 if not source["next_run_at"]:
                     raise CronError("调度范围内已经没有可执行时间")
@@ -698,6 +710,7 @@ class TaskServiceMixin(TaskCleanupServiceMixin):
                 end_date=str(source.get("end_date") or ""),
                 max_runs=max_runs,
                 **timeout_fields,
+                **retry_fields,
                 successful_runs=int(source.get("successful_runs") or 0),
                 next_run_at=source.get("next_run_at", ""),
                 latest_run_at=source.get("latest_run_at", ""),
@@ -705,6 +718,7 @@ class TaskServiceMixin(TaskCleanupServiceMixin):
                 created_at=source.get("created_at", ""),
                 exec_mode=source.get("exec_mode", "agent"),
                 last_stop_reason=source.get("last_stop_reason", ""),
+                current=current,
             )
         except (CronError, KeyError, TypeError, ValueError) as exc:
             raise InvalidRequestError(f"定时任务校验失败：{exc}") from None
@@ -728,7 +742,13 @@ class TaskServiceMixin(TaskCleanupServiceMixin):
             task = CronStore(self.root, name).read(str(task_id))
         except CronNotFoundError as exc:
             raise NotFoundError(str(exc)) from None
-        return {"user": name, "cron_task": self._cron_detail(task)}
+        detail = self._cron_detail(task)
+        records = LogStore(self.root).list_cron_for_task(name, task["task_id"], limit=50)
+        fields = ("id", "task_id", "executed_at", "status", "duration_ms", "occurrence_id", "attempt_id",
+                  "run_attempt", "next_retry_at", "failure_category", "failure_code", "attempt_status")
+        detail["occurrences"] = group_cron_runs([{key: record[key] for key in fields if key in record}
+                                                 for record in records])
+        return {"user": name, "cron_task": detail}
 
     def update_cron(self, user: Any, task_id: Any, payload: Any) -> dict[str, Any]:
         name = self.require_user(user)
@@ -736,6 +756,12 @@ class TaskServiceMixin(TaskCleanupServiceMixin):
             raise InvalidRequestError("定时任务更新必须是对象")
         store = CronStore(self.root, name)
         try:
+            if payload == {"status": "cancelled"}:
+                stored, requested = cancel_user_task(self.root, name, str(task_id))
+                return {"user": name, "cron_task": self._cron_summary(stored), "updated": not requested,
+                        "cancellation_requested": requested}
+            if payload.get("status") == "cancelled":
+                raise InvalidRequestError("取消任务不能同时修改任务配置")
             stored = store.update(str(task_id), lambda current: self._cron_payload(name, payload, current),
                                   require_idle=True)
         except CronNotFoundError as exc:

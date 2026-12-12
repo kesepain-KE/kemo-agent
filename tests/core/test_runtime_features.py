@@ -2358,19 +2358,26 @@ def run(*, context):
 
     def test_visible_provider_output_is_preserved_without_replay(self) -> None:
         _, root = self.make_root(stream=True)
-        provider = ScriptedProvider(streams=[[
-            RunEvent(type="text_delta", content="已输出的正文"),
-            RunEvent(type="error", error={"message": "interrupted", "category": "upstream_error", "status_code": 503}),
-        ]])
+        provider = ScriptedProvider(streams=[
+            [
+                RunEvent(type="text_delta", content="已输出的正文"),
+                RunEvent(type="error", error={"message": "interrupted", "category": "upstream_error", "status_code": 503}),
+            ],
+            [RunEvent(type="text_delta", content="恢复"), RunEvent(type="done", usage={})],
+        ])
         with patch.dict(os.environ, {"KEMO_API_KEY": "secret"}, clear=False):
             events = list(iter_request_events(
                 {"user": "alice", "source": "cli", "session_id": "visible-no-replay", "prompt": "go", "stream": True},
                 root=root, provider_factory=lambda _: provider))
-        self.assertEqual([e.type for e in events], ["context_window", "text_delta", "error"])
-        self.assertEqual(len(provider.requests), 1)
+        self.assertEqual([e.type for e in events], ["context_window", "text_delta", "retrying", "text_delta", "usage", "done"])
+        self.assertEqual(len(provider.requests), 2)
+        retry = next(e for e in events if e.type == "retrying")
+        self.assertNotEqual(retry.metadata["failed_request_id"], retry.metadata["next_request_id"])
+        self.assertFalse(retry.metadata["replay_safe"])
         history = require_present(session_history(root, "alice", "cli", "visible-no-replay"))
-        self.assertEqual([m["content"] for m in history.messages], ["go", "已输出的正文"])
-        self.assertEqual(history.integrations[0]["status"], "failed")
+        self.assertEqual([m["content"] for m in history.messages], ["go", "已输出的正文", "恢复"])
+        self.assertEqual([e.content for e in events if e.type == "text_delta"], ["已输出的正文", "恢复"])
+        self.assertEqual(history.integrations[0]["status"], "completed")
 
     def test_default_provider_retries_five_times_without_restarting_integration(self) -> None:
         _, root = self.make_root()
@@ -3095,7 +3102,11 @@ def run(*, context):
                             "provider_status": 429,
                         },
                     ),
-                ]
+                ],
+                [
+                    RunEvent(type="text_delta", content="recovered"),
+                    RunEvent(type="done", usage={}),
+                ],
             ]
         )
         with patch.dict(os.environ, {"KEMO_API_KEY": "secret"}, clear=False):
@@ -3117,18 +3128,21 @@ def run(*, context):
             [
                 "context_window",
                 "text_delta",
-                "error",
+                "retrying",
+                "text_delta",
+                "usage",
+                "done",
             ],
         )
-        self.assertTrue(events[-1].metadata["committed"])
-        self.assertEqual(events[-1].metadata["status"], "failed")
+        self.assertEqual(len(error_provider.requests), 2)
+        self.assertEqual(events[-1].metadata["status"], "completed")
         error_path = session_history(root, 'alice', 'cli', 'err')
         error_window = require_present(error_path).refresh()
         self.assertEqual(len(error_window.integrations), 1)
-        self.assertIn('partial', error_window.messages[1]['content'])
-        self.assertEqual(error_window.messages[1]['content'], 'partial')
+        self.assertEqual(''.join(m['content'] for m in error_window.messages[1:]), 'partialrecovered')
+        self.assertEqual([e.content for e in events if e.type == "text_delta"], ["partial", "recovered"])
         failed_metric = error_window.integrations[0]
-        self.assertEqual(failed_metric["status"], "failed")
+        self.assertEqual(failed_metric["status"], "completed")
         self.assertNotIn(
             "sensitive upstream body",
             json.dumps(error_window.integrations, ensure_ascii=False),

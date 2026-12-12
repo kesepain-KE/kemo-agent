@@ -480,19 +480,22 @@ def _execute_tool_process(
                 if not call.group_start_unread:
                     reply = call.receive(grace)
                 call.wait(grace)
-                value = reply.get("value") if reply and reply.get("ok") is True else None
-                snapshot = call.snapshot
-                if snapshot is None and isinstance(value, dict) and isinstance(value.get("output"), str):
-                    snapshot = {**(snapshot or {}), "output": diagnostic_text(value["output"])[-4000:]}
-                if snapshot is None and isinstance(value, dict):
-                    snapshot = _enforce_tool_result_limit(
-                        tool.name, arguments, value, context=context, preserve_result=False,
-                    )
                 try:
                     exited = call.terminate()
                 except OSError:
                     exited = False
                 clean_shell_group = False
+                if outbound_transport is not None and reply is None:
+                    reply = call.receive(0)
+                value = reply.get("value") if reply and reply.get("ok") is True else None
+                # A real outbound receipt supersedes the pre-send snapshot.
+                snapshot = None if outbound_transport is not None and isinstance(value, dict) else call.snapshot
+                if snapshot is None and isinstance(value, dict) and isinstance(value.get("output"), str):
+                    snapshot = {"output": diagnostic_text(value["output"])[-4000:]}
+                if snapshot is None and isinstance(value, dict):
+                    snapshot = _enforce_tool_result_limit(
+                        tool.name, arguments, value, context=context, preserve_result=False,
+                    )
                 raise ToolCancelledError(_cancelled_message(execution_owner), snapshot=snapshot,
                                          exit_confirmed=exited)
             remaining = deadline - time.monotonic()
@@ -500,27 +503,27 @@ def _execute_tool_process(
                 if execution_owner is not None:
                     execution_owner.claim_terminal()
                 call.request_cancel()
-                if not call.wait(_TOOL_TIMEOUT_CLEANUP_GRACE) and not own_shell_group:
-                    call.terminate()
-                raise ToolTimeoutError(
-                    f"工具 {tool.name} 执行超时（{effective_timeout:g}s）；隔离进程已终止",
-                    still_running=False,
-                )
-            payload = call.receive(min(0.05, remaining))
-            if payload is None:
-                if not call.is_alive():
+                exited = call.wait(_TOOL_TIMEOUT_CLEANUP_GRACE)
+                if not exited and not own_shell_group:
+                    exited = call.terminate()
+                payload = call.receive(0) if outbound_transport is not None else None
+                if not (payload and payload.get("ok") is True) and not (
+                    outbound_transport is not None and exited and call.snapshot is not None
+                ):
+                    live = not exited and not own_shell_group
+                    state = "隔离进程尚未确认退出" if live else "隔离进程已终止"
+                    raise ToolTimeoutError(f"工具 {tool.name} 执行超时（{effective_timeout:g}s）；{state}",
+                                           still_running=live)
+            else:
+                payload = call.receive(min(0.05, remaining))
+                if payload is None:
+                    if call.is_alive():
+                        continue
                     payload = call.receive(0)
-                    if payload is None:
-                        raise ToolProcessError({
-                            "message": f"工具 {tool.name} 隔离进程异常退出",
-                            "exception_type": "ToolProcessExited",
-                        })
-                else:
-                    continue
             if execution_owner is not None:
                 execution_owner.claim_terminal()
             call.wait(1)
-            if payload.get("ok") is True:
+            if payload and payload.get("ok") is True:
                 value = payload.get("value")
                 if own_shell_group:
                     clean_shell_group = isinstance(value, dict) and (
@@ -539,6 +542,13 @@ def _execute_tool_process(
                 return _enforce_tool_result_limit(
                     tool.name, arguments, value, context=context, preserve_result=preserve_result,
                 )
+            if outbound_transport is not None and call.snapshot is not None:
+                return call.snapshot
+            if payload is None:
+                raise ToolProcessError({
+                    "message": f"工具 {tool.name} 隔离进程异常退出",
+                    "exception_type": "ToolProcessExited",
+                })
             detail = payload.get("error")
             raise ToolProcessError(detail if isinstance(detail, dict) else {})
     except BaseException:

@@ -17,15 +17,21 @@ import yaml
 from run.infra.runtime_diagnostics import diagnostic_identifier, invalidate_runtime_log_cache
 from run.infra.message_log_projection import message_log_exchanges
 from run.infra.sqlite_migrations import add_missing_columns, enable_wal, execute_schema, schema_migration
+from run.infra.log_retention import DEFAULT_RETENTION_DAYS as DEFAULT_RETENTION_DAYS
+from run.infra.log_retention import log_retention_from_config
 
 
 BEIJING = ZoneInfo("Asia/Shanghai")
 LOG_DB_RELATIVE = Path("runtime") / "logs.sqlite3"
-DEFAULT_RETENTION_DAYS = 90
 LOG_DB_SCHEMA_VERSION = 3
+_CRON_ATTEMPT_LOG_FIELDS = (
+    "occurrence_id", "attempt_id", "run_attempt", "retry_attempts", "retry_at", "next_retry_at",
+    "failure_category", "failure_code", "retry_trigger", "attempt_status",
+)
 _STORE_LOCKS: dict[str, threading.RLock] = {}
 _STORE_LOCKS_GUARD = threading.Lock()
 _READY_PATHS: set[str] = set()
+
 
 class LogStoreError(RuntimeError):
     """Structured log persistence failed."""
@@ -93,12 +99,9 @@ class LogStore:
             document = yaml.safe_load(
                 (self.root / "config/global_config.yaml").read_text("utf-8")
             )
-            configured = document.get("cron", {}).get("log_retention_days")
-            if type(configured) is int and configured >= 0:
-                return configured
-        except (OSError, ValueError, AttributeError, yaml.YAMLError):
-            pass
-        return DEFAULT_RETENTION_DAYS
+        except (OSError, ValueError, yaml.YAMLError):
+            document = None
+        return log_retention_from_config(document)
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
@@ -309,7 +312,9 @@ class LogStore:
                 user = str(record.get("user") or "")
                 task_id = str(record.get("task_id") or "")
                 status = str(record.get("status") or "unknown")
-                result = _json_object(record.get("result"))
+                result = dict(_json_object(record.get("result")))
+                if "occurrence_id" in record:
+                    result["cron_attempt"] = {field: record[field] for field in _CRON_ATTEMPT_LOG_FIELDS if field in record}
                 error = record.get("error") if isinstance(record.get("error"), dict) else None
                 event_key = _fingerprint(
                     "cron", user, task_id, occurred_at, status,
@@ -337,14 +342,17 @@ class LogStore:
     def _decode_cron_rows(rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
         result = []
         for row in rows:
+            detail = _json_object(json.loads(row["result_json"] or "{}"))
+            attempt = _json_object(detail.pop("cron_attempt", None))
             result.append({
                 "id": f"{row['task_id']}:{row['event_key']}",
                 "user": row["user"], "task_id": row["task_id"],
                 "executed_at": row["occurred_at"],
                 "status": row["status"], "duration_ms": int(row["duration_ms"] or 0),
-                "result": _json_object(json.loads(row["result_json"] or "{}")),
+                "result": detail,
                 "error": json.loads(row["error_json"]) if row["error_json"] else None,
                 "source": "execution_log",
+                **{field: attempt[field] for field in _CRON_ATTEMPT_LOG_FIELDS if field in attempt},
             })
         return result
 

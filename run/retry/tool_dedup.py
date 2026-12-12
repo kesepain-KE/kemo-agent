@@ -13,6 +13,7 @@ REEXECUTE_ACTIONS = {
     "store_manage": frozenset({"inspect"}),
     "task_time": frozenset({"list", "get", "history"}),
     "task_plan": frozenset({"view", "list"}),
+    "subagent_dispatch": frozenset({"list", "status", "read_result"}),
     "user_decision": frozenset({"get"}),
     "todo": frozenset({"get"}),
     "expand_creater": frozenset({"list", "validate"}),

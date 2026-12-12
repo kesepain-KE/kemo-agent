@@ -2,7 +2,10 @@
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-    from run.infra.runtime_diagnostics import diagnostic_text as diagnostic_text
+    from run.infra.runtime_diagnostics import (
+        diagnostic_identifier as diagnostic_identifier,
+        diagnostic_text as diagnostic_text,
+    )
     from run.infra.process_identity import process_snapshot as process_snapshot
 
 from typing import TYPE_CHECKING
@@ -21,6 +24,7 @@ from run.infra.async_utils import run_awaitable
 from run.infra.errors import ContextLengthExceededError, EngineError
 from run.infra.file_search import FileSearchError, enumerate_search_paths
 from run.infra.fulltext import compile_fulltext, load_simple, match_positions
+from run.infra.log_retention import log_retention_from_config
 from run.infra.text_search import compile_query, match_span
 from run.infra.usage import (
     merge_usage,
@@ -51,6 +55,7 @@ __all__ = [
     "compile_query",
     "enumerate_search_paths",
     "load_simple",
+    "log_retention_from_config",
     "match_positions",
     "match_span",
     "merge_usage",

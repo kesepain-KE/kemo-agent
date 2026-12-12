@@ -479,6 +479,54 @@ def test_provider_retry_exhaustion_preserves_todo_without_replaying_tools(root, 
     assert board["items"][0]["status"] == "pending"
 
 
+def test_execution_guidance_can_confirm_the_same_goal_and_complete_normally(root):
+    configure(root)
+    goal = "检查 Arke 当前版本并完成软件更新"
+    mailbox = GuidanceMailbox()
+    n = 0
+    reviewed_revision = 0
+
+    class Provider:
+        def create(self, request):
+            nonlocal n, reviewed_revision
+            n += 1
+            state = tail(request)
+            if n == 1:
+                return response(request, "", [patch(1, 0, add("check"), add("update"), goal=goal)])
+            if n == 2:
+                assert mailbox.offer("有代理啊")[0]
+                return response(request, "按原目标继续")
+            if n == 3:
+                assert state["needs_review"] and state["goal"] == goal
+                assert "原样提交 goal" in state["review_hint"]
+                return response(request, "", [patch(3, state["revision"], complete("check"), complete("update"))])
+            if n == 4:
+                assert state["open"] == 0 and state["needs_review"]
+                reviewed_revision = state["revision"]
+                return response(request, "看起来已经更新完成")
+            if n == 5:
+                assert state["followup"]["reason"] == "todo_goal_review"
+                return response(request, "", [call("todo", "callid_end", action="end",
+                                                    expected_revision=state["revision"], reason="没有剩余事项")])
+            if n == 6:
+                assert state["revision"] == reviewed_revision and state["needs_review"]
+                return response(request, "", [patch(6, state["revision"], goal=state["goal"])])
+            assert n == 7
+            assert not state["needs_review"] and state["completed"] == 2
+            return response(request, "已更新并确认版本。")
+
+    events = list(run(root, Provider(), tools=[TOOLS.get("todo")], _guidance_queue=mailbox))
+    assert events[-1].metadata["status"] == "completed", events[-1]
+    board = session_todo(root, "alice", "web", "s1")
+    assert board["goal"] == goal and board["finished"] and board["end_reason"] is None
+    assert not board["needs_review"]
+    assert [event.result["ok"] for event in events if event.type == "tool_call_result"] == [
+        True, True, False, True,
+    ]
+    cards = CardStore(root, "alice").raw_page("web", "s1")
+    assert [card.raw_payload["text"] for card in cards if card.raw_level == "final"] == ["已更新并确认版本。"]
+
+
 def test_guidance_at_exhaustion_precedes_terminal_commit(root):
     configure(root, corrections=1)
     n = 0

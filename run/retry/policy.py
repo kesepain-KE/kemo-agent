@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from events import RunEvent
@@ -36,6 +36,14 @@ _TRANSIENT_ERRORS = frozenset({
     "incompleteread", "providercongestionerror", "providerconnectionerror", "missingterminalevent",
     "agenttoolretryerror", "agentexecutioncapacityerror",
 })
+_NEW_RUN_EXCLUSIONS = frozenset({
+    "authorization_error", "permission_denied", "validation", "content_filter", "content_filtered",
+    "invalid_tool_arguments", "invalid_model_output", "output_schema_invalid",
+    "tool_budget_exhausted", "tool_limit", "context_length_exceeded", "context_overflow",
+    "context_budget_exhausted", "output_truncated", "max_output_tokens", "length",
+    "send_unconfirmed", "stop_exit_unconfirmed", "interrupted_pending_confirmation",
+    "retry_budget_exhausted",
+})
 
 
 def raise_if_host_exception(error: BaseException) -> None:
@@ -57,6 +65,8 @@ class FailureView:
     cancelled: bool = False
     budget_exhausted: bool = False
     exception_type: str = ""
+    retryable_origin: str = ""
+    incomplete_reason: str = ""
 
 
 def _safe_int(value: Any) -> int | None:
@@ -90,6 +100,7 @@ def _view_from_containers(
 ) -> FailureView:
     retryable: bool | None = None
     retryable_declared = False
+    retryable_origin = ""
     category = ""
     code = ""
     phase = "run"
@@ -99,16 +110,27 @@ def _view_from_containers(
     cancelled = False
     budget_exhausted = False
     resolved_exception_type = exception_type
+    incomplete_reason = ""
 
     for container in containers:
         declared = container.get("retryable")
-        if retryable is None and isinstance(declared, bool):
+        origin = _safe_text(container.get("retryable_origin")) or "declared"
+        if isinstance(declared, bool) and (
+            retryable is None
+            or declared is False and origin != "inner_budget"
+            and (retryable is True or retryable_origin == "inner_budget")
+        ):
             retryable = declared
             retryable_declared = True
+            retryable_origin = origin
         if not category:
             category = _safe_text(container.get("category") or container.get("type"))
         if not code:
             code = _safe_text(container.get("code") or container.get("stop_reason"))
+        if not incomplete_reason:
+            detail = container.get("incomplete_details")
+            if isinstance(detail, dict):
+                incomplete_reason = _safe_text(detail.get("reason"))
         if phase == "run" and container.get("phase"):
             phase = _safe_text(container.get("phase")).casefold() or "run"
         if status_code is None:
@@ -145,21 +167,27 @@ def _view_from_containers(
         cancelled=cancelled,
         budget_exhausted=budget_exhausted,
         exception_type=resolved_exception_type,
+        retryable_origin=retryable_origin,
+        incomplete_reason=incomplete_reason,
     )
 
 
 def view_from_exception(error: BaseException) -> FailureView:
+    evidence = getattr(error, "failure", None)
+    if isinstance(evidence, FailureView):
+        return evidence
     retryable = getattr(error, "retryable", None)
     declared = getattr(error, "retryable_declared", None)
     retryable_declared = declared is True and isinstance(retryable, bool)
     category = _safe_text(getattr(error, "category", ""))
-    code = _safe_text(getattr(error, "code", ""))
-    exception_type = type(error).__name__
+    code = _safe_text(getattr(error, "code", "") or getattr(error, "stop_reason", ""))
+    exception_type = _safe_text(getattr(error, "provider_exception_type", None)) or type(error).__name__
     cancelled = bool(getattr(error, "cancelled", False)) or "cancelled" in exception_type.casefold()
     cancelled = cancelled or "cancelled" in category.casefold() or "cancelled" in code.casefold()
     budget_exhausted = bool(getattr(error, BUDGET_EXHAUSTED, False))
     budget_exhausted = budget_exhausted or category.casefold() == BUDGET_EXHAUSTED
     budget_exhausted = budget_exhausted or code.casefold() == BUDGET_EXHAUSTED
+    incomplete = getattr(error, "incomplete_details", None)
     return FailureView(
         retryable=retryable if retryable_declared else None,
         retryable_declared=retryable_declared,
@@ -174,6 +202,8 @@ def view_from_exception(error: BaseException) -> FailureView:
         cancelled=cancelled,
         budget_exhausted=budget_exhausted,
         exception_type=exception_type,
+        retryable_origin=_safe_text(getattr(error, "retryable_origin", "")) or ("declared" if retryable_declared else ""),
+        incomplete_reason=_safe_text(incomplete.get("reason")) if isinstance(incomplete, dict) else "",
     )
 
 
@@ -221,6 +251,24 @@ def should_retry(view: FailureView, *, cancelled: bool = False) -> bool:
         view.category.casefold() in _TRANSIENT_CATEGORIES
         or view.exception_type.casefold() in _TRANSIENT_ERRORS
     )
+
+
+def should_retry_new_run(view: FailureView) -> bool:
+    """A new task attempt has fresh request retries, not fresh business budgets."""
+    category, code = view.category.casefold(), view.code.casefold()
+    inner_budget = view.retryable_origin == "inner_budget"
+    if ({category, code, view.incomplete_reason.casefold()} & (_NEW_RUN_EXCLUSIONS | _DETERMINISTIC_CATEGORIES)
+            or view.exception_type in {"AgentToolLimitError", "AgentInputError", "AgentOutputError",
+                                       "AgentToolRetryError", "ContextLengthExceededError"}):
+        return False
+    if category in {"network_error", "stream_interrupted"}:
+        category = "transport_error"
+    elif category in {"provider_incomplete", "tool_error"}:
+        category = ""  # Require a transport subtype or a transient HTTP status.
+    return should_retry(replace(
+        view, budget_exhausted=view.budget_exhausted and not inner_budget, category=category,
+        retryable=None if inner_budget else view.retryable,
+    ))
 
 
 def must_commit_now(view: FailureView, *, cancelled: bool = False) -> bool:
@@ -299,6 +347,9 @@ def mark_retry_exhausted(
     attempts: int,
     max_attempts: int,
 ) -> None:
+    view = view_from_exception(error)
+    if view.retryable is not False:
+        setattr(error, "retryable_origin", "inner_budget")
     setattr(error, "retry_exhausted", True)
     setattr(error, BUDGET_EXHAUSTED, True)
     setattr(error, "retry_attempts", attempts)

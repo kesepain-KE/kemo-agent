@@ -649,11 +649,14 @@ class ToolRuntime:
 
                 completion.add_done_callback(exited)
             else:
-                status = (("stop_exit_unconfirmed" if error.still_running else "cancelled")
-                          if isinstance(error, ToolCancelledError) else
-                          "timed_out" if isinstance(error, ToolTimeoutError) else "failed")
-                self._publish(execution, self._error(error), status, started,
-                              live=isinstance(error, ToolCancelledError) and error.still_running)
+                live = isinstance(error, (ToolCancelledError, ToolTimeoutError)) and error.still_running
+                if isinstance(error, ToolCancelledError):
+                    status = "stop_exit_unconfirmed" if live else "cancelled"
+                elif isinstance(error, ToolTimeoutError):
+                    status = "timed_out_running" if live else "timed_out"
+                else:
+                    status = "failed"
+                self._publish(execution, self._error(error), status, started, live=live)
         else:
             if not owner._has_handoff_job():
                 finish_value(value)

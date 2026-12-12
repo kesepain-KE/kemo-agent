@@ -1,5 +1,5 @@
 name: todo
-description: "维护当前 Run 动态尾部 run_todo。复杂任务先登记目标和步骤；get 读版本与分页，apply 修改步骤或重开某项。 所有当前步骤完成前，普通最终答复不能结束 Run。跳过、取消、受阻都不算完成。 反复提前收尾且没有新进展会耗尽纠偏额度，Run 受限结束，不算成功。 确实不能或无需继续时，单独调用 end，提交版本和理由；它保留未完成项，不算成功。 严格模式先登记步骤，再按 run_todo.checks 的宿主参数执行 shell，绑定真实验收回执；重开后执行新的检查。"
+description: "维护当前 Run 动态尾部 run_todo。复杂任务先登记目标和步骤；get 读完整目标、版本与分页，apply 更新步骤或重开某项。 needs_review 为 true 时，用 apply 提交 goal：只补充执行方式就原样提交，确实改目标才改写。 当前步骤全部完成且复核、验收通过后直接回复正文，不调用 end。跳过、取消、受阻都不算完成。反复提前收尾且无新进展会受限结束。 end 只用于确需提前停止，必须提交版本和理由，不算成功。 严格模式按 run_todo.checks 的宿主参数执行 shell，绑定真实验收回执；重开后执行新的检查。"
 input_schema:
   type: object
   properties:
@@ -17,7 +17,7 @@ input_schema:
     goal:
       type: string
       maxLength: 300
-      description: 首次创建或用户引导后的当前目标。
+      description: 首次创建或引导后复核目标时使用。目标不变则原样提交，可与步骤变更同批提交。
     offset:
       type: integer
       minimum: 0

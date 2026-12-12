@@ -225,6 +225,7 @@ def _legacy_web_binding(record: dict[str, Any]) -> bool:
 
 def _job_collectible(record: dict[str, Any]) -> bool:
     return (record.get("status") in JOB_TERMINAL_STATUSES
+            and not _exit_unverified(record)
             and not required_shell_state(record, expects_receipt=_legacy_web_binding(record)))
 
 

@@ -585,8 +585,21 @@ def run(
     root = Path(context.get("root") or Path.cwd()).resolve()
     try:
         resolved_path = _resolve_path(path, root)
+        targets = []
         if action in {"copy", "move"} and kwargs.get("dst_path"):
-            kwargs["dst_path"] = str(_resolve_path(str(kwargs["dst_path"]), root))
+            destination = _resolve_path(str(kwargs["dst_path"]), root)
+            kwargs["dst_path"] = str(destination)
+            targets.append(destination)
+        if action in {"write", "append", "edit", "make_dir", "move", "delete"}:
+            targets.append(resolved_path)
+        if targets:
+            from store.runtime.bindings import manual_change
+            from store.runtime.contracts import StoreError
+            try:
+                with manual_change(root, *targets):
+                    return handler(path=str(resolved_path), **kwargs)
+            except StoreError as error:
+                return _result(False, path=path, error=str(error), action=action)
         return handler(path=str(resolved_path), **kwargs)
     except OSError as error:
         return _result(False, path=path, error=str(error), action=action)

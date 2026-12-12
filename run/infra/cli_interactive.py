@@ -392,10 +392,11 @@ def _interactive_command(
         if not argument:
             print("用法：/cron-pause <任务ID>", file=stdout)
             return True, session_id
+        from cron.schedule import reconcile_user_edit
         from run.scheduler import CronStore
         store = CronStore(root, user)
         try:
-            store.update(argument, lambda t: {**t, "status": "paused"}, require_idle=True)
+            store.update(argument, lambda t: reconcile_user_edit(t, {**t, "status": "paused"}), require_idle=True)
             print(f"已暂停定时任务 {argument}。", file=stdout)
         except Exception as exc:
             print(f"暂停失败：{exc}", file=stdout)
@@ -405,14 +406,10 @@ def _interactive_command(
             print("用法：/cron-resume <任务ID>", file=stdout)
             return True, session_id
         from run.scheduler import CronStore
-        from cron.schedule import compute_next_run
+        from cron.schedule import reconcile_user_edit
         store = CronStore(root, user)
-        def _resume(t):
-            t["status"] = "enabled"
-            t["next_run_at"] = compute_next_run(t)
-            return t
         try:
-            store.update(argument, _resume, require_idle=True)
+            store.update(argument, lambda t: reconcile_user_edit(t, {**t, "status": "enabled"}), require_idle=True)
             print(f"已恢复定时任务 {argument}。", file=stdout)
         except Exception as exc:
             print(f"恢复失败：{exc}", file=stdout)
@@ -421,11 +418,10 @@ def _interactive_command(
         if not argument:
             print("用法：/cron-cancel <任务ID>", file=stdout)
             return True, session_id
-        from run.scheduler import CronStore
-        store = CronStore(root, user)
+        from cron.executor import cancel_user_task
         try:
-            store.update(argument, lambda t: {**t, "status": "cancelled"}, require_idle=True)
-            print(f"已取消定时任务 {argument}。", file=stdout)
+            _, requested = cancel_user_task(root, user, argument)
+            print(f"已请求停止，等待执行退出：{argument}。" if requested else f"已取消定时任务 {argument}。", file=stdout)
         except Exception as exc:
             print(f"取消失败：{exc}", file=stdout)
         return True, session_id

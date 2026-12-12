@@ -109,7 +109,9 @@ export function RunTodoCard({ board, error }: { board: TodoBoard | null; error: 
                     <code title={proof.execution_id}>#{proof.seq} · {proof.call_id}</code>
                   </li>)}
                 </ul>
-              </> : !item.reason && <p>{t('暂无验收证据')}</p>}
+              </> : !item.reason && <p>{t(board.mode === 'assisted' && item.status === 'completed'
+                ? '已标记完成，未做客观验收'
+                : '暂无验收证据')}</p>}
             </div>
           </details>
         </li>)}

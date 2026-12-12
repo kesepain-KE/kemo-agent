@@ -135,6 +135,16 @@ def run(
         reply_to="",
         metadata={"initiated_by": "external_message", "user": context["user"]},
     )
+    unconfirmed = {
+        "ok": False, "action": normalized_action, "message_id": outbound.message_id,
+        "error": {
+            "code": "send_unconfirmed", "retryable": False,
+            "message": "发送未得到显式成功确认；发送可能已经发生，请先核对目标会话，勿自动重复发送。",
+        },
+    }
+    report = context.get("_report_tool_snapshot")
+    if callable(report):
+        report(unconfirmed)
     try:
         receipt = transport.send(outbound)
     except HOST_CONTROL_EXCEPTIONS:
@@ -143,13 +153,7 @@ def run(
         # The remote side may already have accepted the message.
         receipt = None
     if receipt is not True and not (isinstance(receipt, dict) and receipt.get("ok") is True):
-        return {
-            "ok": False, "action": normalized_action, "message_id": outbound.message_id,
-            "error": {
-                "code": "send_unconfirmed", "retryable": False,
-                "message": "发送未得到显式成功确认；发送可能已经发生，请先核对目标会话，勿自动重复发送。",
-            },
-        }
+        return unconfirmed
     result: dict[str, Any] = {
         "ok": True,
         "action": normalized_action,

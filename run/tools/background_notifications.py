@@ -93,7 +93,7 @@ class ShellInbox:
     def ownership(self) -> dict[str, str]:
         return {"root_task_id": self.root_task_id, "owner_task_id": self.owner_task_id}
 
-    def records(self, *, include_handoffs=False) -> list[dict[str, Any]]:
+    def records(self, *, include_handoffs=False, execution_evidence=False) -> list[dict[str, Any]]:
         if not self.source or not self.session_id:
             return []
         # Opening a conversation must not create a users tree or background worker.
@@ -118,7 +118,7 @@ class ShellInbox:
             if (record.get("user") == self.user
                     and record.get("source") == self.source
                     and record.get("session_id") == self.session_id):
-                if not (record.get("notification_enabled") or (
+                if not (execution_evidence or record.get("notification_enabled") or (
                     record.get("owner_kind") == FOREGROUND_HANDOFF and (
                         record.get("run_stop_requested") or (
                             include_handoffs and record.get("root_task_id") == self.root_task_id
@@ -175,6 +175,14 @@ class ShellInbox:
 
     def required_records(self, *, owned_task_ids: set[str] | None = None):
         return self._owned_records(owned_task_ids=owned_task_ids)
+
+    def has_live_execution(self, *, owned_task_ids: set[str]) -> bool:
+        return any(
+            ((self.root_task_id and record.get("root_task_id") == self.root_task_id)
+             or record.get("owner_task_id") in owned_task_ids)
+            and (record.get("status") not in JOB_TERMINAL_STATUSES or _exit_unverified(record))
+            for record in self.records(execution_evidence=True)
+        )
 
     def _owned_records(self, *, owned_task_ids: set[str] | None = None, include_detached=False):
         for record in self.records(include_handoffs=include_detached):

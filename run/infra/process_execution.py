@@ -227,11 +227,11 @@ class IsolatedProcessCall:
         return False
 
     def _receive_payload(self, timeout: float) -> dict[str, Any] | None:
-        if not self.connection.poll(max(0.0, timeout)):
-            return None
         try:
+            if not self.connection.poll(max(0.0, timeout)):
+                return None
             value = self.connection.recv()
-        except EOFError:
+        except (EOFError, BrokenPipeError):
             return {
                 "ok": False,
                 "error": {
