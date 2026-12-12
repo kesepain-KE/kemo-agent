@@ -1,16 +1,22 @@
-Component: unist-util-remove-position
-Version: 5.0.0
+Component: mdast-util-to-markdown-cjk-friendly
+Version: 1.0.2
 License: MIT
-Source: https://github.com/syntax-tree/unist-util-remove-position
+Source: https://github.com/tats-u/markdown-cjk-friendly
 
 ================================================================
 COPYRIGHT AND LICENSE TEXT
 ================================================================
 
-===== license =====
+===== LICENSE =====
+Copyright (c) 2025 Tatsunori Uchino <tats.u@live.jp>
+
+MIT LICENSE
+
+Based on remark-gfm:
+
 (The MIT License)
 
-Copyright (c) 2016 Titus Wormer <tituswormer@gmail.com>
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
 
 Permission is hereby granted, free of charge, to any person obtaining
 a copy of this software and associated documentation files (the

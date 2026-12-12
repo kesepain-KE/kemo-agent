@@ -421,10 +421,12 @@ control_open: false
 拓展与感知的说明、状态和数据也不自动注入，不自动激活或扩大权限。
 
 输入必须含非空 `task`，可附 `context`、`constraints`、`acceptance_criteria`；
-不自动继承主对话历史。输出含 `status`（completed/partial/blocked/failed）、
-`summary`、`results`、`verification`、`remaining` 和 `artifacts`。
-外层代理执行成功不代表内部业务一定 completed，主智能体须检查遗留事项与验证。
+不自动继承主对话历史。输出是 JSON 对象，任务可在 `task` 内约定业务字段和对象数组。
+未约定时建议使用旧六字段：`status`（completed/partial/blocked/failed）、`summary`、
+`results`、`verification`、`remaining` 和 `artifacts`，不作强制校验。
+外层代理执行成功不代表业务完成，主智能体须按任务约定检查遗留事项与验证。
 产物只引用真实文件，按 `scope/relative_path/name` 交付。
+更新代理定义后，旧续跑快照因定义摘要不一致不能继续使用，已有任务记录不变。
 
 沿用 default 模型配置、80 次工具上限（受全局更小上限约束）和现有整体期限，
 不新增模型账号或调用渠道。执行类型为 sync，可经公开调度 `wait=false` 后台提交，

@@ -1,5 +1,5 @@
 Component: mdast-util-to-markdown
-Version: 2.1.2
+Version: 2.2.6
 License: MIT
 Source: https://github.com/syntax-tree/mdast-util-to-markdown
 

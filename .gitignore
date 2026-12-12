@@ -36,6 +36,7 @@ cron/task_cron_system/log/
 .backups/
 .update.lock
 .update.maintenance
+/.kemo-source-update.json
 tmp_unstage_obsidian.txt
 tmp/*
 !tmp/.gitkeep

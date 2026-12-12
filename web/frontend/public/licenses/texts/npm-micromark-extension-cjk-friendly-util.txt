@@ -1,16 +1,22 @@
-Component: micromark-extension-math
-Version: 3.1.0
+Component: micromark-extension-cjk-friendly-util
+Version: 3.0.1
 License: MIT
-Source: https://github.com/micromark/micromark-extension-math
+Source: https://github.com/tats-u/markdown-cjk-friendly
 
 ================================================================
 COPYRIGHT AND LICENSE TEXT
 ================================================================
 
-===== license =====
+===== LICENSE =====
+Copyright (c) 2025 Tatsunori Uchino <tats.u@live.jp>
+
+MIT LICENSE
+
+Based on micromark's sub-packages (micromark-util-character, micromark-util-symbol, and micromark-util-classify-character)
+
 (The MIT License)
 
-Copyright (c) 2020 Titus Wormer <tituswormer@gmail.com>
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
 
 Permission is hereby granted, free of charge, to any person obtaining
 a copy of this software and associated documentation files (the

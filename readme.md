@@ -151,6 +151,11 @@ irm https://raw.githubusercontent.com/kesepain-KE/kemo-agent/main/deploy/windows
 [源码](https://kesepain-ke.github.io/kemo-agent-doc/guide/installation#源码安装) ·
 [完整安装文档](https://kesepain-ke.github.io/kemo-agent-doc/guide/installation)
 
+从 Git 源码安装的用户，停掉 Web 和独立任务后，在安装目录运行 `python update.py`。
+向导会先列出改动和备份范围；正常更新按回车即可，默认保留现有配置，只补新增项。
+也可用 `python update.py --dry-run` 先预览。能力市场库、用户安装数据和普通文本日志
+不进入更新快照，升级前请另行备份。Release、npm 和 Docker 安装沿用各自的更新入口。
+
 ---
 
 ## 我们希望它成为什么

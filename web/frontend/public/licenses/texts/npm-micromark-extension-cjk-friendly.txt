@@ -1,16 +1,22 @@
-Component: hast-util-parse-selector
-Version: 4.0.0
+Component: micromark-extension-cjk-friendly
+Version: 2.0.2
 License: MIT
-Source: https://github.com/syntax-tree/hast-util-parse-selector
+Source: https://github.com/tats-u/markdown-cjk-friendly
 
 ================================================================
 COPYRIGHT AND LICENSE TEXT
 ================================================================
 
-===== license =====
+===== LICENSE =====
+Copyright (c) 2025 Tatsunori Uchino <tats.u@live.jp>
+
+MIT LICENSE
+
+Based on micromark and micromark-core-commonmark
+
 (The MIT License)
 
-Copyright (c) 2016 Titus Wormer <tituswormer@gmail.com>
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
 
 Permission is hereby granted, free of charge, to any person obtaining
 a copy of this software and associated documentation files (the

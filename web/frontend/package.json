@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@tanstack/react-query": "^5.83.0",
+    "@ziloen/remark-math": "0.1.2",
     "highlight.js": "^11.11.1",
     "i18next": "^26.7.2",
     "katex": "^0.16.47",
@@ -25,12 +26,11 @@
     "react-markdown": "^10.1.0",
     "react-router-dom": "^7.18.2",
     "rehype-highlight": "^7.0.2",
-    "rehype-katex": "^7.0.1",
     "rehype-sanitize": "^6.0.0",
     "remark-breaks": "^4.0.0",
+    "remark-cjk-friendly": "2.3.4",
     "remark-emoji": "^5.0.2",
     "remark-gfm": "^4.0.1",
-    "remark-math": "^6.0.0",
     "zod": "^3.25.0",
     "zustand": "^5.0.5"
   },

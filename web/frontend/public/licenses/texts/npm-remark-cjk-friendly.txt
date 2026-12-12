@@ -1,16 +1,22 @@
-Component: web-namespaces
-Version: 2.0.1
+Component: remark-cjk-friendly
+Version: 2.3.4
 License: MIT
-Source: https://github.com/wooorm/web-namespaces
+Source: https://github.com/tats-u/markdown-cjk-friendly
 
 ================================================================
 COPYRIGHT AND LICENSE TEXT
 ================================================================
 
-===== license =====
+===== LICENSE =====
+Copyright (c) 2025 Tatsunori Uchino <tats.u@live.jp>
+
+MIT LICENSE
+
+Based on remark-gfm:
+
 (The MIT License)
 
-Copyright (c) 2016 Titus Wormer <tituswormer@gmail.com>
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
 
 Permission is hereby granted, free of charge, to any person obtaining
 a copy of this software and associated documentation files (the
