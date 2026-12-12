@@ -218,11 +218,17 @@ class TodoStore:
             if action == "end":
                 if not board["items"] or not (reason and reason.strip()):
                     raise TodoError("end 需要已建立的 Todo 和非空的结束理由")
+                counts = _counts(board["items"])
+                if counts["total"] and not counts["open"]:
+                    raise TodoError(
+                        "所有当前步骤均已完成，不能用 end 收尾。若目标待复核，请先用 todo apply 确认原 goal 或提交新 goal；"
+                        "满足收尾条件后直接回复正文。若还有实际未完成的工作，先更新清单。"
+                    )
                 board.update(end_reason=reason.strip(), followup=None, waiting_reason=None,
                              revision=board["revision"] + 1)
                 self._save(db, record, board)
                 return {"ok": True, "revision": board["revision"], "end_reason": board["end_reason"],
-                        **_counts(board["items"])}
+                        **counts}
             if not (changes or goal):
                 raise TodoError("apply 需要目标或变更")
             items = {item["id"]: item for item in board["items"]}
@@ -427,16 +433,21 @@ class TodoStore:
                 return {}
             data = {"mode": board["mode"], "goal_revision": board["goal_revision"], "revision": board["revision"],
                     **_counts(board["items"]), "needs_review": board["needs_review"], "items": []}
+            if board["needs_review"]:
+                data["review_hint"] = (
+                    "核对用户最新引导。只补充执行方式时，用 todo apply 原样提交 goal，确认目标不变；"
+                    "确实改变目标时，提交新 goal 并调整步骤。可在同一次 apply 中更新步骤。"
+                )
             if board["followup"]:
                 notes = {
-                    "todo_goal_review": "先核对用户最新引导、同步目标，必要时替代旧事项。",
+                    "todo_goal_review": "目标尚未复核。按 review_hint 确认目标后再收尾，不要用 end 代替复核。",
                     "todo_incomplete": "继续处理所有未完成步骤；受阻、跳过或取消都不算完成。",
                     "todo_verification_failed": "补足或更新验收证据；不要重放已确认的副作用。",
                 }
                 data["followup"] = {
                     **board["followup"],
                     "message": notes[board["followup"]["reason"]]
-                    + "普通答复不能结束 Run。确实不能或无需继续时，单独调用 todo end 并说明理由。",
+                    + "全部步骤完成且通过适用的验收后，直接回复正文。todo end 只用于确需提前停止。",
                 }
             if board["mode"] == "strict":
                 proofs = self._proofs(db, board)
@@ -448,7 +459,7 @@ class TodoStore:
                 })
                 data["checks"] = {key: check.arguments() for key, check in self.policy.checks.items()}
         budget = min(2000, max(160, input_limit // 20)) + estimate_tokens(json_text(data.get("checks", {})))
-        data["goal"] = board["goal"][:120]
+        data["goal"] = board["goal"] if board["needs_review"] else board["goal"][:120]
         priority = {"blocked": 0, "in_progress": 1, "pending": 2, "cancelled": 3, "skipped": 3}
         items = sorted((item for item in board["items"] if item["status"] != _SUPERSEDED),
                        key=lambda item: priority.get(item["status"], 4))

@@ -1,111 +1,234 @@
+# Kemo Agent 全局配置
+# 本文件由更新器按“保留本地值、补充新增默认键”的增量策略处理。
+# 修改后通常需要重启 Kemo 才能生效；不确定某项含义时，请先查看对应说明。
+
+# 配置结构版本；用于判断新旧版本配置是否兼容，不是 Kemo 的软件版本。
 schema_version: 1
+
+# 模型 Provider 的请求并发与重试策略。
 provider_runtime:
+  # 全局同时处理的模型请求上限；调大可能增加限流、内存和费用压力。
   max_concurrent_requests: 20
+  # 请求等待并发许可的最长秒数；超时后本次请求失败。
   request_semaphore_timeout: 300
+  # 可重试的模型请求失败时，最多额外重试次数（0..5）。
   max_retries: 5
+
+# 工具调用与异常参数修复策略。
 tools:
+  # 工具调用总开关；关闭后智能体不能执行工具。
   enabled: true
+  # 单次工具调用允许的最长执行秒数。
   timeout: 240
+  # 连续出现相同工具调用时的中止阈值，用于防止重复执行形成死循环。
   consecutive_identical_call_limit: 3
+  # 工具参数不合法时，允许模型修正参数后重试的次数。
   invalid_tool_arguments_retries: 2
+
+# 能力市场（本地商店）的安装任务队列限制。
 store:
-  # 单实例等待上限；不含尚未确认的表单。
+  # 单个实例最多保留的待确认/待执行任务数；不包含尚未确认的表单。
   max_pending_tasks: 8
+
+# 图片、音频、视频等媒体资产的缓存策略。
 media_assets:
+  # 媒体资产缓存保留秒数；过期后由缓存清理机制移除。
   ttl_seconds: 120
+
+# 对话历史中的工具失败保护策略。
 history:
+  # 一轮任务中连续工具失败达到该次数后，停止继续盲目重试。
   consecutive_tool_fail_limit: 5
+
+# 注入系统提示词的各类文本长度限制，单位为字符数。
 prompt:
   char_limits:
+    # 用户人格文件 user_soul.md 的最大注入字符数。
     user_soul: 12000
+    # 个人智能操作手册 agents_manual 的最大注入字符数。
     agents_manual: 26000
+    # 当前任务计划内容的最大注入字符数。
     task_plan: 6000
+    # 感知模块采集结果的最大注入字符数。
     perception: 20000
+    # 拓展模块采集结果的最大注入字符数。
     expand_data: 20000
+    # 技能说明文本的最大注入字符数。
     skill_prompts: 80000
+    # 插件说明文本的最大注入字符数。
     plugin_prompts: 80000
+
+# 分层记忆的提取、晋升与提示词注入策略。
 memory:
+  # 记忆数据库结构版本；用于数据库兼容与迁移，不是软件版本。
   storage_schema_version: 3
-  # 自动注入总开关；分类开关由各用户 user_config.yaml 单独控制。
+  # 自动注入总开关；各用户的分类注入开关由 user_config.yaml 单独控制。
   prompt_injection: true
+  # 记忆画像：companion=生活/关系/事实/状态，work=仅事实域。
   profile: companion
+  # 不同记忆域的专属晋升规则；仅在 companion 画像下生效。
   domain_rules:
+    # 关系记忆规则。
     relation:
+      # 关系记忆晋升所需权重阈值。
       upgrade_threshold: 1
+    # 状态记忆规则。
     state:
+      # null 表示状态记忆不按权重自动晋升。
       upgrade_threshold: null
+      # 状态记忆更新时，是否同时刷新其过期时间。
       refresh_expiry_on_update: true
+  # 记忆提取模式：disabled=关闭，compression_only=仅压缩时提取，background=后台提取，on_commit=提交时提取。
   extraction_mode: compression_only
+  # 每次记忆提取输入给模型的最大 Token 数（512..64000）。
   extraction_input_tokens: 12000
+  # 单批记忆提取最多产生的候选记忆数量。
   extraction_max_candidates_per_batch: 30
+  # 各临时记忆层注入提示词时的最大条目数；0 表示不注入该层。
   temporary_injection_limits:
+    # 半年记忆层最多注入条数。
     half_year: 100
+    # 一月记忆层最多注入条数。
     one_month: 200
+    # 七日记忆层最多注入条数。
     seven_days: 300
+  # 临时重要记忆热画像注入提示词时的最大字符数；0 表示关闭注入。
   important_memory_max_chars: 20000
+  # Web 接口输出临时重要记忆热画像时的最大字符数。
   important_memory_output_max_chars: 20000
+  # 是否允许智能体通过历史检索工具读取过去的对话记录。
   history_read_enabled: true
+  # 临时记忆层的保留天数与晋升规则。
   tiers:
+    # 七日记忆层。
     seven_days:
+      # 默认保留天数。
       days: 7
+      # 晋升到下一层所需的权重阈值。
       upgrade_threshold: 3
+      # 晋升目标层；null 表示没有下一层。
       next: one_month
+    # 一月记忆层。
     one_month:
+      # 默认保留天数。
       days: 30
+      # 晋升到下一层所需的权重阈值。
       upgrade_threshold: 10
+      # 晋升目标层；null 表示没有下一层。
       next: half_year
+    # 半年记忆层。
     half_year:
+      # 默认保留天数。
       days: 180
+      # 晋升到下一层所需的权重阈值。
       upgrade_threshold: 60
+      # null 表示不再自动晋升，到期后按记忆规则处理。
       next: null
+
+# 普通业务子智能体的队列与执行时间策略；不包含模型硬容量保护。
 agent_runtime:
+  # 每个用户的子智能体任务队列最大容量。
   queue_maxsize: 50
+  # 子智能体默认执行超时秒数；具体任务可单独覆盖。
   default_timeout: 1800
+  # 任务达到执行超时后，允许其继续收尾的最长秒数；用于保存结果与回执。
   timeout_survival_seconds: 120
+  # 依赖任务已停止响应后，等待其余依赖完成收尾的最长秒数。
   completion_drain_timeout_seconds: 1200
+
+# 主对话任务计划的生成与修复策略。
 task_plan:
+  # 单个任务计划允许的最大步骤数。
   max_steps: 20
+  # 计划失败后是否允许模型自动修订计划并重试；关闭时需用户明确引导。
   auto_retry_on_fix: false
+
+# 定时任务（Cron）的开关、日志与调度策略。
 cron:
+  # 定时任务总开关。
   enabled: true
+  # Cron 执行历史保留天数；0 表示永久保留。
   history_retention_days: 7
+  # 实例运行日志保留天数；0 表示永久保留，环境变量 KEMO_LOG_RETENTION_DAYS 优先级更高。
   log_retention_days: 30
+  # 内置系统定时任务的更新周期。
   task_cron_system:
+    # 拓展（Expand）采集更新周期，单位为秒。
     expand_update:
       interval_seconds: 30
+  # 定时任务创建的对话会话空闲多久后关闭，单位为秒。
   session_idle_close_seconds: 5400
+  # 调度器轮询定时任务的间隔，单位为秒。
   poll_interval: 30
+  # 是否在模型请求繁忙时自动避让，延后启动新的 Cron 任务。
   avoid_congestion: true
+  # 触发避让的并发占用比例阈值；可用许可低于该比例时暂停领取新任务。
   congestion_threshold_ratio: 0.2
+
+# RuntimeHost 内部系统任务的运行参数。
 task_cron_system:
+  # 感知（Sense）模块采集更新周期，单位为秒。
   sense_update_rate: 5
+  # 单个拓展或感知模块更新进程的超时秒数。
   module_update_timeout: 120
+  # 系统任务运行状态写入检查点的间隔，单位为秒。
   runtime_checkpoint_seconds: 300
+  # 成功执行日志聚合落盘的间隔，单位为秒。
   success_log_flush_seconds: 3600
+
+# Kemo RuntimeHost 宿主行为。
 runtime_host:
+  # 是否启用后台调度器；关闭后后台定时任务与周期维护不运行。
   enable_background_scheduler: true
+
+# 已关闭会话的历史摘要任务调度参数。
 history_summary:
+  # 摘要调度器检查待处理会话的间隔，单位为秒。
   poll_interval: 5
+  # 每轮最多领取的摘要任务数。
   max_jobs_per_cycle: 3
+  # 单个摘要任务失败后的最大尝试次数。
   max_attempts: 5
+  # 摘要任务每次重试前的等待秒数，按列表顺序依次使用。
   retry_delays_seconds:
   - 30
   - 120
   - 600
   - 1800
+
+# 外部消息平台的后台处理队列。
 message:
+  # 消息处理工作线程数量上限。
   max_workers: 8
+  # 待处理外部消息的最大排队数量。
   max_queued_messages: 20
+
+# Web 聊天通道的并发与连接保活策略。
 web:
+  # 同时进行的对话数量上限。
   max_concurrent_chats: 3
+  # 超过并发上限时，允许排队的对话数量。
   max_pending_chats: 5
+  # 排队对话等待空闲执行槽的最长秒数。
   pending_chat_timeout: 30
+  # SSE 长连接发送心跳的间隔，单位为秒。
   sse_heartbeat_seconds: 15
+
+# 主智能体与业务子智能体的上下文窗口、压缩及记忆整理参数。
 agents:
+  # 单次上下文压缩操作允许的最长秒数。
   compression_timeout_seconds: 180
+  # 可选 context_compression_mode：fixed_ratio=固定比例，soft_limit=手动软上限，auto=自动决策。
+  # 未填写时沿用旧值判断：0 表示固定比例，非 0 表示手动软上限。
+  # 活动上下文的软压缩触发上限（Token）；0 表示只按模型窗口的固定比例触发。
   max_active_context_tokens: 384000
+  # 为模型输出预留的 Token 数，避免请求输入占满上下文窗口。
   output_reserve: 10000
+  # 配置的模型上下文总容量（Token）；实际有效容量还会受模型声明和输出预留限制。
   token_limit: 1000000
+  # 压缩后目标上下文占原输入的比例，必须大于 0 且小于 1。
   token_compression_ratio: 0.3
+  # 临时重要记忆热画像的定时巡检间隔，单位为小时。
   important_memory_review_hours: 3
-  daily_memory_review_time: "02:00"  # 北京时间，多个时点用逗号分隔
+  # 每日记忆整理时间，北京时间；多个时点用逗号分隔。
+  daily_memory_review_time: "02:00"

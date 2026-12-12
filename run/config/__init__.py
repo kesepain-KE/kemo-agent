@@ -390,6 +390,9 @@ def validate_cardstream_settings(config: dict[str, Any]) -> None:
     cap = agents.get("max_active_context_tokens", DEFAULT_MAX_ACTIVE_CONTEXT_TOKENS)
     if type(cap) is not int or cap < 0:
         raise ValueError("agents.max_active_context_tokens 必须是非负整数；0 表示只按模型窗口触发")
+    if "context_compression_mode" in agents:
+        from run.context import compression_mode
+        compression_mode(agents)
     ratio = agents.get("token_compression_ratio", .3)
     if isinstance(ratio, bool) or not isinstance(ratio, (float, int)) or not 0 < ratio < 1:
         raise ValueError("agents.token_compression_ratio 必须在 0 和 1 之间")

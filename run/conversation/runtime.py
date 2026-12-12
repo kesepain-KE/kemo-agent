@@ -2,17 +2,19 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import threading
 from typing import Any, AsyncGenerator, Callable, Generator
 from uuid import uuid4
 
-from events import RunEvent, error_event
+from events import TERMINAL_EVENTS, RunEvent, error_event
 from provider.factory import create_provider
 from provider.request_scope import provider_priority, provider_request_scope
 from run.config import project_root
 from run.infra import EngineError
+from run.retry.policy import view_from_event
 from run.tools import ToolRegistry, discover_tools
 from run.conversation.request_input import required_text
 from run.conversation.session_runtime import session_lock
@@ -72,6 +74,13 @@ def iter_request_events(
                 iterator.close()
         finally:
             lock.release()
+            if reference_run := request.get("_resumed_package_references"):
+                from store.runtime.references import worker_finished
+                from store.runtime.state import State
+                try:
+                    worker_finished(State(base), user, reference_run)
+                except Exception:
+                    logging.getLogger(__name__).exception("未能结算已恢复运行的能力包占用：%s", reference_run)
 
 
 async def stream_request(
@@ -101,15 +110,36 @@ async def stream_request(
             executor.shutdown(wait=False)
 
 
-def handle_request(request: dict[str, Any], **kwargs) -> dict[str, Any]:
+def handle_request(
+    request: dict[str, Any], *, event_callback: Callable[[RunEvent], None] | None = None, **kwargs,
+) -> dict[str, Any]:
     final = None
     for event in iter_request_events(request, **kwargs):
-        if event.type == "error":
-            raise EngineError(str((event.error or {}).get("message") or "运行失败"))
-        if event.type == "done":
+        if event_callback is not None:
+            event_callback(event)
+        if event.type in TERMINAL_EVENTS and (final is None or final.type != "error"):
             final = event
     if final is None:
-        raise EngineError("运行在完成前结束")
+        raise EngineError("运行在完成前结束", execution_unconfirmed=True)
+    metadata = final.metadata
+    status = str(metadata.get("status") or "failed")
+    detail = final.error or metadata.get("error")
+    if final.type == "error" or status != "completed" or detail:
+        failure = final.internal.get("terminal_failure") or view_from_event(final)
+        message = detail.get("message") if isinstance(detail, dict) else None
+        raise EngineError(
+            str(message or f"运行未成功完成（{status}）"),
+            status=status if status != "completed" else "failed", terminal_event=final.type,
+            failure=failure,
+            failed_request_id=str(metadata.get("failed_request_id") or final.internal.get("failed_request_id")
+                                  or final.request_id)[:160],
+            partial_response=metadata.get("partial_response") is True or final.internal.get("partial_response") is True,
+            execution_unconfirmed=bool(
+                metadata.get("unfinished_task_count") or metadata.get("unfinished_tasks")
+                or metadata.get("stop_reason") == "stop_exit_unconfirmed"
+                or metadata.get("terminal_committed") is False and metadata.get("integration_id")
+            ),
+        )
     return dict(final.metadata)
 
 

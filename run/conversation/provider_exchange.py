@@ -19,6 +19,7 @@ from provider.schema import ProviderError
 from run.conversation.provider_events import provider_events
 from run.conversation.provider_projection import final_answer_messages
 from run.infra import EngineError
+from run.retry.policy import view_from_error
 from run.config import media_asset_ttl_seconds
 from run.extensions import retain_media_assets
 from run.tools import (
@@ -39,16 +40,17 @@ class ProviderResponseError(ProviderError):
     """Keep the protocol terminal's cancellation and retry evidence intact."""
 
     def __init__(self, detail: dict[str, Any], *, failed_request_id: str | None = None):
+        failure = view_from_error(detail)
         super().__init__(
             str(detail.get("message") or "Provider response failed"),
-            category=str(detail.get("category") or detail.get("type") or "protocol_error"),
-            status_code=detail.get("status_code", detail.get("provider_status")),
-            retryable=detail.get("retryable"),
-            retry_after_ms=detail.get("retry_after_ms"),
-            attempt_count=detail.get("attempt_count"),
-            retry_budget_exhausted=detail.get("retry_budget_exhausted") is True,
+            category=failure.category or "protocol_error",
+            status_code=failure.status_code,
+            retryable=failure.retryable,
+            retry_after_ms=failure.retry_after_ms,
+            attempt_count=failure.attempt_count,
+            retry_budget_exhausted=failure.budget_exhausted,
         )
-        self.cancelled = detail.get("cancelled") is True
+        self.cancelled = failure.cancelled
         self.stop_reason = detail.get("stop_reason")
         self.incomplete_details = detail.get("incomplete_details")
         self.provider_exception_type = detail.get("exception_type")
@@ -203,8 +205,9 @@ def exchange(
             if media_emitted or attempt >= retry.max_retries or not retryable:
                 if isinstance(error, ProviderError):
                     error.attempt_count = max(error.attempt_count or 0, attempt + 1)
-                    error.retry_budget_exhausted = (
-                        error.retry_budget_exhausted or retryable and attempt >= retry.max_retries)
+                if retryable and attempt >= retry.max_retries:
+                    setattr(error, "retry_budget_exhausted", True)
+                    setattr(error, "retryable_origin", "inner_budget")
                 setattr(error, "failed_request_id", request.request_id)
                 setattr(error, "partial_response", partial)
                 if failed_usage is not None:

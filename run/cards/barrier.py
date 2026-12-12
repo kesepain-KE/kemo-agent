@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, replace
 import math
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from provider.protocol.models import Item
 from run.cards.assembly import DynamicTail, RequestSnapshot
@@ -15,6 +15,10 @@ from run.cards.meter import (
 )
 from run.cards.models import CompactionBatch, json_text
 from run.cards.store import CardStore
+from run.context import compression_threshold
+
+if TYPE_CHECKING:
+    from run.context import ContextPolicy
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,15 +30,9 @@ class PreparedCardRequest:
     compaction_error: Exception | None = None
     items: tuple[Item, ...] = ()
     estimated_tokens: int = 0
-    compression_threshold: int = 0
+    compression_threshold: int | None = 0
     compression_target_tokens: int = 0
-
-
-def compression_threshold(input_limit: int, trigger_ratio: float = .8, soft_limit: int = 0) -> int:
-    if not 0 < trigger_ratio < 1:
-        raise ValueError("Compression trigger ratio must be between zero and one")
-    limit = int(input_limit * trigger_ratio)
-    return min(limit, soft_limit) if soft_limit > 0 else limit
+    auto_rechecked: bool = False
 
 
 def compression_history_budget(
@@ -52,6 +50,7 @@ def prepare_request(
     tools: list[dict[str, Any]], input_limit: int, summarize=None,
     ratio: float = .3, trigger_ratio: float = .8, force_compact: bool = False,
     skip_preventative: bool = False, max_active_context_tokens: int = 0,
+    context_policy: ContextPolicy | None = None,
     retain_after_seq: int = 0,
     virtual_items=(), transport: str = "", model: str = "",
     project: Callable[[RequestSnapshot], tuple[list[Item], int]] | None = None,
@@ -112,11 +111,19 @@ def prepare_request(
     result = None
     failure = None
     fits = occupancy.total <= input_limit and wire_tokens <= input_limit
-    threshold = compression_threshold(input_limit, trigger_ratio, max_active_context_tokens)
-    soft_threshold = threshold if max_active_context_tokens else None
-    soft, target = compression_history_budget(occupancy, ratio, soft_threshold)
-    if history.cards and (force_compact or not fits or not skip_preventative and (
-            occupancy.total > threshold or wire_tokens > threshold)):
+    if context_policy is None:
+        threshold = compression_threshold(input_limit, trigger_ratio, max_active_context_tokens)
+        history_cap = threshold if max_active_context_tokens else None
+    else:
+        threshold, history_cap = context_policy.threshold, context_policy.history_cap
+    soft, target = compression_history_budget(occupancy, ratio, history_cap)
+    used = max(occupancy.total, wire_tokens)
+    auto_rechecked = (
+        not force_compact and not skip_preventative and fits and context_policy is not None and bool(history.cards)
+        and context_policy.recheck_due(used, history.cards[-1].seq)
+    )
+    preventative = (not skip_preventative and threshold is not None and used > threshold) or auto_rechecked
+    if history.cards and (force_compact or not fits or preventative):
         scale = store.calibrated_tokens(1_000_000, items=items) / 1_000_000
         available = min(input_limit - occupancy.fixed_occupancy,
                         math.floor((input_limit - fixed_wire) / scale))
@@ -133,7 +140,7 @@ def prepare_request(
                 while limit >= minimum:
                     batch = select_batch(history, ratio, max_history_tokens=limit, soft_history_tokens=soft,
                                          target_tokens=target, meter=store.meter, first_user=first,
-                                         retain_after_seq=retain_after_seq)
+                                         retain_after_seq=retain_after_seq, advance_checkpoint=auto_rechecked)
                     payload = batch.summary_payload(empty_summary)
                     floor = store.meter.tokens("summary", payload)
                     _, _, minimum_wire, _, _ = measure(replace(
@@ -173,6 +180,6 @@ def prepare_request(
     if wire_tokens > input_limit:
         raise CardCapacityError(
             f"适配后请求超出输入容量：{wire_tokens}>{input_limit}，未截断原始卡片或工具参数")
-    _, target = compression_history_budget(occupancy, ratio, soft_threshold)
+    _, target = compression_history_budget(occupancy, ratio, history_cap)
     return PreparedCardRequest(request, occupancy, wire_tokens, result, failure, tuple(items), estimated,
-                               threshold, target)
+                               threshold, target, auto_rechecked)

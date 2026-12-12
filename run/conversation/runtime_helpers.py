@@ -21,7 +21,9 @@ from provider.protocol.models import MessageItem, ReasoningItem, RefusalContent,
 from run.conversation.provider_projection import final_answer_messages
 from run.infra import EngineError
 from provider.retry import RetryCancelled
+from provider.schema import ProviderError
 from run.retry import HOST_CONTROL_EXCEPTIONS
+from run.retry.policy import view_from_exception
 from run.tools import STOP_CLEANUP_SECONDS
 from run.conversation.guidance_runtime import guidance_failure_details
 
@@ -258,6 +260,16 @@ def build_failure_metadata(
     }
 
 
+def _terminal_evidence(event: RunEvent, error: Exception, *, phase: str) -> RunEvent:
+    failure = view_from_exception(error)
+    request_id = getattr(error, "failed_request_id", None)
+    if failure.phase == "run":
+        failure = replace(failure, phase="provider" if request_id or isinstance(error, ProviderError) else phase)
+    event.internal.update(terminal_failure=failure, failed_request_id=request_id,
+                          partial_response=getattr(error, "partial_response", False) is True)
+    return event
+
+
 def failure_event(error, *, phase: str, metadata: dict[str, Any] | None = None) -> RunEvent:
     """Build one terminal error event without duplicating orchestration branches."""
     event = error_event(error, phase=phase)
@@ -268,7 +280,7 @@ def failure_event(error, *, phase: str, metadata: dict[str, Any] | None = None) 
         if event.error.get("code") == "missing_final_answer":
             event.metadata["stop_reason"] = "missing_final_answer"
             event.request_id = getattr(error, "failed_request_id", None) or ""
-    return event
+    return _terminal_evidence(event, error, phase=phase)
 
 
 def partial_done_event(outcome: dict[str, Any]) -> RunEvent:
@@ -392,7 +404,7 @@ def finalize_failure(
             key: value for key, value in failure_metadata.items() if key not in excluded
         })) if metadata is not None else {**failure_metadata, "integration_id": integration_id})
         if outcome is not None:
-            events.append(partial_done_event(outcome))
+            events.append(_terminal_evidence(partial_done_event(outcome), error, phase="cardstream"))
             return finished, events
     events.append(failure_event(error, phase="cardstream", metadata={
         "committed": True, "retryable": False, "status": "failed", "cancelled": cancel_event.is_set(),
@@ -595,7 +607,7 @@ def observed_exchange(stream, *, store, source, session_id, integration_id, inte
     return accepted, provider_retry_recovery
 
 
-def request_context_snapshot(barrier, *, capacity, compression_ratio, request_output_limit):
+def request_context_snapshot(barrier, *, capacity, compression_ratio, request_output_limit, context_policy, run_id):
     occupancy = barrier.occupancy
     history = barrier.snapshot.history
     summary_tokens = sum(
@@ -622,11 +634,14 @@ def request_context_snapshot(barrier, *, capacity, compression_ratio, request_ou
         "request_output_limit_tokens": request_output_limit,
         "capability_unknown": capacity["capability_unknown"],
         "compression_threshold": barrier.compression_threshold,
+        "context_policy": {**context_policy.status("run"), "run_id": run_id},
+        "wire_tokens": barrier.wire_tokens,
         "compression_ratio": compression_ratio,
         "compression_target_tokens": barrier.compression_target_tokens,
         "percent": round(total_tokens * 100 / capacity["configured_token_limit"], 4),
         "cards_active": len(history.cards),
         "last_seq": history.last_seq,
+        "view_epoch": history.view_epoch,
     }
 
 
@@ -645,9 +660,8 @@ def prepare_runtime_request(*, store, source, session_id, provider, config, runt
                             virtual_media, input_limit, ratio, retry, cancel_event, settings,
                             capabilities, force_compact, skip_preventative, run_id, trigger,
                             compression_started, usage_total, context_stats, overflow_error,
-                            extract_memory=True):
+                            context_policy, extract_memory=True):
     from run.cards import CardCapacityError, ProviderSummarizer, prepare_request
-    from run.config import DEFAULT_MAX_ACTIVE_CONTEXT_TOKENS
     from run.infra import merge_usage_dict
     from provider.retry import RetryCancelled
 
@@ -668,7 +682,7 @@ def prepare_runtime_request(*, store, source, session_id, provider, config, runt
             tools=tool_wire, input_limit=input_limit, summarize=summarizer, ratio=ratio,
             force_compact=force_compact,
             skip_preventative=skip_preventative,
-            max_active_context_tokens=settings.get("max_active_context_tokens", DEFAULT_MAX_ACTIVE_CONTEXT_TOKENS),
+            context_policy=context_policy,
             virtual_items=virtual_media, transport=str(runtime.get("type") or ""), model=runtime["model"],
             on_compaction_start=on_compaction_start,
             check_cancel=check_cancel,

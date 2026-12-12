@@ -34,10 +34,20 @@ def prepare_session_runtime(request, *, root, user, source, session_id, integrat
     resumed_record = integration.resume_decisions() if resume_id else None
     if resumed_record is None:
         integration.start()
+        if request.get("_package_reference_snapshots"):
+            from store.runtime.references import engine_started
+            engine_started(root, user, run_id, integration_id)
     else:
         request.update(resumed_record["decision_checkpoint"])
         run_id = str(request.get("run_id") or (resumed_record.get("todo_board") or {}).get("run_id") or run_id)
         usage_total.update(resumed_record.get("usage") or {})
+        if source == "web" and request.get("_has_package_references"):
+            from store.runtime.references import resume
+            snapshots = resume(root, user, source, session_id, run_id, integration_id)
+            if not snapshots:
+                raise EngineError("原运行的能力包快照缺失，未继续执行")
+            request["_package_reference_snapshots"] = snapshots
+            request["_resumed_package_references"] = run_id
     request["run_id"] = run_id
     tool_runtime = ToolRuntime(integration, cancel_event=cancel_event)
     runtime_state["tool_runtime"] = tool_runtime

@@ -182,6 +182,31 @@ def test_live_handoff_choice_survives_durable_other_tool_and_closes_on_its_own_r
     assert journal.snapshot()["events"] == []
 
 
+@pytest.mark.parametrize("threshold", [512_000, None])
+def test_snapshot_keeps_the_latest_window_after_a_tool_receipt_advances_history(threshold):
+    journal = RunEventJournal(snapshot_bytes=300)
+
+    def window(tokens, seq):
+        journal.publish(RunEvent(type="context_window", metadata={
+            "context_snapshot": {"compression_threshold": tokens,
+                                 "context_policy": {"mode": "auto", "scope": "run", "run_id": "run_auto",
+                                                    "decision_status": "no_room" if tokens is None else "applied"}},
+        }), history_seq=seq)
+
+    window(384_000, 1)
+    window(threshold, 3)
+    journal.publish(RunEvent(type="tool_call_result", metadata={"execution_live": False}), history_seq=4)
+    journal.publish(RunEvent(type="text_delta", content="x" * 500))
+    snapshot = journal.read(0, history_seq=0, wait=0)["snapshot"]
+    assert snapshot["history_seq"] == 4 and snapshot["snapshot_incomplete"]
+    assert len(snapshot["events"]) == 1
+    window_readback = snapshot["events"][0]["metadata"]["context_snapshot"]
+    assert window_readback["compression_threshold"] == threshold
+    assert window_readback["context_policy"]["decision_status"] == ("no_room" if threshold is None else "applied")
+    journal.publish(RunEvent(type="done", metadata={"status": "completed"}), history_seq=5)
+    assert journal.snapshot()["events"] == []
+
+
 def test_finished_web_run_keeps_plan_approval_blocked_until_the_tool_exits(tmp_path):
     (tmp_path / "users" / "alice").mkdir(parents=True)
     cards = CardStore(tmp_path, "alice")

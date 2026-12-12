@@ -4,10 +4,15 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from run.context.decision import decision_observation as decision_observation, decide_threshold as decide_threshold, task_state as task_state
     from run.context.service import context_status as context_status
 
 from run.context.compression_budget import (
     CompressionBudget, CompressionBudgetExhausted, CompressionCancelledError,
+)
+from run.context.policy import (
+    ContextPolicy as ContextPolicy, auto_threshold_bounds as auto_threshold_bounds,
+    compression_mode as compression_mode, compression_threshold as compression_threshold,
 )
 from provider.tokenizer import count_text, count_value
 
@@ -50,4 +55,7 @@ def __getattr__(name):
     if name == "context_status":
         from run.context.service import context_status
         return context_status
+    if name in {"decision_observation", "decide_threshold", "task_state"}:
+        from run.context import decision
+        return getattr(decision, name)
     raise AttributeError(name)

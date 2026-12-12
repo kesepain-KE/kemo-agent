@@ -76,6 +76,8 @@ class IntegrationStore:
             }
             # Even callers without a run_id need an explicit checkpoint marker.
             record["decision_checkpoint"]["stream"] = bool(request.get("stream"))
+            if request.get("_package_reference_snapshots"):
+                record["decision_checkpoint"]["_has_package_references"] = True
             db.execute("UPDATE card_integrations SET record_json=? WHERE integration_id=?",
                        (json_text(record), self.id))
 
@@ -248,13 +250,26 @@ class IntegrationStore:
                 return
             raise CardConflictError("整合已关闭且没有活跃执行，不能登记新依赖")
 
-    def request_started(self) -> None:
+    def request_started(
+        self, *, context_window: dict[str, Any] | None = None,
+        context_recheck: tuple[int, int] | None = None,
+    ) -> None:
         with self.store.db(write=True) as db:
             row = self._row(db)
             if row["response_closed"] or row["model_request_inflight"]:
                 raise CardConflictError("不能向已关闭整合或正在请求的整合重复发送模型请求")
+            encoded = None
+            if context_window is not None:
+                record = json.loads(row["record_json"])
+                record["context_window"] = context_window
+                if context_recheck is None:
+                    record.pop("context_recheck", None)
+                else:
+                    record["context_recheck"] = context_recheck
+                encoded = json_text(record)
             db.execute("UPDATE card_integrations SET model_request_inflight=1,status='running',"
-                       "continuation_required=1,updated_at=? WHERE integration_id=?", (utc_now(), self.id))
+                       "continuation_required=1,record_json=coalesce(?,record_json),updated_at=? "
+                       "WHERE integration_id=?", (encoded, utc_now(), self.id))
 
     def request_finished(self, *, accepted_seq: int | None = None,
                          continuation_required: bool = False, transaction=None) -> None:

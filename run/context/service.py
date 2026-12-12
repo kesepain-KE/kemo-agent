@@ -1,19 +1,21 @@
 """CardStream context inspection. Reading status never creates a history store."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
 from run.cards import (
-    CardMeter, CardStore, DynamicTail, RequestOccupancy,
-    compression_history_budget, compression_threshold, estimate_request_tokens,
-    estimate_tokens, json_text, protocol_items,
+    CardMeter, CardStore, DynamicTail, RequestOccupancy, card_read_connection,
+    compression_history_budget, estimate_request_tokens,
+    estimate_tokens, json_text, protocol_items, session_key,
 )
 from run.config import (
     ConfigError, DEFAULT_MAX_ACTIVE_CONTEXT_TOKENS, build_prompt_bundle, load_config, project_root,
     provider_runtime_config, read_dynamic_tail,
 )
 from run.conversation import required_text
+from run.context.policy import ContextPolicy
 from run.tools import ToolRegistry, apply_runtime_tool_policy, discover_tools
 from run.extensions import cached_model_capabilities, context_input_budget, model_output_token_limit
 
@@ -36,6 +38,16 @@ def context_status(request: dict[str, Any], *, root: Path | None = None,
     store = CardStore(base, user, meter=CardMeter.for_model(
         str(provider.get("type") or ""), str(provider.get("model") or "")))
     state = store.session(source, session_id) if store.path.is_file() else None
+    live_window = None
+    if state and state["lifecycle"] == "open":
+        with card_read_connection(base, user) as db:
+            row = db.execute(
+                "SELECT json_extract(record_json, '$.context_window') FROM card_integrations "
+                "WHERE session_key=? AND generation=? AND response_closed=0",
+                (session_key(source, session_id), state["generation"]),
+            ).fetchone() if db is not None else None
+            if row and row[0]:
+                live_window = json.loads(row[0])
     snapshot = store.snapshot(source, session_id) if state else None
     dynamic = read_dynamic_tail(base, user, config, source=source, session_id=session_id)
     tail_items = DynamicTail(json_text(dynamic)).items()
@@ -54,7 +66,8 @@ def context_status(request: dict[str, Any], *, root: Path | None = None,
     )
     limit = capacity["effective_token_limit"]
     soft_limit = agents.get("max_active_context_tokens", DEFAULT_MAX_ACTIVE_CONTEXT_TOKENS)
-    threshold = compression_threshold(limit, soft_limit=soft_limit)
+    policy = ContextPolicy.from_settings(agents, limit)
+    threshold = policy.threshold
     compression_ratio = agents.get("token_compression_ratio", .3)
     tools = [tool.model_dump(mode="json", exclude_none=True) for tool in registry.protocol_tools()]
     occupancy = RequestOccupancy(
@@ -62,7 +75,7 @@ def context_status(request: dict[str, Any], *, root: Path | None = None,
         estimate_tokens(tail_items[0].model_dump(mode="json")) if tail_items else 0,
         estimate_tokens(tools) if tools else 0, limit,
     )
-    _, target = compression_history_budget(occupancy, compression_ratio, threshold if soft_limit else None)
+    _, target = compression_history_budget(occupancy, compression_ratio, policy.history_cap)
     request_output_limit = max_output_tokens
     if max_output_tokens is not None and capacity["context_window_source"] == "model":
         items = [*protocol_items(snapshot.cards, model=str(provider.get("model") or "")),
@@ -75,34 +88,56 @@ def context_status(request: dict[str, Any], *, root: Path | None = None,
             capabilities, configured=max_output_tokens, input_tokens=input_tokens,
         ) if input_tokens < capacity["context_window_tokens"] else None
     summary = next((card for card in snapshot.cards if card.view_kind == "summary"), None) if snapshot else None
-    return {
+    window = {
+        "input_limit_tokens": limit,
+        "context_window_tokens": capacity["context_window_tokens"],
+        "context_window_source": capacity["context_window_source"],
+        "input_limit_source": capacity["input_limit_source"],
+        "capability_unknown": capacity["capability_unknown"],
+        "request_output_limit_tokens": request_output_limit,
+        "output_reserve_tokens": capacity["output_reserve"],
+        "capacity_tokens": configured,
+        "compression_ratio": compression_ratio,
+        "compression_threshold": threshold,
+        "compression_target_tokens": target,
+        "context_policy": policy.status("default"),
+    } if live_window is None else live_window
+    threshold, target = window["compression_threshold"], window["compression_target_tokens"]
+    effective_limit, policy_status = window["input_limit_tokens"], window["context_policy"]
+    result = {
         "user": user, "source": source, "session_id": session_id,
         "engine": "cardstream", "storage": "cards.sqlite3", "exists": bool(state),
         "lifecycle": state["lifecycle"] if state else "new",
         "context": {
             "fixed_tokens": occupancy.fixed_tokens, "history_tokens": occupancy.history_tokens,
             "dynamic_tokens": occupancy.dynamic_tokens, "schema_tokens": occupancy.schema_tokens,
-            "estimated_tokens_before": occupancy.total, "input_budget": limit,
-            "effective_token_limit": limit, "capability_unknown": capacity["capability_unknown"],
-            "context_window_tokens": capacity["context_window_tokens"],
-            "context_window_source": capacity["context_window_source"],
-            "input_limit_source": capacity["input_limit_source"],
-            "request_output_limit_tokens": request_output_limit,
+            "estimated_tokens_before": occupancy.total, "input_budget": effective_limit,
+            "effective_token_limit": effective_limit, "capability_unknown": window["capability_unknown"],
+            "context_window_tokens": window["context_window_tokens"],
+            "context_window_source": window["context_window_source"],
+            "input_limit_source": window["input_limit_source"],
+            "request_output_limit_tokens": window["request_output_limit_tokens"],
             "cards_active": len(snapshot.cards) if snapshot else 0,
             "last_seq": snapshot.last_seq if snapshot else 0,
             "view_epoch": snapshot.view_epoch if snapshot else 0,
             "compression_needed": bool(
-                occupancy.history_tokens and (occupancy.total > limit or target and occupancy.total > threshold)),
+                occupancy.history_tokens and (occupancy.total > effective_limit or
+                    threshold is not None and target and occupancy.total > threshold)),
             "compression_threshold": threshold,
             "compression_target_tokens": target,
+            "context_policy": policy_status,
             "summary": {"exists": summary is not None,
                         "card_id": summary.card_id if summary else None,
                         "compression_stage": summary.compression_stage if summary else 0},
             "measurement": "local_estimate",
         },
         "prompt": bundle.diagnostics,
-        "policy": {"token_limit": configured, "output_reserve": capacity["output_reserve"],
-                   "max_active_context_tokens": soft_limit,
-                   "compression_ratio": compression_ratio,
-                   "trigger_ratio": .8, "compression_unit": "card"},
+        "policy": {"token_limit": window["capacity_tokens"], "output_reserve": window["output_reserve_tokens"],
+                   "max_active_context_tokens": policy_status.get("manual_limit", soft_limit),
+                   "compression_ratio": window["compression_ratio"],
+                   "trigger_ratio": None if policy_status["mode"] == "auto" else .8,
+                   "compression_unit": "card"},
     }
+    if live_window is not None:
+        result["live_window"] = live_window
+    return result

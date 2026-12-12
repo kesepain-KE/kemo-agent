@@ -42,6 +42,7 @@ def select_batch(
     max_history_tokens: int | None = None, soft_history_tokens: int | None = None,
     target_tokens: int | None = None,
     meter: CardMeter | None = None, first_user: Card | None = None, retain_after_seq: int = 0,
+    advance_checkpoint: bool = False,
 ) -> CompactionBatch:
     if not 0 < ratio < 1:
         raise ValueError("token_compression_ratio must be strictly between zero and one")
@@ -113,6 +114,9 @@ def select_batch(
     fallback = None
     for cutoff in dict.fromkeys((*recent_cutoffs, desired, len(cards))):
         prefix = cards[:cutoff]
+        # A deferred Auto recheck needs new history, not a rewrite of the existing summary.
+        if advance_checkpoint and prefix[-1].view_kind == "summary":
+            continue
         suffix = snapshot.history_tokens - tokens[cutoff]
         limit = tail_limit if cutoff in recent_cutoffs else hard_limit
         if suffix + reserve > limit:
