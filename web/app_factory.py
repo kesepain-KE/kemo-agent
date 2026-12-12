@@ -418,10 +418,13 @@ def create_app(
     async def chat(body: _AnnotationChatBody, request: _AnnotationRequest) -> _AnnotationStreamingResponse:
         cancel_event = threading.Event()
         events: Iterator[_AnnotationRunEvent] | None = None
+        from store.runtime.contracts import StoreError
         try:
             content_options: dict[str, Any] = {"content": body.content} if body.content else {}
             if body.uploaded_files:
                 content_options["uploaded_files"] = body.uploaded_files
+            if body.capability_references:
+                content_options["capability_references"] = body.capability_references
             # stream_chat 可能在用户级并发闸前有界等待；放入工作线程，避免
             # 一个用户的排队请求阻塞 FastAPI 事件循环和其他用户的 API。
             def prepare_stream():
@@ -470,7 +473,7 @@ def create_app(
                 # close() must also work before the first next().
                 await stream_cleanup.abandon_preparation(chat_task)
                 raise
-        except WebServiceError:
+        except (WebServiceError, StoreError):
             raise
         except Exception as exc:
             raise InvalidRequestError("无法创建聊天请求") from exc

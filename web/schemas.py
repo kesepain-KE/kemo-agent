@@ -13,6 +13,13 @@ from pydantic import BaseModel, Field, StrictBool, StrictStr, model_validator
 from run.conversation import GuidanceMode
 
 
+class PackageReferenceIntent(BaseModel):
+    model_config = {"extra": "forbid"}
+    binding_id: str = Field(min_length=1, max_length=128, pattern="^[A-Za-z0-9_-]+$")
+    expected_binding_revision: int = Field(strict=True, ge=1)
+    client_reference_id: str = Field(min_length=1, max_length=128, pattern="^[A-Za-z0-9_-]+$")
+
+
 class ChatBody(BaseModel):
     user: str
     source: str = Field(default="web", pattern="^(web|app)$")
@@ -23,9 +30,12 @@ class ChatBody(BaseModel):
     run_id: str = ""
     plan_id: str = ""
     client_id: str = ""
+    capability_references: list[PackageReferenceIntent] = Field(default_factory=list, max_length=8)
 
     @model_validator(mode="after")
     def require_input(self) -> "ChatBody":
+        if self.capability_references and (self.source != "web" or self.plan_id):
+            raise ValueError("结构化能力包引用仅支持网页普通对话")
         if (
             not self.prompt.strip()
             and not self.content

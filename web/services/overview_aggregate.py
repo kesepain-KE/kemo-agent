@@ -234,6 +234,7 @@ def build_overview(
                 "input_limit_source": context_snapshot.get("input_limit_source"),
                 "input_limit_tokens": context_snapshot.get("input_limit_tokens"),
                 "compression_threshold": context_snapshot.get("compression_threshold"),
+                "context_policy": context_snapshot.get("context_policy"),
                 "context_window_tokens": context_snapshot.get("context_window_tokens"),
                 "context_window_source": context_snapshot.get("context_window_source"),
                 "output_reserve_tokens": context_snapshot.get("output_reserve_tokens"),

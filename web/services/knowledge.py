@@ -10,6 +10,7 @@ import threading
 from typing import Any, TYPE_CHECKING
 
 from run.config import IGNORED_RUNTIME_DIRECTORY_NAMES, MainAgentSourcePolicy, load_config
+from store.runtime.bindings import manual_change
 from web.constants import _KNOWLEDGE_SCOPES, _KNOWLEDGE_SUFFIXES
 from web.errors import ConflictError, InvalidRequestError, NotFoundError
 from web.services._io import atomic_write as _atomic_write, validated_text as _validated_text
@@ -146,7 +147,8 @@ class KnowledgeServiceMixin:
                 raise InvalidRequestError("知识文件不是有效 UTF-8 文本") from None
             return self.put_knowledge_document(name, scope, path, text)
         _, base = self._knowledge_root(name, scope)
-        return {"user": name, "scope": scope, **self._write_area_file(base, path, data)}
+        with manual_change(self.root, target):
+            return {"user": name, "scope": scope, **self._write_area_file(base, path, data)}
 
     def knowledge_document(self, user: Any, scope: Any, path: Any) -> dict[str, Any]:
         name, scope, target = self._knowledge_target(user, scope, path)
@@ -171,7 +173,8 @@ class KnowledgeServiceMixin:
                 json.loads(text)
             except json.JSONDecodeError as exc:
                 raise InvalidRequestError(f"JSON 知识文件格式无效：{exc.msg}") from None
-        _atomic_write(target, text.encode("utf-8"))
+        with manual_change(self.root, target):
+            _atomic_write(target, text.encode("utf-8"))
         return {
             "user": name, "scope": scope,
             "relative_path": target.relative_to(self._knowledge_root(name, scope)[1]).as_posix(),
@@ -180,17 +183,18 @@ class KnowledgeServiceMixin:
 
     def create_knowledge_entry(self, user: Any, scope: Any, path: Any, kind: str) -> dict[str, Any]:
         name, scope, target = self._knowledge_entry_target(user, scope, path)
-        if target.exists():
-            raise ConflictError(f"目标已存在：{path}")
-        if kind == "directory":
-            target.mkdir(parents=True)
-        elif kind == "file":
-            self._knowledge_target(name, scope, path)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with target.open("x", encoding="utf-8") as stream:
-                stream.write("{}\n" if target.suffix.lower() == ".json" else "")
-        else:
-            raise InvalidRequestError("kind 只允许 file 或 directory")
+        with manual_change(self.root, target):
+            if target.exists():
+                raise ConflictError(f"目标已存在：{path}")
+            if kind == "directory":
+                target.mkdir(parents=True)
+            elif kind == "file":
+                self._knowledge_target(name, scope, path)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open("x", encoding="utf-8") as stream:
+                    stream.write("{}\n" if target.suffix.lower() == ".json" else "")
+            else:
+                raise InvalidRequestError("kind 只允许 file 或 directory")
         return {"user": name, "scope": scope, "relative_path": path, "created": True}
 
     def _validate_knowledge_subtree(self, target: Path) -> None:
@@ -229,13 +233,14 @@ class KnowledgeServiceMixin:
                     target = original.with_name(f"{stem} - 副本{counter}{suffix}")
             elif target.exists():
                 raise ConflictError(f"目标已存在：{target_path}")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if action == "move":
-                shutil.move(str(source), str(target))
-            elif directory:
-                shutil.copytree(source, target)
-            else:
-                shutil.copy2(source, target)
+            with manual_change(self.root, target, *((source,) if action == "move" else ())):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if action == "move":
+                    shutil.move(str(source), str(target))
+                elif directory:
+                    shutil.copytree(source, target)
+                else:
+                    shutil.copy2(source, target)
         return {
             "user": name, "scope": scope, "relative_path": path,
             "target_scope": target_scope,
@@ -245,13 +250,14 @@ class KnowledgeServiceMixin:
 
     def delete_knowledge_entry(self, user: Any, scope: Any, path: Any) -> dict[str, Any]:
         name, scope, target = self._knowledge_entry_target(user, scope, path)
-        if target.is_dir():
-            self._validate_knowledge_subtree(target)
-            shutil.rmtree(target)
-        elif target.is_file():
-            target.unlink()
-        else:
-            raise NotFoundError(f"知识条目不存在：{path}")
+        with manual_change(self.root, target):
+            if target.is_dir():
+                self._validate_knowledge_subtree(target)
+                shutil.rmtree(target)
+            elif target.is_file():
+                target.unlink()
+            else:
+                raise NotFoundError(f"知识条目不存在：{path}")
         return {"user": name, "scope": scope, "relative_path": path, "deleted": True}
 
     def delete_knowledge_document(self, user: Any, scope: Any, path: Any) -> dict[str, Any]:

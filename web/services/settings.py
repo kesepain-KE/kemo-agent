@@ -67,6 +67,7 @@ from web.services.provider_models import discover_chat_models
 from web.services.prompt_diagnostics import prompt_sections
 from web.services.preferences import read_preferences, write_preferences
 from web.services.settings_support import (
+    config_has_path,
     _VersionCheckFailure,
     _contains_redacted_placeholder,
     _fetch_remote_version_manifest,  # noqa: F401 - compatibility facade for web.service
@@ -118,6 +119,7 @@ _CONFIG_SOURCE_PATHS = (
     "agents.output_reserve",
     "provider_runtime.max_retries",
     "agents.token_limit",
+    "agents.context_compression_mode",
     "agents.max_active_context_tokens",
     "agents.token_compression_ratio",
     "skills.shared_whitelist",
@@ -157,15 +159,6 @@ class SettingsServiceMixin:
     def _config_path(self, user: str) -> Path:
         return self.root / "users" / user / "user_config.yaml"
 
-    @staticmethod
-    def _has_path(value: dict[str, Any], dotted: str) -> bool:
-        current: Any = value
-        for part in dotted.split("."):
-            if not isinstance(current, dict) or part not in current:
-                return False
-            current = current[part]
-        return True
-
     def _config_provenance(self, user: str) -> dict[str, str]:
         global_config = read_yaml_object(self.root / "config" / "global_config.yaml")
         user_config = read_yaml_object(self._config_path(user), allow_empty=True)
@@ -173,12 +166,12 @@ class SettingsServiceMixin:
             dotted: (
                 "user"
                 if dotted not in {"cron.history_retention_days", "memory.prompt_injection"}
-                and self._has_path(user_config, dotted)
+                and config_has_path(user_config, dotted)
                 else "global"
                 if (
                     dotted not in {"memory.tiered_prompt_injection", "memory.important_prompt_injection"}
                     and dotted.split(".", 1)[0] not in USER_ONLY_SECTIONS
-                    and self._has_path(global_config, dotted)
+                    and config_has_path(global_config, dotted)
                 )
                 else "default"
             )
@@ -327,11 +320,14 @@ class SettingsServiceMixin:
         return result
 
     def patch_global_config(self, changes: Any) -> dict[str, Any]:
-        return self._patch_config_document(
+        result = self._patch_config_document(
             self.root / "config" / "global_config.yaml",
             changes,
             user=None,
         )
+        if "agents" in changes:
+            self._overview_cache.clear()
+        return result
 
     @staticmethod
     def _kemo_catalog_key(

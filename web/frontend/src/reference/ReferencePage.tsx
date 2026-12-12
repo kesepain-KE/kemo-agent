@@ -8,7 +8,7 @@ import type { ShellOutletContext } from '../components/appShellTypes'
 import { DocumentMarkdown } from '../components/DocumentMarkdown'
 import { ModulePanel } from '../components/ModulePanel'
 import { RuntimeCongestion } from '../components/RuntimeCongestion'
-import type { KnowledgeDocumentSummary, ModulePanelDefinition, ModulePanelResponse, ModulePanelValue, ExpandScope, RuntimeStatusResponse } from '../types/api'
+import type { KnowledgeDocumentSummary, ModulePanelDefinition, ModulePanelResponse, ModulePanelValue, ExpandScope, RuntimeStatusResponse, TasksResponse } from '../types/api'
 import { KnowledgeFilePreview } from './KnowledgeFilePreview'
 import { disposeReferencePage, renderReferencePage, toast } from './runtime.js'
 
@@ -163,7 +163,12 @@ export function ReferencePage() {
     // 编辑、确认窗口和配置面板操作期间不销毁用户正在使用的 DOM。
     refetchOnWindowFocus: false,
     refetchInterval: query => {
-      if (route === '/tasks') return query.state.data?.tasks.summary.active_plans > 0 ? 1_200 : 15_000
+      if (route === '/tasks') {
+        const tasks: TasksResponse | undefined = query.state.data?.tasks
+        if ((tasks?.summary.active_plans ?? 0) > 0) return 1_200
+        if (tasks?.cron_tasks.some(task => task.status === 'running' || task.status === 'retry_wait')) return 3_000
+        return 15_000
+      }
       return false
     },
   })

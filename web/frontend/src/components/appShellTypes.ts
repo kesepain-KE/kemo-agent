@@ -1,5 +1,5 @@
 import type { OverviewResponse, ChatItem, GuidanceMode, SessionsResponse } from '../types/api'
-import type { PendingUploadedFile } from '../store/chatDrafts'
+import type { DraftPackageReference, PendingUploadedFile } from '../store/chatDrafts'
 import type { ReasoningEffort, ReasoningEffortOption } from '../reasoningEffort'
 import type { PersistedRunStatus } from '../api/streamClient'
 
@@ -60,6 +60,7 @@ export interface PendingNextTurnMessage {
   content: string
   mode?: GuidanceMode
   uploadedFiles?: PendingUploadedFile[]
+  packageReferences?: DraftPackageReference[]
   historyUserMessages: number
   status: 'queued' | 'sending' | 'guiding' | 'error'
   error?: string

@@ -3,12 +3,13 @@ import { ApiError, commandPlan, retryPlanStep, streamChat, withdrawIntegration }
 import { refreshSessionSummary } from '../api/sessionSummary'
 import { t as tr } from '../i18n'
 import type { ChatItem, OverviewResponse, PlanSummary, RunEvent } from '../types/api'
-import { chatDraftKey, type PendingUploadedFile } from '../store/chatDrafts'
+import { chatDraftKey, EMPTY_CHAT_DRAFT, useChatDraftStore, type DraftPackageReference, type PendingUploadedFile } from '../store/chatDrafts'
 import { useCompressionStatus } from '../store/compressionStatus'
 import { randomUUID } from '../randomId'
+import { packageReferencesKey } from '../market/api'
 import { providerSaveFilter } from '../providerConfigSave'
 import type { ShellOutletContext } from '../components/appShellTypes'
-import { restoreRunSnapshot } from './runRecovery'
+import { restoreRunSnapshot, updateContextWindow } from './runRecovery'
 import {
   createDeltaEventBatcher,
   dropLastLiveRound,
@@ -52,6 +53,7 @@ function recordCompression(client: QueryClient, user: string, sessionId: string,
 
 export interface SendWorkflowDependencies {
   draft: string
+  packageReferences?: DraftPackageReference[]
   user: string
   running: boolean
   stopping: boolean
@@ -100,7 +102,7 @@ export interface SendWorkflowDependencies {
 
 export function createSendHandler(dependencies: SendWorkflowDependencies) {
   const {
-    draft, user, running, stopping, uploading, sessionId, draftKey, clientId,
+    draft, packageReferences, user, running, stopping, uploading, sessionId, draftKey, clientId,
     persistedUserMessages, editingSource, lastAttemptSessionRef, currentUserRef,
     currentLiveSessionRef, submittedUploadsRef, undoneRoundBaselineRef,
     followOutputRef, locallyCommittedSessionRef, queryClient, beginChatRun, restoreChatRun,
@@ -119,6 +121,7 @@ return async (
     content?: Array<Record<string, unknown>>
     historyUserMessages?: number
     uploadedFiles?: PendingUploadedFile[]
+    packageReferences?: DraftPackageReference[]
     internalNextTurn?: boolean
     preserveDraft?: boolean
     userMessageId?: string
@@ -126,6 +129,7 @@ return async (
 ) => {
   const prompt = (promptOverride ?? draft).trim()
   const uploadedFiles = options.uploadedFiles ?? []
+  const references = options.packageReferences ?? (promptOverride === undefined ? packageReferences ?? [] : [])
   const hasContent = Boolean(options.content?.length)
   if ((!prompt && !hasContent && !uploadedFiles.length) || !user || (!options.internalNextTurn && (running || stopping)) || uploading) return false
   const providerSavePending = () => {
@@ -215,6 +219,7 @@ return async (
     integrationNumber: historyUserMessages + 1,
     content: displayedPrompt,
     attachments: uploadedFiles.map(pendingInputAttachment),
+    ...(references.length ? { packageReferences: references } : {}),
     edited: Boolean(editingSource),
     originalContent: editingSource?.content,
   }
@@ -243,6 +248,7 @@ return async (
       prompt: options.content?.length ? '' : prompt,
       content: options.content,
       uploadedFiles: uploadedFiles.map((file) => file.path),
+      ...(references.length ? { capabilityReferences: references.map(value => value.intent) } : {}),
       runId,
       signal: controller.signal,
       onReset: async snapshot => {
@@ -253,50 +259,7 @@ return async (
         ? null : { id: 'connection', message: '连接已断开，正在恢复后台运行进度…' }),
       onEvent: (event) => {
         if (event.type === 'context_window') {
-          const value = event.metadata?.context_snapshot
-          if (value && typeof value === 'object' && !Array.isArray(value)) {
-            const snapshot = value as OverviewResponse['context_snapshot']
-            const queryKey = ['overview', user, activeSession]
-            void queryClient.cancelQueries({ queryKey, exact: true }, { revert: false })
-            const updated = queryClient.setQueryData<OverviewResponse>(queryKey, (current) => current ? {
-              ...current,
-              context_snapshot: snapshot,
-              context_window: {
-                ...current.context_window,
-                tokens: {
-                  ...current.context_window.tokens,
-                  system_prompt_tokens: snapshot.system_prompt_tokens,
-                  tool_schema_tokens: snapshot.tool_schema_tokens,
-                  conversation_tokens: snapshot.conversation_tokens,
-                  summary_tokens: snapshot.summary_tokens,
-                  other_tokens: snapshot.other_tokens,
-                  context_tokens: snapshot.total_tokens - snapshot.system_prompt_tokens,
-                  total_tokens: snapshot.total_tokens,
-                  capacity_tokens: snapshot.capacity_tokens,
-                  input_limit_source: snapshot.input_limit_source,
-                  input_limit_tokens: snapshot.input_limit_tokens,
-                  compression_threshold: snapshot.compression_threshold,
-                  context_window_tokens: snapshot.context_window_tokens,
-                  context_window_source: snapshot.context_window_source,
-                  output_reserve_tokens: snapshot.output_reserve_tokens,
-                  request_output_limit_tokens: snapshot.request_output_limit_tokens,
-                  capability_unknown: snapshot.capability_unknown,
-                  compression_ratio: snapshot.compression_ratio,
-                  compression_target_tokens: snapshot.compression_target_tokens,
-                  percent: snapshot.percent,
-                  source: snapshot.source,
-                  measurement: snapshot.measurement,
-                  captured_at: snapshot.captured_at,
-                },
-                conversation: {
-                  ...current.context_window.conversation,
-                  cards_active: snapshot.cards_active,
-                  ...(snapshot.last_seq === undefined ? {} : { last_seq: snapshot.last_seq }),
-                },
-              },
-            } : current)
-            if (!updated) void queryClient.invalidateQueries({ queryKey, exact: true })
-          }
+          updateContextWindow(queryClient, targetUser, activeSession, event)
         }
         if (event.type === 'usage') {
           const rate = event.metadata?.session_cache_hit_rate
@@ -411,6 +374,24 @@ return async (
     refreshOverview()
   } catch (error) {
     deltaBatcher.flush()
+    if (references.length && error instanceof ApiError && error.status === 409) {
+      updateChatRunItems(user, activeSession, (current: ChatItem[]) => current.filter(item => item.id !== userMessageId))
+      setRunErrorNoticeFor(targetUser, activeSession, { id: eventId('run-error'), message: error.message })
+      void queryClient.invalidateQueries({ queryKey: packageReferencesKey(targetUser) })
+      if (!options.preserveDraft) {
+        const store = useChatDraftStore.getState()
+        const current = store.drafts[finalDraftKey] ?? EMPTY_CHAT_DRAFT
+        const combinedReferences = [...current.packageReferences, ...references.filter(reference =>
+          !current.packageReferences.some(value => value.key === reference.key))]
+        const conflictingLines = new Set(references.filter(reference =>
+          current.packageReferences.some(value => value.key === reference.key)).map(reference => reference.line))
+        const original = prompt.split('\n').filter(line => !conflictingLines.has(line.trim())).join('\n')
+        store.setMessage(finalDraftKey, [current.text, original].filter(Boolean).join('\n'), combinedReferences)
+        setDraftUploads(finalDraftKey, (current: PendingUploadedFile[]) =>
+          [...current, ...uploadedFiles.filter(file => !current.some(value => value.path === file.path))])
+      }
+      return false
+    }
     const aborted = (error as Error).name === 'AbortError'
     const missingTerminal = error instanceof ApiError && error.code === 'missing_terminal'
     const message = missingTerminal
@@ -450,7 +431,9 @@ return async (
     deltaBatcher.dispose()
     submittedUploadsRef.current.delete(runId)
     if (restoreDraftAfterFailure && promptOverride === undefined && prompt) {
-      setDraftText(finalDraftKey, (current: any) => current || prompt)
+      const store = useChatDraftStore.getState()
+      if (references.length && !store.drafts[finalDraftKey]?.text) store.setMessage(finalDraftKey, prompt, references)
+      else setDraftText(finalDraftKey, (current: any) => current || prompt)
     }
     finishChatRun(targetUser, activeSession, committed, activeRunIdForScope)
     setChatAbortController(null, targetUser, activeSession, activeRunIdForScope)
@@ -599,6 +582,7 @@ const executePlan = async (plan: PlanSummary) => {
         ? null : { id: 'connection', message: '连接已断开，正在恢复后台运行进度…' }),
       onEvent: (event) => {
         recordCompression(queryClient, user, activeSession, event)
+        if (event.type === 'context_window') updateContextWindow(queryClient, user, activeSession, event)
         if (!refreshedRunningPlan) {
           refreshedRunningPlan = true
           void queryClient.invalidateQueries({ queryKey: ['tasks', user] })

@@ -43,6 +43,7 @@ import { SystemRestartConfirmation } from '../components/SystemRestartConfirmati
 import { LanguageSetting } from './LanguageSetting'
 import { BackgroundSetting } from './BackgroundSetting'
 import { AdvancedSettings } from './AdvancedSettings'
+import { ContextCompressionSettings } from './ContextCompressionSettings'
 import { AboutSettings } from './AboutSettings'
 import { LicensesSettings } from './LicensesSettings'
 import { DeveloperSettings } from './DeveloperSettings'
@@ -98,7 +99,7 @@ export function SettingsPage() {
 
 function SettingsForm() {
   useLanguage()
-  const { user, sessionId, chatRunning } = useOutletContext<ShellOutletContext>()
+  const { user, sessionId, chatRunning, chatRunId, persistedRunStatus, overview } = useOutletContext<ShellOutletContext>()
   const client = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
   const ui = useUiStore()
@@ -473,6 +474,7 @@ function SettingsForm() {
     let validation = integers.every(Number.isInteger) ? '' : 'Token、输出预留和记忆上限必须为整数。'
     if (!validation && agents.token_limit <= 0) validation = 'Token 上限必须大于 0。'
     if (!validation && (!Number.isInteger(agents.max_active_context_tokens) || agents.max_active_context_tokens < 0)) validation = '活跃上下文软上限必须是非负整数。'
+    if (!validation && agents.context_compression_mode === 'soft_limit' && agents.max_active_context_tokens === 0) validation = '手动软上限必须大于 0。'
     if (!validation && (agents.token_compression_ratio <= 0 || agents.token_compression_ratio >= 1)) validation = '历史压缩比例必须大于 0 且小于 1。'
     if (!validation && (agents.output_reserve <= 0 || agents.output_reserve >= agents.token_limit)) validation = '输出预留必须大于 0 且小于总 Token 上限。'
     if (!validation && Object.values(memoryLimits).some((value) => value < 0)) validation = '记忆注入上限不能小于 0。'
@@ -807,9 +809,11 @@ function SettingsForm() {
         {tab === 'memory' && globalDraft && userDraft ? <>
           <ConfigSaveBar label="保存记忆与上下文" description="自动注入总开关与上下文参数保存到全局；分类开关和各层注入上限保存到当前用户。" pending={savePending} saved={savedLabel === '保存记忆与上下文'} onSave={saveMemory} />
           <article className="setting-section">
-            <div className="setting-section-head"><strong>CardStream 上下文</strong><span>每次主请求前检查容量；超过有效输入上限的 80% 时压缩历史，RAW 始终保留。</span></div>
+            <div className="setting-section-head"><strong>{tr('CardStream 上下文')}</strong><span>{tr('每次主请求前检查容量，RAW 始终保留。')}</span></div>
             <SettingRow title="Token 上限" description="界面显示的窗口容量；模型未声明最大输入和上下文窗口时，也作为压缩容量兜底" source="global" control={<NumberInput label="Token 上限" value={globalDraft.agents.token_limit} min={1} onChange={(value) => setGlobalDraft({ ...globalDraft, agents: { ...globalDraft.agents, token_limit: value } })} />} />
-            <SettingRow title="活跃上下文软上限" description="自动压缩触发阈值的上限；设为 0 即仅按模型有效输入容量的 80% 触发。" source="global" control={<NumberInput label={tr('活跃上下文软上限')} value={globalDraft.agents.max_active_context_tokens} onChange={(value) => setGlobalDraft({ ...globalDraft, agents: { ...globalDraft.agents, max_active_context_tokens: value } })} />} />
+            <ContextCompressionSettings draft={globalDraft.agents} saved={buildGlobalDraft(record(globalConfigQuery.data?.config)).agents}
+              snapshot={overview?.context_snapshot} runId={chatRunId} running={chatRunning || persistedRunStatus === 'active'} language={ui.language}
+              onChange={agents => setGlobalDraft({ ...globalDraft, agents })} />
             <SettingRow title="历史压缩比例" description="按当前历史和可用预算计算软目标；容量允许时保留必要的近期上下文。" source="global" control={<div className="config-range"><input type="range" aria-label="历史压缩比例" min="0.05" max="0.95" step="0.05" value={globalDraft.agents.token_compression_ratio} onChange={(event) => setGlobalDraft({ ...globalDraft, agents: { ...globalDraft.agents, token_compression_ratio: Number(event.target.value) } })} /><b>{Math.round(globalDraft.agents.token_compression_ratio * 100)}%</b></div>} />
             <SettingRow title="输出预留" description="为主模型生成预留的 Token；独立输入上限不会被重复扣减" source="global" control={<NumberInput label="输出预留" value={globalDraft.agents.output_reserve} min={1} onChange={(value) => setGlobalDraft({ ...globalDraft, agents: { ...globalDraft.agents, output_reserve: value } })} />} />
           </article>

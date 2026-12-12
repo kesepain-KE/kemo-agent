@@ -570,12 +570,17 @@ export function reduceRunEvent(items: ChatItem[], event: RunEvent): ChatItem[] {
     const withPlan: ChatItem[] = planCreated
       ? [...finalized, { id: `plan_creation_${planId}`, kind: 'plan_creation', planId }]
       : finalized
-    return event.usage ? [...withPlan, {
+    const todoStopped = (terminalStatus === 'limited' || terminalStatus === 'partial')
+      && typeof event.metadata?.todo_gate_reason === 'string'
+    const savedUsage = event.metadata?.usage
+    const usage = event.usage ?? (todoStopped && savedUsage && typeof savedUsage === 'object'
+      ? savedUsage as Record<string, unknown> : undefined)
+    return usage ? [...withPlan, {
       id: integrationId ? `usage_${integrationId}` : eventId('usage'),
-      kind: 'usage', integrationId, usage: event.usage,
+      kind: 'usage', integrationId, usage, runStatus: terminalStatus || undefined, hasTodo: todoStopped || undefined,
       elapsedMs: event.metadata?.elapsed_ms === undefined ? undefined : Number(event.metadata.elapsed_ms),
       toolCalls: event.metadata?.tool_calls === undefined ? undefined : Number(event.metadata.tool_calls),
-      providerRequestCount: event.usage.provider_request_count === undefined ? undefined : Number(event.usage.provider_request_count),
+      providerRequestCount: usage.provider_request_count === undefined ? undefined : Number(usage.provider_request_count),
     }] : withPlan
   }
   return items

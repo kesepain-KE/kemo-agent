@@ -341,6 +341,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 .task-plan-record + .assistant-processing:not([hidden]) > .assistant-response:first-child { margin-top: 16px; }
 .assistant-processing:has(+ .assistant-response) > :is(.assistant-response, .guidance-message):last-child { margin-bottom: 16px; }
 .msg.is-assistant > .msg-body .retry-boundary { margin-block: 8px; }
+.assistant-turn-status { margin: 0 0 8px; color: var(--text-secondary); font-size: var(--t-sm); font-weight: 600; }
 .assistant-turn-footer { display: flex; flex-wrap: wrap; gap: 8px 12px; margin-top: 10px; align-items: flex-start; }
 .assistant-turn-extras:not([hidden]) { display: grid; gap: 8px; margin-top: 12px; }
 .assistant-turn-extras > .media-artifact { margin-block: 0; }
@@ -1211,6 +1212,16 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 .setting-section-head strong { font-size: var(--t-md); font-weight: 590; }
 .setting-section-head > span { color: var(--text-tertiary); font-size: var(--t-xs); line-height: 1.6; }
 .setting-row { margin: 0 20px; gap: 20px; }
+.context-policy-settings > .setting-row:last-child { border-bottom: 1px solid var(--border-subtle); }
+.context-policy-settings .setting-control { max-width: 100%; }
+.context-policy-actual { display: flex; justify-content: flex-end; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; font-size: var(--t-xs); }
+.context-policy-actual span, .context-policy-value { color: var(--text-tertiary); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
+.context-policy-segments { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--bg-inset); }
+.context-policy-segments label { position: relative; cursor: pointer; }
+.context-policy-segments input { position: absolute; opacity: 0; pointer-events: none; }
+.context-policy-segments span { display: grid; place-items: center; height: 100%; padding: 6px 10px; text-align: center; overflow-wrap: anywhere; border-radius: var(--r-xs); font-size: var(--t-xs); color: var(--text-tertiary); }
+.context-policy-segments input:checked + span { background: var(--accent-soft); color: var(--accent-text); }
+.context-policy-segments input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: -2px; }
 .memory-injection-card { margin: 0 20px 16px; padding: 16px; border: 1px solid var(--border-subtle); border-radius: var(--r-lg); background: var(--bg-inset); }
 .memory-injection-card > .setting-row { margin: 0; padding: 0 2px 14px; border-bottom: 0; }
 .memory-injection-card .setting-row { flex-wrap: nowrap; }

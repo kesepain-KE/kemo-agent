@@ -653,7 +653,7 @@ describe('样例替换后的生产路由', () => {
     expect(captured).not.toHaveProperty('time')
   })
 
-  it('编辑带 UTC 时区的任务按北京时间显示和提交，不拼接重复秒数', async () => {
+  it('按北京时间显示旧时刻，仅改重试时不重写排期', async () => {
     let captured: Record<string, unknown> | undefined
     server.use(http.put('/api/users/kesepain/tasks/crons/cron_edit', async ({ request }) => {
       captured = await request.json() as Record<string, unknown>
@@ -667,9 +667,61 @@ describe('样例替换后的生产路由', () => {
     }, {})
     const dialog = screen.getByRole('dialog', { name: '编辑定时任务' })
     expect(dialog.querySelector<HTMLInputElement>('input[type="datetime-local"]')!.value).toMatch(/^2030-01-01T09:15:30/)
+    fireEvent.input(within(dialog).getByRole('spinbutton', { name: '最大重试次数' }), { target: { value: '2' } })
+    const cap = within(dialog).getByRole('spinbutton', { name: '最大重试间隔（秒）' })
+    fireEvent.input(cap, { target: { value: '10' } })
+    const save = within(dialog).getByRole('button', { name: '保存修改' })
+    expect(save).toBeDisabled()
+    fireEvent.input(cap, { target: { value: '900' } })
     fireEvent.click(within(dialog).getByRole('button', { name: '保存修改' }))
-    await waitFor(() => expect(captured?.next_run_at).toBe('2030-01-01T09:15:30+08:00'))
+    await waitFor(() => expect(captured?.retry_max_retries).toBe(2))
+    expect(captured).not.toHaveProperty('next_run_at')
     expect(captured).not.toHaveProperty('status')
+  })
+
+  it('展示等待重试、按触发分组的尝试，并能取消等待', async () => {
+    let captured: unknown
+    let cancelled = false
+    const endpoint = '/api/users/kesepain/tasks/crons/cron_retry'
+    const task = {
+      task_id: 'cron_retry', title: '重试测试', user_defined: true, status: 'retry_wait',
+      type: 'daily', time: '09:00', next_run_at: '2026-12-11T09:00:00+08:00',
+      latest_run_at: '2026-12-11T09:01:00+08:00', created_at: '2026-12-10T09:00:00+08:00',
+      last_state: 'retry_wait', retry_max_retries: 2, retry_attempts: 0,
+      retry_at: '2026-12-11T09:02:00+08:00', last_failure: { category: 'upstream_error', code: 'unavailable' },
+    }
+    const summary = () => cancelled ? {
+      ...task, status: 'cancelled', last_state: 'cancelled', retry_at: '', next_run_at: '',
+    } : task
+    server.use(
+      http.get('/api/users/kesepain/tasks', () => HttpResponse.json({
+        user: 'kesepain', plans: [], executions: [], cron_tasks: [summary()],
+        summary: { active_plans: 0, waiting_plans: 0, enabled_crons: cancelled ? 0 : 1, completed_plans: 0 },
+      })),
+      http.get(endpoint, () => HttpResponse.json({ cron_task: {
+        ...summary(), prompt: '测试',
+        occurrences: [{ occurrence_id: 'same-trigger', latest_at: task.latest_run_at, attempts: [{
+          id: 'attempt-1', run_attempt: 1, status: 'retry_wait', attempt_status: 'failed',
+          executed_at: task.latest_run_at, failure_category: 'upstream_error', next_retry_at: task.retry_at,
+        }] }],
+      } })),
+      http.put(endpoint, async ({ request }) => {
+        captured = await request.json()
+        cancelled = true
+        return HttpResponse.json({ updated: true, cancellation_requested: false, cron_task: summary() })
+      }),
+    )
+    renderPage('/tasks?tab=cron')
+    expect((await screen.findAllByText('等待重试')).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/第 1 次重试，预计 .*09:02 执行/).length).toBeGreaterThan(0)
+    expect(await screen.findByText(/1 次执行/, { selector: 'summary' })).toBeVisible()
+    expect(screen.getByText(/第 1 次执行/, { selector: 'li' })).toHaveTextContent('失败')
+    fireEvent.click(screen.getByRole('button', { name: '取消定时任务' }))
+    const confirm = await screen.findByRole('dialog', { name: '取消定时任务' })
+    fireEvent.click(within(confirm).getByRole('button', { name: '取消定时任务' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: '取消定时任务' })).not.toBeInTheDocument())
+    expect(captured).toEqual({ status: 'cancelled' })
+    expect(screen.getAllByText('已取消').length).toBeGreaterThan(0)
   })
 
   it('超时单次任务须重新选时间，可同时取消 Cron 时限', async () => {

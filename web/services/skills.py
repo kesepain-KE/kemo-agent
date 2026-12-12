@@ -29,6 +29,9 @@ from run.config import load_config
 from run.config import load_prompt_source_registry, parse_skill_descriptor
 from run.config import MainAgentSourcePolicy
 from run.tools import discover_tools
+from store.runtime.bindings import manual_change
+from store.runtime.contracts import StoreError
+from contextlib import ExitStack
 from web.constants import (
     SKILL_ARCHIVE_MAX_BYTES,
     SKILL_ARCHIVE_MAX_EXPANDED_BYTES,
@@ -233,13 +236,14 @@ class SkillServiceMixin:
             raise InvalidRequestError("基础插件与共享技能只允许预览和下载")
         text = _validated_text(content, field="content")
         skill_file = target / "SKILL.md"
-        previous = skill_file.read_bytes()
-        _atomic_write(skill_file, text.encode("utf-8"))
-        try:
-            load_prompt_source_registry(self.root, name).select_skills()
-        except Exception as exc:
-            _atomic_write(skill_file, previous)
-            raise InvalidRequestError(f"技能文件校验失败：{exc}") from None
+        with manual_change(self.root, skill_file):
+            previous = skill_file.read_bytes()
+            _atomic_write(skill_file, text.encode("utf-8"))
+            try:
+                load_prompt_source_registry(self.root, name).select_skills()
+            except Exception as exc:
+                _atomic_write(skill_file, previous)
+                raise InvalidRequestError(f"技能文件校验失败：{exc}") from None
         return self.skill_document(name, normalized_category, logical_name)
 
     def upload_user_skills(self, user: Any, filename: Any, data: Any) -> dict[str, Any]:
@@ -258,7 +262,7 @@ class SkillServiceMixin:
 
         user_skills_root = self.root / "users" / name / "user_skills"
         destination_root = user_skills_root / "user_create"
-        with self._skill_upload_lock:
+        with self._skill_upload_lock, ExitStack() as publish:
             user_skills_root.mkdir(parents=True, exist_ok=True)
             _reject_link_path((self.root / "users" / name).resolve(), user_skills_root)
             destination_root.mkdir(parents=True, exist_ok=True)
@@ -418,6 +422,7 @@ class SkillServiceMixin:
                         )
                         shutil.copytree(source, packages_root / package_name)
 
+                publish.enter_context(manual_change(self.root, *(destination_root / key for key, _ in packages)))
                 for package_name, _ in packages:
                     target = destination_root / package_name
                     if target.exists():
@@ -449,7 +454,7 @@ class SkillServiceMixin:
                     "count": len(installed),
                 }
             except (zipfile.BadZipFile, RuntimeError, OSError) as exc:
-                if isinstance(exc, WebServiceError):
+                if isinstance(exc, (WebServiceError, StoreError)):
                     raise
                 raise InvalidRequestError(f"技能压缩包处理失败：{exc}") from None
             finally:
@@ -466,7 +471,8 @@ class SkillServiceMixin:
             raise InvalidRequestError("基础插件与共享技能不允许从用户页面删除")
         _reject_tree_links(target)
         relative_path = target.relative_to(self.root).as_posix()
-        shutil.rmtree(target)
+        with manual_change(self.root, target):
+            shutil.rmtree(target)
         if normalized_category == "agent_generated":
             from run.memory import remove_skill_record
             remove_skill_record(self.root, name, target.name)

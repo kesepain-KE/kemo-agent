@@ -9,6 +9,12 @@ import {
   runEventSchema,
 } from './transport'
 
+export interface PackageReferenceIntent {
+  binding_id: string
+  expected_binding_revision: number
+  client_reference_id: string
+}
+
 export interface StreamChatOptions {
   user: string
   sessionId: string
@@ -16,6 +22,7 @@ export interface StreamChatOptions {
   prompt: string
   content?: Array<Record<string, unknown>>
   uploadedFiles?: string[]
+  capabilityReferences?: PackageReferenceIntent[]
   runId: string
   planId?: string
   signal?: AbortSignal
@@ -228,6 +235,7 @@ async function openChatStream(options: StreamChatOptions): Promise<void> {
       prompt: options.prompt,
       content: options.content ?? [],
       uploaded_files: options.uploadedFiles ?? [],
+      ...(options.capabilityReferences?.length ? { capability_references: options.capabilityReferences } : {}),
       run_id: options.runId,
       plan_id: options.planId ?? '',
       client_id: options.clientId ?? '',

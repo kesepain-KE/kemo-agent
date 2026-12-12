@@ -52,6 +52,7 @@ Web、APP、CLI、定时任务及外部消息的完整历史（含未加载记�
 运行中|Running|En ejecución|En cours|Wird ausgeführt|Em execução|Выполняется|実行中|실행 중
 已暂停|Paused|Pausado|En pause|Pausiert|Pausado|Приостановлено|一時停止中|일시 정지됨
 已完成|Completed|Completado|Terminé|Abgeschlossen|Concluído|Завершено|完了|완료됨
+已标记完成，未做客观验收|Marked complete; not objectively verified|Marcado como completado; sin verificación objetiva|Marqué comme terminé, sans vérification objective|Als abgeschlossen markiert, nicht objektiv geprüft|Marcado como concluído, sem verificação objetiva|Отмечено как выполненное, без объективной проверки|完了としてマーク済み（客観的な検証なし）|완료로 표시됨(객관적 검증 없음)
 失败|Failed|Fallido|Échec|Fehlgeschlagen|Falhou|Ошибка|失敗|실패
 已取消|Cancelled|Cancelado|Annulé|Abgebrochen|Cancelado|Отменено|キャンセル済み|취소됨
 已跳过|Skipped|Omitido|Ignoré|Übersprungen|Ignorado|Пропущено|スキップ済み|건너뜀

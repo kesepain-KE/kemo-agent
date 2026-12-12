@@ -53,7 +53,10 @@ if (process.argv.includes('--dist')) {
   if (!assets.some(asset => /^ModuleWorkbench-.*\.js$/.test(asset))) failures.push('module workbench chunk is missing')
   if (!assets.some(asset => /^MessageWorkbench-.*\.js$/.test(asset))) failures.push('message workbench chunk is missing')
   if (!assets.some(asset => /^StorePage-.*\.js$/.test(asset))) failures.push('capability market chunk is missing')
-  if (!existsSync(join(dist, 'market/kemo-market-template.zip'))) failures.push('capability market template is missing')
+  for (const file of ['kemo-market-template.zip', 'kemo-index-template.json', 'kemo-index-market.jpg', 'kemo-index-market.ico',
+    'kemo-index-market.LICENSE.txt']) {
+    if (!existsSync(join(dist, 'market', file))) failures.push(`capability market asset is missing: ${file}`)
+  }
 
   const bridgeIndex = resolve(root, '../../expand/global/kemo_bridge/ui/dist/index.html')
   if (!existsSync(bridgeIndex)) {

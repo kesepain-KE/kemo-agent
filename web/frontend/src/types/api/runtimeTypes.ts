@@ -2,6 +2,17 @@ import type { CronTaskSummary, TasksResponse } from './taskTypes'
 
 export type RuntimeHealth = 'healthy' | 'warning' | 'error' | 'offline'
 
+export type ContextCompressionMode = 'fixed_ratio' | 'soft_limit' | 'auto'
+
+export interface ContextCompressionPolicy {
+  mode: ContextCompressionMode
+  scope: 'default' | 'run'
+  run_id?: string
+  manual_limit?: number
+  decision_status?: 'initial' | 'applied' | 'adjusted' | 'fallback' | 'stale' | 'no_room' | 'rearmed'
+  decision_reason?: string
+}
+
 export interface RuntimeStatusResponse {
   schema_version: number
   included_sections?: string[]
@@ -35,7 +46,7 @@ export interface RuntimeStatusResponse {
     integration_count: number
     active_integrations: number
     view_epoch: number
-    compression_threshold: number
+    compression_threshold: number | null
     source: string
   }
   tokens: {
@@ -114,6 +125,12 @@ export interface RuntimeStatusResponse {
   system_cron: {
     tracking: 'execution_log' | 'task_state' | string
     pending_confirmation_count?: number
+    user_retry_stats?: {
+      sample_size: number
+      retry_attempts: number
+      timeout_retries: number
+      retry_success_rate: number | null
+    } | null
     tasks: CronTaskSummary[]
     executions: Array<{
       id: string

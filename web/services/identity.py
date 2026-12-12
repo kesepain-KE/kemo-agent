@@ -9,6 +9,7 @@ from typing import Any, TYPE_CHECKING
 import uuid
 
 from run.agents import discover_agents
+from store.runtime.bindings import manual_change
 from web.constants import _AGENT_NAME_RE
 from web.errors import InvalidRequestError, NotFoundError, WebServiceError
 from web.services._io import atomic_write as _atomic_write
@@ -138,16 +139,17 @@ class IdentityServiceMixin:
         _reject_tree_links(definition.directory)
 
         tombstone = directory / f"_{agent_name}.{uuid.uuid4().hex}.deleting"
-        try:
-            os.replace(definition.directory, tombstone)
-            shutil.rmtree(tombstone)
-        except OSError as exc:
-            if tombstone.exists() and not definition.directory.exists():
-                try:
-                    os.replace(tombstone, definition.directory)
-                except OSError:
-                    pass
-            raise WebServiceError(f"用户子代理删除失败：{agent_name}") from exc
+        with manual_change(self.root, definition.directory):
+            try:
+                os.replace(definition.directory, tombstone)
+                shutil.rmtree(tombstone)
+            except OSError as exc:
+                if tombstone.exists() and not definition.directory.exists():
+                    try:
+                        os.replace(tombstone, definition.directory)
+                    except OSError:
+                        pass
+                raise WebServiceError(f"用户子代理删除失败：{agent_name}") from exc
         return {
             "user": name,
             "name": agent_name,

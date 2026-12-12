@@ -101,7 +101,24 @@ export interface PlanRollbackResponse {
   updated: boolean
 }
 
-export interface CronTaskSummary {
+export interface CronRetryPolicy {
+  retry_max_retries: number
+  retry_initial_seconds: number
+  retry_max_seconds: number
+  retry_on_timeout: boolean
+}
+
+export interface CronAttemptSummary {
+  occurrence_id?: string
+  attempt_id?: string
+  run_attempt?: number
+  next_retry_at?: string
+  failure_category?: string
+  failure_code?: string
+  attempt_status?: string
+}
+
+export interface CronTaskSummary extends Partial<CronRetryPolicy> {
   task_id: string
   title: string
   user_defined: boolean
@@ -119,6 +136,16 @@ export interface CronTaskSummary {
   timeout?: number
   no_timeout?: boolean
   last_stop_reason?: string
+  retry_at?: string
+  retry_attempts?: number
+  occurrence_id?: string
+  attempt_id?: string
+  last_failure?: { category: string; code: string; retry_exhausted: boolean }
+  occurrences?: Array<{
+    occurrence_id: string | null
+    latest_at: string
+    attempts: Array<CronAttemptSummary & { id: string; executed_at: string; status: string; duration_ms: number }>
+  }>
   next_run_at: string
   latest_run_at: string
   created_at: string
@@ -142,7 +169,7 @@ export interface TasksResponse {
   }
   plans: PlanSummary[]
   cron_tasks: CronTaskSummary[]
-  executions: Array<{
+  executions: Array<CronAttemptSummary & {
     kind: 'plan_step' | 'cron' | string
     user_defined?: boolean
     task_id: string

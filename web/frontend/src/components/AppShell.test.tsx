@@ -3881,7 +3881,7 @@ describe('AppShell navigation', () => {
       fireEvent.click(screen.getByTitle('查看上下文与运行状态'))
       expect(screen.getByText('容量上限').closest('.context-metric')).toHaveTextContent('200K')
       expect(screen.getByText('有效输入上限').closest('.context-metric')).toHaveTextContent('120K')
-      expect(screen.getByText('自动压缩阈值').closest('.context-metric')).toHaveTextContent('96.0K')
+      expect(screen.getByText('压缩阈值').closest('.context-metric')).toHaveTextContent('96.0K')
       fireEvent.keyDown(document, { key: 'Escape' })
       expect(screen.getByRole('button', { name: '缓存命中 75.32%' })).toBeInTheDocument()
       expect(screen.getByRole('button', { name: '停止生成' })).toBeInTheDocument()
@@ -4282,6 +4282,7 @@ describe('AppShell navigation', () => {
     fireEvent.click(screen.getByRole('button', { name: '打开能力引用' }))
 
     let drawer = await screen.findByRole('dialog', { name: '能力引用' })
+    fireEvent.click(within(drawer).getByRole('tab', { name: '拓展' }))
     fireEvent.click(await within(drawer).findByRole('button', { name: '全局' }))
     expect(await within(drawer).findByText('智能灯光控制')).toBeInTheDocument()
     fireEvent.change(within(drawer).getByRole('textbox', { name: '搜索拓展' }), { target: { value: '客厅' } })
@@ -4314,6 +4315,7 @@ describe('AppShell navigation', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '打开能力引用' }))
     drawer = await screen.findByRole('dialog', { name: '能力引用' })
+    fireEvent.click(within(drawer).getByRole('tab', { name: '拓展' }))
     fireEvent.click(await within(drawer).findByRole('button', { name: '全局' }))
     fireEvent.click(await within(drawer).findByRole('button', { name: '引用 智能灯光控制' }))
     expect(composer).toHaveValue(prompt)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from web.services.expand_content import read_expand_text, expand_control_sections
+from store.runtime.bindings import manual_change
 
 from typing import Callable
 from typing import TYPE_CHECKING
@@ -309,18 +310,19 @@ class MessageExpandServiceMixin:
         _reject_tree_links(target)
         relative_path = target.relative_to(self.root).as_posix()
         tombstone = target.parent / f".{logical_name}.{uuid.uuid4().hex}.deleting"
-        try:
-            os.replace(target, tombstone)
-            if self.message_transport_remover is not None:
-                self.message_transport_remover(config.platform, name)
-            shutil.rmtree(tombstone)
-        except Exception as exc:
-            if tombstone.exists() and not target.exists():
-                try:
-                    os.replace(tombstone, target)
-                except OSError:
-                    pass
-            raise WebServiceError(f"消息模块删除失败：{logical_name}") from exc
+        with manual_change(self.root, target):
+            try:
+                os.replace(target, tombstone)
+                if self.message_transport_remover is not None:
+                    self.message_transport_remover(config.platform, name)
+                shutil.rmtree(tombstone)
+            except Exception as exc:
+                if tombstone.exists() and not target.exists():
+                    try:
+                        os.replace(tombstone, target)
+                    except OSError:
+                        pass
+                raise WebServiceError(f"消息模块删除失败：{logical_name}") from exc
         try:
             store = LogStore(self.root)
             store.delete_message_logs(
@@ -401,13 +403,13 @@ class MessageExpandServiceMixin:
                 files = _flat_files(module, relative_to=directory) if module_path_safe and include_files else []
                 valid = bool(health.get("valid"))
                 whitelisted = scope == "user" or module_name in selected
-                collected_markdown = self._read_expand_text(
+                collected_markdown = read_expand_text(
                     module, health.get("input_data")
                 )
-                control_document = self._read_expand_text(
+                control_document = read_expand_text(
                     module, health.get("start_control")
                 )
-                control_injection, control_operation = self._expand_control_sections(
+                control_injection, control_operation = expand_control_sections(
                     control_document
                 )
                 # 片段在真实注入文本中的位置由权威侧（prompt_sources）给出，
@@ -525,14 +527,6 @@ class MessageExpandServiceMixin:
             },
             "source_policy": source_policy.public_summary(),
         }
-
-    @staticmethod
-    def _read_expand_text(module_dir: Path, file_name: Any) -> str:
-        return read_expand_text(module_dir, file_name)
-
-    @staticmethod
-    def _expand_control_sections(content: str) -> tuple[str, str]:
-        return expand_control_sections(content)
 
     def _expand_module_directory(
         self, user: Any, scope: Any, module_name: Any
@@ -781,16 +775,17 @@ class MessageExpandServiceMixin:
         _reject_tree_links(target)
         relative_path = target.relative_to(self.root).as_posix()
         tombstone = target.parent / f".{logical_name}.{uuid.uuid4().hex}.deleting"
-        try:
-            os.replace(target, tombstone)
-            shutil.rmtree(tombstone)
-        except OSError as exc:
-            if tombstone.exists() and not target.exists():
-                try:
-                    os.replace(tombstone, target)
-                except OSError:
-                    pass
-            raise WebServiceError(f"用户拓展删除失败：{logical_name}") from exc
+        with manual_change(self.root, target):
+            try:
+                os.replace(target, tombstone)
+                shutil.rmtree(tombstone)
+            except OSError as exc:
+                if tombstone.exists() and not target.exists():
+                    try:
+                        os.replace(tombstone, target)
+                    except OSError:
+                        pass
+                raise WebServiceError(f"用户拓展删除失败：{logical_name}") from exc
         return {
             "user": name,
             "scope": normalized_scope,

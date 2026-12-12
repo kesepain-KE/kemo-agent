@@ -8,13 +8,14 @@ import { pendingInputAttachment } from './chatRunSupport'
 import { UserAttachmentCard, userAttachmentThumbnailUrl } from './chatPresentation'
 import styles from './FollowUpQueue.module.css'
 
-export function FollowUpQueue({ user, messages, canGuide, onGuide, onRemove, onRetry, onReorder, embedded = false }: {
+export function FollowUpQueue({ user, messages, canGuide, onGuide, onRemove, onRetry, onReorder, onRestore, embedded = false }: {
   user: string
   messages: PendingNextTurnMessage[]
   canGuide: boolean
   onGuide: (message: PendingNextTurnMessage) => void
   onRemove: (id: string) => void
   onRetry: (id: string) => void
+  onRestore?: (message: PendingNextTurnMessage) => void
   onReorder: (id: string, targetId: string) => void
   embedded?: boolean
 }) {
@@ -72,7 +73,9 @@ export function FollowUpQueue({ user, messages, canGuide, onGuide, onRemove, onR
               <button type="button" onClick={() => onReorder(message.id, visibleMessages[index - 1].id)} disabled={locked(message) || index === 0 || locked(visibleMessages[index - 1])} aria-label={`上移消息跟进 ${index + 1}`}><ArrowUp aria-hidden="true" />上移</button>
               <button type="button" onClick={() => onReorder(message.id, visibleMessages[index + 1].id)} disabled={locked(message) || index === visibleMessages.length - 1 || locked(visibleMessages[index + 1])} aria-label={`下移消息跟进 ${index + 1}`}><ArrowDown aria-hidden="true" />下移</button>
               <span className={styles.spacer} />
-              {canGuide ? <button type="button" className={styles.guide} disabled={locked(message)} onClick={() => onGuide(message)}>本轮引导</button> : null}
+              {canGuide && !message.packageReferences?.length ? <button type="button" className={styles.guide} disabled={locked(message)} onClick={() => onGuide(message)}>本轮引导</button> : null}
+              {message.status === 'error' && Boolean(message.packageReferences?.length) && onRestore
+                ? <button type="button" onClick={() => onRestore(message)}>{tr('退回草稿')}</button> : null}
               {message.status === 'error' ? <button type="button" onClick={() => onRetry(message.id)}>{tr("重新发送")}</button> : null}
               <button type="button" onClick={() => onRemove(message.id)} disabled={locked(message)}>{tr("取消")}</button>
             </div>

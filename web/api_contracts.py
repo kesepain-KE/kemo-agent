@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
-from run.scheduler import MAX_CRON_TIMEOUT_SECONDS
+from run.scheduler import CRON_RETRY_LIMITS, MAX_CRON_TIMEOUT_SECONDS
 
 
 class ResponseObject(BaseModel):
@@ -330,3 +330,7 @@ class CronBody(WriteBody):
     timeout: int | None = Field(default=None, ge=1, le=MAX_CRON_TIMEOUT_SECONDS)
     no_timeout: bool = False
     clear_timeout: bool = False
+    retry_max_retries: int | None = Field(default=None, ge=0, le=CRON_RETRY_LIMITS["retry_max_retries"][1])
+    retry_initial_seconds: int | None = Field(default=None, ge=1, le=CRON_RETRY_LIMITS["retry_initial_seconds"][1])
+    retry_max_seconds: int | None = Field(default=None, ge=1, le=CRON_RETRY_LIMITS["retry_max_seconds"][1])
+    retry_on_timeout: bool | None = None

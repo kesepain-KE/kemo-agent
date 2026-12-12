@@ -1,4 +1,5 @@
 import type { ChatItem, HistoryResponse, MediaArtifact } from '../types/api'
+import { packageReferencesFromHistory } from '../components/capabilityReferences'
 import { extractPlanSummary } from './planSummary'
 
 const HISTORY_PAGE_SIZE = 20
@@ -90,7 +91,11 @@ export function buildHistoryItems(
           planId })
       } else {
         result.push({ id: `history_${card.card_id}_user`, kind: 'message', role: 'user',
-          integrationNumber: round, content: message.content, attachments: message.attachments })
+          integrationNumber: round, content: message.content, attachments: message.attachments,
+          ...(message.capability_references?.length
+            ? { packageReferences: packageReferencesFromHistory(message.content, message.capability_references) }
+            : {}),
+        })
         if (selected?.task_plan_stage === 'creation' && selected.task_plan_id) {
           result.push({ id: `plan_creation_${selected.task_plan_id}`, kind: 'plan_creation', planId: selected.task_plan_id })
         }
@@ -189,7 +194,7 @@ export function buildHistoryItems(
       const usage = total?.usage ?? selected.usage
       result.push({
         id: `history_usage_${card.integration_id}`, kind: 'usage', planTotal: total ? true : undefined,
-        integrationId: card.integration_id, hasTodo: selected.has_todo, usage,
+        integrationId: card.integration_id, hasTodo: selected.has_todo, runStatus: selected.status, usage,
         elapsedMs: total?.elapsed_ms ?? selected.elapsed_ms, toolCalls: selected.tool_calls, round,
         providerRequestCount: usage.provider_request_count === undefined
           ? undefined

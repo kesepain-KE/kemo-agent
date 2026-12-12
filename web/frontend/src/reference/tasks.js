@@ -1,7 +1,9 @@
 import { t as tr } from '../i18n'
-import { LIVE_TASKS, h, pageHead, refreshPage, icon, statTile, $$, fill, Current, $, emptyState, makePager, Overlay, mutate, Api, makeSearchBox, statusBadge, fmtRelative, fmtDuration, toast, Store, append, readDetail, fmtDateTime, on, closeOverlays, renderMarkdownWithWidgets } from './shared.js'
+import { LIVE_TASKS, h, pageHead, refreshPage, icon, statTile, $$, fill, Current, $, emptyState, makePager, Overlay, mutate, Api, makeSearchBox, statusBadge, fmtRelative, fmtDuration, toast, Store, append, readDetail, fmtDateTime, renderMarkdownWithWidgets } from './shared.js'
 import { taskCleanupButton } from './taskCleanup.js'
-import { CRON_TIMEOUT_ERROR, MAX_CRON_TIMEOUT_SECONDS, cronTimeoutMode, cronTimeoutPatch } from '../cronTimeout'
+import { CRON_TYPE_LABEL, openCronDialog } from './cronEditor.js'
+
+export { CRON_TYPE_LABEL, openCronDialog }
 /* ============================================================================
    pages/tasks · 任务计划 / 定时任务 / 执行记录
    ========================================================================= */
@@ -283,7 +285,23 @@ export function openRevisionsDialog(plan) {
 
 /* ============================ 定时任务 ============================ */
 
-export const CRON_TYPE_LABEL = { once: '单次', daily: '每日', weekly: '每周', monthly: '每月', recurring: '周期' };
+const nextCronTime = task => task.status === 'retry_wait' ? task.retry_at : task.next_run_at;
+const beijingTime = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'short',
+});
+const retrySchedule = task => tr('第 {count} 次重试，预计 {time} 执行', {
+  count: (task.retry_attempts ?? 0) + 1, time: beijingTime.format(new Date(task.retry_at)),
+});
+
+function cronAttemptRows(attempts) {
+  return h('ol', attempts.map(attempt => h('li',
+    attempt.run_attempt ? tr('第 {count} 次执行', { count: attempt.run_attempt }) : null,
+    ' ', statusBadge(attempt.attempt_status || attempt.status), ' ', fmtDateTime(attempt.executed_at ?? attempt.updated_at),
+    attempt.failure_category && h('code', ' ', attempt.failure_category,
+      attempt.failure_code ? ' / ' + attempt.failure_code : ''),
+    attempt.next_retry_at && h('div.faint', tr('下次重试'), ' ', beijingTime.format(new Date(attempt.next_retry_at))),
+  )));
+}
 
 export function renderCronView(ctx) {
   let selectedId = ctx.viewState.cronId || LIVE_TASKS.cron_tasks[0]?.task_id;
@@ -303,10 +321,9 @@ export function renderCronView(ctx) {
     ));
     // 按下次执行时间排序；空的排到最后
     const sorted = LIVE_TASKS.cron_tasks.slice().sort((a, b) => {
-      if (!a.next_run_at && !b.next_run_at) return 0;
-      if (!a.next_run_at) return 1;
-      if (!b.next_run_at) return -1;
-      return new Date(a.next_run_at) - new Date(b.next_run_at);
+      const left = nextCronTime(a), right = nextCronTime(b);
+      if (!left || !right) return Number(!left) - Number(!right);
+      return new Date(left) - new Date(right);
     });
 
     sorted.forEach((t) => {
@@ -321,9 +338,11 @@ export function renderCronView(ctx) {
           h('div.entry-title', t.title),
           h('div.entry-meta',
             statusBadge(t.status),
+            t.last_failure?.retry_exhausted && h('span.badge.badge-danger', tr('重试耗尽')),
             h('span.badge.badge-outline', CRON_TYPE_LABEL[t.type] || t.type),
             !t.user_defined ? h('span.badge', '系统维护') : null,
-            h('span', t.next_run_at ? '下次 ' + fmtRelative(t.next_run_at).replace('后', '') : '无下次执行'),
+            h('span', t.status === 'retry_wait' && t.retry_at ? retrySchedule(t)
+              : t.next_run_at ? '下次 ' + fmtRelative(t.next_run_at).replace('后', '') : '无下次执行'),
           ),
         ),
       );
@@ -335,22 +354,24 @@ export function renderCronView(ctx) {
   const drawDetail = () => {
     fill(detailCol);
     const summary = LIVE_TASKS.cron_tasks.find((x) => x.task_id === selectedId);
-    const t = summary && {...summary, ...details.get(selectedId)};
+    const detail = details.get(selectedId);
+    const t = summary && {...summary, prompt: detail?.prompt, occurrences: detail?.occurrences};
     if (!t) { detailCol.appendChild(emptyState({ title: '选择一条定时任务', icon: 'clock' })); return; }
     if (t.user_defined && !details.has(selectedId) && !pending.has(selectedId)) {
       const id=selectedId; pending.add(id);
-      void readDetail(()=>Api.getCron(Store.user,id), result=>{
-        details.set(id,result.cron_task); if(selectedId===id)drawDetail();
-      });
+      void readDetail(() => Api.getCron(Store.user, id), result => {
+        details.set(id, result.cron_task);
+        if (ctx.active && selectedId === id) drawDetail();
+      }).finally(() => pending.delete(id));
     }
 
     const schedule = (() => {
       if (t.type === 'once') return fmtDateTime(t.next_run_at);
-      if (t.type === 'weekly') return `每周 ${(t.weekdays || []).map((d) => '日一二三四五六'[d % 7]).join('、')} ${t.time || ''}`;
-      if (t.type === 'monthly') return `每月 ${(t.month_days || []).join('、')} 日 ${t.time || ''}`;
+      const clocks = t.times?.join('、') || t.time || '';
+      if (t.type === 'weekly') return `每周 ${(t.weekdays || []).map((d) => '日一二三四五六'[d % 7]).join('、')} ${clocks}`;
+      if (t.type === 'monthly') return `每月 ${(t.month_days || []).join('、')} 日 ${clocks}`;
       if (t.type === 'recurring') return `每 ${Math.round((t.interval_seconds || 0) / 60)} 分钟`;
-      if (t.times && t.times.length) return `每日 ${t.times.join('、')}`;
-      return `每日 ${t.time || ''}`;
+      return `每日 ${clocks}`;
     })();
 
     const panel = h('div.editor-panel');
@@ -367,10 +388,16 @@ export function renderCronView(ctx) {
         h('div.desc-list',
           h('div.desc-row', h('span.desc-key', '调度'), h('span.desc-val', schedule)),
           h('div.desc-row', h('span.desc-key', '任务类型'), h('span.desc-val', CRON_TYPE_LABEL[t.type] || t.type)),
-          h('div.desc-row', h('span.desc-key', '下次执行'), h('span.desc-val', t.next_run_at ? fmtDateTime(t.next_run_at) : '—')),
+          h('div.desc-row', h('span.desc-key', '下次执行'), h('span.desc-val',
+            t.status === 'retry_wait' && t.retry_at ? retrySchedule(t) : t.next_run_at ? fmtDateTime(t.next_run_at) : '—')),
           h('div.desc-row', h('span.desc-key', '上次执行'), h('span.desc-val', t.latest_run_at ? fmtDateTime(t.latest_run_at) : '—')),
           t.user_defined && h('div.desc-row', h('span.desc-key', tr('单次执行时限')),
             h('span.desc-val', t.no_timeout ? tr('不限时') : t.timeout ? `${t.timeout} 秒` : tr('继承全局默认'))),
+          t.user_defined && h('div.desc-row', h('span.desc-key', tr('失败重试')),
+            h('span.desc-val', `${t.retry_attempts ?? 0} / ${t.retry_max_retries ?? 0}`,
+              t.last_failure?.retry_exhausted && h('span.badge.badge-danger', tr('重试耗尽')))),
+          t.last_failure && h('div.desc-row', h('span.desc-key', tr('最近失败类别')),
+            h('code.desc-val', [t.last_failure.category, t.last_failure.code].filter(Boolean).join(' / '))),
           h('div.desc-row', h('span.desc-key', '上次状态'), h('span.desc-val', statusBadge(t.last_state))),
           t.last_stop_reason && h('div.desc-row', h('span.desc-key', tr('上次停止原因')),
             h('span.desc-val', tr(({ timeout: '执行超时', cancelled: '已取消',
@@ -389,6 +416,24 @@ export function renderCronView(ctx) {
               h('div', '系统维护任务不通过网页回显内部 prompt，仅展示摘要信息。'),
             ),
         ),
+        t.occurrences?.length ? h('div',
+          h('div.doc-label', tr('按计划触发分组的执行记录')),
+          t.occurrences.map(group => {
+            const key = group.occurrence_id || group.attempts[0]?.id;
+            const expanded = ctx.viewState.openCronOccurrence === key;
+            const item = h('details',
+              h('summary', fmtDateTime(group.latest_at), ' · ', tr('{count} 次执行', { count: group.attempts.length })),
+              cronAttemptRows(group.attempts),
+            );
+            item.open = expanded;
+            item.addEventListener('toggle', () => {
+              if (!ctx.active || !item.isConnected) return;
+              if (item.open) ctx.viewState.openCronOccurrence = key;
+              else if (ctx.viewState.openCronOccurrence === key) ctx.viewState.openCronOccurrence = undefined;
+            });
+            return item;
+          }),
+        ) : null,
       ),
     ));
 
@@ -397,20 +442,36 @@ export function renderCronView(ctx) {
         ? h('button.btn.btn-ghost.btn-sm', { onclick: () => readDetail(() => Api.getCron(Store.user, t.task_id), result => openCronDialog(result.cron_task, ctx)) },
           h('span', { html: icon('edit', 'icon-sm') }), tr('编辑'))
         : null,
-      t.user_defined && ['failed', 'timed_out'].includes(t.status) ? h('button.btn.btn-outline.btn-sm', {
+      t.user_defined && (['failed', 'timed_out', 'cancelled'].includes(t.status) ||
+        t.type === 'once' && t.status === 'completed') ? h('button.btn.btn-outline.btn-sm', {
         onclick: () => {
-          if (t.type === 'once' && !t.next_run_at) {
+          if (t.type === 'once') {
             return readDetail(() => Api.getCron(Store.user, t.task_id), result => openCronDialog(result.cron_task, ctx, true));
           }
           return mutate(() => Api.updateCron(Store.user, t.task_id, {status:'enabled'}), '任务已重新启用');
         },
-      }, h('span', { html: icon('rotateCcw', 'icon-sm') }), t.type === 'once' && !t.next_run_at ? tr('重新排期') : tr('重新启用')) : null,
-      t.status === 'enabled' ? h('button.btn.btn-outline.btn-sm', {
+      }, h('span', { html: icon('rotateCcw', 'icon-sm') }), t.type === 'once' ? tr('重新排期') : tr('重新启用')) : null,
+      ['enabled', 'retry_wait'].includes(t.status) ? h('button.btn.btn-outline.btn-sm', {
         onclick: () => mutate(() => Api.updateCron(Store.user, t.task_id, {status:'paused'}), '定时任务已暂停'),
       }, h('span', { html: icon('pause', 'icon-sm') }), tr('暂停')) : null,
       t.status === 'paused' ? h('button.btn.btn-outline.btn-sm', {
-        onclick: () => mutate(() => Api.updateCron(Store.user, t.task_id, {status:'enabled'}), '定时任务已恢复'),
+        onclick: () => {
+          if (t.type === 'once' && (!t.next_run_at || new Date(t.next_run_at).getTime() <= Date.now())) {
+            return readDetail(() => Api.getCron(Store.user, t.task_id), result => openCronDialog(result.cron_task, ctx, true));
+          }
+          return mutate(() => Api.updateCron(Store.user, t.task_id, {status:'enabled'}), '定时任务已恢复');
+        },
       }, h('span', { html: icon('play', 'icon-sm') }), tr('恢复')) : null,
+      t.user_defined && ['running', 'retry_wait'].includes(t.status) && h('button.btn.btn-outline.btn-sm', {
+        onclick: async () => {
+          const ok = await Overlay.confirm({ title: tr('取消定时任务'), detail: t.title,
+            confirmLabel: tr('取消定时任务'), tone: 'danger' });
+          if (ok) await mutate(async () => {
+            const result = await Api.updateCron(Store.user, t.task_id, { status: 'cancelled' });
+            toast(tr(result.cancellation_requested ? '已请求取消，等待执行退出。' : '定时任务已取消。'), { kind: 'success' });
+          });
+        },
+      }, tr('取消定时任务')),
       h('div', { style: { flex: '1' } }),
       t.status !== 'running' && h('button.btn.btn-danger.btn-sm', {
         onclick: async () => {
@@ -434,256 +495,18 @@ export function renderCronView(ctx) {
 }
 
 /** 创建 / 编辑定时任务对话框 */
-export function openCronDialog(task, ctx, reenable = false) {
-  const isEdit = !!task;
-  const model = {
-    title: task?.title || '',
-    prompt: task?.prompt || '',
-    type: task?.type || 'daily',
-    time: task?.time || '03:30',
-    times: [...(task?.times || [])],
-    weekdays: task?.weekdays || [],
-    month_days: task?.month_days || [],
-    interval_seconds: task?.interval_seconds || 3600,
-    next_run_at: task?.next_run_at
-      ? new Date(new Date(task.next_run_at).getTime() + 8 * 3600 * 1000).toISOString().slice(0, 19)
-      : '',
-    start_date: task?.start_date || '',
-    end_date: task?.end_date || '',
-    max_runs: task?.max_runs ?? '',
-    timeoutMode: cronTimeoutMode(task),
-    timeout: task?.timeout?.toString() || '',
-  };
-
-  const body = h('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--s-4)' } });
-
-  const titleField = h('div.field',
-    h('label.field-label', '任务名称', h('span', { style: { color: 'var(--danger)' } }, '*')),
-    h('input.input', { 'aria-label': '任务名称', required: true, placeholder: '例如：每日运行日志汇总', value: model.title, oninput: (e) => { model.title = e.target.value; validate(); } }),
-  );
-
-  const promptField = h('div.field',
-    h('label.field-label', '执行内容', h('span', '*')),
-    h('textarea.textarea', { 'aria-label': '执行内容', required: true, rows: 3, placeholder: '定时触发时要执行的自然语言指令…', oninput: (e) => { model.prompt = e.target.value; validate(); } }),
-  );
-  promptField.querySelector('textarea').value = model.prompt;
-
-  /* 调度类型选择 */
-  const typeRow = h('div.field',
-    h('label.field-label', '调度类型'),
-    h('div.segments', ['once', 'daily', 'weekly', 'monthly', 'recurring'].map((tp) =>
-      h('button.segment' + (tp === model.type ? '.is-active' : ''), {
-        onclick: (ev) => {
-          model.type = tp;
-          $$('.segment', ev.currentTarget.parentElement).forEach((x) => x.classList.remove('is-active'));
-          ev.currentTarget.classList.add('is-active');
-          drawSchedule();
-          validate();
-        },
-      }, CRON_TYPE_LABEL[tp]),
-    )),
-  );
-
-  const scheduleHost = h('div');
-  const errorHost = h('div', { style: { display: 'none' } });
-
-  function drawSchedule() {
-    fill(scheduleHost);
-    const fields = [];
-
-    if (model.type === 'once') {
-      fields.push(h('div.field',
-        h('label.field-label', '执行时刻'),
-        h('input.input', { 'aria-label': '执行时刻', type: 'datetime-local', step: '1', value: model.next_run_at, oninput: (e) => { model.next_run_at = e.target.value; validate(); } }),
-        h('div.field-hint', '带时区时刻，按北京时间（+08:00）填写。'),
-      ));
-    }
-    if (['daily', 'weekly', 'monthly'].includes(model.type)) {
-      fields.push(h('div.field',
-        h('label.field-label', '执行时刻'),
-        h('div', { style: { display: 'flex', gap: 'var(--s-2)' } },
-          (model.times.length ? model.times : [model.time]).map((clock, index) =>
-            h('input.input', { 'aria-label': model.times.length ? `执行时刻 ${index + 1}` : '执行时刻',
-              type: 'time', step: '60', value: clock, oninput: (e) => {
-                if (model.times.length) model.times[index] = e.target.value;
-                else model.time = e.target.value;
-                validate();
-              } }),
-          ),
-        ),
-        h('div.field-hint', '按北京时间填写，精确到分钟。'),
-      ));
-    }
-    if (model.type === 'weekly') {
-      fields.push(h('div.field',
-        h('label.field-label', '星期'),
-        h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
-          [1, 2, 3, 4, 5, 6, 7].map((d) => {
-            const on = model.weekdays.includes(d);
-            const b = h('button.chip' + (on ? '.is-active' : ''), {
-              onclick: () => {
-                if (model.weekdays.includes(d)) model.weekdays = model.weekdays.filter((x) => x !== d);
-                else model.weekdays = [...model.weekdays, d].sort((a, b2) => a - b2);
-                b.classList.toggle('is-active');
-                validate();
-              },
-            }, '周' + '日一二三四五六'[d % 7]);
-            return b;
-          }),
-        ),
-        h('div.field-hint', 'weekdays 取值 1–7，必须升序且无重复。'),
-      ));
-    }
-    if (model.type === 'monthly') {
-      fields.push(h('div.field',
-        h('label.field-label', '日期'),
-        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(10, 1fr)', gap: '4px' } },
-          Array.from({ length: 31 }, (_, i) => i + 1).map((d) => {
-            const on = model.month_days.includes(d);
-            const b = h('button', {
-              style: {
-                padding: '4px 0', borderRadius: 'var(--r-xs)', fontSize: 'var(--t-2xs)',
-                fontVariantNumeric: 'tabular-nums',
-                background: on ? 'var(--accent-soft)' : 'var(--bg-inset)',
-                color: on ? 'var(--accent-text)' : 'var(--text-tertiary)',
-                border: '1px solid ' + (on ? 'transparent' : 'var(--border-subtle)'),
-                fontWeight: on ? '640' : '500',
-              },
-              onclick: () => {
-                if (model.month_days.includes(d)) model.month_days = model.month_days.filter((x) => x !== d);
-                else model.month_days = [...model.month_days, d].sort((a, b2) => a - b2);
-                b.style.background = model.month_days.includes(d) ? 'var(--accent-soft)' : 'var(--bg-inset)';
-                b.style.color = model.month_days.includes(d) ? 'var(--accent-text)' : 'var(--text-tertiary)';
-                b.style.border = '1px solid ' + (model.month_days.includes(d) ? 'transparent' : 'var(--border-subtle)');
-                validate();
-              },
-            }, String(d));
-            return b;
-          }),
-        ),
-        h('div.field-hint', 'month_days 取值 1–31，升序无重复。'),
-      ));
-    }
-    if (model.type === 'recurring') {
-      fields.push(h('div.field',
-        h('label.field-label', '间隔（秒）'),
-        h('input.input', { type: 'number', min: 60, value: model.interval_seconds, oninput: (e) => { model.interval_seconds = Number(e.target.value); validate(); } }),
-        h('div.field-hint', 'Web 层要求整数且 ≥ 60 秒，核心底层更宽但界面按 60 约束。'),
-      ));
-    }
-
-    if (['daily', 'weekly', 'monthly'].includes(model.type)) {
-      fields.push(h('div.form-grid', { style: { gridTemplateColumns: '1fr 1fr' } },
-        h('div.field', h('label.field-label', '生效开始日期'), h('input.input', { type: 'date', value: model.start_date, oninput: (e) => { model.start_date = e.target.value; validate(); } })),
-        h('div.field', h('label.field-label', '生效结束日期'), h('input.input', { type: 'date', value: model.end_date, oninput: (e) => { model.end_date = e.target.value; validate(); } })),
-      ));
-    }
-
-    if (model.type !== 'once') fields.push(h('div.field',
-      h('label.field-label', '最大执行次数'),
-      h('input.input', { type: 'number', min: 1, placeholder: '留空表示不限', value: model.max_runs, oninput: (e) => { model.max_runs = e.target.value; validate(); } }),
-      h('div.field-hint', '可空或 ≥1 的整数，不能是布尔值。'),
-    ));
-
-    scheduleHost.append(...fields);
-  }
-
-  let modal = null;   // validate() 会读取它做按钮禁用，必须先声明
-
-  function validate() {
-    const errs = [];
-    if (!model.title.trim()) errs.push('任务名称不能为空');
-    if (!model.prompt.trim()) errs.push('执行内容不能为空');
-    const terminalOnce = !reenable && task?.type === 'once' && ['completed', 'cancelled', 'timed_out'].includes(task.status);
-    if (model.type === 'once' && !model.next_run_at && !terminalOnce) errs.push('请选择执行时刻');
-    if (['daily', 'weekly', 'monthly'].includes(model.type)) {
-      const clocks = model.times.length ? model.times : [model.time];
-      if (clocks.some(clock => !/^([01]\d|2[0-3]):[0-5]\d$/.test(clock))) errs.push('执行时刻必须是 HH:MM');
-      if (new Set(clocks).size !== clocks.length) errs.push('执行时刻不能重复');
-    }
-    if (model.type === 'weekly' && !model.weekdays.length) errs.push('每周任务必须选择至少一个星期');
-    if (model.type === 'monthly' && !model.month_days.length) errs.push('每月任务必须选择至少一个日期');
-    if (model.type === 'recurring' && (!Number.isInteger(model.interval_seconds) || model.interval_seconds < 60)) {
-      errs.push('间隔必须是 ≥60 的整数秒');
-    }
-    if (['daily', 'weekly', 'monthly'].includes(model.type) && model.start_date && model.end_date && model.start_date > model.end_date) errs.push('开始日期不能晚于结束日期');
-    if (model.type !== 'once' && model.max_runs !== '' && (!Number.isInteger(Number(model.max_runs)) || Number(model.max_runs) < 1)) {
-      errs.push('最大执行次数必须是 ≥1 的整数');
-    }
-    if (cronTimeoutPatch(model.timeoutMode, model.timeout, task) === null) errs.push(tr(CRON_TIMEOUT_ERROR));
-
-    if (errs.length) {
-      fill(errorHost, h('div.banner.banner-danger',
-        h('span', { html: icon('alertCircle') }),
-        h('div', errs.map((e) => h('div', e))),
-      ));
-      errorHost.style.display = 'block';
-    } else {
-      errorHost.style.display = 'none';
-    }
-    const btn = modal ? modal.overlay.querySelector('.btn-primary') : null;
-    if (btn) btn.disabled = errs.length > 0;
-    return errs.length === 0;
-  }
-
-  const timeoutInput = h('div', { hidden: model.timeoutMode !== 'custom' }, h('label.field',
-    h('span.field-label', tr('时限秒数')),
-    h('input.input', { type: 'number', min: 1, max: MAX_CRON_TIMEOUT_SECONDS, step: 1, value: model.timeout,
-      oninput: (e) => { model.timeout = e.target.value; validate(); } }),
-  ));
-  const timeoutMode = h('select.input', {
-    onchange: (e) => {
-      model.timeoutMode = e.target.value;
-      timeoutInput.hidden = model.timeoutMode !== 'custom';
-      validate();
-    },
-  }, h('option', { value: 'inherit' }, tr('继承全局默认')),
-  h('option', { value: 'custom' }, tr('自定义时限')),
-  h('option', { value: 'unlimited' }, tr('不限时')));
-  timeoutMode.value = model.timeoutMode;
-  body.append(titleField, promptField, typeRow, scheduleHost,
-    h('label.field', h('span.field-label', tr('单次执行时限')), timeoutMode), timeoutInput, errorHost);
-  drawSchedule();
-  validate();
-
-  modal = Overlay.modal({
-    title: reenable ? tr('重新排期') : isEdit ? '编辑定时任务' : '创建定时任务',
-    sub: isEdit ? task.task_id : '提交后由服务端重算 next_run_at',
-    body,
-    size: 'lg',
-    foot: [
-      h('button.btn.btn-ghost', { onclick: () => Overlay.stack[Overlay.stack.length - 1].close() }, tr('取消')),
-      h('button.btn.btn-primary', {
-        onclick: () => {
-          if (!validate()) return;
-          const payload = {title: model.title.trim(), prompt: model.prompt.trim(), type: model.type};
-          if (!isEdit || reenable) payload.status = 'enabled';
-          if (model.type === 'once' && model.next_run_at) {
-            payload.next_run_at = model.next_run_at.slice(0, 19) + (model.next_run_at.length === 16 ? ':00' : '') + '+08:00';
-          }
-          if (['daily','weekly','monthly'].includes(model.type)) {
-            if (model.times.length) payload.times = [...model.times].sort(); else payload.time = model.time;
-            payload.start_date = model.start_date || null; payload.end_date = model.end_date || null;
-          }
-          if (model.type === 'weekly') payload.weekdays = model.weekdays;
-          if (model.type === 'monthly') payload.month_days = model.month_days;
-          if (model.type === 'recurring') payload.interval_seconds = model.interval_seconds;
-          if (model.type !== 'once') payload.max_runs = model.max_runs === '' ? null : Number(model.max_runs);
-          Object.assign(payload, cronTimeoutPatch(model.timeoutMode, model.timeout, task));
-          void mutate(() => isEdit ? Api.updateCron(Store.user, task.task_id, payload) : Api.createCron(Store.user, payload),
-            isEdit ? '定时任务已更新' : '定时任务已创建', () => closeOverlays());
-
-        },
-      }, reenable ? tr('保存并启用') : isEdit ? '保存修改' : '创建任务'),
-    ],
-  });
-  validate();
-}
-
 /* ============================ 执行记录 ============================ */
 
 export function renderExecutionsView() {
-  let selectedId = Current.viewState.executionId || LIVE_TASKS.executions[0]?.record_id;
+  const groups = new Map();
+  for (const record of LIVE_TASKS.executions.slice().sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at))) {
+    const key = record.kind === 'cron' && record.occurrence_id
+      ? `cron:${record.task_id}:${record.occurrence_id}` : record.record_id;
+    if (groups.has(key)) groups.get(key).push(record);
+    else groups.set(key, [record]);
+  }
+  let selectedId = [...groups].find(([, rows]) => rows.some(row => row.record_id === Current.viewState.executionId))?.[0]
+    ?? groups.keys().next().value;
   const wrap = h('div.split.task-hub-split');
   const listCol = h('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--s-2)' } });
   const detailCol = h('div');
@@ -710,9 +533,10 @@ export function renderExecutionsView() {
       ),
     ));
 
-    LIVE_TASKS.executions.slice().sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at)).forEach((ex) => {
-      const el = h('div.entry' + (ex.record_id === selectedId ? '.is-active' : ''), {
-        onclick: () => { selectedId = ex.record_id; Current.viewState.executionId=selectedId; drawList(); drawDetail(); },
+    for (const [key, rows] of groups) {
+      const ex = rows[0];
+      const el = h('div.entry' + (key === selectedId ? '.is-active' : ''), {
+        onclick: () => { selectedId = key; Current.viewState.executionId = ex.record_id; drawList(); drawDetail(); },
         dataset: { text: (ex.title + ex.task_id).toLowerCase(), kind: ex.kind },
       },
         h('div.entry-icon' + (ex.status === 'completed' ? '.success' : ex.status === 'failed' ? '.warning' : ''), {
@@ -723,19 +547,21 @@ export function renderExecutionsView() {
           h('div.entry-meta',
             statusBadge(ex.status),
             h('span', ex.kind === 'cron' ? '定时调度' : '计划步骤'),
+            rows.length > 1 ? h('span', tr('{count} 次执行', { count: rows.length })) : null,
             ex.duration_ms ? h('span', fmtDuration(ex.duration_ms)) : null,
             h('span', fmtRelative(ex.updated_at)),
           ),
         ),
       );
       listCol.appendChild(el);
-    });
+    }
     paginateTasks(listCol, 'executions');
   };
 
   const drawDetail = () => {
     fill(detailCol);
-    const ex = LIVE_TASKS.executions.find((x) => x.record_id === selectedId);
+    const attempts = groups.get(selectedId);
+    const ex = attempts?.[0];
     if (!ex) { detailCol.appendChild(emptyState({ title: '选择一条执行记录', desc: '点击左侧记录查看只读详情。', icon: 'list' })); return; }
 
     detailCol.appendChild(h('div.editor-panel',
@@ -752,7 +578,11 @@ export function renderExecutionsView() {
           h('div.desc-row', h('span.desc-key', '执行时间'), h('span.desc-val', fmtDateTime(ex.updated_at))),
           h('div.desc-row', h('span.desc-key', '记录来源'), h('span.desc-val', ex.user_defined ? '用户创建' : '系统维护')),
         ),
-        ex.error ? h('div', { style: { marginTop: 'var(--s-4)' } },
+        ex.occurrence_id ? h('div', { style: { marginTop: 'var(--s-4)' } },
+          h('div.doc-label', tr('按计划触发分组的执行记录')),
+          cronAttemptRows(attempts.slice().sort((a, b) => a.run_attempt - b.run_attempt)),
+        ) : null,
+        ex.error && !ex.occurrence_id ? h('div', { style: { marginTop: 'var(--s-4)' } },
           h('div.doc-label', { style: { marginBottom: '6px' } }, '错误信息'),
           h('div.tool-pre.is-error', typeof ex.error === 'string' ? ex.error : JSON.stringify(ex.error,null,2)),
         ) : null,

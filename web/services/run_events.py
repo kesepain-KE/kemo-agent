@@ -25,6 +25,7 @@ class RunEventJournal:
         self.cursor = 0
         self.history_seq = 0
         self.snapshot_events = []
+        self.context_window = None
         self.handoff_choices = {}
         self.snapshot_size = 0
         self.snapshot_incomplete = False
@@ -58,7 +59,10 @@ class RunEventJournal:
             # Tool cards are already durable before their events are published.
             # The snapshot only adds progress since the durable card watermark.
             durable_tool = history_seq and event.type in {"tool_call_start", "tool_call_result"}
-            if event.type == "guidance_handoff":
+            if event.type == "context_window":
+                # The latest window is live state, independent of the history watermark.
+                self.context_window = value
+            elif event.type == "guidance_handoff":
                 # Confirmation is live control state, not a history delta.
                 # Saving another tool's result must not erase this choice.
                 execution_id = event.metadata.get("execution_id")
@@ -92,6 +96,7 @@ class RunEventJournal:
                 event.metadata.get("retryable") and event.metadata.get("committed") is False
             ):
                 self.closed = True
+                self.context_window = None
                 self.handoff_choices.clear()
                 self.terminal = {**value, "metadata": {
                     key: data for key, data in value.get("metadata", {}).items()
@@ -112,10 +117,11 @@ class RunEventJournal:
 
     def snapshot(self):
         with self.condition:
+            windows = [self.context_window] if self.context_window is not None else []
             return {
                 "cursor": self.cursor, "history_seq": self.history_seq,
                 "events": copy.deepcopy(sorted(
-                    [*self.snapshot_events, *self.handoff_choices.values()],
+                    [*self.snapshot_events, *windows, *self.handoff_choices.values()],
                     key=lambda value: value["metadata"]["web_event_seq"],
                 )),
                 "snapshot_incomplete": self.snapshot_incomplete, "finished": self.closed,
@@ -155,6 +161,9 @@ def publish_run_event(service, active, event):
                 row = db.execute("SELECT last_seq FROM card_sessions WHERE session_key=?",
                                  (session_key(active.source, active.session_id),)).fetchone() if db else None
                 history_seq = row["last_seq"] if row else 0
+    if event.type in {"context_window", "done", "error"}:
+        key = (active.user, active.source, active.session_id)
+        service._overview_cache.invalidate(lambda candidate: candidate == key)
     return active.journal.publish(event, history_seq=history_seq)
 
 

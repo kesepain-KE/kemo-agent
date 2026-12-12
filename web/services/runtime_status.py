@@ -11,6 +11,7 @@ from pathlib import Path
 
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from cron.history import retry_statistics
 
 from run.context import context_status
 from run.cards import CardStore
@@ -146,10 +147,14 @@ class RuntimeStatusServiceMixin:
             "capability_unknown": value["capability_unknown"],
             "compression_ratio": status["policy"]["compression_ratio"],
             "compression_target_tokens": value["compression_target_tokens"],
+            "context_policy": value["context_policy"],
             "percent": round(100 * used / window, 4), "cards_active": value["cards_active"],
             "last_seq": value["last_seq"], "view_epoch": value["view_epoch"],
             "active_integrations": active_integrations,
         }
+        if live_window := status.get("live_window"):
+            snapshot = {**live_window, "active_integrations": active_integrations}
+            used = snapshot["total_tokens"]
         return {"selected": bool(session_id), "available": not session_id or bool(record),
                 "engine": "cardstream", "used_tokens": used, "max_tokens": capacity,
                 "percent": round(100 * used / capacity, 4), "active_integrations": active_integrations,
@@ -237,6 +242,8 @@ class RuntimeStatusServiceMixin:
             "executions": executions[:100],
             "tracking": "execution_log" if log_available else "task_state",
             "pending_confirmation_count": pending_confirmation_count,
+            "user_retry_stats": retry_statistics([item for item in structured if item.get("occurrence_id")])
+            if log_available else None,
         }
 
     def runtime_status(

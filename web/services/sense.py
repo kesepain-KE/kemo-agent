@@ -21,6 +21,7 @@ from run.extensions import module_update_timeout, record_module_health, run_modu
 from run.config import INJECTION_MODE, parse_prompt_settings
 from run.config import load_prompt_source_registry
 from run.config import MainAgentSourcePolicy
+from store.runtime.bindings import manual_change
 from web.errors import InvalidRequestError, NotFoundError, WebServiceError
 from web.services._paths import _reject_tree_links
 from web.services.module_panels import (
@@ -280,16 +281,17 @@ class SenseServiceMixin:
         _reject_tree_links(target)
         relative_path = target.relative_to(self.root).as_posix()
         tombstone = target.parent / f".{logical_name}.{uuid.uuid4().hex}.deleting"
-        try:
-            os.replace(target, tombstone)
-            shutil.rmtree(tombstone)
-        except OSError as exc:
-            if tombstone.exists() and not target.exists():
-                try:
-                    os.replace(tombstone, target)
-                except OSError:
-                    pass
-            raise WebServiceError(f"感知模块删除失败：{logical_name}") from exc
+        with manual_change(self.root, target):
+            try:
+                os.replace(target, tombstone)
+                shutil.rmtree(tombstone)
+            except OSError as exc:
+                if tombstone.exists() and not target.exists():
+                    try:
+                        os.replace(tombstone, target)
+                    except OSError:
+                        pass
+                raise WebServiceError(f"感知模块删除失败：{logical_name}") from exc
         return {
             "user": name,
             "module": logical_name,

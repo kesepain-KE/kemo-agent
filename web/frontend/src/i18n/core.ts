@@ -2,6 +2,17 @@
  * Only first-party UI literals belong here. User/model content is never looked up.
  */
 export const coreMessages = `
+表格|Table|Tabla|Tableau|Tabelle|Tabela|Таблица|表|표
+脚注|Footnotes|Notas al pie|Notes de bas de page|Fußnoten|Notas de rodapé|Сноски|脚注|각주
+返回正文|Back to text|Volver al texto|Retour au texte|Zurück zum Text|Voltar ao texto|Вернуться к тексту|本文に戻る|본문으로 돌아가기
+注记|Note|Nota|Note|Hinweis|Nota|Примечание|注記|참고
+提示|Tip|Consejo|Astuce|Tipp|Dica|Совет|ヒント|팁
+重要|Important|Importante|Important|Wichtig|Importante|Важно|重要|중요
+警告|Warning|Advertencia|Avertissement|Warnung|Aviso|Предупреждение|警告|경고
+谨慎|Caution|Precaución|Prudence|Vorsicht|Cuidado|Осторожно|注意|주의
+函数图像|Function plot|Gráfica de una función|Graphique de fonction|Funktionsgraph|Gráfico de função|График функции|関数グラフ|함수 그래프
+函数曲线|Function curve|Curva de la función|Courbe de la fonction|Funktionskurve|Curva da função|Кривая функции|関数の曲線|함수 곡선
+重置参数|Reset parameters|Restablecer parámetros|Réinitialiser les paramètres|Parameter zurücksetzen|Redefinir parâmetros|Сбросить параметры|パラメータをリセット|매개변수 초기화
 对话|Chat|Chat|Discussion|Chat|Conversa|Чат|チャット|대화
 任务中枢|Task hub|Centro de tareas|Centre de tâches|Aufgabenübersicht|Central de tarefas|Центр задач|タスク管理|작업 허브
 知识库|Knowledge|Conocimiento|Connaissances|Wissensdatenbank|Conhecimento|База знаний|ナレッジ|지식 베이스

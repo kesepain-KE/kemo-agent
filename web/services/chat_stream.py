@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import logging
 import queue
 import threading
 import time
@@ -48,6 +49,7 @@ def stream_chat(
     run_id: Any = "",
     content: Any = None,
     uploaded_files: Any = None,
+    capability_references: Any = None,
     task_plan_id: str = "",
     task_plan_mode: str = "",
     source: Any = "web",
@@ -107,6 +109,35 @@ def stream_chat(
             name, normalized_client, source=normalized_source
         ),
     }
+    if capability_references:
+        from store.runtime import references
+        try:
+            if normalized_source != "web" or task_plan_id:
+                raise InvalidRequestError("结构化能力包引用仅支持网页普通对话")
+            task_id = f"main-task-{uuid.uuid4().hex}"
+            integration, snapshots = references.acquire(
+                service.market, name, normalized_source, normalized_session, normalized_run_id, task_id,
+                capability_references, cancel_event=cancel_event,
+            )
+        except BaseException:
+            with service._active_runs_lock:
+                service._active_runs.pop(normalized_run_id, None)
+            gate.release()
+            raise
+        request.update(_agent_root_task_id=task_id, _reference_integration_id=integration,
+                       _package_reference_snapshots=snapshots, _user_metadata={
+                           "capability_references": [references.public_snapshot(row) for row in snapshots],
+                       })
+
+        def finish_references():
+            try:
+                references.worker_finished(service.market.state, name, normalized_run_id)
+            except Exception:
+                logging.getLogger(__name__).exception("未能结算能力包占用：%s", normalized_run_id)
+            finally:
+                if on_finish:
+                    on_finish()
+        active.on_finish = finish_references
     if task_plan_id:
         request["_task_plan_id"] = task_plan_id
         request["_task_plan_mode"] = task_plan_mode or "agent_managed"
@@ -213,6 +244,8 @@ def stream_chat(
         with service._active_runs_lock:
             service._active_runs.pop(normalized_run_id, None)
         gate.release()
+        if capability_references and active.on_finish:
+            active.on_finish()
         raise
 
     def release_consumer() -> None:

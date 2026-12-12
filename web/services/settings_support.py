@@ -122,6 +122,14 @@ def _is_sensitive_key(key: str) -> bool:
     return lowered in _SENSITIVE_CONFIG_KEYS or lowered.endswith("_secret")
 
 
+def config_has_path(value: dict[str, Any], dotted: str) -> bool:
+    current: Any = value
+    for part in dotted.split("."):
+        if not isinstance(current, dict) or part not in current:
+            return False
+        current = current[part]
+    return True
+
 def _redact_config(value: Any, path: tuple[str, ...] = ()) -> tuple[Any, list[str]]:
     if isinstance(value, dict):
         result: dict[str, Any] = {}
@@ -213,6 +221,10 @@ def validate_settings_patch(config: dict[str, Any], changes: dict[str, Any], *, 
                     raise ValueError(f"{path} 只允许 read、write、delete、external 数组")
 
     check(changes)
+    agent_changes = changes.get("agents")
+    if (isinstance(agent_changes, dict) and agent_changes.get("context_compression_mode") == "soft_limit"
+            and (config.get("agents") or {}).get("max_active_context_tokens") == 0):
+        raise ValueError("手动软上限必须大于 0")
     if "memory" in changes:
         memory_domain_rules(config)
         memory_extraction_mode(config)

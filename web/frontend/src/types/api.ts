@@ -22,6 +22,7 @@ export * from './api/modulePanelTypes'
 // interface ExpandsResponse
 
 import type { PlanSummary } from './api/taskTypes'
+import type { ContextCompressionPolicy } from './api/runtimeTypes'
 
 import type { ReasoningEffort } from '../reasoningEffort'
 
@@ -164,7 +165,17 @@ export interface SessionReopenResponse {
   session: SessionSummary
 }
 
+export interface PackageReferenceIdentity {
+  binding_id: string
+  binding_revision: number
+  source_id: string
+  package_id: string
+  version: string
+  client_reference_id: string
+}
+
 export interface HistoryMessage {
+  capability_references?: PackageReferenceIdentity[]
   seq?: number
   card_id?: string
   integration_id?: string
@@ -929,7 +940,8 @@ export interface OverviewResponse {
       capacity_tokens: number
       input_limit_source?: 'max_input_tokens' | 'context_window' | 'configuration'
       input_limit_tokens?: number
-      compression_threshold?: number
+      compression_threshold?: number | null
+      context_policy?: ContextCompressionPolicy
       context_window_tokens?: number
       context_window_source?: 'model' | 'configuration'
       output_reserve_tokens?: number
@@ -987,7 +999,8 @@ export interface OverviewResponse {
     capacity_tokens: number
     input_limit_source?: 'max_input_tokens' | 'context_window' | 'configuration'
     input_limit_tokens?: number
-    compression_threshold?: number
+    compression_threshold?: number | null
+    context_policy?: ContextCompressionPolicy
     context_window_tokens?: number
     context_window_source?: 'model' | 'configuration'
     output_reserve_tokens?: number
@@ -1039,7 +1052,7 @@ export type GuidanceHandoffAction = 'background' | 'stop' | 'wait'
 
 export type ChatItem =
   | { id: string; kind: 'subagent_progress'; callId: string; agent: string; status: string; iteration: number; toolName: string; toolCount: number; nextAttempt: number; heartbeatSeconds?: number }
-  | { id: string; kind: 'message'; role: 'user' | 'assistant'; content: string; level?: 'initial' | 'guidance' | 'interim' | 'final'; providerItemId?: string; providerResponseId?: string; integrationNumber?: number; attachments?: InputAttachment[]; streaming?: boolean; edited?: boolean; originalContent?: string }
+  | { id: string; kind: 'message'; role: 'user' | 'assistant'; content: string; level?: 'initial' | 'guidance' | 'interim' | 'final'; providerItemId?: string; providerResponseId?: string; integrationNumber?: number; attachments?: InputAttachment[]; packageReferences?: import('../store/chatDrafts').DraftPackageReference[]; streaming?: boolean; edited?: boolean; originalContent?: string }
   | { id: string; kind: 'execution_marker'; planId: string; integrationNumber?: number }
   | { id: string; kind: 'plan_creation'; planId: string }
   | { id: string; kind: 'context_compression'; runId: string; status: 'started' | 'ready' | 'failed'; trigger: string; historyTokensBefore: number; historyTokensAfter: number; absorbedCards: number; content: string }
@@ -1062,7 +1075,7 @@ export type ChatItem =
       elapsedMs?: number
       mediaInputs?: NativeMediaInput[]
     }
-  | { id: string; kind: 'usage'; integrationId?: string; hasTodo?: boolean; usage: Record<string, unknown>; elapsedMs?: number; round?: number; toolCalls?: number; providerRequestCount?: number; planTotal?: true }
+  | { id: string; kind: 'usage'; integrationId?: string; hasTodo?: boolean; runStatus?: string; usage: Record<string, unknown>; elapsedMs?: number; round?: number; toolCalls?: number; providerRequestCount?: number; planTotal?: true }
   | { id: string; kind: 'task_plan'; plan: PlanSummary; presentation?: 'record' | 'reference' }
   | { id: string; kind: 'guidance'; content: string; status: 'submitting' | 'queued' | 'accepted' | 'completed' | 'not_applied' | 'error'; guidanceId?: string; mode?: GuidanceMode; attachments?: InputAttachment[]; finalized?: boolean }
   | {

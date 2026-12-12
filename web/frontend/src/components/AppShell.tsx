@@ -765,7 +765,7 @@ export function AppShell() {
   const runtimeInputLimit = contextAvailable ? contextTokens?.input_limit_tokens : undefined
   const runtimeThreshold = contextAvailable ? contextTokens?.compression_threshold : undefined
   const runtimeInputPercent = runtimeInputLimit ? contextTotal * 100 / runtimeInputLimit : 0
-  const runtimeTriggerPercent = runtimeInputLimit && runtimeThreshold !== undefined
+  const runtimeTriggerPercent = runtimeInputLimit && runtimeThreshold != null
     ? runtimeThreshold * 100 / runtimeInputLimit : undefined
   const runtimeCompressionPercent = !contextAvailable || contextTokens?.compression_ratio === undefined
     ? undefined : contextTokens.compression_ratio * 100
@@ -935,7 +935,7 @@ export function AppShell() {
                       <span style={{ width: `${Math.min(100, runtimeInputPercent)}%` }} />
                       {runtimeTriggerPercent !== undefined && <i style={{ left: `${Math.min(100, runtimeTriggerPercent)}%` }} aria-hidden="true" />}
                     </div>
-                    <div className={modelStyles.usageHint}><span>{runtimeInputPercent.toFixed(1)}% · 按有效输入计算</span><span>{runtimeThreshold === undefined ? '—' : contextTotal >= runtimeThreshold ? '已到压缩阈值' : `距阈值 ${formatRuntimeTokens(runtimeThreshold - contextTotal)}`}</span></div>
+                    <div className={modelStyles.usageHint}><span>{runtimeInputPercent.toFixed(1)}% · 按有效输入计算</span><span>{runtimeThreshold === null ? tr('软压缩暂缓') : runtimeThreshold === undefined ? '—' : contextTotal >= runtimeThreshold ? '已到压缩阈值' : `距阈值 ${formatRuntimeTokens(runtimeThreshold - contextTotal)}`}</span></div>
                   </div> : <p className={modelStyles.notice}>上下文参数暂不可用</p>}
                   <dl className={modelStyles.details}>
                     <div><dt>模型声明窗口</dt><dd>{contextAvailable && contextTokens?.context_window_source === 'model' ? formatRuntimeTokens(contextTokens.context_window_tokens) : '未声明'}</dd></div>
@@ -1014,7 +1014,7 @@ export function AppShell() {
               <div className="context-metric emphasized"><span>当前总占用</span><strong>{contextAvailable ? formatTokens(contextTokens?.total_tokens ?? 0) : '—'}</strong><small>Token</small></div>
               <div className="context-metric"><span>容量上限</span><strong>{contextLimit ? formatTokens(contextLimit) : '—'}</strong><small>配置窗口 · Token</small></div>
               <div className="context-metric"><span>有效输入上限</span><strong>{contextTokens?.input_limit_tokens ? formatTokens(contextTokens.input_limit_tokens) : '—'}</strong><small>{contextTokens?.input_limit_source === 'max_input_tokens' ? '模型输入上限 · Token' : contextTokens?.input_limit_source === 'context_window' ? '模型窗口 · Token' : '配置兜底 · Token'}</small></div>
-              <div className="context-metric"><span>自动压缩阈值</span><strong>{contextTokens?.compression_threshold ? formatTokens(contextTokens.compression_threshold) : '—'}</strong><small>Token</small></div>
+              <div className="context-metric"><span>{tr('压缩阈值')}</span><strong>{runtimeThreshold == null ? '—' : formatTokens(runtimeThreshold)}</strong><small>{runtimeThreshold === null ? tr('软压缩暂缓') : 'Token'}</small></div>
               <div className="context-metric"><span>{tr('Token 总命中率')}</span><strong>{sessionId && overview?.session_id === sessionId ? cacheHitRate : '—'}</strong><small>{tr('当前对话空间累计')}</small></div>
             </div>
             <div className="context-capacity"><div><span>上下文容量</span><strong>{contextAvailable ? `${Number(contextTokens?.percent ?? 0).toFixed(2)}%` : '—'}</strong></div><span className="context-capacity-track"><i style={{ width: `${contextAvailable ? contextTokens?.percent ?? 0 : 0}%` }} /></span></div>

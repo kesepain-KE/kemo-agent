@@ -109,7 +109,7 @@ def _artifacts(service, user, values):
 
 def _user_message(service, user, row, number, payload):
     metadata = payload.get("metadata") or {}
-    return {
+    result = {
         "integration_id": row["integration_id"], "seq": row["seq"], "card_id": row["card_id"],
         "level": row["raw_level"], "integration_number": number, "role": "user",
         "content": str(payload.get("text") or ""),
@@ -117,6 +117,12 @@ def _user_message(service, user, row, number, payload):
         "metadata": {key: metadata[key] for key in ("origin",)
                      if key in metadata and isinstance(metadata[key], (str, int, float, bool, type(None)))},
     }
+    if row["raw_level"] == "initial" and metadata.get("capability_references"):
+        from store.runtime.references import public_snapshot
+        result["capability_references"] = [
+            public_snapshot(snapshot) for snapshot in metadata["capability_references"]
+        ]
+    return result
 
 
 def summary_card(root: Path, user: str, source: str, session_id: str) -> dict:

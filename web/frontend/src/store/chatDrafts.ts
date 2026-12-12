@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { PackageReferenceIntent } from '../api/streamClient'
 
 export interface PendingUploadedFile {
   path: string
@@ -14,8 +15,15 @@ export interface UploadFeedback {
   text: string
 }
 
+export interface DraftPackageReference {
+  key: string
+  line: string
+  intent: PackageReferenceIntent
+}
+
 export interface ChatDraftSnapshot {
   text: string
+  packageReferences: DraftPackageReference[]
   pendingUploads: PendingUploadedFile[]
   uploadFeedback: UploadFeedback | null
   uploading: boolean
@@ -26,6 +34,7 @@ type ValueUpdater<T> = T | ((current: T) => T)
 interface ChatDraftState {
   drafts: Record<string, ChatDraftSnapshot>
   setText: (key: string, value: ValueUpdater<string>) => void
+  setMessage: (key: string, text: string, references: DraftPackageReference[]) => void
   setPendingUploads: (key: string, value: ValueUpdater<PendingUploadedFile[]>) => void
   setUploadFeedback: (key: string, value: UploadFeedback | null) => void
   setUploading: (key: string, value: boolean) => void
@@ -36,6 +45,7 @@ interface ChatDraftState {
 
 export const EMPTY_CHAT_DRAFT: ChatDraftSnapshot = Object.freeze({
   text: '',
+  packageReferences: [],
   pendingUploads: Object.freeze([]) as unknown as PendingUploadedFile[],
   uploadFeedback: null,
   uploading: false,
@@ -59,8 +69,13 @@ export const useChatDraftStore = create<ChatDraftState>((set) => ({
     const current = draftFor(state, key)
     const text = updateValue(current.text, value)
     if (text === current.text) return state
-    return { drafts: { ...state.drafts, [key]: { ...current, text } } }
+    const lines = text.split('\n').map(line => line.trim())
+    const packageReferences = current.packageReferences.filter(reference => lines.includes(reference.line))
+    return { drafts: { ...state.drafts, [key]: { ...current, text, packageReferences } } }
   }),
+  setMessage: (key, text, packageReferences) => set(state => ({
+    drafts: { ...state.drafts, [key]: { ...draftFor(state, key), text, packageReferences } },
+  })),
   setPendingUploads: (key, value) => set((state) => {
     const current = draftFor(state, key)
     const pendingUploads = updateValue(current.pendingUploads, value)

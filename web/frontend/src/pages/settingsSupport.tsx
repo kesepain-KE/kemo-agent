@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useAnchoredPopover } from '../hooks/useAnchoredPopover'
 import { KemoIcon } from '../reference/ReferenceIcon'
-import type { KemoModelCapabilitiesResponse } from '../types/api'
+import type { ContextCompressionMode, KemoModelCapabilitiesResponse } from '../types/api'
 import { normalizeKemoReasoningEffort, normalizeReasoningEffort, type ReasoningEffort } from '../reasoningEffort'
 import { useUiStore } from '../store/ui'
 
@@ -38,7 +38,7 @@ export interface UserConfigDraft {
 }
 
 export interface GlobalConfigDraft {
-  agents: { token_limit: number; max_active_context_tokens: number; token_compression_ratio: number; output_reserve: number }
+  agents: { token_limit: number; context_compression_mode: ContextCompressionMode; max_active_context_tokens: number; token_compression_ratio: number; output_reserve: number }
   memory: { prompt_injection: boolean }
   tools: { timeout: number; consecutive_identical_call_limit: number; invalid_tool_arguments_retries: number }
   history: { consecutive_tool_fail_limit: number }
@@ -233,6 +233,8 @@ export function buildUserDraft(config: Record<string, unknown>, defaults: Record
 
 export function buildGlobalDraft(config: Record<string, unknown>): GlobalConfigDraft {
   const agents = record(config.agents)
+  const softLimit = numberValue(agents.max_active_context_tokens, 384_000)
+  const mode = agents.context_compression_mode
   const memory = record(config.memory)
   const tools = record(config.tools)
   const history = record(config.history)
@@ -245,7 +247,8 @@ export function buildGlobalDraft(config: Record<string, unknown>): GlobalConfigD
   return {
     agents: {
       token_limit: numberValue(agents.token_limit, 1_000_000),
-      max_active_context_tokens: numberValue(agents.max_active_context_tokens, 384_000),
+      context_compression_mode: mode === 'auto' ? 'auto' : mode === 'fixed_ratio' || softLimit === 0 ? 'fixed_ratio' : 'soft_limit',
+      max_active_context_tokens: softLimit,
       token_compression_ratio: numberValue(agents.token_compression_ratio, 0.3),
       output_reserve: numberValue(agents.output_reserve, 8192),
     },

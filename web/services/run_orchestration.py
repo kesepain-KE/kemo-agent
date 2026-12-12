@@ -15,7 +15,7 @@ def run_source(
     name: str, cancel_event: Any, put: Callable[[Any], bool],
     release_slot: Callable[[], None],
 ) -> None:
-    request["_agent_root_task_id"] = f"main-task-{uuid4().hex}"
+    request.setdefault("_agent_root_task_id", f"main-task-{uuid4().hex}")
     iterator = None
     try:
         with session_lock(service.root, name, normalized_source, normalized_session):
