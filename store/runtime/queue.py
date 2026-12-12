@@ -9,7 +9,7 @@ import sqlite3
 import threading
 from contextlib import suppress
 from dataclasses import asdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -24,9 +24,9 @@ from run.config import ConfigError, UserDataError, load_config, read_yaml_object
 from run.extensions import ModuleRuntimeCancelled, ModuleRuntimeTimeout, module_execution_lock
 from run.tools import ToolError
 
-from . import installer
+from . import bindings, installer, references
 from .contracts import StoreError, digest, dumps, now, validate_answers
-from .packages import cached_package, read_payload
+from .packages import cached_package, project_payload, read_payload
 from .state import ACTIVE, SOURCE, State, check_private, guarded, private_directory, private_yaml, session
 
 _LOG = logging.getLogger(__name__)
@@ -34,6 +34,7 @@ DEFAULT_AGENT = "capability_installer"
 RETRYABLE = {"install_failed", "verification_failed", "agent_unavailable"}
 TERMINAL = {"succeeded", "failed", "rolled_back", "rollback_failed", "cancelled", "interrupted_unknown", "blocked"}
 _SUBMISSION = "能力市场：按已确认计划核查并应用事务。"
+_ACTIONS = {"install", "update", "uninstall", "repair", "materialize"}
 _PUBLIC = {"store_task_id", "package_id", "name", "action", "status", "source", "session_id", "agent_task_id",
            "agent_name", "created_at", "from_version", "to_version", "restart_required", "error_code"}
 _EXECUTIONS = {}
@@ -41,7 +42,7 @@ _EXECUTIONS_LOCK = threading.Lock()
 
 
 def _input(action):
-    return {"task": _SUBMISSION, "action": action}
+    return {"task": _SUBMISSION, "action": "install" if action == "materialize" else action}
 
 
 def fingerprint(definition):
@@ -134,7 +135,7 @@ class Execution:
             if self.closed:
                 raise StoreError("agent_unavailable", "市场执行已关闭", 409)
             if action == "inspect":
-                return {"ok": True, "action": self.task["action"], "package_id": self.task["package_id"],
+                return {"ok": True, "action": _input(self.task["action"])["action"], "package_id": self.task["package_id"],
                         "version": self.task["version"], "sha256": self.task.get("package_sha256"),
                         "targets": self.task["targets"], "permissions": self.task["permissions"],
                         "network_domains": self.task["network_domains"], "install_scope": self.task["install_scope"]}
@@ -243,17 +244,25 @@ class Queue:
             db.execute("INSERT INTO metrics VALUES ('queue_peak',?) ON CONFLICT (name) DO UPDATE SET value=excluded.value",
                        (str(count + 1),))
 
-    def confirm(self, user, body):
+    def confirm(self, user, body, *, materialize_binding=None):
         state = self.state
         task_id = "store-task-" + uuid4().hex
         staged = None
         try:
-            with state.db(write=True) as db:
-                duplicate = db.execute("SELECT id FROM tasks WHERE user=? AND request=?", (user, body.request_id)).fetchone()
+            with bindings.gate(state), state.db(write=True) as db:
+                duplicate = db.execute("SELECT * FROM tasks WHERE user=? AND request=?", (user, body.request_id)).fetchone()
                 if duplicate:
+                    if materialize_binding is not None:
+                        previous = state.task(duplicate)
+                        if previous["action"] != "materialize" or previous["binding_id"] != materialize_binding:
+                            raise StoreError("request_conflict", "该请求 ID 已用于其他安装操作", 409)
                     return {"store_task_id": duplicate["id"]}
                 plan = state.preview(db, user, body.preview_id)
-                if plan["action"] not in {"install", "update", "uninstall", "repair"}:
+                if materialize_binding is not None and (
+                    plan["action"] != "materialize" or plan["binding_id"] != materialize_binding
+                ):
+                    raise StoreError("preview_expired", "初始化预览不属于该绑定，请重新预览", 409)
+                if plan["action"] not in _ACTIONS:
                     raise StoreError("preview_expired", "不是安装确认所需的预览", 409)
                 prior = None
                 if retry_from := plan.get("retry_from"):
@@ -266,6 +275,7 @@ class Queue:
                     cached_package(state, plan["package_sha256"])
                 self._check_origin(db, user, plan)
                 installer.check_plan(state, db, user, plan)
+                references.release_exited(state, db)
                 validate_answers(plan["questions_schema"], body.answers)
                 validate_answers(plan["secret_questions_schema"], body.secret_answers)
                 definition, _ = _definition(state.root, user, self._settings_agent(db, user))
@@ -299,7 +309,7 @@ class Queue:
         origin = self.catalog.source(db, user, plan["source_id"])
         if not origin["enabled"] or origin["status"] != "ready" or not any(
             row["version"] == plan["version"] and row["sha256"] == plan["package_sha256"] and not row.get("method")
-            for row in self.catalog.candidates(origin, plan["package_id"])
+            for row in self.catalog.candidates(origin, plan["package_id"], available_only=True)
         ):
             raise StoreError("permission_changed", "来源或包摘要已变化，请重新预览并确认", 409)
 
@@ -328,7 +338,8 @@ class Queue:
 
     def _recover(self):
         state = self.state
-        with state.db(write=True) as db:
+        with bindings.gate(state, cancel_event=self.stop), state.db(write=True) as db:
+            references.release_exited(state, db)
             for row in db.execute("SELECT * FROM tasks WHERE status IN ('preparing','installing','verifying')"):
                 task = state.task(row)
                 if task["status"] == "preparing":
@@ -382,7 +393,7 @@ class Queue:
             definition, config = _definition(root, user, task["agent_name"])
             if fingerprint(definition) != task["agent_digest"]:
                 raise StoreError("permission_changed", "安装代理定义变化，未运行旧快照", 409)
-            with state.db() as db:
+            with bindings.gate(state, cancel_event=self.stop), state.db() as db:
                 current = self._read_task(state, db, user, task_id)
                 if current.get("cancel_requested"):
                     raise StoreError("cancelled", "已取消市场执行", 409)
@@ -393,7 +404,10 @@ class Queue:
                 payload, _ = read_payload(state, cached_package(state, task["package_sha256"]),
                                           user=user, version=self.catalog.version, scope=task["install_scope"])
                 from .service import questionnaire_digest
-                if payload.metadata(user)["components"] != task["components"] or questionnaire_digest(payload) != task["questionnaire_digest"]:
+                meta = payload.metadata(user)
+                payload = project_payload(payload, user, task["materialization_users"], materialize=task["action"] == "materialize")
+                if (payload.components != task["components"] or meta["manifest_digest"] != task["manifest_digest"]
+                        or questionnaire_digest(payload) != task["questionnaire_digest"]):
                     raise StoreError("permission_changed", "包的安装计划已改变，未运行旧快照", 409)
             data = {}
             if task.get("has_submission"):
@@ -532,8 +546,10 @@ class Queue:
             row = self._read_task(state, db, user, task_id)
             if _retry_mode(row) != "confirm":
                 raise StoreError("task_not_retryable", "此任务不能重新确认", 409)
+            if "binding_scope" not in row:
+                raise StoreError("preview_expired", "旧版任务请从能力市场重新预览", 409)
             installer.check_plan(state, db, user, row)
-            binding = state.binding(db, user, binding_id=row["binding_id"]) if row.get("binding_id") else None
+            binding = bindings.get(db, user, binding_id=row["binding_id"]) if row.get("binding_id") else None
         return row, binding
 
     def cancel(self, user, task_id):
@@ -563,13 +579,15 @@ class Queue:
     def retry(self, user, task_id):
         state = self.state
         new = "store-task-" + uuid4().hex
-        with state.db(write=True) as db:
+        with bindings.gate(state), state.db(write=True) as db:
             old = self._read_task(state, db, user, task_id)
             mode = _retry_mode(old)
             if mode == "confirm":
                 raise StoreError("task_not_retryable", "带问卷的任务请重新预览并确认", 409)
             if mode != "retry":
                 raise StoreError("task_not_retryable", "只能重试未执行或已回滚的任务", 409)
+            if "binding_scope" not in old:
+                raise StoreError("preview_expired", "旧版任务请从能力市场重新预览", 409)
             definition, _ = _definition(state.root, user, old["agent_name"])
             if fingerprint(definition) != old["agent_digest"]:
                 raise StoreError("permission_changed", "安装代理定义变化，请重新预览", 409)
@@ -598,11 +616,14 @@ class Queue:
         changed = json.loads(row["value"]).get("completed_at")
         return bool(changed and datetime.fromisoformat(changed).timestamp() >= self.started)
 
+    def binding_restart_required(self, binding):
+        changed = binding.get("restart_changed_at") or binding.get("updated_at")
+        return bool(binding["restart_required"] and changed and datetime.fromisoformat(changed).timestamp() >= self.started)
+
     def stats(self, user):
         state = self.state
         result = {"succeeded": 0, "failed": 0, "cancelled": 0, "updates": 0, "queue_peak": 0}
-        recent = (datetime.now(timezone.utc).date() - timedelta(days=29)).isoformat()
-        days, duration = {}, []
+        duration, measured = 0., 0
         with state.db() as db:
             peak = db.execute("SELECT value FROM metrics WHERE name='queue_peak'").fetchone()
             result["queue_peak"] = int(peak[0]) if peak else 0
@@ -615,9 +636,7 @@ class Queue:
                 if status == "succeeded" and task["action"] == "update":
                     result["updates"] += 1
                 if task.get("started_at"):
-                    duration.append((datetime.fromisoformat(task["completed_at"]) - datetime.fromisoformat(task["started_at"])).total_seconds())
-                date = task["completed_at"][:10]
-                if date >= recent:
-                    days.setdefault(date, {"date": date, "succeeded": 0, "failed": 0, "cancelled": 0})[status] += 1
-        return {**result, "trend": [days[day] for day in sorted(days)],
-                "average_duration_seconds": max(0, sum(duration) / len(duration)) if duration else 0}
+                    duration += (datetime.fromisoformat(task["completed_at"])
+                                 - datetime.fromisoformat(task["started_at"])).total_seconds()
+                    measured += 1
+        return {**result, "average_duration_seconds": max(0, duration / measured) if measured else 0}

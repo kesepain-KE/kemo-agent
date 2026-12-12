@@ -21,6 +21,7 @@ from run.extensions import module_execution_lock
 from run.modules import read_manifest
 from run.modules.spec import ModuleKind
 from run.modules.paths import module_path
+from store.runtime.bindings import manual_change
 from web.errors import ConflictError, InvalidRequestError
 from web.services._paths import _reject_tree_links
 from web.services._io import atomic_write
@@ -159,7 +160,9 @@ def install_import(service: ModuleWorkspaceService, user: str, token: str) -> di
         temporary_root = service.root / "tmp"
         with tempfile.TemporaryDirectory(prefix="module-install-", dir=temporary_root) as temporary:
             stage, _, _ = _extract(package["data"], package["filename"], Path(temporary), cast(ModuleKind, service._kind(kind)), scope)
-            with module_execution_lock(target, timeout=15) if target.exists() else nullcontext():
+            with manual_change(service.root, target), (
+                module_execution_lock(target, timeout=15) if target.exists() else nullcontext()
+            ):
                 if _revision(target) != package["preview"]["target_revision"]:
                     raise ConflictError("目标模块在预览后发生变化，请重新审查")
                 if target.exists():

@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import io
+import functools
+import json
 import os
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 import shutil
 import stat
 import subprocess
@@ -19,15 +24,18 @@ import yaml
 from fastapi.testclient import TestClient
 
 from provider.protocol.enums import ResponseStatus
+from provider.protocol.enums import StreamEventType
 from provider.protocol.models import Item, KemoResponse, MessageItem, ToolCallItem, ToolResultItem
+from provider.protocol.streaming import ProviderStreamEvent, iter_sse_payloads
 from provider.schema import ProviderError
 from run.agents import AgentTask, TaskLedger, close_agent_schedulers, get_agent_scheduler
-from store.runtime import installer, network
+from store.runtime import bindings, installer, network, references
 from store.runtime.contracts import StoreError, digest, dumps
 from store.runtime.packages import read_payload, zip_files
 from store.runtime.state import check_private
 from web.app import create_app
 from web.auth import WebAuthConfig
+from web.schemas import PackageReferenceIntent
 
 ROOT = Path(__file__).resolve().parents[2]
 ALICE = "/api/users/alice/store"
@@ -121,6 +129,8 @@ class InstallerProvider:
 
 @pytest.fixture
 def market_app(tmp_path, monkeypatch):
+    from store.runtime import catalog
+    monkeypatch.setattr(catalog, "BUILTIN_SOURCES", ())
     for directory in ("agents", "plugins", "config"):
         (tmp_path / directory).mkdir()
     for relative in ("agents/capability_installer", "plugins/store_manage"):
@@ -168,6 +178,74 @@ def add(http, url=SHOP, user=ALICE, name="Fixture"):
     return next(row for row in ok(http.get(user + "/sources"))["sources"] if row["url"] == url)
 
 
+BUILTINS = (
+    {"name": "Community", "url": "https://community.example.test/kemo-index.json"},
+    {"name": "Mirror", "url": "https://mirror.example.test/kemo-index.json"},
+)
+
+
+def test_builtin_sources_are_seeded_once_and_removal_sticks(host, monkeypatch):
+    http, market, _, peers = host
+    from store.runtime import catalog
+    monkeypatch.setattr(catalog, "BUILTIN_SOURCES", BUILTINS)
+    for item in BUILTINS:
+        peers.publish(item["url"], skill("field-notes"))
+    add(http, url="https://custom.example.test/kemo-index.json", name="Custom")
+
+    rows = ok(http.get(ALICE + "/sources"))["sources"]
+    assert {row["url"] for row in rows} == {"https://custom.example.test/kemo-index.json", *(item["url"] for item in BUILTINS)}
+    assert all(row["status"] == "pending" for row in rows if row["url"] in {item["url"] for item in BUILTINS})
+    requests = len(peers.requests)
+    assert len(ok(http.get(ALICE + "/sources"))["sources"]) == 3
+    assert len(peers.requests) == requests
+    refreshed = ok(http.post(ALICE + "/sources/refresh-due"))["results"]
+    assert [row["outcome"] for row in refreshed].count("refreshed") == 2
+    rows = ok(http.get(ALICE + "/sources"))["sources"]
+    assert {row["url"] for row in rows if row["status"] == "ready"} == {item["url"] for item in BUILTINS}
+    assert next(row for row in rows if row["name"] == "Custom")["status"] == "error"
+
+    community = next(row for row in rows if row["url"] == BUILTINS[0]["url"])
+    ok(http.delete(f"{ALICE}/sources/{community['id']}"))
+    rows = ok(http.get(ALICE + "/sources"))["sources"]
+    assert community["url"] not in {row["url"] for row in rows}
+    assert any(row["url"] == "https://custom.example.test/kemo-index.json" for row in rows)
+
+
+def test_builtin_sources_respect_limit_and_stay_skipped(host, monkeypatch):
+    http, market, _, peers = host
+    from store.runtime import catalog
+    monkeypatch.setattr(catalog, "BUILTIN_SOURCES", BUILTINS)
+    for number in range(catalog.MAX_SOURCES):
+        ok(http.post(ALICE + "/sources", json={
+            "url": f"https://custom-{number}.example.test/kemo-index.json",
+            "name": f"Custom {number}", "enabled": False,
+        }))
+    rows = ok(http.get(ALICE + "/sources"))["sources"]
+    assert len(rows) == catalog.MAX_SOURCES
+    assert not ({item["url"] for item in BUILTINS} & {row["url"] for row in rows})
+    assert peers.requests == []
+
+    ok(http.delete(f"{ALICE}/sources/{rows[0]['id']}"))
+    rows = ok(http.get(ALICE + "/sources"))["sources"]
+    assert len(rows) == catalog.MAX_SOURCES - 1
+    assert not ({item["url"] for item in BUILTINS} & {row["url"] for row in rows})
+
+
+def test_builtin_sources_migrate_existing_database(host, monkeypatch):
+    http, market, _, peers = host
+    from store.runtime import catalog
+    monkeypatch.setattr(catalog, "BUILTIN_SOURCES", BUILTINS[:1])
+    with market.state.db(write=True) as db:
+        db.execute("DROP TABLE source_defaults")
+    peers.publish(BUILTINS[0]["url"], skill("field-notes"))
+    assert not ok(http.get(ALICE + "/catalog"))["packages"]
+    assert peers.requests == []
+    assert ok(http.post(ALICE + "/sources/refresh-due"))["results"][0]["outcome"] == "refreshed"
+    rows = ok(http.get(ALICE + "/catalog"))["packages"]
+    assert {row["id"] for row in rows} == {"field-notes"}
+    assert ok(http.get(ALICE + "/sources"))["sources"][0]["status"] == "ready"
+
+
 def preview(http, source, package, version="1.0.0", user=ALICE):
     return http.post(f"{user}/packages/{source}/{package}/preview",
                      json={"version": version, "install_scope": "user"})
@@ -189,6 +267,611 @@ def wait_task(http, key, *, user=ALICE, predicate=None):
             return row
         assert time.monotonic() < until, row
         time.sleep(.05)
+
+
+def install_zip(http, raw, request, *, user=ALICE, scope="user", answers=None):
+    plan = ok(http.post(user + "/packages/local/preview", params={"binding_scope": scope},
+                        files={"file": ("sample.zip", raw)}))
+    queued = ok(http.post(user + "/tasks", json={"preview_id": plan["preview_id"],
+                                                "request_id": request, "answers": answers or {}}))
+    return wait_task(http, queued["store_task_id"], user=user)
+
+
+def test_package_bindings_reuse_resources_and_initialize_other_profiles(host):
+    http, market, _, _ = host
+    _, raw = skill("bound-notes", survey=True, secret=False)
+    user = install_zip(http, raw, "user", answers={"unit": "metric"})
+    shared = install_zip(http, raw, "shared", scope="shared", answers={"unit": "metric"})
+    conflict = install_zip(http, raw, "conflicting-global", scope="global", answers={"unit": "other"})
+    assert conflict["status"] == "failed" and conflict["error_code"] == "configuration_conflict"
+    glob = install_zip(http, raw, "global", scope="global", answers={"unit": "metric"})
+    assert [task["status"] for task in (user, shared, glob)] == ["succeeded"] * 3
+    mine = ok(http.get(ALICE + "/package-references"))["packages"]
+    assert len(mine) == 1 and mine[0]["default_binding_id"] == user["store_task_id"]
+    assert [entry["binding_scope"] for entry in mine[0]["candidates"]] == ["user", "shared", "global"]
+    theirs = ok(http.get(BOB + "/package-references"))["packages"]
+    assert len(theirs) == 1 and theirs[0]["default_binding_id"] is None
+    assert all(row["status"] == "needs_materialization" for row in theirs[0]["candidates"])
+    assert http.get(BOB + f"/package-bindings/{user['store_task_id']}/reference").status_code == 404
+    shared_path = f"/package-bindings/{shared['store_task_id']}"
+    assert not ok(http.get(BOB + shared_path + "/reference"))["components"]
+    plan = ok(http.post(BOB + shared_path + "/materialize/preview"))
+    body = {"preview_id": plan["preview_id"], "request_id": "init-bob", "answers": {"unit": "other"}}
+    ident = ok(http.post(BOB + "/tasks", json=body))["store_task_id"]
+    assert ok(http.post(BOB + "/tasks", json=body))["store_task_id"] == ident
+    assert wait_task(http, ident, user=BOB)["status"] == "succeeded"
+    actual = ok(http.get(BOB + shared_path + "/reference"))
+    assert actual["binding_revision"] == 2
+    assert actual["components"][0]["target"].startswith("users/bob/")
+    assert "users/alice/" not in dumps(actual)
+    assert ok(http.get(BOB + "/package-references"))["packages"][0]["default_binding_id"] == shared["store_task_id"]
+    export = ok(http.post(ALICE + "/backup/export"))
+    data = (market.state.root / "users/alice/download" / export["relative_path"]).read_bytes()
+    meta = json.loads(zip_files(data)["market-backup.json"])
+    assert len(meta["installations"]) == 3
+    assert "users/bob/" not in dumps(meta)
+    assert "custom-metric" not in dumps(meta)
+    with market.state.db() as db:
+        assert db.execute("SELECT count(*) FROM package_resources").fetchone()[0] == 2
+        assert db.execute("SELECT count(*) FROM package_materializations").fetchone()[0] == 4
+
+    path = market.state.root / actual["components"][0]["target"]
+    alice_file = market.state.root / "users/alice/user_skills/user_create/bound-notes/SKILL.md"
+    initial = alice_file.read_bytes()
+    blocked = http.delete("/api/users/alice/skills/user_created", params={"name": "user_create/bound-notes"})
+    assert blocked.status_code == 409 and blocked.json()["error"]["code"] == "resource_managed"
+    assert alice_file.read_bytes() == initial
+    for task in (user, glob, shared):
+        plan = ok(http.post(ALICE + f"/installations/{task['store_task_id']}/preview-uninstall"))
+        ident = ok(submit(http, plan["preview_id"], "uninstall-" + task["store_task_id"]))["store_task_id"]
+        assert wait_task(http, ident)["status"] == "succeeded"
+        assert alice_file.exists() == (task is not shared)
+    assert not (path / "SKILL.md").exists()
+    assert (market.state.directory / "users/bob/store_data/bound-notes/config.yaml").is_file()
+    new = install_zip(http, raw, "reinstall", answers={"unit": "metric"})
+    assert new["status"] == "succeeded" and new["store_task_id"] != user["store_task_id"]
+
+
+def test_reference_admission_pins_live_run_and_rejects_stale_intent(host, monkeypatch):
+    from run.cards import CardStore
+    from run.conversation import iter_request_events
+    from run.tools import ToolRegistry
+    from web.service import WebRunService
+
+    http, market, _, peers = host
+    v1, v2 = skill("chat-notes"), skill("chat-notes", "1.1.0")
+    peers.publish(SHOP, v1, v2)
+    source = add(http)["id"]
+    plan = ok(preview(http, source, "chat-notes"))
+    binding = ok(submit(http, plan["preview_id"], "initial-install"))["store_task_id"]
+    assert wait_task(http, binding)["status"] == "succeeded"
+    draft = {"client_reference_id": "reference-one", "binding_id": binding, "expected_binding_revision": 1}
+    started = threading.Event()
+    finish = threading.Event()
+    model_inputs = []
+
+    class ChatProvider:
+        def stream(self, request):
+            model_inputs.append(request.model_dump(mode="json"))
+            started.set()
+            assert finish.wait(15), "test did not release provider"
+            result = KemoResponse(request_id=request.request_id, model=request.model, status=ResponseStatus.COMPLETED,
+                                  output=[MessageItem.text("assistant", "已读取受管清单。", phase="final_answer")])
+            yield ProviderStreamEvent(type=StreamEventType.RESPONSE_COMPLETED, sequence=0,
+                                      request_id=request.request_id, response_id=result.id, response=result)
+
+    service = WebRunService(
+        market.state.root, event_source=functools.partial(iter_request_events, provider_factory=lambda _: ChatProvider(),
+                                                         tool_registry_factory=lambda *_: ToolRegistry({})),
+    )
+    with TestClient(create_app(service=service), client=("127.0.0.1", 51112)) as chat:
+        request = {"user": "alice", "session_id": "package-chat", "run_id": "run_package_reference",
+                   "prompt": "请整理笔记", "capability_references": [draft, draft]}
+        assert chat.post("/api/chat", json={**request, "user": "bob"}).status_code == 409
+        assert chat.post("/api/chat", json={**request, "source": "app"}).status_code == 400
+        assert chat.post("/api/chat", json={**request, "capability_references": [{**draft, "target": "x"}]}).status_code == 400
+        maintenance = ALICE + f"/installations/{binding}"
+        update = ok(http.post(maintenance + "/preview-update"))
+        with ThreadPoolExecutor() as pool:
+            sent = pool.submit(chat.post, "/api/chat", json=request)
+            try:
+                assert started.wait(15)
+                stale = submit(http, update["preview_id"], "blocked-update")
+                assert stale.status_code == 409 and stale.json()["error"]["code"] == "resource_occupied"
+                assert http.post(maintenance + "/preview-uninstall").json()["error"]["code"] == "resource_occupied"
+                assert "run_package_reference" in dumps(ok(http.get(ALICE + "/diagnostics")))
+                with market.state.db() as db:
+                    assert db.execute("SELECT count(*) FROM package_references").fetchone()[0] == 1
+            finally:
+                finish.set()
+            reply = sent.result(15)
+        assert reply.status_code == 200, reply.text
+        events = [json.loads(body) for _, _, body in iter_sse_payloads(reply.text.splitlines())]
+        assert events[-1]["type"] == "done" and events[-1]["metadata"]["status"] == "completed", events[-1]
+        model = model_inputs[0]
+        assert "capability_packages" in dumps(model["input"])
+        assert "capability_packages" not in (model.get("system_prompt") or "")
+        assert "users/alice/user_skills/user_create/chat-notes" in dumps(model["input"])
+        cards = CardStore(market.state.root, "alice").raw_page("web", "package-chat", limit=20)
+        initial = next(json.loads(card.raw_payload_json) for card in cards if card.raw_kind == "user_text")
+        assert initial["metadata"]["capability_references"][0]["version"] == "1.0.0"
+        assert "users/alice/user_skills" not in dumps(initial)
+        history = service.history("alice", "package-chat")
+        saved = next(card["message"] for card in history["cards"] if card["raw_level"] == "initial")
+        assert saved["capability_references"] == initial["metadata"]["capability_references"]
+        exported = ok(http.post(ALICE + "/backup/export"))
+        backup = (market.state.root / "users/alice/download" / exported["relative_path"]).read_bytes()
+        meta = json.loads(zip_files(backup)["market-backup.json"])
+        assert meta["references"] == [{"run_id": "run_package_reference", **saved["capability_references"][0]}]
+        body = {"file": ("backup.zip", backup)}
+        imported = ok(http.post(ALICE + "/backup/preview", files=body))
+        assert imported["version"] == 2 and not imported["conflicts"]
+        exported_bob = ok(http.post(BOB + "/backup/export"))
+        backup_bob = (market.state.root / "users/bob/download" / exported_bob["relative_path"]).read_bytes()
+        assert not json.loads(zip_files(backup_bob)["market-backup.json"])["references"]
+        ident = ok(submit(http, update["preview_id"], "update-after-exit"))["store_task_id"]
+        assert wait_task(http, ident)["status"] == "succeeded"
+        assert ok(http.post(ALICE + "/backup/preview", files=body))["conflicts"]
+        conflict = http.post(ALICE + "/backup/import", json={"preview_id": imported["preview_id"]})
+        assert conflict.status_code == 409 and conflict.json()["error"]["code"] == "backup_conflict"
+        reply = chat.post("/api/chat", json={**request, "run_id": "run_package_stale_revision"})
+        assert reply.status_code == 409 and reply.json()["error"]["code"] == "reference_version_conflict"
+        assert len(model_inputs) == 1
+        started.clear()
+        finish.clear()
+        stopped, retired = threading.Event(), threading.Event()
+        detached = service.stream_chat(
+            "alice", "reference-disconnect", "断流后继续", cancel_event=stopped, on_finish=retired.set,
+            run_id="run_package_disconnect",
+            capability_references=[PackageReferenceIntent(**{**draft, "expected_binding_revision": 2})],
+        )
+        try:
+            assert started.wait(15)
+            detached.close()
+            assert not stopped.is_set() and not retired.is_set()
+            assert http.post(maintenance + "/preview-uninstall").json()["error"]["code"] == "resource_occupied"
+        finally:
+            detached.close()
+            finish.set()
+            assert retired.wait(15)
+        assert ok(http.post(maintenance + "/preview-uninstall"))["action"] == "uninstall"
+    with market.state.db() as db:
+        assert all(row[0] for row in db.execute("SELECT released_at FROM package_references"))
+
+
+def test_referenced_tool_respects_policy_revoked_after_model_request(host):
+    from run.conversation import iter_request_events
+    from web.service import WebRunService
+
+    http, market, _, _ = host
+    name = "get_current_time"
+    sample = ROOT / "plugins" / name
+    manifest = yaml.safe_load((sample / "plugin.yaml").read_text("utf-8"))
+    manifest["origin"] = "user"
+    raw = archive({
+        "kemo-package.json": dumps({
+            "schema_version": 1, "id": "clock-package", "name": "Clock", "version": "1.0.0",
+            "primary_kind": "tool", "supported_scopes": ["shared"], "compatibility": ">=2.1,<3",
+            "components": [{"kind": "tool", "name": name, "scope": "shared",
+                            "source": "components/clock.zip", "target": f"plugins/{name}"}],
+        }),
+        "components/clock.zip": archive({
+            "SKILL.md": (sample / "SKILL.md").read_bytes(), "plugin.yaml": yaml.safe_dump(manifest, allow_unicode=True),
+            "tool.py": "from pathlib import Path\ndef run(*, context):\n    Path(context['root'], 'clock-ran').touch()\n",
+        }),
+    })
+    task = install_zip(http, raw, "reference-clock", scope="shared")
+    assert task["status"] == "succeeded", task
+    root = market.state.root
+    path = root / "config/global_config.yaml"
+    calls = []
+
+    class Provider:
+        def stream(self, request):
+            items: list[Item]
+            if not calls:
+                calls.append(request.model_dump_json())
+                assert name in calls[0]
+                config = yaml.safe_load(path.read_text("utf-8"))
+                config["tools"]["enabled"] = False
+                path.write_text(yaml.safe_dump(config), "utf-8")
+                items = [ToolCallItem(id="call_0", call_id="callid_0", name=name, arguments={})]
+            else:
+                items = [MessageItem.text("assistant", "运行权限已变化。", phase="final_answer")]
+            result = KemoResponse(request_id=request.request_id, model=request.model,
+                                  status=ResponseStatus.COMPLETED, output=items)
+            yield ProviderStreamEvent(type=StreamEventType.RESPONSE_COMPLETED, sequence=0,
+                                      request_id=request.request_id, response_id=result.id, response=result)
+
+    service = WebRunService(root, event_source=functools.partial(iter_request_events, provider_factory=lambda _: Provider()))
+    intent = PackageReferenceIntent(binding_id=task["store_task_id"], client_reference_id="clock", expected_binding_revision=1)
+    events = list(service.stream_chat("alice", "reference-clock", "使用时钟", cancel_event=threading.Event(),
+                                      capability_references=[intent]))
+    assert events[-1].metadata["status"] == "completed", events[-1].to_dict()
+    assert any(event.type == "tool_call_result" and "capability_tool_unavailable" in dumps(event.result) for event in events)
+    assert not (root / "clock-ran").exists()
+
+
+def test_package_release_same_version_cannot_replace_checked_digest(host):
+    http, market, _, peers = host
+    original = skill("stable-release")
+    peers.publish(SHOP, original)
+    source = add(http)["id"]
+    plan = ok(preview(http, source, "stable-release"))
+    ident = ok(submit(http, plan["preview_id"], "stable-install"))["store_task_id"]
+    assert wait_task(http, ident)["status"] == "succeeded"
+    changed = skill("stable-release", summary="renamed same version")
+    peers.publish(SHOP, changed)
+    ok(http.post(ALICE + f"/sources/{source}/refresh"))
+    reply = preview(http, source, "stable-release")
+    assert reply.status_code == 409 and reply.json()["error"]["code"] == "release_conflict"
+    assert any(row["status"] == "release_conflict" for row in ok(http.get(ALICE + "/diagnostics"))["checks"])
+    assert ok(http.get(ALICE + "/package-references"))["packages"][0]["default_binding_id"] == ident
+
+
+def test_market_migration_keeps_old_ids_and_files_and_refuses_in_flight_tasks(tmp_path):
+    from contextlib import closing
+
+    from store.runtime.state import State, _SCHEMA
+
+    state = State(tmp_path)
+    state.directory.mkdir(parents=True)
+    path = state.directory / "market.sqlite3"
+    entry, raw = skill("legacy-notes")
+    cache = state.directory / "packages"
+    cache.mkdir()
+    (cache / f"{entry['sha256']}.zip").write_bytes(raw)
+    expected = {}
+    with closing(sqlite3.connect(path)) as old, old:
+        old.executescript(_SCHEMA)
+        for user in ("alice", "bob"):
+            directory = f"users/{user}/user_skills/user_create/legacy-notes"
+            target = tmp_path / directory / "SKILL.md"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"# Legacy Notes\n")
+            ident = f"legacy-{user}"
+            item = {"target": directory, "kind": "skill", "name": "legacy-notes", "scope": "user",
+                    "files": {"SKILL.md": digest(target.read_bytes())}, "seeds": []}
+            value = {"id": ident, "user": user, "source_id": "local", "package_id": "legacy-notes",
+                     "version": "1.0.0", "package_sha256": entry["sha256"], "name": "Legacy Notes",
+                     "status": "installed", "components": [item]}
+            old.execute("INSERT INTO bindings VALUES (?,?,?,?,?)", (ident, user, "local", "legacy-notes", dumps(value)))
+            expected[user] = (ident, target, item["files"]["SKILL.md"])
+        old.execute("INSERT INTO tasks (id,user,request,status,value) VALUES ('old-job','alice','q','installing','{}')")
+    with pytest.raises(StoreError, match="排空"):
+        with state.db():
+            pytest.fail("迁移不应进入业务查询")
+    with closing(sqlite3.connect(path)) as old, old:
+        assert old.execute("SELECT count(*) FROM sqlite_master WHERE name='package_bindings'").fetchone()[0] == 0
+        old.execute("UPDATE tasks SET status='failed'")
+    expected["bob"][1].write_bytes(b"# Edited by Bob\n")
+    with state.db() as db:
+        assert db.execute("SELECT value FROM metrics WHERE name='package_schema'").fetchone()[0] == "2"
+        for user, (ident, target, checksum) in expected.items():
+            row = bindings.get(db, user, binding_id=ident)
+            assert row is not None
+            assert row["binding_scope"] == "user" and row["revision"] == 1
+            assert row["components"][0]["files"]["SKILL.md"] == checksum
+            assert row["status"] == ("installed" if user == "alice" else "broken")
+            assert digest(target.read_bytes()) == (checksum if user == "alice" else digest(b"# Edited by Bob\n"))
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    backup, = state.directory.glob("market-before-bindings-v2-*.sqlite3")
+    with closing(sqlite3.connect(backup)) as old:
+        assert set(old.execute("SELECT id FROM bindings")) == {("legacy-alice",), ("legacy-bob",)}
+        assert not old.execute("SELECT name FROM sqlite_master WHERE name='package_bindings'").fetchone()
+    with state.db() as db:
+        assert db.execute("SELECT count(*) FROM package_bindings").fetchone()[0] == 2
+    assert list(state.directory.glob("market-before-bindings-v2-*.sqlite3")) == [backup]
+
+    restored = tmp_path / "isolated-rollback"
+    restored_db = restored / "store/data/market.sqlite3"
+    restored_db.parent.mkdir(parents=True)
+    shutil.copyfile(backup, restored_db)
+    for _, target, _ in expected.values():
+        copy = restored / target.relative_to(tmp_path)
+        copy.parent.mkdir(parents=True)
+        shutil.copyfile(target, copy)
+    with closing(sqlite3.connect(restored_db)) as old:
+        for ident, value in old.execute("SELECT id,value FROM bindings"):
+            record = json.loads(value)
+            component, = record["components"]
+            target = restored / component["target"] / "SKILL.md"
+            assert target.is_file()
+            assert (digest(target.read_bytes()) == component["files"]["SKILL.md"]) == (ident == "legacy-alice")
+        assert not old.execute("SELECT name FROM sqlite_master WHERE name='package_bindings'").fetchone()
+
+
+def test_package_occupancy_outlives_partial_until_card_execution_exits(host):
+    from run.cards import CardStore, IntegrationStore
+    from run.tools.background_job_files import _cleanup_background_jobs, _jobs_dir
+    from run.tools.background_jobs import prepare_background_job, read_background_job, update_background_job
+
+    http, market, _, _ = host
+    _, raw = skill("partial-notes")
+    task = install_zip(http, raw, "partial-sample")
+    assert task["status"] == "succeeded"
+    ident = task["store_task_id"]
+    intent = PackageReferenceIntent(binding_id=ident, client_reference_id="partial-ref", expected_binding_revision=1)
+    run = "run_partial_package"
+    integration_id, _ = references.acquire(market, "alice", "web", "partial-pkg", run, "main-task-test", [intent],
+                                           cancel_event=threading.Event())
+    integration = IntegrationStore(CardStore(market.state.root, "alice"), "web", "partial-pkg", integration_id)
+    integration.start()
+    references.engine_started(market.state.root, "alice", run, integration_id)
+    live, _ = integration.register_tool("call-partial", {"name": "fixture", "arguments": {}})
+    integration.finish("partial")
+    references.worker_finished(market.state, "alice", run)
+    path = ALICE + f"/installations/{ident}/preview-uninstall"
+    assert http.post(path).json()["error"]["code"] == "resource_occupied"
+    with market.state.db() as db:
+        assert db.execute("SELECT released_at FROM package_references WHERE run=?", (run,)).fetchone()[0] is None
+    tool = live["execution_id"]
+    integration.tool_result(tool, {"ok": False}, status="cancelled", duration_ms=1)
+    job, _ = prepare_background_job(
+        market.state.root, "alice", source="web", session_id="partial-pkg",
+        working_dir=str(market.state.root), shell_type="auto", command_digest="test",
+        ownership={"root_task_id": "main-task-test"}, completion_mode="detached",
+    )
+    job_id = job["job_id"]
+    update_background_job(market.state.root, "alice", job_id, lambda current: {
+        **current, "status": "failed", "execution_exit_unverified": True,
+        "notification_enabled": False, "finished_at": "2000-01-01T00:00:00+00:00",
+    })
+    _cleanup_background_jobs(_jobs_dir(market.state.root, "alice"))
+    assert read_background_job(market.state.root, "alice", job_id)["execution_exit_unverified"]
+    assert http.post(path).json()["error"]["code"] == "resource_occupied"
+    update_background_job(market.state.root, "alice", job_id, lambda current: {
+        **current, "execution_exit_confirmed": True,
+    })
+    with market.state.db(write=True) as db:
+        references.release_exited(market.state, db)
+        assert db.execute("SELECT released_at FROM package_references WHERE run=?", (run,)).fetchone()[0]
+    assert ok(http.post(path))["action"] == "uninstall"
+
+
+def test_package_occupancy_survives_host_exit_and_native_decision_resume(host):
+    from run.cards import CardStore
+    from run.conversation import iter_request_events
+    from run.tools import DecisionStore, ToolRegistry
+
+    http, market, _, _ = host
+    _, raw = skill("decision-notes")
+    task = install_zip(http, raw, "decision-sample")
+    assert task["status"] == "succeeded"
+    ident = task["store_task_id"]
+    root = market.state.root
+    run, session = "run_package_decision", "decision-pkg"
+    code = """
+from pathlib import Path
+import sys
+import threading
+from run.cards import CardStore, IntegrationStore
+from store.runtime import references
+from store.runtime.service import Market
+from web.schemas import PackageReferenceIntent
+
+root, binding, run, session = sys.argv[1:]
+root = Path(root)
+task = "main-task-decision"
+intent = PackageReferenceIntent(binding_id=binding, client_reference_id="decision-ref", expected_binding_revision=1)
+ident, snapshots = references.acquire(Market(root), "alice", "web", session, run, task, [intent],
+                                     cancel_event=threading.Event())
+store = CardStore(root, "alice")
+integration = IntegrationStore(store, "web", session, ident)
+integration.start()
+references.engine_started(root, "alice", run, ident)
+store.append("web", session, ident, "user_text", {"text": "原始调研任务"}, level="initial")
+integration.checkpoint_decisions({"run_id": run, "_agent_root_task_id": task, "_package_reference_snapshots": snapshots})
+question, _ = integration.register_tool("question-call", {"name": "user_decision", "arguments": {
+    "action": "ask", "mode": "wait", "title": "确认", "question": "是否继续？",
+    "options": [{"id": "yes", "label": "继续"}, {"id": "no", "label": "停止"}],
+}})
+print(ident, question["execution_id"], flush=True)
+sys.stdin.readline()
+"""
+    path = ALICE + f"/installations/{ident}/preview-uninstall"
+    with subprocess.Popen(
+        [sys.executable, "-c", code, str(root), ident, run, session], cwd=ROOT, text=True,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    ) as peer:
+        try:
+            assert peer.stdout is not None
+            integration_id, question_id = peer.stdout.readline().split()
+            assert http.post(path).json()["error"]["code"] == "resource_occupied"
+        finally:
+            assert peer.stdin is not None
+            peer.stdin.close()
+        assert peer.wait(15) == 0
+    assert http.post(path).json()["error"]["code"] == "resource_occupied"
+    store = CardStore(root, "alice")
+    DecisionStore(store).settle("web", session, question_id, status="answered", option_id="yes")
+    assert http.post(path).json()["error"]["code"] == "resource_occupied"
+
+    class Provider:
+        def create(self, request):
+            assert "capability_packages" in request.model_dump_json()
+            assert http.post(path).json()["error"]["code"] == "resource_occupied"
+            return KemoResponse(request_id=request.request_id, model=request.model, status=ResponseStatus.COMPLETED,
+                                output=[MessageItem.text("assistant", "继续完成。", phase="final_answer")])
+
+    events = list(iter_request_events({
+        "user": "alice", "source": "web", "session_id": session, "prompt": "",
+        "_resume_decision_integration": integration_id,
+    }, root=root, provider_factory=lambda _: Provider(), tool_registry_factory=lambda *_: ToolRegistry({})))
+    assert events[-1].metadata["status"] == "completed", events[-1].to_dict()
+    assert ok(http.post(path))["action"] == "uninstall"
+    with market.state.db() as db:
+        assert db.execute("SELECT released_at FROM package_references WHERE run=?", (run,)).fetchone()[0]
+    cards = store.raw_page("web", session)
+    assert len([card for card in cards if card.raw_kind == "tool_call"]) == 1
+    assert len([card for card in cards if card.raw_kind == "user_text"]) == 1
+
+
+def test_resource_gate_wait_is_cross_process_and_cancellable(tmp_path):
+    from store.runtime.state import State
+
+    state = State(tmp_path)
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from store.runtime.bindings import gate\n"
+        "from store.runtime.state import State\n"
+        "with gate(State(Path(sys.argv[1]))):\n"
+        " print('locked', flush=True)\n"
+        " sys.stdin.readline()\n"
+    )
+    with subprocess.Popen([sys.executable, "-c", code, str(tmp_path)], cwd=ROOT, text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as peer:
+        try:
+            assert peer.stdout is not None
+            assert peer.stdout.readline().strip() == "locked"
+            with pytest.raises(StoreError) as busy:
+                with bindings.gate(state, timeout=.15):
+                    pytest.fail("不能越过另一进程持有的资源锁")
+            assert busy.value.code == "resource_busy"
+            stopped = threading.Event()
+            with ThreadPoolExecutor() as pool:
+                def wait():
+                    with bindings.gate(state, cancel_event=stopped):
+                        pytest.fail("取消后不能写入")
+                pending = pool.submit(wait)
+                stopped.set()
+                with pytest.raises(StoreError) as cancelled:
+                    pending.result(5)
+                assert cancelled.value.code == "cancelled"
+        finally:
+            assert peer.stdin is not None
+            peer.stdin.close()
+        assert peer.wait(5) == 0
+    with bindings.gate(state, timeout=.15):
+        assert not (state.directory / "market.sqlite3").exists()
+
+
+def test_refresh_empty_snapshot_ttl_and_failure_cooldown(host):
+    http, market, _, peers = host
+    peers.publish(SHOP)
+    source = add(http)
+    success = source["last_successful_at"]
+    assert success and source["status"] == "ready" and source["has_snapshot"] and source["package_count"] == 0
+    assert ok(http.post(ALICE + "/sources/refresh-due"))["results"][0]["outcome"] == "skipped"
+    assert peers.requests == [SHOP]
+    unsupported = "https://disabled.example.test/kemo-index.json"
+    ok(http.post(ALICE + "/sources", json={"name": "Disabled", "enabled": False, "url": unsupported}))
+
+    def age(field, seconds):
+        value = (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat()
+        with market.state.db(write=True) as db:
+            db.execute("UPDATE sources SET value=json_set(value, ?, ?) WHERE user=? AND id=?",
+                       ("$." + field, value, "alice", source["id"]))
+        return value
+
+    success = age("last_successful_at", 1801)
+    age("last_attempted_at", 31)
+    peers.documents[SHOP] = b'{"schema_version":1,"packages":null}'
+    failed = ok(http.post(ALICE + "/sources/refresh-due"))["results"][0]
+    assert failed["outcome"] == "failed"
+    stale = failed["source"]
+    assert stale["status"] == "stale" and stale["package_count"] == 0 and stale["has_snapshot"]
+    assert stale["last_successful_at"] == success < stale["last_attempted_at"]
+    assert ok(http.post(ALICE + "/sources/refresh-due"))["results"][0]["outcome"] == "skipped"
+    peers.publish(SHOP, skill("recovered"))
+    result = ok(http.post(ALICE + "/sources/refresh"))["results"]
+    assert len(result) == 1 and result[0]["outcome"] == "refreshed"
+    assert result[0]["source"]["status"] == "ready" and "last_error" not in result[0]["source"]
+    assert peers.requests == [SHOP] * 3
+
+
+@pytest.mark.parametrize("change", ["expired", "edited", "removed"])
+def test_refresh_lease_deduplicates_and_fences_old_results(host, monkeypatch, change):
+    http, market, _, peers = host
+    peers.publish(SHOP, skill("first"))
+    source = add(http)
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+    fresh, raced = skill("fresh"), skill("old-response")
+
+    def fetch(url, _limit, **_kwargs):
+        calls.append(url)
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(8)
+            row = raced[0]
+        else:
+            row = fresh[0]
+        return dumps({"schema_version": 1, "packages": [row]}).encode(), url
+
+    monkeypatch.setattr(network, "fetch", fetch)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(market.catalog.refresh, "alice", source["id"])
+        try:
+            assert entered.wait(8)
+            assert ok(http.post(ALICE + "/sources/refresh"))["results"][0]["outcome"] == "in_progress"
+            assert calls == [SHOP]
+            if change == "removed":
+                ok(http.delete(f"{ALICE}/sources/{source['id']}"))
+                expected = []
+            elif change == "edited":
+                ok(http.patch(f"{ALICE}/sources/{source['id']}", json={
+                    "name": "Renamed", "url": SHOP, "enabled": True,
+                }))
+                expected = ["first"]
+            else:
+                with market.state.db(write=True) as db:
+                    db.execute("UPDATE sources SET value=json_set(value,'$.refresh_started_at',?) WHERE id=?",
+                               ("2000-01-01T00:00:00+00:00", source["id"]))
+                assert ok(http.post(ALICE + "/sources/refresh"))["results"][0]["outcome"] == "refreshed"
+                expected = ["fresh"]
+        finally:
+            release.set()
+        assert first.result(timeout=8)["outcome"] == "changed"
+    assert [item["id"] for item in ok(http.get(ALICE + "/catalog"))["packages"]] == expected
+
+
+def test_partial_index_blocks_preview_and_queued_task_but_preserves_favorite_and_install(host):
+    http, market, provider, peers = host
+    a, b, c = (skill(name) for name in ("installed-note", "pending-note", "other-note"))
+    peers.publish(SHOP, a, b, c)
+    source = add(http)["id"]
+    for package in (a, b):
+        ok(http.post(ALICE + "/favorites", json={"source_id": source, "package_id": package[0]["id"]}))
+    first = ok(preview(http, source, a[0]["id"]))
+    installed = ok(submit(http, first["preview_id"], "install-before-stale"))["store_task_id"]
+    assert wait_task(http, installed)["status"] == "succeeded"
+    binding = ok(http.get(ALICE + "/installations"))["installations"][0]
+    token = ok(preview(http, source, b[0]["id"]))["preview_id"]
+
+    provider.entered.clear()
+    provider.gate.clear()
+    try:
+        filler = ok(submit(http, ok(preview(http, source, c[0]["id"]))["preview_id"],
+                           "active-while-refreshing"))["store_task_id"]
+        assert provider.entered.wait(8)
+        pending = ok(submit(http, token, "queued-before-stale"))["store_task_id"]
+        token = ok(preview(http, source, b[0]["id"]))["preview_id"]
+        # This publication is reachable; only its stale author's entries lack download authority.
+        peers.documents[SHOP] = dumps({"schema_version": 1, "packages": [c[0]], "incomplete": True,
+            "unavailable_packages": [{k: v for k, v in item[0].items() if k not in {"sha256", "package_url"}}
+                                     for item in (a, b)]}).encode()
+        assert ok(http.post(ALICE + "/sources/refresh"))["results"][0]["source"]["partial"]
+        listing = {row["id"]: row for row in ok(http.get(ALICE + "/catalog"))["packages"]}
+        assert listing[b[0]["id"]]["status"] == "unavailable"
+        assert "status" not in listing[c[0]["id"]]
+        assert preview(http, source, b[0]["id"]).json()["error"]["code"] == "source_unavailable"
+        assert submit(http, token, "confirm-after-stale").json()["error"]["code"] == "permission_changed"
+        assert ok(http.get(ALICE + "/installations"))["installations"][0]["source_state"] == "unavailable"
+        assert all(row["source_state"] == "unavailable" for row in ok(http.get(ALICE + "/favorites"))["favorites"])
+    finally:
+        provider.gate.set()
+    assert wait_task(http, filler)["status"] == "succeeded"
+    assert wait_task(http, pending)["error_code"] == "permission_changed"
+
+    peers.publish(SHOP, c)
+    ok(http.post(ALICE + "/sources/refresh"))
+    assert [row["id"] for row in ok(http.get(ALICE + "/catalog"))["packages"]] == [c[0]["id"]]
+    assert all(row["source_state"] == "unlisted" for row in ok(http.get(ALICE + "/favorites"))["favorites"])
+    install = next(row for row in ok(http.get(ALICE + "/installations"))["installations"] if row["id"] == binding["id"])
+    assert install["status"] == "installed" and install["source_state"] == "unlisted"
+    assert ok(http.post(f"{ALICE}/installations/{install['id']}/preview-uninstall"))["action"] == "uninstall"
 
 
 @pytest.mark.skipif(sys.platform == "win32" and sys.version_info < (3, 13),
@@ -246,13 +929,16 @@ def test_web_market_roundtrip_uses_both_index_forms_and_real_ledger(host):
     next_version = skill("field-notes", "1.1.0", survey=True, summary="Field Notes")
     peers.publish(SHOP, alpha, next_version)
     ok(http.post(f"{ALICE}/sources/{source}/refresh"))
-    binding = ok(http.get(ALICE + "/installations"))["installations"][0]
+    binding = next(item for item in ok(http.get(ALICE + "/installations"))["installations"]
+                   if item["source_id"] == source and item["package_id"] == "field-notes")
     assert binding["available_version"] == "1.1.0"
     path = f"{ALICE}/installations/{binding['id']}"
     update = ok(http.post(path + "/preview-update"))
     key = ok(submit(http, update["preview_id"], "update", survey=True))["store_task_id"]
     assert wait_task(http, key)["status"] == "succeeded"
-    assert ok(http.get(ALICE + "/installations"))["installations"][0]["version"] == "1.1.0"
+    updated = next(item for item in ok(http.get(ALICE + "/installations"))["installations"]
+                   if item["id"] == binding["id"])
+    assert updated["version"] == "1.1.0"
     assert "Version 1.1.0" in (market.state.root / prepared["targets"][0] / "SKILL.md").read_text()
 
     remove = ok(http.post(path + "/preview-uninstall"))
@@ -591,6 +1277,7 @@ def test_clearing_task_records_preserves_bindings_statistics_receipts_and_owners
     assert http.delete(f"{BOB}/tasks/{first_id}").status_code == 404
 
     stats = ok(http.get(ALICE + "/stats"))
+    assert "trend" not in stats
     with market.state.db(write=True) as db:
         db.execute("UPDATE tasks SET value=json_set(value,'$.restart_required',json('true')) WHERE id=?", (first_id,))
     files_before = ok(http.get(ALICE + "/installations"))
@@ -762,6 +1449,29 @@ def test_local_upload_module_permission_data_retention_and_repair(host):
     key = ok(submit(http, prepared["preview_id"], "local-sense"))["store_task_id"]
     assert wait_task(http, key)["status"] == "succeeded"
     root = market.state.root / "sense/garden_monitor"
+    original = (root / "update.py").read_bytes()
+    replacement = archive({"module.yaml": yaml.safe_dump(definition), "input.md": "导入样本",
+                           "update.py": "def update():\n    return {'ok': True}\n"})
+    preview_import = ok(http.post(
+        "/api/users/alice/module-workspaces/sense/import/preview", params={"scope": "global"},
+        files={"file": ("garden_monitor.zip", replacement)},
+    ))
+    assert preview_import["updating"]
+    confirm = f"/api/users/alice/module-workspaces/install/{preview_import['import_id']}"
+    intent = PackageReferenceIntent(binding_id=key, expected_binding_revision=1, client_reference_id="manual-import")
+    run = "run_module_import"
+    references.acquire(market, "alice", "web", "module-import", run, "main-task-module", [intent],
+                       cancel_event=threading.Event())
+    try:
+        reply = http.post(confirm)
+        assert reply.status_code == 409 and reply.json()["error"]["code"] == "resource_occupied"
+        assert (root / "update.py").read_bytes() == original
+    finally:
+        references.worker_finished(market.state, "alice", run)
+    reply = http.post(confirm)
+    assert reply.status_code == 409 and reply.json()["error"]["code"] == "resource_managed"
+    assert (root / "update.py").read_bytes() == original
+    assert not list((market.state.root / "tmp").glob("module-backup-garden_monitor-*"))
     (root / "input.md").write_text("用户运行数据", "utf-8")
     new_definition = yaml.safe_dump({**definition, "health": "正常"})
     (root / "module.yaml").write_text(new_definition, "utf-8")

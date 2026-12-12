@@ -177,11 +177,9 @@ class PackageIdentity(Model):
         return self
 
 
-class IndexEntry(PackageIdentity):
+class IndexListing(PackageIdentity):
     summary: str = Field(max_length=2000)
     description: str | None = Field(default=None, max_length=12000)
-    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
-    package_url: str = Field(min_length=1, max_length=2048)
     downloads: int | None = Field(default=None, ge=0, le=2**53 - 1)
     published_at: str | None = Field(default=None, max_length=40)
     images: list[str] = Field(default_factory=list, max_length=8)
@@ -201,6 +199,11 @@ class IndexEntry(PackageIdentity):
         except (ValueError, OverflowError):
             pass
         raise ValueError("发布时间须含时区")
+
+
+class IndexEntry(IndexListing):
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    package_url: str = Field(min_length=1, max_length=2048)
 
 
 class Component(Model):

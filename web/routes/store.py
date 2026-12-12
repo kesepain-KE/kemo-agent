@@ -10,7 +10,7 @@ from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Message
 
-from store.runtime import backups
+from store.runtime import backups, references
 from store.runtime.contracts import ConfirmInput, Model, Scope, SourceInput, StoreError
 from store.runtime.packages import ZIP_MAX
 from store.runtime.service import Market
@@ -21,6 +21,7 @@ _HEADERS = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nos
 class PackagePreview(Model):
     version: str = Field(min_length=1, max_length=64)
     install_scope: Scope
+    binding_scope: Scope = "user"
 
 
 class Favorite(Model):
@@ -34,6 +35,10 @@ class Settings(Model):
 
 class Restore(Model):
     preview_id: str = Field(min_length=1, max_length=64)
+
+
+class MaterializeInput(ConfirmInput):
+    preview_id: str = Field(default="", max_length=64)
 
 
 class MarketRoute(APIRoute):
@@ -105,8 +110,8 @@ def register_store_routes(app: FastAPI, backend, market: Market):
                                page=page, page_size=page_size, tags=tags)
 
     @router.post("/packages/local/preview")
-    async def local_preview(request: Request, user: str = owned):
-        return await run_in_threadpool(market.preview_local, user, await _archive(request))
+    async def local_preview(request: Request, binding_scope: Scope = "user", user: str = owned):
+        return await run_in_threadpool(market.preview_local, user, await _archive(request), binding_scope)
 
     @router.get("/packages/{source_id}/{package_id}")
     def package(source_id: str, package_id: str, user: str = owned):
@@ -118,7 +123,25 @@ def register_store_routes(app: FastAPI, backend, market: Market):
 
     @router.post("/packages/{source_id}/{package_id}/preview")
     def preview_package(source_id: str, package_id: str, body: PackagePreview, user: str = owned):
-        return market.preview_package(user, source_id, package_id, body.version, body.install_scope)
+        return market.preview_package(user, source_id, package_id, body.version, body.install_scope, body.binding_scope)
+
+    @router.post("/package-bindings/{binding_id}/materialize/preview")
+    def materialization_preview(binding_id: str, user: str = owned):
+        return market.preview_materialization(user, binding_id)
+
+    @router.post("/package-bindings/{binding_id}/materialize")
+    def materialize(binding_id: str, body: MaterializeInput, user: str = owned):
+        if not body.preview_id:
+            raise StoreError("materialization_preview_required", "请先预览并确认初始化，不复用其他档案的答案", 409)
+        return queue.confirm(user, body, materialize_binding=binding_id)
+
+    @router.get("/package-references")
+    def package_references(user: str = owned):
+        return references.listing(market, user)
+
+    @router.get("/package-bindings/{binding_id}/reference")
+    def package_reference(binding_id: str, user: str = owned):
+        return references.detail(market, user, binding_id)
 
     @router.get("/sources")
     def list_sources(user: str = owned):
@@ -136,9 +159,26 @@ def register_store_routes(app: FastAPI, backend, market: Market):
     def remove_source(source_id: str, user: str = owned):
         return catalog.remove_source(user, source_id)
 
+    @router.post("/sources/refresh-due")
+    def refresh_due_sources(user: str = owned):
+        return catalog.refresh_sources(user, force=False)
+
+    @router.post("/sources/refresh")
+    def refresh_sources(user: str = owned):
+        return catalog.refresh_sources(user, force=True)
+
     @router.post("/sources/{source_id}/refresh")
     def refresh_source(source_id: str, user: str = owned):
-        return catalog.refresh(user, source_id)
+        result = catalog.refresh(user, source_id, report=True)
+        if result["outcome"] == "changed":
+            if "source" not in result:
+                raise StoreError("source_not_found", "索引源不存在", 404)
+            raise StoreError("source_conflict", "索引源在刷新期间已改变", 409)
+        if result["outcome"] == "skipped":
+            raise StoreError("source_unavailable", "请先启用索引源", 409)
+        if result["outcome"] in {"busy", "in_progress"}:
+            raise StoreError("refresh_in_progress", "索引源正在刷新，请稍后再试", 409)
+        return {"ok": True, **result}
 
     @router.get("/favorites")
     def list_favorites(user: str = owned):

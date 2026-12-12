@@ -3,16 +3,24 @@
 from __future__ import annotations
 
 import io
+import json
+import re
 import zipfile
 from uuid import uuid4
 
+from . import bindings
 from .catalog import MAX_SOURCES, source_input, source_key
 from .contracts import ID, SHA, StoreError, dumps, object_from
 from .packages import zip_files
+from .references import public_snapshot
 from .state import guarded
 from web.services._io import atomic_write
 
 _FILE = "market-backup.json"
+_VERSION = 2
+_MAX_REFERENCES = 800
+_BINDING_IDENTITY = ("id", "source_id", "package_id", "binding_scope", "revision", "version", "package_sha256")
+_OPAQUE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
 def export(market, user):
@@ -20,14 +28,23 @@ def export(market, user):
     with state.db() as db:
         sources = [{k: row[k] for k in ("id", "url", "name", "enabled")} for row in market.catalog._sources(db, user)]
         favorites = [list(row) for row in db.execute("SELECT source,package FROM favorites WHERE user=?", (user,))]
-        bindings = [{k: item[k] for k in ("source_id", "package_id", "version", "status", "package_sha256", "components")}
-                    for item in market.catalog._inventory(db, user).values()]
+        installs = [
+            {**{k: item[k] for k in (*_BINDING_IDENTITY, "status")},
+             "components": [{k: component[k] for k in ("kind", "name", "scope", "target")}
+                            for component in bindings.for_user(item, user)]}
+            for item in bindings.visible(db, user) if bindings.live(item)
+        ]
         agent = market.queue._settings_agent(db, user)
         tasks = [{k: task[k] for k in ("store_task_id", "action", "status", "package_id", "created_at")}
                  for row in db.execute("SELECT * FROM tasks WHERE user=? ORDER BY seq DESC LIMIT 100", (user,))
                  if (task := state.task(row))]
-    data = {"schema_version": 1, "sources": sources, "favorites": favorites, "agent_name": agent,
-            "installations": bindings, "task_history": tasks}
+        references = [
+            {"run_id": row["run"], **public_snapshot(json.loads(row["snapshot"]))}
+            for row in db.execute("""SELECT run,snapshot FROM package_references
+                WHERE user=? ORDER BY rowid DESC LIMIT ?""", (user, _MAX_REFERENCES))
+        ]
+    data = {"schema_version": _VERSION, "sources": sources, "favorites": favorites, "agent_name": agent,
+            "installations": installs, "task_history": tasks, "references": references}
     result = io.BytesIO()
     with zipfile.ZipFile(result, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr(_FILE, dumps(data))
@@ -41,8 +58,11 @@ def _id(value):
 
 
 def _check(data):
-    if (type(data.get("schema_version")) is not int or data["schema_version"] != 1 or
-            set(data) - {"schema_version", "sources", "favorites", "agent_name", "installations", "task_history"}):
+    version = data.get("schema_version")
+    fields = {"schema_version", "sources", "favorites", "agent_name", "installations", "task_history"}
+    if version == _VERSION:
+        fields.add("references")
+    if type(version) is not int or version not in (1, _VERSION) or set(data) - fields:
         raise StoreError("backup_invalid", "不是受支持的市场备份")
     for field, maximum in (("sources", MAX_SOURCES), ("favorites", 8000), ("installations", 8000), ("task_history", 100)):
         value = data.get(field)
@@ -64,6 +84,38 @@ def _check(data):
         if (not isinstance(item, dict) or not all(_id(item.get(key)) for key in ("source_id", "package_id"))
                 or not isinstance(item.get("package_sha256"), str) or not SHA.fullmatch(item["package_sha256"])):
             raise StoreError("backup_invalid", "备份安装记录摘要无效")
+    if version == 1:
+        return
+    ids = set()
+    for item in data["installations"]:
+        if (not _opaque_id(item.get("id")) or item["id"] in ids
+                or item.get("binding_scope") not in ("user", "shared", "global")
+                or not _revision(item.get("revision")) or not _opaque_version(item.get("version"))):
+            raise StoreError("backup_invalid", "备份绑定身份无效")
+        ids.add(item["id"])
+    refs = data.get("references")
+    if not isinstance(refs, list) or len(refs) > _MAX_REFERENCES or any(
+        not isinstance(item, dict) or set(item) != {
+            "run_id", "binding_id", "binding_revision", "source_id", "package_id", "version", "client_reference_id",
+        }
+        or not all(_opaque_id(item[key]) for key in ("run_id", "binding_id", "client_reference_id"))
+        or not all(_id(item[key]) for key in ("source_id", "package_id"))
+        or not _revision(item["binding_revision"]) or not _opaque_version(item["version"])
+        for item in refs
+    ):
+        raise StoreError("backup_invalid", "备份引用身份无效")
+
+
+def _opaque_id(value):
+    return isinstance(value, str) and _OPAQUE_ID.fullmatch(value) is not None
+
+
+def _opaque_version(value):
+    return isinstance(value, str) and bool(value) and len(value) <= 128
+
+
+def _revision(value):
+    return type(value) is int and value >= 1
 
 
 def _conflicts(market, db, user, data):
@@ -77,6 +129,10 @@ def _conflicts(market, db, user, data):
         if (key in current and current[key]["url"] != url) or (url in values and values[url] != key):
             conflicts.append(f"索引源冲突：{source['name']}")
         values[url] = key
+    for item in data.get("binding_identities", ()):
+        current_binding = bindings.get(db, user, binding_id=item["id"])
+        if current_binding and any(current_binding[key] != item[key] for key in _BINDING_IDENTITY):
+            conflicts.append(f"绑定身份或修订冲突：{item['id']}")
     return conflicts
 
 
@@ -89,15 +145,19 @@ def preview(market, user, raw):
         _check(data)
     except StoreError:
         raise StoreError("backup_invalid", "无法识别备份，或文件未通过市场合同校验") from None
-    with market.state.db() as db:
-        conflicts = _conflicts(market, db, user, data)
     token = uuid4().hex
-    # Foreign file paths, task history and install records stay out of local execution state.
-    market.state.save_preview(user, token, {"action": "backup", "sources": data["sources"], "favorites": data["favorites"]})
-    return {"preview_id": token, "version": 1, "conflicts": conflicts,
+    # Persist only the merge inputs and identities needed for a second conflict check.
+    pending = {"action": "backup", "sources": data["sources"], "favorites": data["favorites"],
+               "binding_identities": [{key: row[key] for key in _BINDING_IDENTITY} for row in data["installations"]]
+               if data["schema_version"] == _VERSION else []}
+    with market.state.db() as db:
+        conflicts = _conflicts(market, db, user, pending)
+    market.state.save_preview(user, token, pending)
+    return {"preview_id": token, "version": data["schema_version"], "conflicts": conflicts,
             "changes": [f"合并 {len(data['sources'])} 个索引源与 {len(data['favorites'])} 条收藏。",
-                        f"{len(data['installations'])} 条安装记录和 {len(data['task_history'])} 条历史仅供查阅，不导入或重放。",
-                        "保留本机安装代理与配置；新增来源需手动刷新。"]}
+                        f"{len(data['installations'])} 条安装、{len(data['task_history'])} 条任务历史与 "
+                        f"{len(data.get('references', []))} 条引用仅供查阅，不导入或重放。",
+                        "保留本机安装代理与配置；新增来源可在发现页自动检查或手动刷新。"]}
 
 
 def restore(market, user, token):
@@ -105,7 +165,7 @@ def restore(market, user, token):
     with state.db(write=True) as db:
         data = state.preview(db, user, token, action="backup")
         if _conflicts(market, db, user, data):
-            raise StoreError("backup_conflict", "索引源存在冲突，未导入数据", 409)
+            raise StoreError("backup_conflict", "索引源或安装绑定存在冲突，未导入数据", 409)
         for row in data["sources"]:
             key = row["id"]
             value = {**source_input(row["name"], row["url"], row["enabled"]), "id": key, "status": "pending",

@@ -16,6 +16,7 @@ import yaml
 from web.services._io import atomic_write
 
 from .contracts import StoreError, dumps, now
+from . import bindings
 
 SOURCE = "store"
 ACTIVE = ("preparing", "installing", "verifying")
@@ -25,6 +26,7 @@ _UNSAFE_STORAGE = "市场凭据目录或文件的访问权限不安全，未继�
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (user TEXT, id TEXT, value TEXT NOT NULL, PRIMARY KEY(user,id));
+CREATE TABLE IF NOT EXISTS source_defaults (user TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS favorites (user TEXT, source TEXT, package TEXT, PRIMARY KEY(user,source,package));
 CREATE TABLE IF NOT EXISTS settings (user TEXT PRIMARY KEY, agent TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS previews (id TEXT PRIMARY KEY, user TEXT NOT NULL, expires TEXT NOT NULL, value TEXT NOT NULL);
@@ -131,9 +133,12 @@ class State:
         db = sqlite3.connect(path, timeout=15, isolation_level=None)
         try:
             db.row_factory = sqlite3.Row
+            db.execute("PRAGMA foreign_keys=ON")
             # sqlite3 serializes remote workers; these definitions are idempotent.
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='metrics'").fetchone():
+            tables = {row["name"] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"metrics", "source_defaults"} <= tables:
                 db.executescript(_SCHEMA)
+            bindings.migrate(db, self.root, path)
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db
             db.commit()
@@ -160,16 +165,6 @@ class State:
                 raise StoreError("preview_limit", "待确认预览过多，请稍后重试", 409)
             db.execute("INSERT INTO previews VALUES (?,?,?,?)", (token, user, expires, dumps(value)))
         return expires
-
-    @staticmethod
-    def binding(db, user, *, source=None, package=None, binding_id=None):
-        if binding_id is not None:
-            row = db.execute("SELECT value FROM bindings WHERE user=? AND id=?", (user, binding_id)).fetchone()
-        else:
-            row = db.execute(
-                "SELECT value FROM bindings WHERE user=? AND source=? AND package=?", (user, source, package)
-            ).fetchone()
-        return json.loads(row["value"]) if row else None
 
     @staticmethod
     def task(row):

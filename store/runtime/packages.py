@@ -6,9 +6,11 @@ import ast
 import io
 import re
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
+
+import yaml
 
 from agents._runtime.schema import AgentError, _load_manifest
 from message.plugin_contracts import MessagePluginConfig, MessagePluginError
@@ -126,6 +128,19 @@ def component_target(component: Component, package, selected_scope):
     if component.target != target:
         raise StoreError("target_conflict", "组件目标不符合现有领域安装目录")
     return target
+
+
+def managed_digest(raw, *, module_manifest=False):
+    if raw is None:
+        return None
+    if module_manifest:
+        try:
+            body = yaml.safe_load(raw)
+            if isinstance(body, dict):
+                raw = dumps({k: v for k, v in body.items() if k not in {"health", "recent_update"}}).encode()
+        except (yaml.YAMLError, ValueError, TypeError, RecursionError):
+            raise StoreError("target_conflict", "组件清单不可校验", 409) from None
+    return digest(raw)
 
 
 def _split_component(files, kind, name):
@@ -249,6 +264,8 @@ class Payload:
         scopes = {item["kind"] for item in self.components}
         return {
             "package_id": self.manifest.id, "name": self.manifest.name, "version": self.manifest.version,
+            "manifest_digest": digest(dumps(self.manifest.model_dump(mode="json")).encode()),
+            "compatibility": self.manifest.compatibility,
             "primary_kind": self.manifest.primary_kind, "kinds": [self.manifest.primary_kind, *sorted(scopes - {self.manifest.primary_kind})],
             "package_sha256": self.checksum, "permissions": sorted(set(self.manifest.permissions)),
             "network_domains": sorted(set(self.manifest.network_domains)), "dependencies": self.manifest.dependencies,
@@ -301,6 +318,28 @@ def read_method(raw, entry):
     return {"name": package.name, "version": package.version, "sha256": checksum, "text": text}
 
 
+def release_manifest(raw):
+    manifest, _, _ = _read_archive(raw, None)
+    return digest(dumps(manifest.model_dump(mode="json")).encode()), manifest.compatibility
+
+
+def project_payload(payload, user, users, *, materialize=False):
+    if users == [user] and not materialize:
+        return payload
+    components, contents = [], []
+    for item, files in zip(payload.components, payload.contents, strict=True):
+        if item["scope"] != "user":
+            if not materialize:
+                components.append(item)
+                contents.append(files)
+            continue
+        for subject in users:
+            target = f"{tree_root(item['kind'], 'user', subject)}/{item['name']}"
+            components.append({**item, "target": target, "subject_user": subject})
+            contents.append(files)
+    return replace(payload, components=components, contents=contents)
+
+
 def read_payload(state, raw, *, user, version, scope=None, entry=None):
     package, files, checksum = _read_archive(raw, entry)
     if package.method:
@@ -348,6 +387,11 @@ def read_payload(state, raw, *, user, version, scope=None, entry=None):
                     "name": component.name, "files": {name: digest(body) for name, body in data.items()}}
             seeds, _enabled = component_static(state.root, directory, item, user)
             item["seeds"] = sorted(seeds & data.keys())
+            item["managed_files"] = {
+                name: managed_digest(raw, module_manifest=component.kind in {"sense", "expand"} and name == "module.yaml")
+                for name, raw in data.items() if name not in seeds
+            }
+            item["subject_user"] = user if component.scope == "user" else ""
             if component.kind == "message_route":
                 item["machine_id"] = MessagePluginConfig.load(state.root, directory).machine_id
             results.append(item)
