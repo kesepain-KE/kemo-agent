@@ -26,7 +26,7 @@ from provider.retry import RetryCancelled, RetryManager
 from provider.token_usage import reported_token_fields
 from run.agents import TaskCoordinator, delivery
 from run.cards import (
-    CardMeter, CardStore, IntegrationStore, estimate_request_tokens,
+    CardMeter, CardStore, IntegrationStore, estimate_request_tokens, load_native_checkpoint,
 )
 from run.config import (
     DEFAULT_AGENT_TIMEOUT_SECONDS, build_prompt_bundle, load_config, read_dynamic_tail, refresh_memory_prompt_bundle,
@@ -48,7 +48,6 @@ from run.tasks import (
 )
 from run.conversation.todo import TodoPolicy, TodoStore
 from run.conversation.native_fidelity import NativeFidelity
-from run.cards.native_replay import load_native_checkpoint
 from run.tools import (
     ConsecutiveIdenticalToolCallTracker, ConsecutiveToolFailureTracker,
     STOP_CLEANUP_SECONDS, ShellInbox, ToolRegistry, ToolRuntime, apply_runtime_tool_policy,
