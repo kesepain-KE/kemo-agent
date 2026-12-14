@@ -14,6 +14,8 @@ export type MultimodalKey = 'vision' | 'image_generation' | 'image_edit' | 'audi
 export type AgentModelProfile = 'default' | 'cheap' | 'reasoning'
 export type RestartState = 'idle' | 'confirming' | 'confirming-force' | 'restarting' | 'waiting' | 'failed'
 
+export const MAX_TOOL_ARGUMENT_RETRIES = 8
+
 export interface SettingsModelOption {
   id: string
   provider_id: string
@@ -258,7 +260,7 @@ export function buildGlobalDraft(config: Record<string, unknown>): GlobalConfigD
     tools: {
       timeout: numberValue(tools.timeout, 240),
       consecutive_identical_call_limit: numberValue(tools.consecutive_identical_call_limit, 8),
-      invalid_tool_arguments_retries: numberValue(tools.invalid_tool_arguments_retries, 2),
+      invalid_tool_arguments_retries: numberValue(tools.invalid_tool_arguments_retries, 4),
     },
     history: { consecutive_tool_fail_limit: numberValue(history.consecutive_tool_fail_limit, 5) },
     task_plan: { max_steps: numberValue(taskPlan.max_steps, 20) },

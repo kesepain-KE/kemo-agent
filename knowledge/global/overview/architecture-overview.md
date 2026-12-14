@@ -227,7 +227,7 @@ Provider 返回可执行工具调用后，运行时：
 超限保存完整产物并返回有界回执。完整机制见 `knowledge/global/modules/plugin-development.md`。
 
 Provider 偶发生成不完整工具 JSON 时，运行时不会进入插件。主智能体和 `AgentRunner` 子智能体
-都会按 `tools.invalid_tool_arguments_retries` 使用新请求 ID 请求模型重新生成，默认最多 2 次。
+都会按 `tools.invalid_tool_arguments_retries` 使用新请求 ID 请求模型纠错，默认最多 4 次。
 失败尝试的文本与思考会保留，但工具调用卡片和待执行状态会等到同一响应内全部调用通过参数校验
 后才发布；任一并行调用损坏时整批调用均不执行。已经发布媒体或达到上限时不做静默重试。
 

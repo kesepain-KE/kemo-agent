@@ -4,6 +4,7 @@ from __future__ import annotations
 from provider.protocol.models import IncompleteDetails, Usage
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+import hashlib
 import json
 from pathlib import Path
 import threading
@@ -32,6 +33,7 @@ from provider.protocol.models import (
 from provider.protocol.streaming import ProviderStreamEvent
 from provider.retry import RetryCancelled
 from provider.schema import ProviderError
+from provider.tool_arguments import parse_tool_arguments
 from run.cards import CardConflictError, CardStore, IntegrationStore, compact
 from run.conversation import GuidanceMailbox
 from run.conversation.runtime_helpers import build_failure_metadata
@@ -242,6 +244,10 @@ def test_model_argument_correction_is_bounded_and_executes_only_the_valid_batch(
 
 def test_response_level_invalid_tool_arguments_without_output_is_repaired(root):
     executed, requests = [], []
+    raw_arguments = r'{"value":"find . \( -name \"*.txt\" \)"}'
+    parsed = parse_tool_arguments(raw_arguments)
+    command = r'find . \( -name "*.txt" \)'
+    assert parsed.parse_error and parsed.parse_error["kind"] == "invalid_json"
     tool = definition(
         root,
         lambda **kwargs: (executed.append(kwargs["value"]) or {"ok": True}),
@@ -255,7 +261,7 @@ def test_response_level_invalid_tool_arguments_without_output_is_repaired(root):
     class Provider:
         def create(self, request):
             requests.append(request)
-            if len(requests) == 1:
+            if len(requests) <= 3:
                 return KemoResponse(
                     request_id=request.request_id,
                     model=request.model,
@@ -268,14 +274,15 @@ def test_response_level_invalid_tool_arguments_without_output_is_repaired(root):
                                 {
                                     "name": "work",
                                     "call_id": "callid_rejected",
-                                    "arguments_raw": '{"value":',
+                                    "arguments_raw": raw_arguments,
+                                    "parse_error": {"kind": "invalid_json"},
                                 }
                             ]
                         },
                     }),
                 )
-            if len(requests) == 2:
-                return response(request, calls=[call(value="corrected")])
+            if len(requests) == 4:
+                return response(request, calls=[call(value=command)])
             return response(request, "done")
 
     events = list(run(root, Provider(), tools=[tool]))
@@ -284,12 +291,16 @@ def test_response_level_invalid_tool_arguments_without_output_is_repaired(root):
         events[-1].type == "done"
         and events[-1].metadata["status"] == "completed"
     ), events[-1].to_dict()
-    assert len(requests) == 3
-    assert len({item.request_id for item in requests}) == 3
-    assert "provider_tool_argument_repair" in requests[1].system_prompt
-    assert "work" in requests[1].system_prompt
-    assert executed == ["corrected"]
-    assert events[-1].metadata["tool_argument_retries"] == 1
+    assert len(requests) == len({item.request_id for item in requests}) == 5
+    for retry, request in enumerate(requests[1:4], 1):
+        assert f"第 {retry} 次纠错" in request.system_prompt
+        assert "工具 'work'" in request.system_prompt
+        assert "无效的反斜杠转义" in request.system_prompt and r"\\(" in request.system_prompt
+        assert "等价的、更简单的调用" in request.system_prompt
+        assert raw_arguments not in request.system_prompt
+    assert "provider_tool_argument_repair" not in requests[-1].system_prompt
+    assert executed == [command]
+    assert events[-1].metadata["tool_argument_retries"] == 3
 
 
 def test_stream_invalid_tool_arguments_error_enters_bounded_repair_loop(root):
@@ -358,6 +369,10 @@ def test_stream_invalid_tool_arguments_error_enters_bounded_repair_loop(root):
 
 def test_gateway_tool_field_repair_exhaustion_does_not_duplicate_persisted_reasoning(root):
     requests, executions = [], []
+    config_path = root / "config/global_config.yaml"
+    config = json.loads(config_path.read_text("utf-8"))
+    config["tools"] = {"invalid_tool_arguments_retries": 2}
+    config_path.write_text(json.dumps(config), "utf-8")
     project = Path(__file__).resolve().parents[2]
     manifest = parse_plugin_manifest(project / "plugins/subagent_dispatch/SKILL.md", root=project)
     tool = definition(
@@ -417,6 +432,7 @@ def test_gateway_tool_field_repair_exhaustion_does_not_duplicate_persisted_reaso
     record, = require_present(session_history(root, "alice", "web", "s1")).integrations
     assert record["tool_argument_retries"] == 2
     assert record["failed_request_id"] == requests[-1].request_id
+    assert "数字不要加引号" in record["error"]["message"]
     fields = record["error"]["incomplete_details"]["invalid_tool_calls"][0]["validation_error"]["errors"]
     assert {"kind": "type", "path": "arguments.timeout"} in fields
     assert all("\n" not in field["path"] for field in fields)
@@ -716,7 +732,7 @@ def test_terminal_failure_retains_provider_details_in_history(root):
     assert record["failed_request_id"].startswith("req_")
 
 
-@pytest.mark.parametrize("failure", ["validation", "auth", "internal", "cancelled", "exhausted", "media"])
+@pytest.mark.parametrize("failure", ["validation", "auth", "internal", "cancelled", "exhausted", "media", "media_arguments"])
 def test_partial_output_does_not_bypass_non_retryable_boundaries(root, monkeypatch, failure):
     config = root / "config" / "global_config.yaml"
     config.write_text(json.dumps({"provider_runtime": {"max_retries": 5}}), encoding="utf-8")
@@ -725,8 +741,22 @@ def test_partial_output_does_not_bypass_non_retryable_boundaries(root, monkeypat
     def projected(provider, request, **kwargs):
         requests.append(request)
         yield RunEvent(type="reasoning_delta", content="partial")
-        if failure == "media":
-            yield RunEvent(type="media_output", result={"kind": "image"})
+        if failure in {"media", "media_arguments"}:
+            path = root / "users/alice/download/published.txt"
+            path.parent.mkdir(exist_ok=True)
+            content = b"published output"
+            path.write_bytes(content)
+            yield RunEvent(type="media_output", result={
+                "kind": "file", "asset_id": "asset_published", "project_path": path.relative_to(root).as_posix(),
+                "checksum_sha256": hashlib.sha256(content).hexdigest(),
+            })
+        if failure == "media_arguments":
+            kwargs["on_response"](KemoResponse(
+                request_id=request.request_id, model=request.model, status=ResponseStatus.INCOMPLETE,
+                incomplete_details=IncompleteDetails(reason=IncompleteReason.INVALID_TOOL_ARGUMENTS, details={}),
+            ))
+            yield RunEvent(type="error", error={"code": "invalid_tool_arguments"})
+            return
         if failure == "internal":
             raise TypeError("internal")
         error = ProviderError("do not replay", category={
@@ -742,6 +772,11 @@ def test_partial_output_does_not_bypass_non_retryable_boundaries(root, monkeypat
     assert not any(event.type == "retrying" for event in events)
     assert events[-1].type in {"done", "error"}
     assert events[-1].metadata["status"] in {"failed", "cancelled"}
+    if failure in {"media", "media_arguments"}:
+        published, = (event for event in events if event.type == "media_output")
+        assert "reference_expires_at" in published.result
+    if failure == "media_arguments":
+        assert "已发布媒体，未自动纠错" in require_present(events[-1].error)["message"]
 
 
 def test_raw_registration_and_execution_result_stay_related_after_compression(root):

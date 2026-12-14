@@ -391,7 +391,7 @@ expand 不另设 256k 事后失败阈值，使用同一回传边界。
 `duplicate_blocked` 是同签名副作用被拒绝，回执不包含此前工具结果，也不证明本次执行。
 查看外层 ok、error 和具体 status，再决定调整方案或对账。
 
-`tools.invalid_tool_arguments_retries` 仓库配置为 2，由模型纠正不合法调用参数；
+`tools.invalid_tool_arguments_retries` 仓库配置为 4，由模型纠正不合法调用参数；
 这不是无条件重跑已失败的副作用工具。来源为 `config/global_config.yaml` 和模型循环的参数恢复管线。
 手册内的“两次分析/三次停止”是行为纪律，系统 `history.consecutive_tool_fail_limit` 是独立的配置闸门。
 

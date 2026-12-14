@@ -240,7 +240,7 @@ def validate_settings_document(config: dict[str, Any]) -> None:
     from provider.retry import RetryManager
     from run.config import (
         media_asset_ttl_seconds, media_local_path_roots, memory_prompt_injection,
-        parse_prompt_settings, validate_cardstream_settings,
+        parse_prompt_settings, tool_argument_retry_limit, validate_cardstream_settings,
     )
 
     validate_cardstream_settings(config)
@@ -249,4 +249,5 @@ def validate_settings_document(config: dict[str, Any]) -> None:
     for kind in ("tiered", "important"):
         memory_prompt_injection(config, kind=kind)
     parse_prompt_settings(config)
+    tool_argument_retry_limit(config)
     RetryManager(max_retries=(config.get("provider_runtime") or {}).get("max_retries", 3))

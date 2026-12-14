@@ -1504,6 +1504,7 @@ class WebBackendTests(unittest.TestCase):
             "history_summary": {"retry_delays_seconds": [2, 5], "max_attempts": 3},
             "media_assets": {"ttl_seconds": 180},
             "message": {"max_workers": 6},
+            "tools": {"invalid_tool_arguments_retries": 8},
         }
         response = self.request(app, "PATCH", "/api/global-config", json={"changes": changes})
         self.assertEqual(response.status_code, 200, response.text)
@@ -1513,6 +1514,7 @@ class WebBackendTests(unittest.TestCase):
         self.assertEqual(saved["memory"]["tiers"]["seven_days"]["next"], "one_month")
         self.assertEqual(saved["history_summary"]["retry_delays_seconds"], [2, 5])
         self.assertEqual(saved["media_assets"]["ttl_seconds"], 180)
+        self.assertEqual(saved["tools"]["invalid_tool_arguments_retries"], 8)
         self.assertEqual(tier_rules(saved)["seven_days"].days, None)
         saved["memory"]["profile"] = "companion"
         self.assertIsNone(memory_domain_rules(saved)["relation"]["upgrade_threshold"])
@@ -1539,6 +1541,7 @@ class WebBackendTests(unittest.TestCase):
             {"message": {"max_workers": True}},
             {"message": {"max_workers": 1.5}},
             {"tools": {"enabled": "false"}},
+            *({"tools": {"invalid_tool_arguments_retries": value}} for value in (-1, 9, 1.5, True, "4")),
             {"runtime_host": {"enable_background_scheduler": 1}},
             {"provider_security": {"allowed_hosts": ["https://example.com/path"]}},
         ]

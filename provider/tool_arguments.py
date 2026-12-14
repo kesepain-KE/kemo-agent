@@ -182,7 +182,13 @@ def parse_tool_arguments(value: Any = MISSING) -> ParsedToolArguments:
             None,
         )
     if isinstance(value, str):
-        if len(value.encode("utf-8")) > _MAX_RAW_ARGUMENTS:
+        try:
+            size = len(value.encode("utf-8"))
+        except UnicodeEncodeError:
+            return ParsedToolArguments(
+                {}, None, _limit_error("invalid_arguments_type", "工具参数字符串不是有效 UTF-8"),
+            )
+        if size > _MAX_RAW_ARGUMENTS:
             return ParsedToolArguments(
                 {},
                 None,
@@ -232,6 +238,7 @@ def parse_tool_arguments(value: Any = MISSING) -> ParsedToolArguments:
             {
                 "kind": "invalid_json",
                 "message": "工具参数 JSON 解析失败",
+                **({"syntax": "invalid_escape"} if exc.msg == r"Invalid \escape" else {}),
                 "line": exc.lineno,
                 "column": exc.colno,
                 "position": exc.pos,

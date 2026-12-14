@@ -11,6 +11,7 @@ from provider.protocol.diagnostics import (
     invalid_tool_call_diagnostic,
     safe_invalid_tool_details,
     safe_parse_error,
+    safe_provider_message,
 )
 from provider.protocol.models import KemoResponse, ToolCallItem
 from provider.tool_arguments import bounded_json_length
@@ -83,7 +84,7 @@ def validate_tool_call_batch(
             },
         }
         if isinstance(parse_error, dict):
-            diagnostic["parse_error"] = safe_parse_error(parse_error)
+            diagnostic["parse_error"] = safe_parse_error(parse_error, raw_arguments=raw_arguments)
         schema = tool_schemas.get(name)
         if "parse_error" in diagnostic:
             pass
@@ -131,6 +132,7 @@ def validate_tool_call_batch(
         "phase": "provider",
         "stop_reason": INVALID_TOOL_ARGUMENTS_STOP_REASON,
         "invalid_tool_calls": invalid_calls,
+        "incomplete_details": safe_invalid_tool_details({"invalid_tool_calls": invalid_calls}),
     }
     if first.get("name"):
         result["tool_name"] = first["name"]
@@ -166,6 +168,7 @@ def invalid_tool_call_error(item: ToolCallItem) -> dict[str, Any]:
         "tool_name": safe_tool_name,
         "parse_error": diagnostic["parse_error"],
         "arguments_diagnostic": diagnostic["arguments_diagnostic"],
+        "incomplete_details": safe_invalid_tool_details({"invalid_tool_calls": [diagnostic]}),
     }
 
 
@@ -272,13 +275,27 @@ def response_invalid_tool_arguments_error(
 
 
 def tool_argument_repair_hint(error: dict[str, Any], schemas: dict[str, dict[str, Any]]) -> str:
-    """Explain a rejected field using only paths that exist in our tool Schema."""
+    """Explain syntax errors or known schema paths without echoing argument values."""
     details = safe_invalid_tool_details(error.get("incomplete_details"))
     types = {
         "number": "JSON 数字", "integer": "JSON 整数", "null": "null", "boolean": "JSON 布尔值",
         "string": "JSON 字符串", "array": "JSON 数组", "object": "JSON 对象",
     }
     for call in details.get("invalid_tool_calls", []):
+        if parse := call.get("parse_error"):
+            location = f"（第 {parse['line']} 行，第 {parse['column']} 列）" if "line" in parse and "column" in parse else ""
+            hint = f"{parse['message']}{location}。"
+            if parse.get("syntax") == "invalid_escape":
+                hint += (
+                    r"JSON 字符串里的字面反斜杠要写成 \\；例如 Shell 的 \( 和 \) 要写成 \\( 和 \\)。"
+                    "如果只是把括号作为 Shell 参数，可以改用单引号包住括号，避免两层转义。"
+                )
+            elif parse["kind"] == "invalid_json":
+                hint += (
+                    "请检查引号、括号和字符串转义。"
+                    r"例如 Shell 需要的 \( 和 \) 在 JSON 字符串里要写成 \\( 和 \\)。"
+                )
+            return hint
         name = call.get("name")
         if name not in schemas:
             continue
@@ -292,7 +309,10 @@ def tool_argument_repair_hint(error: dict[str, Any], schemas: dict[str, dict[str
             if not isinstance(rule, dict):
                 continue
             if kind != "type":
-                return f"{name}.{path} 未满足 Schema 的 {kind} 约束。"
+                hint = f"{name}.{path} 未满足 Schema 的 {kind} 约束。"
+                if kind == "enum" and "enum" in rule:
+                    hint += safe_provider_message(rule.get("description"), "")
+                return hint
             declared = rule.get("type")
             expected = [declared] if isinstance(declared, str) else (declared or [])
             labels = [types[key] for key in expected if key in types]
@@ -307,11 +327,11 @@ def tool_argument_repair_instruction(*, tool_name: str, retry_number: int, field
     schema_hint = f"\n{field_hint}\n" if field_hint else ""
     return (
         "[provider_tool_argument_repair]\n"
-        f"上一次生成{target}时，arguments 未通过 Provider 校验或不是完整 JSON 对象。"
-        f"这是第 {retry_number} 次恢复请求。请只重新生成原计划中的完整工具调用，"
-        "严格符合当前工具 Schema，并确保 arguments 的根节点是完整 JSON object；"
-        "不要重复已经输出的解释文字，也不要把 JSON 放进普通文本。\n"
+        f"上一次生成{target}的参数未通过校验，该批次未执行。这是第 {retry_number} 次纠错。\n"
         f"{schema_hint}"
+        "继续完成同一任务，可以换用等价的、更简单的调用，或把并行调用拆成逐个执行。"
+        "依据已有的成功结果继续，不要重做已成功的操作。"
+        "通过工具调用通道提交符合当前 Schema 的完整 JSON 对象，不要重复解释或把参数放进正文。\n"
         "[/provider_tool_argument_repair]"
     )
 
@@ -341,13 +361,13 @@ def messages_with_tool_argument_repair(
 def system_prompt_with_tool_argument_repair(
     system_prompt: str,
     *,
-    tool_name: str,
+    error: dict[str, Any],
     retry_number: int,
-    field_hint: str = "",
+    schemas: dict[str, dict[str, Any]],
 ) -> str:
     correction = tool_argument_repair_instruction(
-        tool_name=tool_name,
+        tool_name=invalid_tool_name(error),
         retry_number=retry_number,
-        field_hint=field_hint,
+        field_hint=tool_argument_repair_hint(error, schemas),
     )
     return f"{system_prompt.rstrip()}\n\n{correction}"

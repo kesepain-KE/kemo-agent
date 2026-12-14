@@ -10,7 +10,7 @@ import json
 import re
 from typing import Any
 
-from provider.tool_arguments import bounded_json_length
+from provider.tool_arguments import bounded_json_length, parse_tool_arguments
 
 
 _MAX_INVALID_TOOL_CALLS = 32
@@ -418,8 +418,8 @@ def incomplete_retry_metadata(
     return result
 
 
-def safe_parse_error(value: Any) -> dict[str, Any]:
-    """Return a fixed-message, position-only JSON parse diagnostic."""
+def safe_parse_error(value: Any, *, raw_arguments: Any = None) -> dict[str, Any]:
+    """Keep only known syntax diagnostics and positions, never argument values."""
 
     kind_messages = {
         "missing_arguments": "工具参数字段缺失",
@@ -439,6 +439,14 @@ def safe_parse_error(value: Any) -> dict[str, Any]:
     if kind in kind_messages:
         result["kind"] = kind
         result["message"] = kind_messages[kind]
+    if kind == "invalid_json":
+        if value.get("syntax") != "invalid_escape" and isinstance(raw_arguments, str):
+            parsed = parse_tool_arguments(raw_arguments).parse_error
+            if parsed and parsed.get("syntax") == "invalid_escape":
+                value = parsed
+        if value.get("syntax") == "invalid_escape":
+            result["syntax"] = "invalid_escape"
+            result["message"] += "：字符串包含无效的反斜杠转义"
     aliases = (
         (("line", "lineno"), "line"),
         (("column", "colno"), "column"),
@@ -493,7 +501,7 @@ def invalid_tool_call_diagnostic(
     """Build the allowlisted diagnostic for one malformed tool call."""
 
     result: dict[str, Any] = {
-        "parse_error": safe_parse_error(parse_error),
+        "parse_error": safe_parse_error(parse_error, raw_arguments=raw_arguments),
         "arguments_diagnostic": tool_arguments_diagnostic(
             raw_arguments,
             diagnostic=arguments_diagnostic,

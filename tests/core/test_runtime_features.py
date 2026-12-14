@@ -2077,6 +2077,8 @@ def run(*, context):
     ) -> None:
         _, root = self.make_root()
         self.write_tool(root / "plugins", "lookup", "plugin")
+        malformed = r'{"value":"find . \( -name example \)"}'
+        corrected = r"find . \( -name example \)"
 
         class NativeProvider:
             def __init__(self) -> None:
@@ -2092,8 +2094,8 @@ def run(*, context):
                                 call_id="callid_invalid_call",
                                 name="lookup",
                                 arguments={},
-                                arguments_raw='{"value":"unfinished',
-                                parse_error={"message": "Unterminated string"},
+                                arguments_raw=malformed,
+                                parse_error={"kind": "invalid_json", "message": "工具参数不是有效 JSON"},
                             )
                         ],
                     ),
@@ -2106,7 +2108,7 @@ def run(*, context):
                                 id="call_valid_item",
                                 call_id="callid_valid_call",
                                 name="lookup",
-                                arguments={"value": "safe"},
+                                arguments={"value": corrected},
                             )
                         ],
                     ),
@@ -2151,10 +2153,13 @@ def run(*, context):
         self.assertEqual(len({request.request_id for request in provider.requests}), 3)
         retry_messages = kemo_request_to_chat(provider.requests[1]).messages
         self.assertIn("invalid_tool_batch", json.dumps(retry_messages, ensure_ascii=False))
+        self.assertIn("无效的反斜杠转义", provider.requests[1].system_prompt)
+        self.assertIn(r"\\(", provider.requests[1].system_prompt)
+        self.assertNotIn(malformed, provider.requests[1].system_prompt)
         self.assertEqual(events[-1].metadata["tool_argument_retries"], 1)
         window = require_present(session_history(root, 'alice', 'cli', 'native-tool-argument-retry')).refresh()
         self.assertEqual([tool["status"] for tool in window.tools], ["invalid_arguments", "completed"])
-        self.assertEqual(window.cards[1].raw_payload["arguments_raw"], '{"value":"unfinished')
+        self.assertEqual(window.cards[1].raw_payload["arguments_raw"], malformed)
         self.assertEqual(window.integrations[0]['tool_argument_retries'], 1)
 
     def test_chat_stream_invalid_tool_arguments_retry_without_duplicate_card(
@@ -3015,7 +3020,7 @@ def run(*, context):
             )
 
         provider = ScriptedProvider(
-            responses=[invalid_response(1), invalid_response(2), invalid_response(3)]
+            responses=[invalid_response(i) for i in range(1, 6)]
         )
         with patch.dict(os.environ, {"KEMO_API_KEY": "secret"}, clear=False):
             events = list(
@@ -3036,12 +3041,13 @@ def run(*, context):
         self.assertFalse(any(event.type == "text_delta" for event in events))
         self.assertFalse(any(event.type == "tool_call_start" for event in events))
         self.assertEqual(len([event for event in events if event.type == "error"]), 1)
-        self.assertEqual(len(provider.requests), 3)
+        self.assertEqual(len(provider.requests), 5)
         history = require_present(session_history(root, "alice", "cli", "invalid-tool-argument-limit"))
         self.assertEqual(len(history.integrations), 1)
         self.assertEqual(history.integrations[0]["status"], "failed")
-        self.assertEqual(history.integrations[0]["tool_argument_retries"], 2)
-        self.assertEqual([tool["status"] for tool in history.tools], ["invalid_arguments"] * 3)
+        self.assertEqual(history.integrations[0]["tool_argument_retries"], 4)
+        self.assertEqual([tool["status"] for tool in history.tools], ["invalid_arguments"] * 5)
+        self.assertIn("已纠错 4 次", history.integrations[0]["error"]["message"])
         self.assertTrue(all(card.raw_payload["arguments_raw"] == "{" for card in history.cards if card.raw_kind == "tool_call"))
 
     def test_unrecoverable_context_error_commits_failed_round(self) -> None:

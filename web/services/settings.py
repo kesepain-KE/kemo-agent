@@ -36,6 +36,7 @@ from run.config import (
     read_yaml_object,
     cron_history_retention_days,
     memory_prompt_injection,
+    tool_argument_retry_limit,
     PromptConfigError,
 )
 from run.extensions import (
@@ -591,9 +592,7 @@ class SettingsServiceMixin:
                 ),
                 "task_plan_steps": int(task_plan.get("max_steps") or 10),
                 "tool_timeout": float(tools.get("timeout") or 60),
-                "tool_argument_retries": int(
-                    tools.get("invalid_tool_arguments_retries", 2)
-                ),
+                "tool_argument_retries": tool_argument_retry_limit(config),
                 "memory_items": sum(
                     int(temporary_memory_limits.get(tier, default))
                     for tier, default in (

@@ -59,6 +59,7 @@ import {
   UserConfigDraft,
   GlobalConfigDraft,
   SaveRequest,
+  MAX_TOOL_ARGUMENT_RETRIES,
   settingsTabs,
   multimodalFields,
   agentModelFields,
@@ -505,9 +506,11 @@ function SettingsForm() {
   const saveRuntime = () => {
     if (!userDraft || !globalDraft) return
     const positiveIntegers = [globalDraft.tools.timeout, globalDraft.tools.consecutive_identical_call_limit, globalDraft.history.consecutive_tool_fail_limit, globalDraft.task_plan.max_steps, globalDraft.cron.poll_interval, globalDraft.cron.session_idle_close_seconds, globalDraft.agent_runtime.default_timeout, globalDraft.provider_runtime.max_concurrent_requests, globalDraft.provider_runtime.request_semaphore_timeout, globalDraft.web.max_concurrent_chats, globalDraft.web.pending_chat_timeout]
-    const nonnegativeIntegers = [globalDraft.tools.invalid_tool_arguments_retries, globalDraft.web.max_pending_chats, globalDraft.message.max_queued_messages, globalDraft.agent_runtime.queue_maxsize]
+    const nonnegativeIntegers = [globalDraft.web.max_pending_chats, globalDraft.message.max_queued_messages, globalDraft.agent_runtime.queue_maxsize]
+    const toolRetries = globalDraft.tools.invalid_tool_arguments_retries
     let validation = positiveIntegers.every((value) => Number.isInteger(value) && value > 0) ? '' : '超时、轮询和并发上限必须为大于 0 的整数。'
     if (!validation && (!Number.isInteger(globalDraft.provider_runtime.max_retries) || globalDraft.provider_runtime.max_retries < 0 || globalDraft.provider_runtime.max_retries > 5)) validation = 'Provider 重试次数必须为 0 到 5 的整数。'
+    if (!validation && (!Number.isInteger(toolRetries) || toolRetries < 0 || toolRetries > MAX_TOOL_ARGUMENT_RETRIES)) validation = `工具参数纠错次数必须为 0 到 ${MAX_TOOL_ARGUMENT_RETRIES} 的整数。`
     if (!validation && !nonnegativeIntegers.every((value) => Number.isInteger(value) && value >= 0)) validation = '队列与等待槽上限必须为大于等于 0 的整数。'
     if (!validation && (globalDraft.cron.congestion_threshold_ratio <= 0 || globalDraft.cron.congestion_threshold_ratio > 1)) validation = 'Cron 退避阈值必须大于 0 且不超过 1。'
     if (!validation && (!Number.isInteger(globalDraft.cron.history_retention_days) || globalDraft.cron.history_retention_days < 0 || globalDraft.cron.history_retention_days > 3650)) validation = '定时任务历史保留天数必须是 0 到 3650 的整数；0 表示永久保留。'
@@ -868,7 +871,7 @@ function SettingsForm() {
             <div className="setting-section-head"><strong>工具执行</strong><span>分别约束工具等待时间、单轮调用总数以及连续重复或失败行为。</span></div>
             <SettingRow title="工具调用超时（秒）" description="单个工具执行的最长等待时间" source="global" control={<NumberInput label="工具调用超时" value={globalDraft.tools.timeout} min={1} onChange={(value) => setGlobalDraft({ ...globalDraft, tools: { ...globalDraft.tools, timeout: value } })} />} />
             <SettingRow title="单个工具最大连续使用上限" description="仅当工具名称和完整参数连续完全相同时累计；参数变化后重新计数" source="global" control={<NumberInput label="单个工具最大连续使用上限" value={globalDraft.tools.consecutive_identical_call_limit} min={1} onChange={(value) => setGlobalDraft({ ...globalDraft, tools: { ...globalDraft.tools, consecutive_identical_call_limit: value } })} />} />
-            <SettingRow title="工具参数异常重试次数" description="无效批次整批不执行，记录未执行事实后让模型修正参数；最多 5 次，不重跑已有副作用。" source="global" control={<NumberInput label="工具参数异常重试次数" value={globalDraft.tools.invalid_tool_arguments_retries} min={0} max={5} onChange={(value) => setGlobalDraft({ ...globalDraft, tools: { ...globalDraft.tools, invalid_tool_arguments_retries: value } })} />} />
+            <SettingRow title="工具参数异常重试次数" description="无效批次不执行，模型可修正参数或改用等价调用；0 表示禁用纠错。" source="global" control={<NumberInput label="工具参数异常重试次数" value={globalDraft.tools.invalid_tool_arguments_retries} min={0} max={MAX_TOOL_ARGUMENT_RETRIES} onChange={(value) => setGlobalDraft({ ...globalDraft, tools: { ...globalDraft.tools, invalid_tool_arguments_retries: value } })} />} />
             <SettingRow title="连续工具失败上限" description="达到上限后，本轮临时移除该工具" source="global" control={<NumberInput label="连续工具失败上限" value={globalDraft.history.consecutive_tool_fail_limit} min={1} onChange={(value) => setGlobalDraft({ ...globalDraft, history: { consecutive_tool_fail_limit: value } })} />} />
           </article>
           <article className="setting-section">

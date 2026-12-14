@@ -19,7 +19,7 @@ from provider.protocol.models import (
 )
 from provider.token_usage import reported_token_fields
 from agents._runtime.resources import effective_knowledge_scopes
-from run.config import DEFAULT_AGENT_TIMEOUT_SECONDS
+from run.config import DEFAULT_AGENT_TIMEOUT_SECONDS, tool_argument_retry_limit
 from run.extensions import (
     MediaInputHost, context_input_budget, model_output_token_limit, resolve_reasoning_selection,
 )
@@ -43,8 +43,8 @@ from run.retry import HOST_CONTROL_EXCEPTIONS, AttemptToolDedup, view_from_error
 from run.tools import (
     ConsecutiveIdenticalToolCallTracker, ConsecutiveToolFailureTracker, ShellInbox,
     ToolCancelledError, ToolExecutionCapacityError, ToolResultTooLargeError, execute_tool,
-    invalid_tool_name, response_invalid_tool_arguments_error,
-    system_prompt_with_tool_argument_repair, tool_call_signature,
+    response_invalid_tool_arguments_error,
+    system_prompt_with_tool_argument_repair, tool_argument_repair_hint, tool_call_signature,
     tool_result_payload, validate_tool_call_batch,
 )
 
@@ -140,18 +140,7 @@ def run_model(
     parent_request_id: str | None = None
     tool_config = agent_runner.config.get("tools") or {}
     context.budget = context.budget or SegmentBudget(definition, None, definition.timeout)
-    raw_invalid_tool_arguments_retries = tool_config.get(
-        "invalid_tool_arguments_retries", 2
-    )
-    if (
-        isinstance(raw_invalid_tool_arguments_retries, bool)
-        or not isinstance(raw_invalid_tool_arguments_retries, int)
-        or raw_invalid_tool_arguments_retries < 0
-    ):
-        raise AgentRunError(
-            "tools.invalid_tool_arguments_retries 必须是大于等于 0 的整数"
-        )
-    invalid_tool_arguments_retry_limit = raw_invalid_tool_arguments_retries
+    invalid_tool_arguments_retry_limit = tool_argument_retry_limit(agent_runner.config)
     tool_timeout = float(tool_config.get("timeout", 240))
     agent_timeout = (agent_runner.config.get("agent_runtime") or {}).get(
         "default_timeout", DEFAULT_AGENT_TIMEOUT_SECONDS
@@ -277,7 +266,8 @@ def run_model(
         if provider_input_limit is not None:
             request_input_limit = min(request_input_limit, provider_input_limit)
         invalid_tool_arguments_retries = 0
-        repair_tool_name = ""
+        repair_error = None
+        advertised_schemas = {tool.name: tool.parameters for tool in tool_definitions}
         overflow_attempts = 0
         overflow_wire = None
 
@@ -299,10 +289,11 @@ def run_model(
             request_system = (
                 system_prompt_with_tool_argument_repair(
                     system,
-                    tool_name=repair_tool_name,
+                    error=repair_error,
                     retry_number=invalid_tool_arguments_retries,
+                    schemas=advertised_schemas,
                 )
-                if invalid_tool_arguments_retries
+                if repair_error is not None
                 else system
             )
             prepared = validate_input_budget(
@@ -429,11 +420,12 @@ def run_model(
                 raise AgentRunError(
                     f"{invalid_error['message']}；已重试 "
                     f"{invalid_tool_arguments_retries}/"
-                    f"{invalid_tool_arguments_retry_limit} 次"
+                    f"{invalid_tool_arguments_retry_limit} 次，失败批次未执行。"
+                    + tool_argument_repair_hint(invalid_error, advertised_schemas)
                 )
             invalid_tool_arguments_retries += 1
             tool_argument_retry_count += 1
-            repair_tool_name = invalid_tool_name(invalid_error)
+            repair_error = invalid_error
         if response.status not in {ResponseStatus.COMPLETED, ResponseStatus.REQUIRES_ACTION}:
             raise_provider_failure(response, continuation, definition.name, final_model)
         normalized_output = response_items_for_next_request(response.output)

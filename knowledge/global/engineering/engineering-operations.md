@@ -306,7 +306,7 @@ Cron 遗留 running 在重启后进入 paused 待确认，不默认立刻重跑�
 <!-- /rule -->
 
 <!-- rule:invalid-arguments -->
-[机制] 参数不合法的模型纠错重试基线为 2 次（`tools.invalid_tool_arguments_retries`，`config/global_config.yaml`）。
+[机制] 参数不合法的模型纠错重试基线为 4 次（`tools.invalid_tool_arguments_retries`，`config/global_config.yaml`）。
 这是让模型修正无效参数，不是把失败的副作用工具自动重跑；最终失败仍须如实报告。
 <!-- /rule -->
 

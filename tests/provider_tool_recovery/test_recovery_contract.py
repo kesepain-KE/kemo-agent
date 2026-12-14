@@ -18,6 +18,7 @@ from provider.protocol.models import (
     Usage,
 )
 from provider.schema import ToolCall
+from provider.tool_arguments import parse_tool_arguments
 from run.agents import AgentRunError, AgentRunner
 from run.tools import (
     response_invalid_tool_arguments_error,
@@ -89,7 +90,7 @@ def _response_with_tool(
     )
 
 
-def _runner(provider: RecoveryProvider, root: Path, *, retries: int = 2) -> AgentRunner:
+def _runner(provider: RecoveryProvider, root: Path, *, retries: int | None = None) -> AgentRunner:
     repository = Path(__file__).resolve().parents[2]
     shutil.copytree(repository / "agents/history_summary", root / "agents/history_summary")
     (root / "users/alice").mkdir(parents=True)
@@ -104,7 +105,7 @@ def _runner(provider: RecoveryProvider, root: Path, *, retries: int = 2) -> Agen
             "enabled": True,
             "timeout": 2,
             "max_iterations": 4,
-            "invalid_tool_arguments_retries": retries,
+            **({"invalid_tool_arguments_retries": retries} if retries is not None else {}),
         },
     }
     return AgentRunner(
@@ -293,15 +294,14 @@ def test_malformed_tool_identifier_cannot_bypass_diagnostic_redaction() -> None:
 
 
 def test_subagent_retries_malformed_structured_tool_arguments(tmp_path: Path) -> None:
+    arguments_raw = r'{"title":"未正确转义 \( 内容"}'
+    invalid = parse_tool_arguments(arguments_raw)
+    assert invalid.parse_error and invalid.parse_error["kind"] == "invalid_json"
+    rejected = _response_with_tool(
+        arguments={}, arguments_raw=arguments_raw, parse_error=invalid.parse_error,
+    )
     provider = RecoveryProvider(
-        [
-            _response_with_tool(
-                arguments={},
-                arguments_raw="{",
-                parse_error={"message": "invalid"},
-            ),
-            _response_with_tool(arguments=EXPECTED_SUMMARY),
-        ]
+        [rejected] * 3 + [_response_with_tool(arguments=EXPECTED_SUMMARY)]
     )
 
     with patch.dict(os.environ, {"KEMO_API_KEY": "secret"}, clear=False):
@@ -313,38 +313,29 @@ def test_subagent_retries_malformed_structured_tool_arguments(tmp_path: Path) ->
         )
 
     assert result.data == EXPECTED_SUMMARY
-    assert result.metadata["tool_argument_retries"] == 1
-    assert len(provider.requests) == 2
-    assert provider.requests[0].request_id != provider.requests[1].request_id
-    assert provider.requests[1].attempt == 2
-    assert provider.requests[1].metadata["tool_argument_retry"] == 1
-    assert "provider_tool_argument_repair" in provider.requests[1].system_prompt
+    assert result.metadata["tool_argument_retries"] == 3
+    assert len(provider.requests) == len({item.request_id for item in provider.requests}) == 4
+    for retry, request in enumerate(provider.requests[1:], 1):
+        assert request.attempt == retry + 1
+        assert request.metadata["tool_argument_retry"] == retry
+        assert "JSON 解析失败" in request.system_prompt and r"\\(" in request.system_prompt
+        assert f"第 {retry} 次纠错" in request.system_prompt and arguments_raw not in request.system_prompt
 
 
-def test_subagent_stops_at_configured_malformed_argument_retry_limit(tmp_path: Path) -> None:
+@pytest.mark.parametrize("retries", [0, 1])
+def test_subagent_stops_at_configured_malformed_argument_retry_limit(tmp_path: Path, retries: int) -> None:
     provider = RecoveryProvider(
-        [
-            _response_with_tool(
-                arguments={},
-                arguments_raw="{",
-                parse_error={"message": "invalid"},
-            ),
-            _response_with_tool(
-                arguments={},
-                arguments_raw="{",
-                parse_error={"message": "invalid again"},
-            ),
-        ]
+        [_response_with_tool(arguments={}, arguments_raw="{", parse_error={"message": "invalid"})]
+        * (retries + 1)
     )
 
     with patch.dict(os.environ, {"KEMO_API_KEY": "secret"}, clear=False):
-        with pytest.raises(AgentRunError, match="已重试 1/1 次"):
-            _runner(provider, tmp_path, retries=1).run(
+        with pytest.raises(AgentRunError, match=f"已重试 {retries}/{retries} 次"):
+            _runner(provider, tmp_path, retries=retries).run(
                 "history_summary",
                 _history_summary_input(),
                 structured_output_tool=True,
                 max_tokens=512,
             )
 
-    # The one configured argument repair is preserved; no outer blind replay.
-    assert len(provider.requests) == 2
+    assert len(provider.requests) == retries + 1
