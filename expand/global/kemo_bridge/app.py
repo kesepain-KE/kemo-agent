@@ -106,24 +106,29 @@ PEERS.local_identity()
 GRANTS = ArtifactStore(PEERS)
 
 
-async def _prune_peer_audit() -> None:
-    while True:
+async def _prune_peer_audit(stop: asyncio.Event) -> None:
+    while not stop.is_set():
         more = False
         try:
             more = await run_in_threadpool(PEERS.prune_audit, RUNS.store.path)
         except sqlite3.Error:
             LOGGER.warning("Peer audit retention could not run; will retry.")
-        await asyncio.sleep(0.25 if more else 60)
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=0.25 if more else 60)
+        except asyncio.TimeoutError:
+            pass
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     EVENTS.start()
-    audit_pruner = asyncio.create_task(_prune_peer_audit())
+    stop_pruning = asyncio.Event()
+    audit_pruner = asyncio.create_task(_prune_peer_audit(stop_pruning))
     try:
         yield
     finally:
-        audit_pruner.cancel()
+        # Cancelling the await does not close SQLite in the pruning thread.
+        stop_pruning.set()
         await asyncio.gather(audit_pruner, return_exceptions=True)
         await RUNS.stop()
         await EVENTS.stop()

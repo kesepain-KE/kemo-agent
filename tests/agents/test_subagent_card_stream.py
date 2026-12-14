@@ -10,7 +10,7 @@ from provider.protocol.models import (
     JsonContent, MessageItem, ProviderState, ReasoningItem, ToolCallItem, ToolResultItem, text_from_content,
 )
 from run.agents import AgentCancelledError, AgentRunner
-from run.agents.card_stream import SOURCE, agent_store, read_checkpoint
+from run.agents.card_stream import AgentCardStream, SOURCE, agent_store, read_checkpoint
 from run.agents.continuation import CheckpointStore
 from run.cards import CardStore
 from run.tools import ToolCancelledError
@@ -91,25 +91,42 @@ def test_child_projects_native_call_order_and_tool_results_from_private_store(wo
     assert "[redacted]" in encoded
 
 
-@pytest.mark.parametrize("mode", ["exited", "still_running", "unknown_exit"])
-def test_child_tool_stop_keeps_snapshot_without_replaying_the_batch(workspace, monkeypatch, mode):
+@pytest.mark.parametrize(("mode", "slow_cleanup"), [
+    ("exited", False), ("exited", True), ("still_running", False),
+    ("unknown_exit", False), ("unknown_exit", True),
+])
+def test_child_tool_stop_keeps_snapshot_without_replaying_the_batch(workspace, monkeypatch, mode, slow_cleanup):
     root, config = workspace
     write_plugin(root)
     task_id = "agent-task-" + "4" * 32
     store = agent_store(root, "alice", task_id)
     cancel = threading.Event()
+    allow_cleanup = threading.Event()
+    cancelling_saved = threading.Event()
     pending = Future() if mode == "still_running" else None
     calls = []
 
     def execute(_, arguments, **kwargs):
         calls.append(arguments["value"])
         cancel.set()
+        # Force the async-completion path without depending on runner speed.
+        if slow_cleanup and not allow_cleanup.wait(10):
+            raise AssertionError("test did not release the cancelled tool")
         raise ToolCancelledError("fixture interrupted", snapshot={"output": "partial"},
                                  completion_future=pending, exit_confirmed=mode != "unknown_exit")
 
     def receipts():
         return [x.raw_payload for x in store.raw_page(SOURCE, task_id) if x.raw_kind == "tool_result"]
 
+    save_result = AgentCardStream.result
+
+    def observe_result(self, call_id, payload, status, **kwargs):
+        result = save_result(self, call_id, payload, status, **kwargs)
+        if status == "cancelling":
+            cancelling_saved.set()
+        return result
+
+    monkeypatch.setattr(AgentCardStream, "result", observe_result)
     monkeypatch.setattr("run.agents.model_loop.execute_tool", execute)
     provider = Provider([[call(index=1), call(value="never", index=2)]])
     runner = AgentRunner(root, "alice", config=config, provider_factory=lambda _: provider)
@@ -117,16 +134,26 @@ def test_child_tool_stop_keeps_snapshot_without_replaying_the_batch(workspace, m
         with pytest.raises(AgentCancelledError) as failure:
             runner.run("general_worker", {"task": "停止后保留部分输出"}, task_id=task_id,
                        source="web", session_id="parent", managed=True, cancel_event=cancel)
-        assert failure.value.process_terminated is (mode == "exited")
+        final = failure.value
+        worker = final.completion_future
+        if slow_cleanup or pending is not None:
+            assert final.process_terminated is False
+            assert worker is not None
         if pending is not None:
+            assert cancelling_saved.wait(10), "no durable cancellation receipt"
             notice, = receipts()
             assert notice["execution"]["status"] == "cancelling"
             assert notice["execution"]["execution_live"] is True
             assert notice["result"]["result"] == {"output": "partial"}
             pending.set_result(None)
-            with pytest.raises(AgentCancelledError) as exited:
-                failure.value.completion_future.result(10)
-            assert exited.value.process_terminated is True
+        allow_cleanup.set()
+        if worker is not None:
+            # The runner's grace window can expire before SQLite commits. Verify
+            # the final worker exception and cards, not the host's interim signal.
+            with pytest.raises(AgentCancelledError) as outcome:
+                worker.result(10)
+            final = outcome.value
+        assert final.process_terminated is (mode != "unknown_exit")
         assert calls == ["first"] and len(provider.requests) == 1
         stopped, unstarted = receipts()[-2:]
         assert stopped["execution"]["status"] == ("stop_exit_unconfirmed" if mode == "unknown_exit" else "cancelled")
@@ -134,6 +161,7 @@ def test_child_tool_stop_keeps_snapshot_without_replaying_the_batch(workspace, m
         assert stopped["result"]["incomplete"] and stopped["result"]["result"] == {"output": "partial"}
         assert unstarted["execution"]["status"] == "not_executed"
     finally:
+        allow_cleanup.set()
         if pending is not None and not pending.done():
             pending.set_result(None)
 

@@ -179,7 +179,7 @@ def native_tools(registry, excluded=()):
 
 
 def response_payloads(
-    response, *, model: str, allow_final: bool = True,
+    response, *, model: str, allow_final: bool = True, private_replay: bool = False,
 ) -> tuple[dict | None, dict | None]:
     """Separate commentary from a final candidate without rewriting RAW later."""
     output = [item for item in response.output if not isinstance(item, ToolCallItem)]
@@ -188,8 +188,8 @@ def response_payloads(
         if allow_final else set()
     )
 
-    def payload(items):
-        if not items:
+    def payload(items, *, anchor=False):
+        if not items and not anchor:
             return None
         messages = [item for item in items if isinstance(item, MessageItem)]
         states = [item for item in items if isinstance(item, ReasoningItem)]
@@ -204,15 +204,19 @@ def response_payloads(
                 or item.refusal or "" for item in messages),
             "content": [block.model_dump(mode="json", exclude_none=True)
                         for item in messages for block in item.content],
-            "reasoning": "\n".join(item.content or item.summary or "" for item in states),
+            "reasoning": "" if private_replay else "\n".join(item.content or item.summary or "" for item in states),
             "response_id": response.id, "provider_model": model,
-            "provider_output": [item.model_dump(mode="json", exclude_none=True) for item in items],
-            "provider_state": [item.model_dump(mode="json", exclude_none=True) for item in states],
+            "provider_output": [item.model_dump(mode="json", exclude_none=True) for item in
+                                (messages if private_replay else items)],
+            "provider_state": [] if private_replay else [
+                item.model_dump(mode="json", exclude_none=True) for item in states
+            ],
             **({"phase": phase} if phase is not None else {}),
         }
 
     if not final_ids:
-        return payload(output), None
+        native_tool_anchor = private_replay and any(isinstance(item, ToolCallItem) for item in response.output)
+        return payload(output, anchor=native_tool_anchor), None
     return (
         payload([item for item in output if isinstance(item, MessageItem) and item.id not in final_ids]),
         payload([item for item in output if not isinstance(item, MessageItem) or item.id in final_ids]),
@@ -584,7 +588,7 @@ def configure_tool_call(
 
 def observed_exchange(stream, *, store, source, session_id, integration_id, integration,
                       observed_text, observed_reasoning, usage_total,
-                      request_diagnostics, native_request, bundle, iteration):
+                      request_diagnostics, native_request, bundle, iteration, private_replay=False):
     from run.infra import record_provider_request, usage_from_dict
     from run.history import session_statistics
     from run.conversation.request_diagnostics import provider_request_diagnostic
@@ -620,6 +624,8 @@ def observed_exchange(stream, *, store, source, session_id, integration_id, inte
             if event.type == "text_delta":
                 observed_text.append(event.content)
             elif event.type == "reasoning_delta":
+                if private_replay:
+                    continue  # Accepted private thinking never goes to ordinary events or retry RAW.
                 observed_reasoning.append(event.content)
             elif event.type == "usage" and event.usage is not None:
                 # Rebuild from completed requests plus this request's latest
@@ -687,7 +693,7 @@ def prepare_runtime_request(*, store, source, session_id, provider, config, runt
                             virtual_media, input_limit, ratio, retry, cancel_event, settings,
                             capabilities, force_compact, skip_preventative, run_id, trigger,
                             compression_started, usage_total, context_stats, overflow_error,
-                            context_policy, extract_memory=True):
+                            context_policy, extract_memory=True, fidelity=None):
     from run.cards import CardCapacityError, ProviderSummarizer, prepare_request
     from run.infra import merge_usage_dict
     from provider.retry import RetryCancelled
@@ -714,6 +720,8 @@ def prepare_runtime_request(*, store, source, session_id, provider, config, runt
             virtual_items=virtual_media, transport=str(runtime.get("type") or ""), model=runtime["model"],
             on_compaction_start=on_compaction_start,
             check_cancel=check_cancel,
+            project=None if fidelity is None else fidelity.project,
+            allow_compaction=fidelity is None,
         )
     def mark_compression_started(details):
         compression_started.update(details, trigger=trigger)

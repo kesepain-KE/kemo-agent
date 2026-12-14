@@ -18,6 +18,7 @@ from typing import Any
 from uuid import uuid4
 
 from events import RunEvent, error_event
+from provider.adapters.context_fidelity import FEATURE, invalid as invalid_native_replay
 from provider.protocol.models import (
     MessageItem, ToolCallItem,
 )
@@ -25,7 +26,7 @@ from provider.retry import RetryCancelled, RetryManager
 from provider.token_usage import reported_token_fields
 from run.agents import TaskCoordinator, delivery
 from run.cards import (
-    CardMeter, CardStore, IntegrationStore, estimate_request_tokens,
+    CardMeter, CardStore, IntegrationStore, estimate_request_tokens, load_native_checkpoint,
 )
 from run.config import (
     DEFAULT_AGENT_TIMEOUT_SECONDS, DEFAULT_COMPRESSION_TIMEOUT_SECONDS, build_prompt_bundle, load_config,
@@ -46,6 +47,7 @@ from run.tasks import (
     task_plan_creation_batch, time_plan_writes,
 )
 from run.conversation.todo import TodoPolicy, TodoStore
+from run.conversation.native_fidelity import NativeFidelity
 from run.tools import (
     ConsecutiveIdenticalToolCallTracker, ConsecutiveToolFailureTracker,
     STOP_CLEANUP_SECONDS, ShellInbox, ToolRegistry, ToolRuntime, apply_runtime_tool_policy,
@@ -72,6 +74,77 @@ from run.conversation.runtime_helpers import (
     configure_tool_call, record_tool_result, settle_tool_without_execution, runtime_dynamic_tail,
     wait_for_dependencies,
 )
+
+def _apply_automatic_context_policy(
+    barrier, *, context_policy, input_limit, provider, config, model, capabilities,
+    capacity, cancel_event, decision_deadline, usage_total, context_stats,
+    dynamic_tail, store, source, session_id, channel, tool_runtime,
+):
+    """Re-evaluate Auto after compaction without splitting the Run state machine."""
+    if context_policy.mode == "auto":
+        used = max(barrier.occupancy.total, barrier.wire_tokens)
+        bounds = auto_threshold_bounds(input_limit, used)
+        last_seq = barrier.snapshot.history.last_seq
+        if barrier.compaction is not None:
+            if bounds is None:
+                context_policy.defer_auto(
+                    input_limit, used, last_seq, reason="压后占用没有留出软阈值增长空间",
+                )
+            else:
+                observation = decision_observation(barrier, bounds, policy=context_policy, capacity=capacity)
+                decision_started = time.monotonic()
+                proposed, status, reason = decide_threshold(
+                    observation, provider=provider, config=config, model=model,
+                    capabilities=capabilities, capacity=capacity, cancel_event=cancel_event,
+                    remaining_seconds=decision_deadline - decision_started, usage_total=usage_total,
+                )
+                context_stats["window_decision_latency_ms"] = (
+                    context_stats.get("window_decision_latency_ms", 0)
+                    + round(1000 * (time.monotonic() - decision_started))
+                )
+                if cancel_event.is_set():
+                    raise RetryCancelled("用户停止了当前整合")
+                latest_task = task_state(dynamic_tail())
+                frozen = barrier.snapshot.history
+                current = store.session(source, session_id)
+                if (current is None or current["lifecycle"] != "open"
+                        or (current["generation"], current["view_epoch"], current["last_seq"])
+                           != (frozen.generation, frozen.view_epoch, frozen.last_seq)
+                        or (channel is not None and channel.qsize()) or tool_runtime.has_events()
+                        or latest_task != observation["task"]):
+                    context_policy.decision_status = "stale"
+                    context_policy.decision_reason = "决策期间任务或上下文发生变化，保留原阈值"
+                else:
+                    context_policy.apply_auto(bounds, proposed=proposed, status=status, reason=reason)
+        elif context_policy.threshold is None:
+            if bounds is not None:
+                context_policy.apply_auto(bounds, status="rearmed", reason="请求重新腾出了软阈值增长空间")
+            elif barrier.auto_rechecked or context_policy.recheck is None:
+                context_policy.defer_auto(
+                    input_limit, used, last_seq, reason="当前占用没有留出软阈值增长空间",
+                )
+        barrier = replace(barrier, compression_threshold=context_policy.threshold)
+    return barrier
+
+
+def _init_native_fidelity(integration, runtime, *, enabled, resume_id, compress_only):
+    if runtime.get(FEATURE) is not True:
+        if resume_id and load_native_checkpoint(integration) is not None:
+            raise invalid_native_replay("native_replay_opt_out_requires_new_run")
+        return None
+    if not enabled or compress_only:
+        raise invalid_native_replay("native_replay_unavailable")
+    return NativeFidelity.restore(integration) if resume_id else NativeFidelity(integration.id)
+
+
+def _acknowledge_model_response(integration, fidelity, response, accepted_seq, continuation_required):
+    if fidelity is not None:
+        fidelity.accept_and_checkpoint(
+            integration, response, accepted_seq=accepted_seq, continuation_required=continuation_required,
+        )
+    else:
+        integration.request_finished(accepted_seq=accepted_seq, continuation_required=continuation_required)
+
 
 def run_conversation(request, *, root: Path, provider_factory, tool_registry_factory,
                      cancel_event: threading.Event):
@@ -123,6 +196,9 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
         resumed_record, settings, tool_settings = session.resumed_record, session.settings, session.tool_settings
         argument_repairs = session.argument_repairs
         reasoning, max_output_tokens = session.reasoning, session.max_output_tokens
+        fidelity = _init_native_fidelity(
+            integration, runtime, enabled=reasoning.enabled, resume_id=resume_id, compress_only=compress_only,
+        )
         capacity, input_limit, output_reserve = session.capacity, session.input_limit, session.output_reserve
         context_policy = ContextPolicy.from_settings(settings, input_limit)
         capabilities = reasoning.capabilities
@@ -549,7 +625,8 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
             if tool_runtime.has_events():
                 continue
             pending_handoffs = {key for entry in interrupt_guidance for key in entry.targets}
-            allow_notifications = not (live_tool_waiting or pending_handoffs or tool_runtime.waiting_for_decision())
+            allow_notifications = not (live_tool_waiting or pending_handoffs or tool_runtime.waiting_for_decision()
+                                       or (fidelity is not None and live))
             plan_waiting = plan_call_id is not None
             if interrupt_guidance and allow_notifications and not plan_waiting:
                 # Result events (including the original handoff receipt) have
@@ -723,6 +800,7 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                 trigger=compression_trigger, compression_started=compression_started,
                 usage_total=usage_total, context_stats=context_stats, overflow_error=overflow_error,
                 context_policy=context_policy, extract_memory=not coordinator.heartbeats_delivered,
+                fidelity=fidelity,
             )
             if barrier.compaction_error is not None or barrier.compaction is not None:
                 preventative_retry_at = time.monotonic() + 60
@@ -739,49 +817,14 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                 finished = True
                 yield RunEvent(type="done", usage=usage_total, metadata=result)
                 return
-            if context_policy.mode == "auto":
-                used = max(barrier.occupancy.total, barrier.wire_tokens)
-                bounds = auto_threshold_bounds(input_limit, used)
-                last_seq = barrier.snapshot.history.last_seq
-                if barrier.compaction is not None:
-                    if bounds is None:
-                        context_policy.defer_auto(
-                            input_limit, used, last_seq, reason="压后占用没有留出软阈值增长空间",
-                        )
-                    else:
-                        observation = decision_observation(barrier, bounds, policy=context_policy, capacity=capacity)
-                        decision_started = time.monotonic()
-                        proposed, status, reason = decide_threshold(
-                            observation, provider=provider, config=config, model=runtime["model"],
-                            capabilities=reasoning.capabilities, capacity=capacity, cancel_event=cancel_event,
-                            remaining_seconds=decision_deadline - decision_started, usage_total=usage_total,
-                        )
-                        context_stats["window_decision_latency_ms"] = (
-                            context_stats.get("window_decision_latency_ms", 0)
-                            + round(1000 * (time.monotonic() - decision_started))
-                        )
-                        if cancel_event.is_set():
-                            raise RetryCancelled("用户停止了当前整合")
-                        latest_task = task_state(dynamic_tail())
-                        frozen = barrier.snapshot.history
-                        current = store.session(source, session_id)
-                        if (current is None or current["lifecycle"] != "open"
-                                or (current["generation"], current["view_epoch"], current["last_seq"])
-                                   != (frozen.generation, frozen.view_epoch, frozen.last_seq)
-                                or (channel is not None and channel.qsize()) or tool_runtime.has_events()
-                                or latest_task != observation["task"]):
-                            context_policy.decision_status = "stale"
-                            context_policy.decision_reason = "决策期间任务或上下文发生变化，保留原阈值"
-                        else:
-                            context_policy.apply_auto(bounds, proposed=proposed, status=status, reason=reason)
-                elif context_policy.threshold is None:
-                    if bounds is not None:
-                        context_policy.apply_auto(bounds, status="rearmed", reason="请求重新腾出了软阈值增长空间")
-                    elif barrier.auto_rechecked or context_policy.recheck is None:
-                        context_policy.defer_auto(
-                            input_limit, used, last_seq, reason="当前占用没有留出软阈值增长空间",
-                        )
-                barrier = replace(barrier, compression_threshold=context_policy.threshold)
+            barrier = _apply_automatic_context_policy(
+                barrier, context_policy=context_policy, input_limit=input_limit,
+                provider=provider, config=config, model=runtime["model"],
+                capabilities=reasoning.capabilities, capacity=capacity,
+                cancel_event=cancel_event, decision_deadline=decision_deadline, usage_total=usage_total,
+                context_stats=context_stats, dynamic_tail=dynamic_tail, store=store, source=source,
+                session_id=session_id, channel=channel, tool_runtime=tool_runtime,
+            )
             todo_tail = json.loads(barrier.snapshot.dynamic_tail.payload_json).get("run_todo") or {}
             followup_id = (todo_tail.get("followup") or {}).get("id") if not plan_waiting else None
             items = list(barrier.items)
@@ -798,6 +841,10 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                 capabilities=reasoning.capabilities,
                 user=user, source=source, session_id=session_id, run_id=run_id,
                 integration_id=integration_id, snapshot_id=barrier.snapshot.snapshot_id, iteration=iteration)
+            if fidelity is not None:
+                native_request = native_request.model_copy(update={
+                    "extensions": fidelity.request_extensions(barrier.snapshot),
+                })
             request_diagnostics.append(provider_request_diagnostic(native_request, bundle, iteration=iteration, attempt=1))
             if cancel_event.is_set():
                 raise RetryCancelled("用户停止了当前整合")
@@ -821,10 +868,10 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                     integration=integration,
                     observed_text=observed_text, observed_reasoning=observed_reasoning,
                     usage_total=usage_total, request_diagnostics=request_diagnostics,
-                    native_request=native_request, bundle=bundle, iteration=iteration,
+                    native_request=native_request, bundle=bundle, iteration=iteration, private_replay=fidelity is not None,
                 )
             except Exception as error:
-                if not is_context_length_exceeded(error) or overflow_attempts >= 3 or cancel_event.is_set():
+                if fidelity is not None or not is_context_length_exceeded(error) or overflow_attempts >= 3 or cancel_event.is_set():
                     raise
                 integration.request_finished(continuation_required=True)
                 request_inflight = False
@@ -866,9 +913,9 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                 invalid or any(call.name not in registry.tools for call in calls)
                 or provider_argument_error
             )
-            integration.request_finished(
-                accepted_seq=barrier.snapshot.history.last_seq,
-                continuation_required=bool(calls or provider_argument_error),
+            _acknowledge_model_response(
+                integration, fidelity, response, barrier.snapshot.history.last_seq,
+                bool(calls or provider_argument_error),
             )
             request_inflight = False
             coordinator.acknowledge()
@@ -897,7 +944,7 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                 response.usage.model_dump(mode="json", exclude_none=True)))
             interim_payload, final_payload = response_payloads(
                 response, model=runtime["model"],
-                allow_final=not dependencies_pending,
+                allow_final=not dependencies_pending, private_replay=fidelity is not None,
             )
             for payload in (interim_payload, final_payload):
                 if payload is not None:

@@ -17,6 +17,7 @@ from run.cards.compaction import CompactionResult, compact, select_batch
 from run.cards.summarize import ProviderSummarizer, SummaryCandidate
 from run.cards.barrier import PreparedCardRequest, compression_history_budget, compression_threshold, prepare_request
 from run.cards.execution import IntegrationStore
+from run.cards.native_replay import append_native_batch, load_native_checkpoint
 from run.cards.schema import connection as card_connection
 from run.cards.schema import read_connection as card_read_connection
 from run.cards.schema import SCHEMA_VERSION as CARD_SCHEMA_VERSION
@@ -32,6 +33,7 @@ __all__ = [
     "compact", "select_batch", "ProviderSummarizer", "SummaryCandidate",
     "PreparedCardRequest", "compression_history_budget", "compression_threshold", "prepare_request",
     "IntegrationStore",
+    "append_native_batch", "load_native_checkpoint",
     "card_connection",
     "card_read_connection",
     "CARD_SCHEMA_VERSION",

@@ -14,7 +14,7 @@ from run.infra import (
 )
 
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 _LOCKS: dict[str, threading.RLock] = {}
 _LOCK_GUARD = threading.Lock()
 
@@ -103,6 +103,29 @@ CREATE TABLE IF NOT EXISTS card_integrations (
 CREATE INDEX IF NOT EXISTS idx_integrations_session ON card_integrations(session_key,created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_integration_open ON card_integrations(session_key)
     WHERE response_closed=0;
+CREATE TABLE IF NOT EXISTS card_native_checkpoints (
+    integration_id TEXT PRIMARY KEY REFERENCES card_integrations(integration_id) ON DELETE CASCADE,
+    session_key TEXT NOT NULL REFERENCES card_sessions(session_key),
+    generation TEXT NOT NULL,
+    accepted_seq INTEGER NOT NULL CHECK(accepted_seq>=0),
+    state_json TEXT NOT NULL CHECK(json_valid(state_json)),
+    digest TEXT NOT NULL CHECK(length(digest)=64)
+);
+CREATE TABLE IF NOT EXISTS card_reasoning_batches (
+    integration_id TEXT NOT NULL REFERENCES card_native_checkpoints(integration_id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL CHECK(ordinal>=0),
+    response_id TEXT NOT NULL,
+    item_json TEXT NOT NULL CHECK(json_valid(item_json)),
+    digest TEXT NOT NULL CHECK(length(digest)=64),
+    PRIMARY KEY(integration_id,ordinal),
+    UNIQUE(integration_id,response_id)
+);
+CREATE TRIGGER IF NOT EXISTS card_reasoning_purge
+AFTER UPDATE OF lifecycle,generation ON card_sessions
+WHEN NEW.lifecycle='deleted' OR OLD.generation!=NEW.generation
+BEGIN
+    DELETE FROM card_native_checkpoints WHERE session_key=OLD.session_key;
+END;
 CREATE TABLE IF NOT EXISTS card_tool_executions (
     execution_id TEXT PRIMARY KEY,
     integration_id TEXT NOT NULL REFERENCES card_integrations(integration_id),
@@ -216,6 +239,8 @@ REQUIRED = {
         "model_request_inflight", "continuation_required", "response_closed",
         "owner_pid", "owner_token", "record_json", "created_at", "updated_at"),
     "card_integration_metadata": ("integration_id", "value_json"),
+    "card_native_checkpoints": ("integration_id", "session_key", "generation", "accepted_seq", "state_json", "digest"),
+    "card_reasoning_batches": ("integration_id", "ordinal", "response_id", "item_json", "digest"),
     "history_tags": ("id", "name", "name_key", "created_at", "updated_at"),
     "history_tag_archives": ("tag_id", "source", "session_id", "generation", "created_at"),
     "card_tool_executions": (
