@@ -1,5 +1,5 @@
 name: todo
-description: "维护当前 Run 动态尾部 run_todo。复杂任务先登记目标和步骤；get 读完整目标、版本与分页，apply 更新步骤或重开某项。 needs_review 为 true 时，用 apply 提交 goal：只补充执行方式就原样提交，确实改目标才改写。 当前步骤全部完成且复核、验收通过后直接回复正文，不调用 end。跳过、取消、受阻都不算完成。反复提前收尾且无新进展会受限结束。 end 只用于确需提前停止，必须提交版本和理由，不算成功。 严格模式按 run_todo.checks 的宿主参数执行 shell，绑定真实验收回执；重开后执行新的检查。"
+description: "维护当前 Run 动态尾部 run_todo。复杂任务先登记目标和步骤；get 读完整目标、版本与分页。步骤变更写进 apply 的 changes，不用 steps。做完某一步时，用 op=request_complete 申请完成，不传 status。无需等待用户引导，可在用户要求的范围内改写目标表述、增改或重开步骤。替换步骤时同批新增或更新接替的步骤。 needs_review 为 true 时，用 apply 提交 goal：只补充执行方式就原样提交，用户改变目标才调整范围。 当前步骤全部完成且复核、验收通过后直接回复正文，不调用 end。跳过、取消、受阻都不算完成。反复提前收尾且无新进展会受限结束。 end 只用于确需提前停止，必须提交版本和理由，不算成功。 严格模式按 run_todo.checks 的宿主参数执行 shell，绑定真实验收回执；重开后执行新的检查。"
 input_schema:
   type: object
   properties:
@@ -17,7 +17,7 @@ input_schema:
     goal:
       type: string
       maxLength: 300
-      description: 首次创建或引导后复核目标时使用。目标不变则原样提交，可与步骤变更同批提交。
+      description: 首次创建必填。执行中可自行改写目标表述，不改变用户要求；收到引导需复核时，目标不变则原样提交。可与步骤变更同批提交。
     offset:
       type: integer
       minimum: 0
@@ -35,6 +35,7 @@ input_schema:
           op:
             type: string
             enum: ["add", "update", "request_complete", "block", "skip", "cancel", "supersede"]
+            description: supersede 需同批新增或更新接替步骤；用户改变目标时，也可在复核目标的同一批中替换旧目标的步骤。
           title:
             type: string
             maxLength: 160
@@ -44,7 +45,7 @@ input_schema:
           status:
             type: string
             enum: ["pending", "in_progress"]
-            description: update 调整状态，或重新打开需要重新验证的条目。
+            description: 用 update 设为 pending 或 in_progress。若步骤已做完，将该项改为 op=request_complete，并省略 status；严格模式须提供已通过的 check_ids。
           check_ids:
             type: array
             maxItems: 20

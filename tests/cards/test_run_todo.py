@@ -8,7 +8,9 @@ from fastapi.testclient import TestClient
 import pytest
 import yaml
 
-from provider.protocol.models import MessageItem, text_from_content
+from provider.protocol.enums import IncompleteReason, ResponseStatus, StreamEventType
+from provider.protocol.models import IncompleteDetails, KemoResponse, MessageItem, text_from_content
+from provider.protocol.streaming import ProviderStreamEvent
 from provider.schema import ProviderError
 from run.cards import CardStore, IntegrationStore, compact, estimate_tokens, json_text
 from run.conversation import GuidanceMailbox
@@ -90,6 +92,7 @@ def test_todo_exhausted_corrections_end_without_completing_open_steps(root):
             assert state["open"] == 1
             if note := state.get("followup"):
                 followups.append(note)
+                assert "request_complete" in note["message"]
             return response(request, "只完成了第一步却声称完成")
 
     events = list(run(root, Provider(), tools=[TOOLS.get("todo")], run_id="run_limited", _guidance_queue=mailbox))
@@ -124,15 +127,111 @@ def test_only_first_completion_of_a_step_resets_corrections(root):
             if n == 5:
                 return response(request, "", [patch(n, state["revision"], {
                     "op": "update", "id": "build", "title": "改名并重开",
-                })])
+                }, goal="生成并验收产物")])
             assert n <= 7
             return response(request, "尝试收尾")
 
     events = list(run(root, Provider(), tools=[TOOLS.get("todo")]))
     assert n == 7 and events[-1].metadata["stop_reason"] == "no_progress_limit"
-    assert [item["status"] for item in session_todo(root, "alice", "web", "s1")["items"]] == [
-        "completed", "pending",
+    board = session_todo(root, "alice", "web", "s1")
+    assert board["goal"] == "生成并验收产物" and board["goal_revision"] == 1
+    assert [item["status"] for item in board["items"]] == ["completed", "pending"]
+
+
+def test_todo_replans_without_guidance_and_waits_for_replacement_step(root):
+    configure(root)
+    goal = "检查配置并验证结果"
+    revised = "检查配置并用本地校验验证结果"
+    replace = {"op": "supersede", "id": "remote", "reason": "本地校验覆盖相同的验证范围"}
+    n = 0
+
+    class Provider:
+        def create(self, request):
+            nonlocal n
+            n += 1
+            state = tail(request)
+            if n == 1:
+                return response(request, "", [patch(n, 0, add("read"), add("remote"), goal=goal)])
+            if n == 2:
+                return response(request, "", [patch(n, 1, complete("read"))])
+            if n == 3:
+                return response(request, "", [patch(n, 2, replace, goal=revised)])
+            if n == 4:
+                assert state["revision"] == 2 and state["goal"] == goal and state["open"] == 1
+                return response(request, "", [patch(n, 2, replace, add("local"), goal=revised)])
+            if n == 5:
+                assert state["revision"] == 3 and state["goal"] == revised
+                assert not state["needs_review"] and state["completed"] == state["open"] == 1
+                assert [(item["id"], item["status"]) for item in state["items"]] == [
+                    ("local", "pending"), ("read", "completed"),
+                ]
+                return response(request, "尝试在新步骤验收前收尾")
+            if n == 6:
+                assert state["followup"]["reason"] == "todo_incomplete"
+                return response(request, "", [patch(n, state["revision"], complete("local"))])
+            assert n == 7
+            return response(request, "已检查配置，本地校验通过。")
+
+    events = list(run(root, Provider(), tools=[TOOLS.get("todo")]))
+    assert events[-1].metadata["status"] == "completed", events[-1]
+    assert [event.result["ok"] for event in events if event.type == "tool_call_result"] == [
+        True, True, False, True, True,
     ]
+    board = session_todo(root, "alice", "web", "s1")
+    assert [(item["id"], item["status"]) for item in board["items"]] == [
+        ("read", "completed"), ("remote", "superseded"), ("local", "completed"),
+    ]
+    assert board["items"][1]["reason"] == replace["reason"]
+
+
+def test_todo_schema_repair_shows_how_to_request_completion_on_the_next_model_call(root):
+    configure(root)
+    requests = []
+    marker = "private-todo-argument-value"
+
+    class Provider:
+        def stream(self, request):
+            requests.append(request)
+            n = len(requests)
+            state = tail(request)
+            event_type = StreamEventType.RESPONSE_COMPLETED
+            if n == 1:
+                result = response(request, "", [patch(n, 0, add("verify"), goal="验收产物")])
+            elif n == 2:
+                assert state["revision"] == state["open"] == 1
+                result = KemoResponse(
+                    request_id=request.request_id, model=request.model,
+                    status=ResponseStatus.INCOMPLETE, output=[],
+                    incomplete_details=IncompleteDetails(reason=IncompleteReason.INVALID_TOOL_ARGUMENTS, details={
+                        "invalid_tool_calls": [{
+                            "name": "todo", "call_id": "callid_rejected",
+                            "arguments_raw": json.dumps({"changes": [{
+                                "id": "verify", "op": "update", "status": "completed", "title": marker,
+                            }]}),
+                            "validation_error": {"errors": [{"kind": "enum", "path": "arguments.changes[0].status"}]},
+                        }],
+                    }),
+                )
+                event_type = StreamEventType.RESPONSE_INCOMPLETE
+            elif n == 3:
+                assert state["revision"] == state["open"] == 1
+                hint = request.system_prompt.split("[provider_tool_argument_repair]", 1)[1]
+                assert "todo.arguments.changes[0].status" in hint
+                assert "op=request_complete" in hint and "省略 status" in hint
+                assert marker not in request.system_prompt
+                result = response(request, "", [patch(n, state["revision"], complete("verify"))])
+            else:
+                assert n == 4 and state["completed"] == 1 and state["open"] == 0
+                assert "provider_tool_argument_repair" not in request.system_prompt
+                result = response(request, "验收完成。")
+            yield ProviderStreamEvent(
+                type=event_type, sequence=0, request_id=request.request_id, response_id=result.id, response=result,
+            )
+
+    events = list(run(root, Provider(), tools=[TOOLS.get("todo")], stream=True))
+    final = events[-1].metadata
+    assert final["status"] == "completed" and final["tool_argument_retries"] == 1, events[-1]
+    assert [e.tool_call_id for e in events if e.type == "tool_call_start"] == ["callid_todo_1", "callid_todo_3"]
 
 
 def test_explicit_end_is_versioned_and_preserves_unfinished_steps(root):
@@ -370,6 +469,10 @@ def test_strict_batch_commits_only_proven_items_and_preserves_rejected_items(roo
     smoke = settle_check(integration, "smoke")
     settle_check(integration, "other", arguments=other_check)
     before = board()
+    with pytest.raises(TodoError, match="request_complete"):
+        apply(2, {"op": "update", "id": "a", "status": "in_progress"},
+              {"op": "update", "id": "b", "status": "completed"})
+    assert board() == before
     for invalid in (
         [complete("a", "smoke"), complete("b"), complete("missing", "smoke")],
         [complete("a", "smoke"), complete("a", "smoke")],

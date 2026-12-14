@@ -229,7 +229,7 @@ class TodoStore:
                 self._save(db, record, board)
                 return {"ok": True, "revision": board["revision"], "end_reason": board["end_reason"],
                         **counts}
-            if not (changes or goal):
+            if not changes and goal is None:
                 raise TodoError("apply 需要目标或变更")
             items = {item["id"]: item for item in board["items"]}
             changes = changes or []
@@ -238,12 +238,16 @@ class TodoStore:
             if sum(change["op"] == "request_complete" for change in changes) > 3:
                 raise TodoError("一次最多申请完成三项")
             review = board["needs_review"]
+            goal_updated = False
             if goal is not None:
-                if (board["goal"] and not review) or not goal.strip():
-                    raise TodoError("已登记的目标只有在用户引导后才能调整，且不能为空")
-                board.update(goal=goal.strip(), needs_review=False)
+                goal = goal.strip()
+                if not goal:
+                    raise TodoError("Todo 目标不能为空")
+                goal_updated = goal != board["goal"] or review
+                board.update(goal=goal, needs_review=False)
             if not board["goal"]:
                 raise TodoError("首次建立 Todo 时需要 goal")
+            has_replacement = any(change["op"] in {"add", "update"} for change in changes)
             strict = board["mode"] == "strict"
             completed_ids = set(board.get("completed_ids", ()))
             completed_ids.update(item["id"] for item in items.values()
@@ -271,17 +275,24 @@ class TodoStore:
                                                   (self.integration.key,)).fetchone()[0]
                     item["evidence_after_seq"] = reopen_after
                 if op == "update":
+                    status = change.get("status", "pending")
+                    if status not in ("pending", "in_progress"):
+                        raise TodoError("update 的 status 只允许 pending 或 in_progress。"
+                                        "申请完成请用 op=request_complete，并省略 status。")
                     title = change.get("title", item["title"]).strip()
                     if not title:
                         raise TodoError("Todo 标题不能为空")
-                    item.update(title=title, status=change.get("status", "pending"), reason="",
+                    item.update(title=title, status=status, reason="",
                                 verification="unverified", evidence=[])
                 elif op in _REASONED_CHANGES:
                     reason = change.get("reason", "").strip()
                     if not reason:
                         raise TodoError(f"Todo {key} 的 {op} 操作需要说明原因")
-                    if op == "supersede" and not (review and goal and item["goal_revision"] < board["goal_revision"]):
-                        raise TodoError("只有接到用户引导并同步目标时，才能将上一目标的 Todo 标为已替代")
+                    if op == "supersede" and not (has_replacement or (
+                        review and goal is not None and item["goal_revision"] < board["goal_revision"]
+                    )):
+                        raise TodoError("替换步骤时，请在同一次 apply 中新增或更新接替的步骤；"
+                                        "若用户改变了目标，可在复核目标时标记被替代的旧步骤")
                     item.update(status=_REASONED_CHANGES[op], reason=reason, verification="unverified", evidence=[])
                 else:
                     raise TodoError(f"Todo {key} 的操作无效：{op}")
@@ -317,12 +328,13 @@ class TodoStore:
                 raise TodoError("严格模式最多同时进行一项")
             applied = [items[change["id"]] for change in changes if change["id"] not in rejected]
             outcome = {**_counts(board["items"]), "items": applied, "results": results, "rejected_count": len(rejected)}
-            if not applied and goal is None:
+            if applied or goal_updated:
+                board["completed_ids"] = sorted(completed_ids)
+                board["revision"] += 1
+                self._save(db, record, board)
+            elif rejected:
                 return {"ok": False, "revision": board["revision"], **outcome,
                         "error": {**next(iter(rejected.values())), "category": "todo_precondition"}}
-            board["completed_ids"] = sorted(completed_ids)
-            board["revision"] += 1
-            self._save(db, record, board)
             return {"ok": True, "revision": board["revision"], **outcome}
 
     def steer(self, seq, *, transaction):
@@ -441,7 +453,8 @@ class TodoStore:
             if board["followup"]:
                 notes = {
                     "todo_goal_review": "目标尚未复核。按 review_hint 确认目标后再收尾，不要用 end 代替复核。",
-                    "todo_incomplete": "继续处理所有未完成步骤；受阻、跳过或取消都不算完成。",
+                    "todo_incomplete": "继续处理未完成步骤；已做完的步骤用 todo apply 的 request_complete 申请完成。"
+                                       "受阻、跳过或取消都不算完成。",
                     "todo_verification_failed": "补足或更新验收证据；不要重放已确认的副作用。",
                 }
                 data["followup"] = {
