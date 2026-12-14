@@ -18,6 +18,7 @@ from events import RunEvent
 from events import error_event
 from provider.protocol.diagnostics import sanitize_provider_diagnostic
 from provider.protocol.models import MessageItem, ReasoningItem, RefusalContent, TextContent, ToolCallItem
+from run.config import DEFAULT_COMPRESSION_TIMEOUT_SECONDS
 from run.conversation.provider_projection import final_answer_messages
 from run.infra import EngineError
 from provider.retry import RetryCancelled
@@ -218,6 +219,32 @@ def response_payloads(
     )
 
 
+def _compression_failure_message(error: BaseException) -> str:
+    from run.cards import CardSummaryTruncatedError
+    from run.context import CompressionBudgetExhausted
+
+    if isinstance(error, CompressionBudgetExhausted):
+        return str(error)
+    if isinstance(error, CardSummaryTruncatedError):
+        return error.public_message
+    return ""
+
+
+def compression_failure_event(
+    error: BaseException, *, run_id: str, trigger: str, continued: bool = False, **details: Any,
+) -> RunEvent:
+    message = _compression_failure_message(error)
+    content = message or "压缩未完成，原有上下文保持不变"
+    if continued:
+        content += "，继续处理"
+    return RunEvent(type="context_compression", content=content, metadata={
+        "status": "failed", "trigger": trigger, "run_id": run_id, "raw_preserved": True,
+        **({"code": getattr(error, "code")} if message else {}),
+        **({"continued": True} if continued else {}),
+        **details,
+    })
+
+
 def build_failure_metadata(
     error, *, usage, context, guidance, argument_corrections, media_inputs,
     request_diagnostics, receipt, live_tools, cancelled, elapsed_ms: int,
@@ -229,12 +256,10 @@ def build_failure_metadata(
     if isinstance(safe_error, dict) and safe_error.get("phase") == "provider":
         if missing_final:
             safe_error["retryable"] = False
-        else:
-            safe_error["message"] = (
-                "工具参数纠错次数耗尽，未执行被拒绝的工具批次。"
-                if safe_error.get("code") == "invalid_tool_arguments"
-                else "Provider 请求失败；保留错误类别和状态码供诊断"
-            )
+        elif message := _compression_failure_message(error):
+            safe_error["message"] = message
+        elif safe_error.get("code") != "invalid_tool_arguments":
+            safe_error["message"] = "Provider 请求失败；保留错误类别和状态码供诊断"
     return {
         "usage": copy.deepcopy(usage), "context": context,
         "guidance_details": guidance,
@@ -277,6 +302,8 @@ def failure_event(error, *, phase: str, metadata: dict[str, Any] | None = None) 
         event.metadata.update(metadata)
     if event.error is not None:
         event.error["retryable"] = False
+        if message := _compression_failure_message(error):
+            event.error["message"] = message
         if event.error.get("code") == "missing_final_answer":
             event.metadata["stop_reason"] = "missing_final_answer"
             event.request_id = getattr(error, "failed_request_id", None) or ""
@@ -672,7 +699,8 @@ def prepare_runtime_request(*, store, source, session_id, provider, config, runt
     summarizer = ProviderSummarizer(
         provider, config, model=runtime["model"], system_prompt=request_system_prompt,
         tools=native_tools, input_limit=input_limit, retry=retry, cancel_event=cancel_event,
-        timeout=float(settings.get("compression_timeout_seconds", 180)), meter=store.meter,
+        timeout=float(settings.get("compression_timeout_seconds", DEFAULT_COMPRESSION_TIMEOUT_SECONDS)),
+        meter=store.meter,
         capabilities=capabilities, configured_token_limit=positive(settings, "token_limit", 1000000),
         calibrate=store.calibrated_tokens,
     )
@@ -702,9 +730,7 @@ def prepare_runtime_request(*, store, source, session_id, provider, config, runt
     if barrier.compaction_error is not None:
         account_compression_failure(barrier.compaction_error, usage_total, context_stats)
         compression_started.clear()
-        yield RunEvent(type="context_compression", content="整理暂未完成，原上下文仍可用，继续处理", metadata={
-            "status": "failed", "trigger": trigger, "run_id": run_id,
-            "continued": True, "raw_preserved": True})
+        yield compression_failure_event(barrier.compaction_error, run_id=run_id, trigger=trigger, continued=True)
     if barrier.compaction is not None:
         compaction = barrier.compaction
         compression_started.clear()

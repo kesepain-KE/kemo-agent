@@ -34,6 +34,7 @@ class AcceptedResponse:
     attempts: int
     latency_ms: int
     request: KemoRequest
+    media_emitted: bool
 
 
 class ProviderResponseError(ProviderError):
@@ -195,7 +196,7 @@ def exchange(
                 and not final_answer_messages(response)
             ):
                 raise _missing_final_answer({"retryable": True})
-            return AcceptedResponse(response, attempt + 1, int((time.monotonic() - started) * 1000), request)
+            return AcceptedResponse(response, attempt + 1, int((time.monotonic() - started) * 1000), request, media_emitted)
         except Exception as exc:
             error = (_missing_final_answer({
                 "category": "protocol_error", "exception_type": type(exc).__name__, "retryable": False,

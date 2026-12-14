@@ -253,7 +253,7 @@ kemo-agent 全局配置文件，位于 `config/global_config.yaml`。所有用�
 | `enabled` | bool | `true` | 全局工具开关。`false` 时所有 Provider 工具 schema 均不注册，智能体只能纯文本对话 |
 | `timeout` | int | `240` | 单次工具调用未提供 `timeout` 参数时的默认秒数；工具 Schema 声明且调用方显式提供有效 `timeout` 时，以显式值为准，插件内部期限与框架看门狗使用同一有效值 |
 | `consecutive_identical_call_limit` | int | `3` | 同一签名连续真实执行的上限；副作用重复拦截及闸门拒绝不计数，其他签名真实执行后重置。达到后阻止下一次执行 |
-| `invalid_tool_arguments_retries` | int | `2` | 主智能体或子智能体收到 Provider 的 `invalid_tool_arguments` 时，使用新 `request_id` 重新请求完整 JSON object 的次数。失败尝试的文本与思考会保留，工具调用须整批校验后才发布和执行；已经发布媒体时不重试。`0` 表示禁用恢复 |
+| `invalid_tool_arguments_retries` | int | `4` | 主智能体与子智能体对连续无效工具批次的纠错次数，范围 0–8，`0` 禁用。纠错使用新 `request_id` 并附具体提示；失败批次不执行，已经发布媒体时不重试 |
 
 > 用户配置 `tools` 为对象深合并，可覆盖其中任意字段。
 
@@ -541,7 +541,7 @@ Web、`task_time` 与 `time_plan` 采用同一策略；编辑时未提交的字�
 | `max_active_context_tokens` | int | `384000` | 手动软上限；旧配置以 `0` 表示固定比例。Auto 不使用此值 |
 | `token_compression_ratio` | float | `0.3` | 有效历史 Token 的软目标比例；必须实际缩减并装入请求容量，但不因略超比例丢弃有用检查点 |
 | `output_reserve` | int | `10000` | 上下文计算的输出余量；与模型请求的生成上限分开，只有实际生成上限更小时才减少预留 |
-| `compression_timeout_seconds` | number | `180` | 一次完整 CardStream 压缩的总时长上限（秒），所有片段与重试共享，不逐请求重置 |
+| `compression_timeout_seconds` | number | `1800` | 一次完整 CardStream 压缩的总时长上限（秒），所有片段与重试共享，不逐请求重置 |
 | `important_memory_review_hours` | int | `3` | 宿主级临时重要记忆巡检间隔（小时）。Cron 据此创建唯一系统 recurring 任务，到期后按用户分别执行；不支持用户级时间表 |
 | `daily_memory_review_time` | str | `"02:00"` | 宿主级每日记忆整理时点（北京时间 HH:MM，多项用逗号分隔，如 `"02:00, 14:30, 21:00"`）。Cron 去重、排序，在同一系统 daily 任务内按用户扫描；不支持用户级时间表 |
 
@@ -565,8 +565,9 @@ CardStream 将所有历史事件保存在 `users/<user>/history/cards.sqlite3`�
 有效输入为990000，固定比例模式的软阈值为792000；完整输入占用700000时，本轮输出最多300000。
 没有声明总窗口时不把全局显示窗口当成模型共享窗口；输出上限未知时仍由上游决定。
 网页同时展示最低输出预留与当前可用输出上限（本地估算），能力容量未知时明确显示配置兜底。
-摘要请求使用自身输出额度重新计算容量，同一模型的输出上限仍生效。历史目标为有效历史
-Token × 压缩比例，并受固定段、动态尾部和 Schema 占用后剩余容量约束；这些固定内容不参与比例基数。
+大批次摘要建议约 16K Token（16,384），够用就可更短，必要时可保留更多关键事实；实际硬上限为 64,000 Token 与本批容纳容量的较小值，不固定预留 64,000 Token。
+摘要生成额度与正文上限分开：较大批次首发最多 32,768 Token，输出截断时按剩余重试额度扩到最多 64,000 Token，同时遵守模型声明的输出和共享窗口限制。
+历史目标为有效历史 Token × 压缩比例，并受固定段、动态尾部和 Schema 占用后剩余容量约束；这些固定内容不参与比例基数。
 摘要 Token 包含其历史消息标签及 JSON 字符串转义；摘要消息封装和保留后缀投影另行核对，
 避免摘要本体符合预算却在原生消息组装后超限。
 摘要最小结构都装不下时不调用模型；原请求能装下且仅自动阈值触发时跳过无收益压缩，
@@ -771,7 +772,7 @@ Chat 兼容传输的重试与降级行为是内置的保守策略，不提供配
 |------|------|-----------|------|
 | `timeout` | int | 240 | 工具未显式提供 `timeout` 时的默认秒数；显式有效参数会覆盖此值，并同时作用于插件内部期限和框架看门狗 |
 | `consecutive_identical_call_limit` | int | 3 | 相同参数连续真实执行同一工具的上限，副作用重复拦截/闸门拒绝不计数 |
-| `invalid_tool_arguments_retries` | int | 2 | 主智能体或子智能体收到不完整工具参数时，使用新请求 ID 自动重新生成参数的次数；文本与思考保留，工具调用整批校验后才发布和执行，已经发布媒体时不重试；`0` 表示禁用 |
+| `invalid_tool_arguments_retries` | int | 4 | 连续无效工具批次的模型纠错次数，范围 0–8，`0` 禁用；纠错使用新请求 ID，失败批次不执行，已经发布媒体时不重试 |
 
 > 注意：`tools.enabled` 不在用户配置中覆盖，仅全局配置控制。
 
@@ -960,7 +961,7 @@ memory:
 | `max_active_context_tokens` | int | 384000 | 手动软上限；旧配置以 `0` 表示固定比例 |
 | `token_compression_ratio` | float | 0.3 | 有效历史卡片压缩软目标；最终按实际缩减及完整请求容量验收 |
 | `output_reserve` | int | 10000 | 上下文计算的输出余量，不是模型生成上限 |
-| `compression_timeout_seconds` | number | 180 | 一次完整压缩的总时长上限（秒），分片和重试不重置 |
+| `compression_timeout_seconds` | number | 1800 | 一次完整压缩的总时长上限（秒），分片和重试不重置 |
 
 旧的 `max_rounds`、`conserved_rounds`、`rounds_after_compression`、
 `recent_full_rounds`、`enable_mid_context_compression`、`compression_max_attempts` 与

@@ -3931,6 +3931,19 @@ describe('AppShell navigation', () => {
     expect(statusBubble).toHaveClass('topbar-compression-status')
     expect(Boolean(statusBubble.compareDocumentPosition(contextStatus) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
     expect(document.querySelector('.composer-inner .compression-status')).toBeNull()
+
+    act(() => {
+      useCompressionStatus.getState().setStatus('kesepain', 's1', {
+        status: 'failed',
+        trigger: 'manual',
+        historyTokensBefore: 258555,
+        historyTokensAfter: 0,
+        absorbedCards: 12,
+        content: '压缩总时限耗尽，原有上下文保持不变',
+      })
+    })
+    expect(statusBubble).toHaveTextContent('压缩总时限耗尽，原有上下文保持不变')
+    expect(statusBubble).not.toHaveTextContent('整理了 12 张历史卡片')
   })
 
   it('不以用户每日统计替代当前会话 Token 命中率，并移除顶栏命令面板重复入口', async () => {
@@ -4596,7 +4609,9 @@ describe('AppShell navigation', () => {
     expect(screen.getByRole('spinbutton', { name: '子代理队列上限' })).toHaveValue(50)
     expect(screen.queryByRole('spinbutton', { name: '单轮最大工具调用数' })).not.toBeInTheDocument()
     expect(screen.getByRole('spinbutton', { name: '单个工具最大连续使用上限' })).toHaveValue(8)
-    expect(screen.getByRole('spinbutton', { name: '工具参数异常重试次数' })).toHaveValue(2)
+    const toolRetries = screen.getByRole('spinbutton', { name: '工具参数异常重试次数' })
+    expect(toolRetries).toHaveValue(2)
+    expect(toolRetries).toHaveAttribute('max', '8')
     expect(screen.getByRole('spinbutton', { name: '定时任务历史保留天数' })).toHaveValue(7)
     expect(screen.getByRole('switch', { name: 'Cron 自动退避' })).toBeChecked()
     expect(screen.getByRole('slider', { name: '退避触发阈值' })).toHaveValue('0.2')
@@ -4607,7 +4622,7 @@ describe('AppShell navigation', () => {
     fireEvent.change(screen.getByRole('spinbutton', { name: '最大并发请求数' }), { target: { value: '12' } })
     fireEvent.change(screen.getByRole('spinbutton', { name: 'Web 排队槽位上限' }), { target: { value: '7' } })
     fireEvent.change(screen.getByRole('spinbutton', { name: '单个工具最大连续使用上限' }), { target: { value: '9' } })
-    fireEvent.change(screen.getByRole('spinbutton', { name: '工具参数异常重试次数' }), { target: { value: '3' } })
+    fireEvent.change(toolRetries, { target: { value: '8' } })
     fireEvent.change(screen.getByRole('spinbutton', { name: '定时任务历史保留天数' }), { target: { value: '14' } })
     fireEvent.click(screen.getByRole('button', { name: '保存运行限制' }))
     await waitFor(() => expect(captured.globalChanges).toBeDefined())
@@ -4619,7 +4634,7 @@ describe('AppShell navigation', () => {
     expect(providerRuntime.max_concurrent_requests).toBe(12)
     expect(web.max_pending_chats).toBe(7)
     expect(tools.consecutive_identical_call_limit).toBe(9)
-    expect(tools.invalid_tool_arguments_retries).toBe(3)
+    expect(tools.invalid_tool_arguments_retries).toBe(8)
     const cron = captured.globalChanges?.cron as Record<string, unknown>
     expect(cron.history_retention_days).toBe(14)
     expect(captured.userChanges?.task_plan).toMatchObject({ auto_accept: false, auto_accept_on_timeout: true })

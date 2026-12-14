@@ -9,6 +9,7 @@ from typing import Any, Mapping
 
 
 RAW_KINDS = frozenset({"user_text", "agent_text", "tool_call", "tool_result"})
+MAX_SUMMARY_TOKENS = 64_000
 
 
 def json_text(value: Any) -> str:
@@ -184,7 +185,7 @@ class CompactionBatch:
     def summary_limit(self) -> int:
         """Capacity is hard; the requested compression ratio is only a target."""
         limit = self.history_target if self.history_limit is None else self.history_limit
-        return max(0, min(self.batch_tokens - 1, limit - self.remaining_tokens))
+        return max(0, min(MAX_SUMMARY_TOKENS, self.batch_tokens - 1, limit - self.remaining_tokens))
 
     @property
     def host(self) -> Card:

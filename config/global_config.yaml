@@ -22,8 +22,8 @@ tools:
   timeout: 240
   # 连续出现相同工具调用时的中止阈值，用于防止重复执行形成死循环。
   consecutive_identical_call_limit: 3
-  # 工具参数不合法时，允许模型修正参数后重试的次数。
-  invalid_tool_arguments_retries: 2
+  # 工具参数不合法时，允许模型重新生成调用的次数（0..8，0 表示禁用）。
+  invalid_tool_arguments_retries: 4
 
 # 能力市场（本地商店）的安装任务队列限制。
 store:
@@ -216,8 +216,8 @@ web:
 
 # 主智能体与业务子智能体的上下文窗口、压缩及记忆整理参数。
 agents:
-  # 单次上下文压缩操作允许的最长秒数。
-  compression_timeout_seconds: 180
+  # 单次上下文压缩的总时限（秒），分片和重试共用。
+  compression_timeout_seconds: 1800
   # 可选 context_compression_mode：fixed_ratio=固定比例，soft_limit=手动软上限，auto=自动决策。
   # 未填写时沿用旧值判断：0 表示固定比例，非 0 表示手动软上限。
   # 活动上下文的软压缩触发上限（Token）；0 表示只按模型窗口的固定比例触发。

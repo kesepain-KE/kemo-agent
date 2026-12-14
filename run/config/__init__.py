@@ -53,7 +53,10 @@ MULTIMODAL_CAPABILITIES = frozenset(
 AGENT_MODEL_PROFILES = frozenset({"default", "cheap", "reasoning"})
 SYSTEM_UPDATE_RATE_KEYS = frozenset({"sense_update_rate", "expand_update_rate"})
 DEFAULT_AGENT_TIMEOUT_SECONDS = 1800
+DEFAULT_COMPRESSION_TIMEOUT_SECONDS = 1800
 DEFAULT_MAX_ACTIVE_CONTEXT_TOKENS = 384_000
+DEFAULT_TOOL_ARGUMENT_RETRIES = 4
+MAX_TOOL_ARGUMENT_RETRIES = 8
 PROVIDER_API_KEY_ENVS = frozenset({
     "KEMO_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY",
 })
@@ -307,6 +310,16 @@ def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]
     return result
 
 
+def tool_argument_retry_limit(config: dict[str, Any]) -> int:
+    tools = config.get("tools") or {}
+    if not isinstance(tools, dict):
+        raise ConfigError("tools 必须是对象")
+    limit = tools.get("invalid_tool_arguments_retries", DEFAULT_TOOL_ARGUMENT_RETRIES)
+    if type(limit) is not int or not 0 <= limit <= MAX_TOOL_ARGUMENT_RETRIES:
+        raise ConfigError(f"tools.invalid_tool_arguments_retries 必须是 0 到 {MAX_TOOL_ARGUMENT_RETRIES} 的整数")
+    return limit
+
+
 def memory_review_times(config: dict[str, Any]) -> list[str]:
     agents = config.get("agents") or {}
     raw = agents.get("daily_memory_review_time", "02:00") if isinstance(agents, dict) else None
@@ -396,7 +409,7 @@ def validate_cardstream_settings(config: dict[str, Any]) -> None:
     ratio = agents.get("token_compression_ratio", .3)
     if isinstance(ratio, bool) or not isinstance(ratio, (float, int)) or not 0 < ratio < 1:
         raise ValueError("agents.token_compression_ratio 必须在 0 和 1 之间")
-    timeout = agents.get("compression_timeout_seconds", 180)
+    timeout = agents.get("compression_timeout_seconds", DEFAULT_COMPRESSION_TIMEOUT_SECONDS)
     if isinstance(timeout, bool) or not isinstance(timeout, (float, int)) or not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("agents.compression_timeout_seconds 必须是有限正数")
     runtime = config.get("provider_runtime") or {}

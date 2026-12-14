@@ -19,10 +19,14 @@ from provider.request_scope import provider_priority
 from provider.token_usage import complete_usage
 from run.cards.assembly import protocol_items
 from run.tools import project_tool_receipt
-from run.cards.errors import CardCapacityError, CardCompactionError
-from run.cards.meter import estimate_request_tokens
-from run.cards.models import Card, CompactionBatch, continuation_checkpoint_text, json_text, text_only_user_payload, validate_summary
-from run.cards.meter import CardMeter
+from run.cards.compaction import SUMMARY_RESERVE_MAX
+from run.cards.errors import CardCapacityError, CardCompactionError, CardSummaryTruncatedError
+from run.cards.meter import CardMeter, estimate_request_tokens
+from run.cards.models import (
+    MAX_SUMMARY_TOKENS, Card, CompactionBatch, continuation_checkpoint_text, json_text,
+    text_only_user_payload, validate_summary,
+)
+from run.config import DEFAULT_COMPRESSION_TIMEOUT_SECONDS
 from run.extensions import context_input_budget
 from run.infra import diagnostic_text, new_usage_total, record_provider_request, usage_from_dict
 
@@ -45,7 +49,6 @@ tool invocations. Keep the recent conversational intent and useful context;
 omit repetitive tool noise. Output only the checkpoint, no progress commentary.
 """
 
-_MAX_RECOVERY_OUTPUT_TOKENS = 32768
 _SAFE_RESPONSE_IDENTIFIER = re.compile(r"^[A-Za-z0-9_.:/-]{1,128}$")
 
 
@@ -128,7 +131,8 @@ def _response_failure(response: KemoResponse) -> CardCompactionError:
     if provider_response_id:
         fields.append(f"provider_response_id={provider_response_id}")
 
-    error = CardCompactionError("压缩响应未完成：" + " ".join(fields))
+    error_type = CardSummaryTruncatedError if reason == IncompleteReason.OUTPUT_TRUNCATED.value else CardCompactionError
+    error = error_type("压缩响应未完成：" + " ".join(fields))
     error.response_status = _wire_value(response.status)
     error.incomplete_reason = reason
     error.finish_reason = finish_reason
@@ -149,7 +153,7 @@ class ProviderSummarizer:
     def __init__(
         self, provider, config: dict[str, Any], *, model: str, system_prompt: str,
         tools: list[Any] | None = None, input_limit: int = 64000,
-        timeout: float = 180.0, retry: RetryManager | None = None,
+        timeout: float = DEFAULT_COMPRESSION_TIMEOUT_SECONDS, retry: RetryManager | None = None,
         cancel_event: threading.Event | None = None,
         meter: CardMeter | None = None,
         capabilities=None, configured_token_limit: int | None = None,
@@ -186,16 +190,30 @@ class ProviderSummarizer:
         minimum = self.meter.tokens("summary", empty)
         if batch.summary_limit < minimum:
             raise CardCapacityError(f"摘要预算不足以容纳最小结构：{batch.summary_limit}<{minimum}")
-        target = min(batch.summary_limit, max(minimum, batch.summary_budget))
-        base_instruction = (COMPRESSION_INSTRUCTION
-            + f"\nAim for {target} tokens; hard capacity {batch.summary_limit} tokens. "
-              "Prefer useful continuity over an artificial exact compression ratio.")
+        target = min(batch.summary_limit, SUMMARY_RESERVE_MAX, max(minimum, batch.summary_budget))
+
+        def checkpoint_instruction(limit: int) -> str:
+            return (
+                COMPRESSION_INSTRUCTION
+                + f"\nAim for about {min(target, limit)} tokens; use less when sufficient. "
+                  "Go above the target only to preserve facts needed to resume. "
+                + f"Do not exceed {limit} tokens."
+            )
+
+        base_instruction = checkpoint_instruction(batch.summary_limit)
         instruction = MessageItem.text("user", base_instruction)
-        output_budget = max(256, min(target * 2, 16384))
-        capacity = context_input_budget(
-            self.configured_token_limit or self.input_limit + output_budget,
-            self.capabilities, output_reserve=output_budget,
-        )
+        output_budget = max(256, target * 2)
+        configured_limit = self.configured_token_limit or self.input_limit + output_budget
+        capacity = context_input_budget(configured_limit, self.capabilities)
+        shared_window = None
+        if (capacity["context_window_source"] == "model"
+                or capacity["capability_unknown"] and self.configured_token_limit is not None):
+            shared_window = capacity["context_window_tokens"]
+        fixed = self.calibrate(estimate_request_tokens(self.system_prompt, [instruction], self.tools))
+        if shared_window is not None:
+            # Leave room for history when the shared window is small.
+            output_budget = min(output_budget, max(1, (shared_window - fixed - 128) // 2))
+        capacity = context_input_budget(configured_limit, self.capabilities, output_reserve=output_budget)
         input_limit = min(capacity["effective_token_limit"], self.input_limit)
         output_budget = capacity["output_reserve"]
         usage_total, previous, offset = new_usage_total(), None, 0
@@ -228,12 +246,11 @@ class ProviderSummarizer:
             ):
                 if type(value) is int and value > 0:
                     limits.append(value)
-            if (capacity["context_window_source"] == "model"
-                    or capacity["capability_unknown"] and self.configured_token_limit is not None):
-                limits.append(capacity["context_window_tokens"] - input_tokens)
+            if shared_window is not None:
+                limits.append(shared_window - input_tokens)
             if not limits:
                 return current
-            return max(current, min(_MAX_RECOVERY_OUTPUT_TOKENS, *limits))
+            return max(current, min(MAX_SUMMARY_TOKENS, *limits))
 
         def project(segment, *, historical_tools=False):
             items = protocol_items(segment, model=self.model if not historical_tools and self.limit_results is None else "",
@@ -247,12 +264,8 @@ class ProviderSummarizer:
                 budget.check()
                 # A provisional checkpoint must leave room for the next data
                 # slice. Final capacity alone is not a rolling-input budget.
-                fixed = self.calibrate(estimate_request_tokens(
-                    self.system_prompt, [instruction], self.tools))
                 rolling_limit = min(batch.summary_limit, max(minimum, (input_limit - fixed - 256) // 3))
-                fragment_instruction = (COMPRESSION_INSTRUCTION
-                    + f"\nAim for {min(target, rolling_limit)} tokens; "
-                      f"hard capacity {rolling_limit} tokens for this rolling checkpoint.")
+                fragment_instruction = checkpoint_instruction(rolling_limit)
                 carry = ([MessageItem.text(
                     "user", "[Provisional checkpoint from earlier fragments]\n"
                     + continuation_checkpoint_text(previous))] if previous is not None else [])
@@ -396,7 +409,7 @@ class ProviderSummarizer:
                         error = _response_failure(response)
                         if error.incomplete_reason == IncompleteReason.OUTPUT_TRUNCATED.value:
                             current_output = request.generation.max_output_tokens or output_budget
-                            ceiling = output_ceiling(items, current_output)
+                            ceiling = output_ceiling(request.input, current_output)
                             if ceiling > current_output:
                                 error.retry_recovery = "increase_output_budget"
                                 error.retry_output_tokens = min(

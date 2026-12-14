@@ -34,7 +34,7 @@ def validate_input_budget(context, system, tools, tail, *, provider, runtime, ca
                           force_compact=False, skip_preventative=False):
     """Prepare the exact native request, with a read-only summary when needed."""
     from run.cards import CardCapacityError, CardCompactionError, ProviderSummarizer, prepare_request
-    from run.config import DEFAULT_MAX_ACTIVE_CONTEXT_TOKENS
+    from run.config import DEFAULT_COMPRESSION_TIMEOUT_SECONDS, DEFAULT_MAX_ACTIVE_CONTEXT_TOKENS
     from run.context import CompressionCancelledError
     from run.infra import merge_usage_dict
     from run.tools import limit_tool_result_items
@@ -79,7 +79,8 @@ def validate_input_budget(context, system, tools, tail, *, provider, runtime, ca
         summarizer = ProviderSummarizer(
             provider, config, model=runtime["model"], system_prompt=system,
             tools=tools, input_limit=input_limit, cancel_event=context.cancel_event,
-            timeout=float(settings.get("compression_timeout_seconds", 180)), meter=store.meter,
+            timeout=float(settings.get("compression_timeout_seconds", DEFAULT_COMPRESSION_TIMEOUT_SECONDS)),
+            meter=store.meter,
             capabilities=capabilities, configured_token_limit=configured_limit,
             calibrate=store.calibrated_tokens, terminal_error=_summary_terminal_error,
             limit_results=lambda items: limit_tool_result_items(items, tool_context),

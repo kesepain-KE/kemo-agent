@@ -19,7 +19,7 @@ from run.cards.store import CardStore
 # reserve is now a proportional slice of the history target with both bounds.
 SUMMARY_RESERVE_RATIO = .15
 SUMMARY_RESERVE_MIN = 1024
-SUMMARY_RESERVE_MAX = 8192
+SUMMARY_RESERVE_MAX = 16_384
 USER_MESSAGE_RETAIN_BUDGET = 20_000
 FIRST_USER_ANCHOR_MAX_TOKENS = 2_000
 

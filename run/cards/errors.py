@@ -34,5 +34,12 @@ class CardCompactionError(CardError):
         repair_feedback: str
 
 
+class CardSummaryTruncatedError(CardCompactionError):
+    """The summary hit the Provider's output limit."""
+
+    code = "compression_output_truncated"
+    public_message = "摘要输出达到上限，被截断；原有上下文保持不变"
+
+
 class CardSessionClosedError(CardError):
     """Closed/deleted sessions cannot silently acquire new historical events."""

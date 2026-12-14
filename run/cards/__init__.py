@@ -2,7 +2,7 @@
 
 from run.cards.errors import (
     CardCapacityError, CardCompactionError, CardConflictError, CardError,
-    CardSessionClosedError,
+    CardSessionClosedError, CardSummaryTruncatedError,
 )
 from run.cards.meter import (
     CardMeter, RequestOccupancy, effective_cards, estimate_tokens,
@@ -25,7 +25,7 @@ from run.cards.schema import _safe_path as card_database_path
 __all__ = [
     "Card", "CardSnapshot", "CardStore", "CardMeter", "CompactionBatch",
     "CardError", "CardConflictError", "CardCapacityError", "CardCompactionError",
-    "CardSessionClosedError", "RequestOccupancy", "effective_cards", "estimate_tokens",
+    "CardSessionClosedError", "CardSummaryTruncatedError", "RequestOccupancy", "effective_cards", "estimate_tokens",
     "estimate_items_tokens", "estimate_request_tokens",
     "checkpoint_body", "checkpoint_metadata", "json_text", "session_key", "validate_summary",
     "DynamicTail", "RequestSnapshot", "protocol_items", "CompactionResult",

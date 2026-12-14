@@ -28,8 +28,8 @@ from run.cards import (
     CardMeter, CardStore, IntegrationStore, estimate_request_tokens,
 )
 from run.config import (
-    DEFAULT_AGENT_TIMEOUT_SECONDS, build_prompt_bundle, load_config, read_dynamic_tail, refresh_memory_prompt_bundle,
-    task_plan_auto_accept_on_timeout,
+    DEFAULT_AGENT_TIMEOUT_SECONDS, DEFAULT_COMPRESSION_TIMEOUT_SECONDS, build_prompt_bundle, load_config,
+    read_dynamic_tail, refresh_memory_prompt_bundle, task_plan_auto_accept_on_timeout,
 )
 from run.context import ContextPolicy, auto_threshold_bounds, decision_observation, decide_threshold, task_state
 from run.extensions import (
@@ -49,7 +49,7 @@ from run.conversation.todo import TodoPolicy, TodoStore
 from run.tools import (
     ConsecutiveIdenticalToolCallTracker, ConsecutiveToolFailureTracker,
     STOP_CLEANUP_SECONDS, ShellInbox, ToolRegistry, ToolRuntime, apply_runtime_tool_policy,
-    invalid_tool_name, response_invalid_tool_arguments_error,
+    response_invalid_tool_arguments_error,
     system_prompt_with_tool_argument_repair, tool_argument_repair_hint, tool_call_signature,
     validate_tool_call_batch,
 )
@@ -66,7 +66,7 @@ from run.conversation.session_setup import prepare_session_runtime
 from run.conversation.runtime_helpers import (
     close_mailbox as _close, drain as _drain, native_tools as _native_tools,
     positive as _positive, build_failure_metadata, response_payloads,
-    finalize_failure, restore_execution_facts,
+    compression_failure_event, finalize_failure, restore_execution_facts,
     call_is_explicitly_async as _call_is_explicitly_async,
     observed_exchange, account_compression_failure, prepare_runtime_request, request_context_snapshot,
     configure_tool_call, record_tool_result, settle_tool_without_execution, runtime_dynamic_tail,
@@ -694,10 +694,9 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
             request_system_prompt = (
                 system_prompt_with_tool_argument_repair(
                     bundle.text,
-                    tool_name=invalid_tool_name(repair_error),
-                    retry_number=argument_corrections,
-                    field_hint=tool_argument_repair_hint(
-                        repair_error, {tool.name: tool.parameters for tool in request_tools}),
+                    error=repair_error,
+                    retry_number=invalid_batches,
+                    schemas={tool.name: tool.parameters for tool in request_tools},
                 )
                 if repair_error is not None else bundle.text
             )
@@ -710,7 +709,9 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
             compression_trigger = "provider_overflow" if overflow_wire else (
                 "manual" if force_compact else "occupancy")
             context_policy.fit_limit(input_limit)
-            decision_deadline = time.monotonic() + float(settings.get("compression_timeout_seconds", 180))
+            decision_deadline = time.monotonic() + float(
+                settings.get("compression_timeout_seconds", DEFAULT_COMPRESSION_TIMEOUT_SECONDS)
+            )
             barrier = yield from prepare_runtime_request(
                 store=store, source=source, session_id=session_id, provider=provider, config=config,
                 runtime=runtime, request_system_prompt=request_system_prompt, dynamic_tail=dynamic_tail,
@@ -919,16 +920,17 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                                   "message": "整批未执行。请按当前工具 Schema 修正参数后重新提出调用。"},
                     }, status="invalid_arguments")
                 invalid_batches += 1
-                if invalid_batches > argument_repairs:
-                    detail = provider_argument_error or invalid or {}
+                detail = provider_argument_error or invalid or {}
+                if accepted.media_emitted or invalid_batches > argument_repairs:
                     hint = tool_argument_repair_hint(detail, schemas)
+                    reason = ("本次响应已发布媒体，未自动纠错" if accepted.media_emitted
+                              else f"工具参数未通过校验（已纠错 {invalid_batches - 1} 次）")
                     raise ProviderResponseError({
                         **detail, "code": "invalid_tool_arguments", "retryable": False,
-                        "message": "Provider 工具参数纠错次数耗尽；整批未执行，未重放任何副作用。" + hint,
+                        "message": f"{reason}；失败批次未执行。{hint}",
                     }, failed_request_id=accepted.request.request_id)
                 argument_corrections += 1
-                if provider_argument_error is not None and not calls:
-                    repair_error = provider_argument_error
+                repair_error = detail
                 continuation = True
                 observed_text.clear()
                 observed_reasoning.clear()
@@ -939,12 +941,11 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
             observed_reasoning.clear()
     except BaseException as error:
         if compression_started:
-            yield RunEvent(type="context_compression", content="压缩未完成，原有上下文保持不变", metadata={
-                "status": "failed", "trigger": str(compression_started.get("trigger") or "occupancy"),
-                "run_id": run_id,
-                "history_tokens_before": int(compression_started.get("history_tokens_before") or 0),
-                "absorbed_cards": int(compression_started.get("absorbed_cards") or 0),
-            })
+            yield compression_failure_event(
+                error, run_id=run_id, trigger=str(compression_started.get("trigger") or "occupancy"),
+                history_tokens_before=int(compression_started.get("history_tokens_before") or 0),
+                absorbed_cards=int(compression_started.get("absorbed_cards") or 0),
+            )
             compression_started.clear()
         if error is not overflow_error and getattr(error, "failed_usage", None):
             record_provider_request(usage_total, usage_from_dict(getattr(error, "failed_usage")))

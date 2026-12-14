@@ -8,6 +8,7 @@ import threading
 import time
 from typing import Any, Callable
 
+from run.config import DEFAULT_COMPRESSION_TIMEOUT_SECONDS
 from run.tools import abandon_execution, attach_execution, release_execution, reserve_execution
 
 
@@ -16,8 +17,14 @@ class CompressionBudgetExhausted(RuntimeError):
     retryable = False
 
     def __init__(self, reason: str) -> None:
-        super().__init__("上下文压缩预算耗尽；原 RAW、VIEW 与有效 Token 保持不变")
         self.reason = reason
+        if reason == "deadline":
+            self.code = "compression_deadline_exceeded"
+            message = "压缩总时限耗尽，原有上下文保持不变"
+        else:
+            self.code = "compression_attempts_exhausted"
+            message = "压缩尝试次数耗尽，原有上下文保持不变"
+        super().__init__(message)
         self.still_running = False
         self.completion_future: Future[Any] | None = None
 
@@ -30,7 +37,7 @@ class CompressionCancelledError(RuntimeError):
 class CompressionBudget:
     """One lazy absolute deadline; no reset on fragments, recovery or retry."""
 
-    def __init__(self, timeout_seconds: float = 180.0, max_attempts: int = 4):
+    def __init__(self, timeout_seconds: float = DEFAULT_COMPRESSION_TIMEOUT_SECONDS, max_attempts: int = 4):
         if (
             isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
             or not math.isfinite(timeout_seconds) or timeout_seconds <= 0
@@ -51,7 +58,7 @@ class CompressionBudget:
     def from_config(cls, config: dict[str, Any]) -> "CompressionBudget":
         agents = config.get("agents") or {}
         return cls(
-            timeout_seconds=agents.get("compression_timeout_seconds", 180.0),
+            timeout_seconds=agents.get("compression_timeout_seconds", DEFAULT_COMPRESSION_TIMEOUT_SECONDS),
             max_attempts=(config.get("provider_runtime") or {}).get("max_retries", 5) + 1,
         )
 

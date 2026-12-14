@@ -46,7 +46,8 @@ def test_output_reservation_respects_model_maximum_before_subtracting_context():
     assert budget["provider_declared_input_limit"] == 7000
 
 
-def test_summary_output_fits_the_same_model_as_the_main_request(store):
+@pytest.mark.parametrize(("window", "max_output"), [(9000, 512), (1500, 16_000)])
+def test_summary_output_fits_the_same_model_as_the_main_request(store, window, max_output):
     for _ in range(8):
         add(store)
     requests = []
@@ -54,11 +55,13 @@ def test_summary_output_fits_the_same_model_as_the_main_request(store):
     class Provider:
         def create(self, request):
             requests.append(request)
-            assert request.generation.max_output_tokens <= 512
+            output = require_present(request.generation.max_output_tokens)
+            assert output <= max_output
+            assert estimate_request_tokens(request.system_prompt, request.input, request.tools) + output <= window
             return reply(request)
 
     capabilities = SimpleNamespace(
-        limits=SimpleNamespace(max_input_tokens=8000, context_window=9000, max_output_tokens=512),
+        limits=SimpleNamespace(max_input_tokens=8000, context_window=window, max_output_tokens=max_output),
         extensions={},
     )
     summarizer = ProviderSummarizer(
@@ -68,7 +71,10 @@ def test_summary_output_fits_the_same_model_as_the_main_request(store):
     )
     result = compact(store, "web", "s1", summarize=summarizer)
     assert result.after_tokens < result.before_tokens
-    assert len(requests) == 1
+    if window == 9000:
+        assert len(requests) == 1
+    else:
+        assert len(requests) > 1
 
 
 def test_large_prefix_is_summarized_in_bounded_requests_before_one_commit(store):
@@ -256,6 +262,52 @@ def test_output_truncation_retries_only_with_a_larger_supported_budget(store):
     assert result.usage["provider_request_count"] == 2
     assert result.usage["input_tokens"] == 200
     assert result.usage["output_tokens"] == 276
+
+
+def test_large_summary_retries_within_one_deadline_and_enforces_its_hard_limit(store, monkeypatch):
+    import time
+
+    clock = [0.0]
+    fake_time = SimpleNamespace(monotonic=lambda: clock[0], sleep=time.sleep)
+    for module in ("run.context.compression_budget", "run.cards.summarize", "provider.retry"):
+        monkeypatch.setattr(f"{module}.time", fake_time)
+    for i in range(4):
+        add(store, text=f"Record {i}" + " note" * 100_000)
+    before = store.snapshot("web", "s1")
+    requests = []
+
+    class Provider:
+        def create(self, request):
+            requests.append(request)
+            assert store.session("web", "s1")["view_epoch"] == before.view_epoch
+            clock[0] += 145
+            if len(requests) == 1:
+                return KemoResponse(
+                    request_id=request.request_id, model=request.model,
+                    status=ResponseStatus.INCOMPLETE,
+                    incomplete_details=IncompleteDetails.model_validate({"reason": "output_truncated"}),
+                )
+            count = 66_000 if len(requests) == 2 else 17_000
+            return reply(request, {"checkpoint": "# Handoff\n" + " fact" * count})
+
+    capabilities = ModelCapabilities.model_validate({
+        "protocol_version": "2.0", "model": "test", "provider_id": "test", "provider_model": "test",
+        "limits": {"context_window": 1_024_000, "max_input_tokens": 720_000, "max_output_tokens": 96_000},
+    })
+    result = compact(store, "web", "s1", summarize=ProviderSummarizer(
+        Provider(), {}, model="test", system_prompt="", input_limit=720_000,
+        configured_token_limit=1_000_000, capabilities=capabilities,
+        retry=RetryManager(max_retries=2, base_delay=0),
+    ))
+    assert [request.generation.max_output_tokens for request in requests] == [32_768, 64_000, 64_000]
+    assert requests[0].request_id != requests[1].request_id and requests[0].input == requests[1].input
+    instruction = requests[0].input[-1].model_dump_json()
+    assert "Aim for about 16384 tokens" in instruction and "Do not exceed 64000 tokens" in instruction
+    assert "Previous checkpoint rejected" in requests[2].input[-1].model_dump_json()
+    assert result.latency_ms == 435_000
+    assert result.snapshot.view_epoch == before.view_epoch + 1
+    saved = next(card for card in result.snapshot.cards if card.view_kind == "summary")
+    assert 16_384 < saved.view_tokens < 64_000
 
 
 def test_content_filter_failure_is_diagnostic_and_never_blindly_retried(store):
@@ -804,6 +856,51 @@ def test_switching_models_updates_compression_capacity_without_changing_display_
             status["context"]["history_tokens"] * status["policy"]["compression_ratio"]
         )
     assert probes == ["fake", "small", "unknown"]
+
+
+@pytest.mark.parametrize(("reason", "code", "message"), [
+    ("output_truncated", "compression_output_truncated", "摘要输出达到上限"),
+    ("deadline", "compression_deadline_exceeded", "压缩总时限耗尽"),
+])
+def test_manual_compression_reports_the_same_failure_in_events_and_history(root, monkeypatch, reason, code, message):
+    import time
+
+    clock = [0.0]
+    fake_time = SimpleNamespace(monotonic=lambda: clock[0], sleep=time.sleep)
+    for module in ("run.context.compression_budget", "run.cards.summarize", "provider.retry"):
+        monkeypatch.setattr(f"{module}.time", fake_time)
+    store = CardStore(root, "alice")
+    store.ensure_session("web", "s1")
+    for _ in range(4):
+        add(store)
+    before = store.snapshot("web", "s1")
+
+    class Provider:
+        def create(self, request):
+            if reason == "deadline":
+                clock[0] = 1800
+                return reply(request)
+            return KemoResponse(
+                request_id=request.request_id, model=request.model,
+                status=ResponseStatus.INCOMPLETE,
+                incomplete_details=IncompleteDetails.model_validate({"reason": "output_truncated"}),
+            )
+
+    events = list(iter_request_events(
+        {"user": "alice", "source": "web", "session_id": "s1", "prompt": "",
+         "compress": True, "compress_only": True},
+        root=root, provider_factory=lambda _: Provider(),
+    ))
+    failed = next(event for event in events
+                  if event.type == "context_compression" and event.metadata.get("status") == "failed")
+    terminal = require_present(events[-1].error)
+    assert failed.metadata["code"] == code == terminal["code"]
+    assert message in failed.content and terminal["message"] == failed.content
+    with store.db() as db:
+        record = json.loads(db.execute("SELECT record_json FROM card_integrations").fetchone()[0])
+    assert record["error"]["code"] == code
+    assert record["error"]["message"] == terminal["message"]
+    assert store.snapshot("web", "s1").view_epoch == before.view_epoch
 
 
 def test_failed_compaction_still_records_its_received_usage_in_the_run(root):

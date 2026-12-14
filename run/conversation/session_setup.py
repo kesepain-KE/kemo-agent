@@ -11,7 +11,7 @@ def prepare_session_runtime(request, *, root, user, source, session_id, integrat
                             tool_registry_factory, cancel_event, usage_total, runtime_state):
     """Create the integration and validated runtime settings for one request."""
     from run.cards import CardMeter, CardStore, IntegrationStore
-    from run.config import load_config
+    from run.config import load_config, tool_argument_retry_limit
     from run.conversation.media_routing import prepare_provider_request
     from run.conversation.request_input import request_content_blocks
     from run.extensions import context_input_budget, model_output_token_limit, resolve_reasoning_selection
@@ -68,9 +68,7 @@ def prepare_session_runtime(request, *, root, user, source, session_id, integrat
     if store.snapshot(source, session_id).meter_key != actual_meter.key:
         store.remeter(source, session_id)
     settings, tool_settings = config.get("agents") or {}, config.get("tools") or {}
-    argument_repairs = tool_settings.get("invalid_tool_arguments_retries", 2)
-    if type(argument_repairs) is not int or not 0 <= argument_repairs <= 5:
-        raise EngineError("tools.invalid_tool_arguments_retries 必须为 0..5 的整数")
+    argument_repairs = tool_argument_retry_limit(config)
     output_reserve = positive(settings, "output_reserve", 10000)
     reasoning = resolve_reasoning_selection(config, runtime, provider, cancel_event=cancel_event)
     max_output_tokens = model_output_token_limit(
