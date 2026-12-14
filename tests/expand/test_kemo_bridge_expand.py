@@ -68,7 +68,7 @@ class KemoBridgeExpandTests(unittest.TestCase):
         stack.enter_context(mock.patch.object(bridge_update, "write_status"))
 
     @contextmanager
-    def phone_bridge(self):
+    def bridge_module(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             base = root / "expand/global/kemo_bridge"
@@ -79,12 +79,55 @@ class KemoBridgeExpandTests(unittest.TestCase):
             for user in ("alice", "bob"):
                 (root / "users" / user).mkdir(parents=True)
             with _bridge_imports(base):
-                module = importlib.import_module("app")
-                device = module.PEERS.create("device", "alice")
-                headers = self.peer_headers(device)
-                peer = module.PEERS.authenticate(headers["Authorization"], device["peer_id"], endpoint="tests")
-                with TestClient(module.app, headers=headers) as client:
-                    yield module, client, module.device_lease_id(peer)
+                yield importlib.import_module("app")
+
+    @contextmanager
+    def phone_bridge(self):
+        with self.bridge_module() as module:
+            device = module.PEERS.create("device", "alice")
+            headers = self.peer_headers(device)
+            peer = module.PEERS.authenticate(headers["Authorization"], device["peer_id"], endpoint="tests")
+            with TestClient(module.app, headers=headers) as client:
+                yield module, client, module.device_lease_id(peer)
+
+    def test_bridge_shutdown_waits_for_inflight_peer_audit_connection(self) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+        closed = threading.Event()
+
+        with self.bridge_module() as module:
+            def blocked_prune(_journal):
+                with module.PEERS.connection() as db:
+                    db.execute("SELECT COUNT(*) FROM peer_audit").fetchone()
+                    entered.set()
+                    if not release.wait(10):
+                        raise AssertionError("test did not release the pruning worker")
+                closed.set()
+                return False
+
+            async def scenario():
+                stop = asyncio.Event()
+                exiting = asyncio.Event()
+
+                async def serve():
+                    async with module.lifespan(module.app):
+                        await stop.wait()
+                        exiting.set()
+
+                task = asyncio.create_task(serve())
+                try:
+                    self.assertTrue(await asyncio.to_thread(entered.wait, 5))
+                    stop.set()
+                    await asyncio.wait_for(exiting.wait(), 5)
+                    premature, _ = await asyncio.wait({task}, timeout=0.2)
+                finally:
+                    release.set()
+                    await asyncio.wait_for(task, 5)
+                    self.assertTrue(await asyncio.to_thread(closed.wait, 5))
+                self.assertFalse(premature, "lifespan exited while the peer audit DB was still open")
+
+            with mock.patch.object(module.PEERS, "prune_audit", side_effect=blocked_prune):
+                asyncio.run(scenario())
 
     @staticmethod
     def peer_headers(device: dict) -> dict[str, str]:
