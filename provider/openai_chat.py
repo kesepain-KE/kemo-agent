@@ -270,6 +270,7 @@ class OpenAIChatTransport:
                 reasoning_enabled_field=self.reasoning_enabled_field,
                 reasoning_effort_field=self.reasoning_effort_field,
                 default_reasoning_effort=self.default_reasoning_effort,
+                native_fidelity=request.native_fidelity,
             )
         assert self._chat_compat is not None
         return self._chat_compat.payload(
@@ -438,6 +439,8 @@ class OpenAIChatTransport:
                 "Chat Completions 响应缺少 choices",
                 body=safe_provider_body(data),
             )
+        if request.native_fidelity and len(choices) != 1:
+            raise ProviderError("upstream_terminal_mismatch", category="invalid_response", retryable=False)
         choice = choices[0] if isinstance(choices[0], dict) else {}
         if not self.is_deepseek and not isinstance(choice.get("message"), dict):
             raise ProviderError("Chat Completions 响应缺少 message 对象", category="invalid_response")
@@ -456,6 +459,8 @@ class OpenAIChatTransport:
         tool_calls: list[ToolCall] = []
         raw_tool_calls = message.get("tool_calls") or []
         legacy_function_call = message.get("function_call")
+        if request.native_fidelity and isinstance(legacy_function_call, dict):
+            raise ProviderError("native_call_identity_missing", category="invalid_response", retryable=False)
         if not raw_tool_calls and isinstance(legacy_function_call, dict):
             raw_tool_calls = [
                 {
@@ -635,6 +640,11 @@ class OpenAIChatTransport:
                         raw_usage["total_tokens"] = None
                     raw_usage.update(snapshot)
                 choices = data.get("choices") or []
+                if request.native_fidelity and (
+                    not isinstance(choices, list) or len(choices) > 1 or
+                    any(not isinstance(c, dict) or c.get("index", 0) != 0 for c in choices)
+                ):
+                    raise ProviderError("upstream_terminal_mismatch", category="invalid_response", retryable=False)
                 for choice in choices:
                     if not isinstance(choice, dict):
                         continue
@@ -659,20 +669,22 @@ class OpenAIChatTransport:
                         reasoning_parts.append(str(reasoning))
                         yield RunEvent(
                             type="reasoning_delta", content=str(reasoning),
-                            metadata={"raw": chat_public_frame(data) if self._chat_compat else data},
+                            metadata={"raw": chat_public_frame(data) if self._chat_compat or request.native_fidelity else data},
                         )
                     if text:
                         text_parts.append(str(text))
                         yield RunEvent(
                             type="text_delta",
                             content=str(text),
-                            metadata={"raw": chat_public_frame(data) if self._chat_compat else data},
+                            metadata={"raw": chat_public_frame(data) if self._chat_compat or request.native_fidelity else data},
                         )
                     for position, raw_call in enumerate(delta.get("tool_calls") or []):
                         if not isinstance(raw_call, dict):
                             continue
                         index = _safe_call_index(raw_call.get("index"), position)
                         part = tool_parts.setdefault(index, {"id": "", "name": ""})
+                        if request.native_fidelity and raw_call.get("id") and part["id"] and raw_call["id"] != part["id"]:
+                            raise ProviderError("native_call_identity_conflict", category="invalid_response", retryable=False)
                         if raw_call.get("id") and not part["id"]:
                             part["id"] = str(raw_call["id"])
                         function = (
@@ -683,6 +695,8 @@ class OpenAIChatTransport:
                         if "arguments" in function:
                             _merge_tool_arguments(part, function.get("arguments"))
                     legacy_function = delta.get("function_call")
+                    if request.native_fidelity and isinstance(legacy_function, dict):
+                        raise ProviderError("native_call_identity_missing", category="invalid_response", retryable=False)
                     if isinstance(legacy_function, dict):
                         part = tool_parts.setdefault(
                             0,
@@ -760,6 +774,7 @@ class OpenAIChatTransport:
                         ),
                         "finish_reason": finish_reason,
                     },
+                    internal={"native_chat_tool_id": part["id"]} if request.native_fidelity else {},
                 )
             final_usage = self._usage(raw_usage, request, {
                 "text": "".join(text_parts),

@@ -1,0 +1,246 @@
+{
+  "spec_version": "1.0",
+  "note": "Acceptance specification only; not executable tests. P1 conditional features must meet P0 CF-022 if advertised.",
+  "cases": [
+    {
+      "id": "CF-001",
+      "priority": "P0",
+      "level": "L0",
+      "repository": "both",
+      "scenario": "ReasoningItem / native envelope 无损跨仓库 roundtrip",
+      "expected": "合成 content、opaque、signed block、原生 item ID 完整一致；能力未支持则显式拒绝"
+    },
+    {
+      "id": "CF-002",
+      "priority": "P0",
+      "level": "L1",
+      "repository": "agent",
+      "scenario": "独立思考卡与混合响应批次",
+      "expected": "reasoning/text/tool_call 原生顺序与响应关联完整，final 纠偏不重复写入"
+    },
+    {
+      "id": "CF-003",
+      "priority": "P0",
+      "level": "L1",
+      "repository": "agent",
+      "scenario": "旧数据库迁移与重复迁移",
+      "expected": "RAW 哈希和引用不变；legacy 缺失不伪造；迁移失败可恢复"
+    },
+    {
+      "id": "CF-004",
+      "priority": "P0",
+      "level": "L1",
+      "repository": "both",
+      "scenario": "原生工具 ID 与内部双身份",
+      "expected": "原生链 ID 原样回传；不同响应/用户/路由内部身份不冲突"
+    },
+    {
+      "id": "CF-005",
+      "priority": "P0",
+      "level": "L2",
+      "repository": "both",
+      "scenario": "DeepSeek Gateway 三次请求",
+      "expected": "mock 检查 R1/R2、原生 ID、配对，A/B 实际完成且 Todo off"
+    },
+    {
+      "id": "CF-006",
+      "priority": "P0",
+      "level": "L2",
+      "repository": "agent",
+      "scenario": "DeepSeek direct 三次请求",
+      "expected": "与 Gateway 路径的 native wire 核心语义一致"
+    },
+    {
+      "id": "CF-007",
+      "priority": "P0",
+      "level": "L1",
+      "repository": "both",
+      "scenario": "stream/nonstream 与多工具",
+      "expected": "完整事件和 canonical output/status/phase 一致；无重复/错配"
+    },
+    {
+      "id": "CF-008",
+      "priority": "P0",
+      "level": "L1",
+      "repository": "both",
+      "scenario": "终态异常分类",
+      "expected": "length、filter、unknown、缺终帧、空 tool_calls 不误判成功"
+    },
+    {
+      "id": "CF-009",
+      "priority": "P0",
+      "level": "L1",
+      "repository": "agent",
+      "scenario": "当前目标压缩保护",
+      "expected": "原始任务及已接受 guidance 在压缩后可恢复，锚点不前置"
+    },
+    {
+      "id": "CF-010",
+      "priority": "P0",
+      "level": "L1",
+      "repository": "agent",
+      "scenario": "活跃推理和工具组压缩",
+      "expected": "禁止拆散签名或调用组；合法 checkpoint 或明确容量错误"
+    },
+    {
+      "id": "CF-011",
+      "priority": "P0",
+      "level": "L2",
+      "repository": "both",
+      "scenario": "动态尾部稳定前缀",
+      "expected": "仅末端动态更新不改变合法稳定历史前缀；实际 upstream 验证"
+    },
+    {
+      "id": "CF-012",
+      "priority": "P0",
+      "level": "L2",
+      "repository": "both",
+      "scenario": "严格 prefix-bound 续接",
+      "expected": "旧 tail 不静默删除；合法追加、原生 compaction 或明确 restart"
+    },
+    {
+      "id": "CF-013",
+      "priority": "P0",
+      "level": "L1",
+      "repository": "both",
+      "scenario": "模型/账号/路由切换",
+      "expected": "不跨范围回放推理；合法降级或错误"
+    },
+    {
+      "id": "CF-014",
+      "priority": "P0",
+      "level": "L1",
+      "repository": "agent",
+      "scenario": "计量和容量",
+      "expected": "计入实际回传内容；不重复计算展示摘要；超限不截断假装有效"
+    },
+    {
+      "id": "CF-015",
+      "priority": "P0",
+      "level": "L2",
+      "repository": "both",
+      "scenario": "重试、取消、恢复、并发工具",
+      "expected": "已确认副作用不重复；未完成/失败状态不误判完成"
+    },
+    {
+      "id": "CF-016",
+      "priority": "P0",
+      "level": "L2",
+      "repository": "both",
+      "scenario": "旧新交叉组合及 vendor lock",
+      "expected": "能力协商与兼容矩阵正确；共享协议产物一致"
+    },
+    {
+      "id": "CF-017",
+      "priority": "P0",
+      "level": "L1",
+      "repository": "both",
+      "scenario": "隐私隔离",
+      "expected": "原生推理/签名无公开日志、记忆、普通插件泄漏；清理可追踪"
+    },
+    {
+      "id": "CF-018",
+      "priority": "P0",
+      "level": "L2",
+      "repository": "agent",
+      "scenario": "子代理/Cron/主要入口",
+      "expected": "各入口支持声明真实；新增类型不会使历史、UI、统计崩溃"
+    },
+    {
+      "id": "CF-019",
+      "priority": "P0",
+      "level": "L1",
+      "repository": "agent",
+      "scenario": "Todo 回归",
+      "expected": "既有门禁不回归；不新增无界续跑；记录候选 final"
+    },
+    {
+      "id": "CF-020",
+      "priority": "P0",
+      "level": "L1",
+      "repository": "gateway",
+      "scenario": "DeepSeek 无工具 thinking turn",
+      "expected": "合同要求时无工具 assistant reasoning 仍正确回传"
+    },
+    {
+      "id": "CF-021",
+      "priority": "P0",
+      "level": "L1",
+      "repository": "both",
+      "scenario": "原生状态缺失/过期/超长",
+      "expected": "真实空值和缺失区分；拒绝或合法重建，无静默截断"
+    },
+    {
+      "id": "CF-022",
+      "priority": "P0",
+      "level": "L2",
+      "repository": "both",
+      "scenario": "原生能力声明一致",
+      "expected": "OpenAI/Anthropic/Gemini 声称支持的路径通过各自 fixture，否则能力明确关闭"
+    },
+    {
+      "id": "CF-023",
+      "priority": "P1",
+      "level": "L2",
+      "repository": "both",
+      "scenario": "OpenAI Responses encrypted item/native compaction",
+      "expected": "若支持，原样保留 ID、密文、phase、顺序和 compaction item"
+    },
+    {
+      "id": "CF-024",
+      "priority": "P1",
+      "level": "L2",
+      "repository": "both",
+      "scenario": "Anthropic 完整 thinking/redacted/signature",
+      "expected": "若支持，完整 assistant blocks 与工具配对、prefix 条件符合合同"
+    },
+    {
+      "id": "CF-025",
+      "priority": "P1",
+      "level": "L3",
+      "repository": "both",
+      "scenario": "真实模型 A/B/C/D 消融",
+      "expected": "经预算批准后报告 raw success、PTR、配对区间、成本"
+    },
+    {
+      "id": "CF-026",
+      "priority": "P1",
+      "level": "L3",
+      "repository": "both",
+      "scenario": "DSH/Pi/Kemo 与 Gateway 对照",
+      "expected": "真实模型同条件比较，报告工具/提示词等混杂差异"
+    },
+    {
+      "id": "CF-027",
+      "priority": "P1",
+      "level": "L3",
+      "repository": "both",
+      "scenario": "实际缓存与单位成功成本",
+      "expected": "分别报告加权与算术缓存率、token、延迟、合法失效原因"
+    },
+    {
+      "id": "CF-028",
+      "priority": "P0",
+      "level": "L2",
+      "repository": "agent",
+      "scenario": "强制容量、压缩失败原子性",
+      "expected": "旧 VIEW/RAW/目标可用；真实窗口不超限或明确错误"
+    },
+    {
+      "id": "CF-029",
+      "priority": "P0",
+      "level": "L1",
+      "repository": "both",
+      "scenario": "诊断与失败重放安全",
+      "expected": "只采集安全结构；重放仅推理不执行工具，关联 request/response/stop reason"
+    },
+    {
+      "id": "CF-030",
+      "priority": "P0",
+      "level": "L2",
+      "repository": "both",
+      "scenario": "现有测试回归",
+      "expected": "运行相关现有测试与发布前全量合同，报告真实退出码，不隐藏失败"
+    }
+  ]
+}

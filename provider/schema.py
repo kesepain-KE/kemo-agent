@@ -114,6 +114,8 @@ class ChatRequest:
     # Trusted adapter configuration only; not serialized or read from options.
     adapter_extra_fields: frozenset[str] = field(default_factory=frozenset, repr=False, kw_only=True)
 
+    native_fidelity: bool = field(default=False, repr=False, kw_only=True)
+
     def to_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": self.model,

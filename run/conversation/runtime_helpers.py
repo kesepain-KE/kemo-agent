@@ -660,7 +660,7 @@ def prepare_runtime_request(*, store, source, session_id, provider, config, runt
                             virtual_media, input_limit, ratio, retry, cancel_event, settings,
                             capabilities, force_compact, skip_preventative, run_id, trigger,
                             compression_started, usage_total, context_stats, overflow_error,
-                            context_policy, extract_memory=True):
+                            context_policy, extract_memory=True, fidelity=None):
     from run.cards import CardCapacityError, ProviderSummarizer, prepare_request
     from run.infra import merge_usage_dict
     from provider.retry import RetryCancelled
@@ -686,6 +686,8 @@ def prepare_runtime_request(*, store, source, session_id, provider, config, runt
             virtual_items=virtual_media, transport=str(runtime.get("type") or ""), model=runtime["model"],
             on_compaction_start=on_compaction_start,
             check_cancel=check_cancel,
+            project=None if fidelity is None else fidelity.project,
+            allow_compaction=fidelity is None,
         )
     def mark_compression_started(details):
         compression_started.update(details, trigger=trigger)

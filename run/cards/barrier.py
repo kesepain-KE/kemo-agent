@@ -56,6 +56,7 @@ def prepare_request(
     project: Callable[[RequestSnapshot], tuple[list[Item], int]] | None = None,
     check_cancel: Callable[[], None] | None = None,
     on_compaction_start: Callable[[dict[str, Any]], None] | None = None,
+    allow_compaction: bool = True,
 ) -> PreparedCardRequest:
     """Synchronous appends have already committed RAW and initial VIEW together.
 
@@ -123,7 +124,9 @@ def prepare_request(
         and context_policy.recheck_due(used, history.cards[-1].seq)
     )
     preventative = (not skip_preventative and threshold is not None and used > threshold) or auto_rechecked
-    if history.cards and (force_compact or not fits or preventative):
+    if not allow_compaction and (force_compact or not fits):
+        raise CardCapacityError("native_compaction_required")
+    if allow_compaction and history.cards and (force_compact or not fits or preventative):
         scale = store.calibrated_tokens(1_000_000, items=items) / 1_000_000
         available = min(input_limit - occupancy.fixed_occupancy,
                         math.floor((input_limit - fixed_wire) / scale))

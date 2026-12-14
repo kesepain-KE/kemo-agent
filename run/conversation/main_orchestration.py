@@ -18,6 +18,7 @@ from typing import Any
 from uuid import uuid4
 
 from events import RunEvent, error_event
+from provider.adapters.context_fidelity import FEATURE, invalid as invalid_native_replay
 from provider.protocol.models import (
     MessageItem, ToolCallItem,
 )
@@ -46,6 +47,7 @@ from run.tasks import (
     task_plan_creation_batch, time_plan_writes,
 )
 from run.conversation.todo import TodoPolicy, TodoStore
+from run.conversation.native_fidelity import NativeFidelity
 from run.tools import (
     ConsecutiveIdenticalToolCallTracker, ConsecutiveToolFailureTracker,
     STOP_CLEANUP_SECONDS, ShellInbox, ToolRegistry, ToolRuntime, apply_runtime_tool_policy,
@@ -123,6 +125,11 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
         resumed_record, settings, tool_settings = session.resumed_record, session.settings, session.tool_settings
         argument_repairs = session.argument_repairs
         reasoning, max_output_tokens = session.reasoning, session.max_output_tokens
+        fidelity = None
+        if runtime.get(FEATURE) is True:
+            if not reasoning.enabled or resume_id or compress_only:
+                raise invalid_native_replay("native_replay_unavailable")
+            fidelity = NativeFidelity(integration.id)
         capacity, input_limit, output_reserve = session.capacity, session.input_limit, session.output_reserve
         context_policy = ContextPolicy.from_settings(settings, input_limit)
         capabilities = reasoning.capabilities
@@ -549,7 +556,8 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
             if tool_runtime.has_events():
                 continue
             pending_handoffs = {key for entry in interrupt_guidance for key in entry.targets}
-            allow_notifications = not (live_tool_waiting or pending_handoffs or tool_runtime.waiting_for_decision())
+            allow_notifications = not (live_tool_waiting or pending_handoffs or tool_runtime.waiting_for_decision()
+                                       or (fidelity is not None and live))
             plan_waiting = plan_call_id is not None
             if interrupt_guidance and allow_notifications and not plan_waiting:
                 # Result events (including the original handoff receipt) have
@@ -722,6 +730,7 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                 trigger=compression_trigger, compression_started=compression_started,
                 usage_total=usage_total, context_stats=context_stats, overflow_error=overflow_error,
                 context_policy=context_policy, extract_memory=not coordinator.heartbeats_delivered,
+                fidelity=fidelity,
             )
             if barrier.compaction_error is not None or barrier.compaction is not None:
                 preventative_retry_at = time.monotonic() + 60
@@ -797,6 +806,10 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                 capabilities=reasoning.capabilities,
                 user=user, source=source, session_id=session_id, run_id=run_id,
                 integration_id=integration_id, snapshot_id=barrier.snapshot.snapshot_id, iteration=iteration)
+            if fidelity is not None:
+                native_request = native_request.model_copy(update={
+                    "extensions": fidelity.request_extensions(barrier.snapshot),
+                })
             request_diagnostics.append(provider_request_diagnostic(native_request, bundle, iteration=iteration, attempt=1))
             if cancel_event.is_set():
                 raise RetryCancelled("用户停止了当前整合")
@@ -823,7 +836,7 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                     native_request=native_request, bundle=bundle, iteration=iteration,
                 )
             except Exception as error:
-                if not is_context_length_exceeded(error) or overflow_attempts >= 3 or cancel_event.is_set():
+                if fidelity is not None or not is_context_length_exceeded(error) or overflow_attempts >= 3 or cancel_event.is_set():
                     raise
                 integration.request_finished(continuation_required=True)
                 request_inflight = False
@@ -865,6 +878,8 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                 invalid or any(call.name not in registry.tools for call in calls)
                 or provider_argument_error
             )
+            if fidelity is not None:
+                fidelity.accept(response)
             integration.request_finished(
                 accepted_seq=barrier.snapshot.history.last_seq,
                 continuation_required=bool(calls or provider_argument_error),

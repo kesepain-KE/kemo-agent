@@ -1,0 +1,56 @@
+name: Context fidelity (offline)
+
+on:
+  push:
+    branches: [dots]
+    paths:
+      - 'provider/**'
+      - 'run/cards/**'
+      - 'run/conversation/**'
+      - 'tests/**'
+      - '.github/scripts/check_context_fidelity_contract.py'
+      - '.github/workflows/context-fidelity.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GATEWAY_SHA: 1322d93314430809d39045a23e249a330b2f5bab
+
+jobs:
+  offline-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out Agent
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          path: agent
+          persist-credentials: false
+      - name: Check out Gateway review commit
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: kesepain-KE/kemo-adapter-api
+          ref: ${{ env.GATEWAY_SHA }}
+          path: gateway
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Install both test environments
+        run: python -m pip install -r agent/requirements-dev.txt -r gateway/requirements.txt
+      - name: Verify pinned Gateway SHA and both protocol models
+        working-directory: agent
+        run: |
+          test "$(git -C ../gateway rev-parse HEAD)" = "$GATEWAY_SHA"
+          python .github/scripts/check_context_fidelity_contract.py --gateway ../gateway
+      - name: Run real loopback Agent to Gateway A/B fixture
+        working-directory: agent
+        run: PYTHONPATH="$PWD" python .github/scripts/check_context_fidelity_joint.py --gateway ../gateway
+      - name: Agent deterministic tests
+        working-directory: agent
+        run: python -m pytest -q tests/contracts/kemo_v2 tests/provider/test_context_fidelity_preview.py tests/core/test_native_fidelity_preview.py
+      - name: Gateway synthetic reasoning, ID, and terminal tests
+        working-directory: gateway
+        run: python -m pytest -q tests/gateway/test_builtin_adapters.py tests/gateway/test_context_fidelity_task_loop.py

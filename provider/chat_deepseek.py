@@ -92,6 +92,7 @@ def deepseek_payload(
     reasoning_enabled_field: str,
     reasoning_effort_field: str,
     default_reasoning_effort: str,
+    native_fidelity: bool = False,
 ) -> dict[str, Any]:
     """Translate internal Chat fields into a DeepSeek request payload."""
 
@@ -121,7 +122,7 @@ def deepseek_payload(
     # Legacy histories and relay responses may contain assistant messages
     # without a reasoning field. An empty wire field does not invent thoughts.
     messages = payload.get("messages")
-    if enabled and payload.get("tools") and isinstance(messages, list):
+    if enabled and payload.get("tools") and isinstance(messages, list) and not native_fidelity:
         payload["messages"] = [
             {
                 **message,

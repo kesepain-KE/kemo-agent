@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from provider.protocol.enums import ErrorCode
+from provider.adapters.context_fidelity import FEATURE, turn_metadata
 
 import copy
 import json
@@ -1050,7 +1051,8 @@ def chat_request_to_kemo(
     )
 
 
-def chat_response_to_kemo(response: ChatResponse, request: KemoRequest) -> KemoResponse:
+def chat_response_to_kemo(response: ChatResponse, request: KemoRequest, *,
+                          native_scope: str | None = None) -> KemoResponse:
     output: list[Any] = []
     call_ids: set[str] = set()
     call_items = []
@@ -1133,6 +1135,14 @@ def chat_response_to_kemo(response: ChatResponse, request: KemoRequest) -> KemoR
                 "reason": "missing_upstream_reasoning",
             }
         )
+    extra: dict[str, Any] = {"kemo.diagnostics": diagnostics}
+    if native_scope is not None:
+        info = turn_metadata(
+            output, {item.call_id: raw.id for item, raw in zip(call_items, response.tool_calls)},
+            native_scope, finish=response.finish_reason, status=status,
+        )
+        if info is not None:
+            extra[FEATURE] = info
     return KemoResponse.model_validate({
                'protocol_version': request.protocol_version,
                'request_id': request.request_id,
@@ -1148,7 +1158,7 @@ def chat_response_to_kemo(response: ChatResponse, request: KemoRequest) -> KemoR
             else None,
                'choice_index': response.choice_index,
                'choice_count': response.choice_count,
-               'extensions': {"kemo.diagnostics": diagnostics},
+               'extensions': extra,
            })
 
 
@@ -1197,6 +1207,7 @@ def chat_stream_to_protocol(
     request: KemoRequest,
     *,
     capabilities: ModelCapabilities | None = None,
+    native_scope: str | None = None,
 ) -> Iterator[ProviderStreamEvent]:
     if capabilities is not None:
         validate_request_against_capabilities(request, capabilities)
@@ -1222,6 +1233,7 @@ def chat_stream_to_protocol(
     reasoning_synthetic = False
     chat_reasoning_state: dict[str, Any] | None = None
     calls: list[ToolCallItem] = []
+    native_ids: dict[str, str] = {}
     call_ids: set[str] = set()
     invalid_calls: list[ToolCallItem] = []
     invalid_call_diagnostics: dict[str, dict[str, Any]] = {}
@@ -1335,6 +1347,8 @@ def chat_stream_to_protocol(
             )
             sequence += 1
             calls.append(item)
+            if native_scope is not None:
+                native_ids[item.call_id] = str(event.internal.get("native_chat_tool_id") or "")
             if item.parse_error is not None:
                 invalid_calls.append(item)
                 invalid_call_diagnostics[item.call_id] = tool_arguments_diagnostic(
@@ -1474,6 +1488,9 @@ def chat_stream_to_protocol(
     )
     if status == ResponseStatus.INCOMPLETE and incomplete_details is None:
         incomplete_details = {"reason": "empty_output"}
+    native = None if native_scope is None else turn_metadata(
+        output, native_ids, native_scope, finish=finish_reason, status=status,
+    )
     if text_parts:
         yield ProviderStreamEvent(
             type=StreamEventType.OUTPUT_TEXT_DONE,
@@ -1513,6 +1530,7 @@ def chat_stream_to_protocol(
             if stream_service_tier is not None
             else None,
                    'extensions': {
+            **({FEATURE: native} if native is not None else {}),
             "kemo.diagnostics": {
                 "finish_reason": finish_reason,
                 **(
