@@ -28,3 +28,13 @@ compaction are **not** implemented in this preview.
 Rollback: turn off the flag in the isolated runner and start a fresh run.
 Do not attempt to resume the previous native chain in legacy mode; no storage
 migration or production deployment is required for enabling the preview.
+
+### No-reasoning terminal versus missing continuation
+
+A valid visible `stop` without links to tools may be a terminal answer even if
+the relay omits reasoning. It carries an empty replay-turn list; if further
+work is required, attempting to replay that unmapped assistant history fails
+closed. By contrast, a thinking response that asks to execute tools without
+required reasoning is rejected before any tool is dispatched. The integrated
+synthetic fixture now exercises a final answer without reasoning separately
+from tool-turn replay.

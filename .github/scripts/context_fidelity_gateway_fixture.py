@@ -48,7 +48,7 @@ def upstream(request):
         }]}
         finish = "tool_calls"
     elif n == 2:
-        message = {"reasoning_content": "SYNTHETIC_FINAL", "content": "BOTH_COMPLETED"}
+        message = {"content": "BOTH_COMPLETED"}  # final-only: reasoning need not be reusable
         finish = "stop"
     else:
         return httpx.Response(400, json={"error": {"message": "fixture_disallowed_extra_request"}})
