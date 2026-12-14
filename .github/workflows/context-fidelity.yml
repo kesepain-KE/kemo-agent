@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  GATEWAY_SHA: 25487ff2498b2b265a83d50b45e4fa42706ceed4
+  GATEWAY_SHA: 52c53c0656d82ed34f921fdfd42b328d6bf38a6c
 
 jobs:
   offline-contract:
