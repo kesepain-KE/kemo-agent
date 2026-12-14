@@ -75,6 +75,58 @@ from run.conversation.runtime_helpers import (
     wait_for_dependencies,
 )
 
+def _apply_automatic_context_policy(
+    barrier, *, context_policy, input_limit, provider, config, model, capabilities,
+    capacity, cancel_event, decision_deadline, usage_total, context_stats,
+    dynamic_tail, store, source, session_id, channel, tool_runtime,
+):
+    """Re-evaluate Auto after compaction without splitting the Run state machine."""
+    if context_policy.mode == "auto":
+        used = max(barrier.occupancy.total, barrier.wire_tokens)
+        bounds = auto_threshold_bounds(input_limit, used)
+        last_seq = barrier.snapshot.history.last_seq
+        if barrier.compaction is not None:
+            if bounds is None:
+                context_policy.defer_auto(
+                    input_limit, used, last_seq, reason="压后占用没有留出软阈值增长空间",
+                )
+            else:
+                observation = decision_observation(barrier, bounds, policy=context_policy, capacity=capacity)
+                decision_started = time.monotonic()
+                proposed, status, reason = decide_threshold(
+                    observation, provider=provider, config=config, model=model,
+                    capabilities=capabilities, capacity=capacity, cancel_event=cancel_event,
+                    remaining_seconds=decision_deadline - decision_started, usage_total=usage_total,
+                )
+                context_stats["window_decision_latency_ms"] = (
+                    context_stats.get("window_decision_latency_ms", 0)
+                    + round(1000 * (time.monotonic() - decision_started))
+                )
+                if cancel_event.is_set():
+                    raise RetryCancelled("用户停止了当前整合")
+                latest_task = task_state(dynamic_tail())
+                frozen = barrier.snapshot.history
+                current = store.session(source, session_id)
+                if (current is None or current["lifecycle"] != "open"
+                        or (current["generation"], current["view_epoch"], current["last_seq"])
+                           != (frozen.generation, frozen.view_epoch, frozen.last_seq)
+                        or (channel is not None and channel.qsize()) or tool_runtime.has_events()
+                        or latest_task != observation["task"]):
+                    context_policy.decision_status = "stale"
+                    context_policy.decision_reason = "决策期间任务或上下文发生变化，保留原阈值"
+                else:
+                    context_policy.apply_auto(bounds, proposed=proposed, status=status, reason=reason)
+        elif context_policy.threshold is None:
+            if bounds is not None:
+                context_policy.apply_auto(bounds, status="rearmed", reason="请求重新腾出了软阈值增长空间")
+            elif barrier.auto_rechecked or context_policy.recheck is None:
+                context_policy.defer_auto(
+                    input_limit, used, last_seq, reason="当前占用没有留出软阈值增长空间",
+                )
+        barrier = replace(barrier, compression_threshold=context_policy.threshold)
+    return barrier
+
+
 def run_conversation(request, *, root: Path, provider_factory, tool_registry_factory,
                      cancel_event: threading.Event):
     user, source, session_id = (request[key].strip() for key in ("user", "source", "session_id"))
@@ -747,49 +799,14 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                 finished = True
                 yield RunEvent(type="done", usage=usage_total, metadata=result)
                 return
-            if context_policy.mode == "auto":
-                used = max(barrier.occupancy.total, barrier.wire_tokens)
-                bounds = auto_threshold_bounds(input_limit, used)
-                last_seq = barrier.snapshot.history.last_seq
-                if barrier.compaction is not None:
-                    if bounds is None:
-                        context_policy.defer_auto(
-                            input_limit, used, last_seq, reason="压后占用没有留出软阈值增长空间",
-                        )
-                    else:
-                        observation = decision_observation(barrier, bounds, policy=context_policy, capacity=capacity)
-                        decision_started = time.monotonic()
-                        proposed, status, reason = decide_threshold(
-                            observation, provider=provider, config=config, model=runtime["model"],
-                            capabilities=reasoning.capabilities, capacity=capacity, cancel_event=cancel_event,
-                            remaining_seconds=decision_deadline - decision_started, usage_total=usage_total,
-                        )
-                        context_stats["window_decision_latency_ms"] = (
-                            context_stats.get("window_decision_latency_ms", 0)
-                            + round(1000 * (time.monotonic() - decision_started))
-                        )
-                        if cancel_event.is_set():
-                            raise RetryCancelled("用户停止了当前整合")
-                        latest_task = task_state(dynamic_tail())
-                        frozen = barrier.snapshot.history
-                        current = store.session(source, session_id)
-                        if (current is None or current["lifecycle"] != "open"
-                                or (current["generation"], current["view_epoch"], current["last_seq"])
-                                   != (frozen.generation, frozen.view_epoch, frozen.last_seq)
-                                or (channel is not None and channel.qsize()) or tool_runtime.has_events()
-                                or latest_task != observation["task"]):
-                            context_policy.decision_status = "stale"
-                            context_policy.decision_reason = "决策期间任务或上下文发生变化，保留原阈值"
-                        else:
-                            context_policy.apply_auto(bounds, proposed=proposed, status=status, reason=reason)
-                elif context_policy.threshold is None:
-                    if bounds is not None:
-                        context_policy.apply_auto(bounds, status="rearmed", reason="请求重新腾出了软阈值增长空间")
-                    elif barrier.auto_rechecked or context_policy.recheck is None:
-                        context_policy.defer_auto(
-                            input_limit, used, last_seq, reason="当前占用没有留出软阈值增长空间",
-                        )
-                barrier = replace(barrier, compression_threshold=context_policy.threshold)
+            barrier = _apply_automatic_context_policy(
+                barrier, context_policy=context_policy, input_limit=input_limit,
+                provider=provider, config=config, model=runtime["model"],
+                capabilities=reasoning.capabilities, capacity=capacity,
+                cancel_event=cancel_event, decision_deadline=decision_deadline, usage_total=usage_total,
+                context_stats=context_stats, dynamic_tail=dynamic_tail, store=store, source=source,
+                session_id=session_id, channel=channel, tool_runtime=tool_runtime,
+            )
             todo_tail = json.loads(barrier.snapshot.dynamic_tail.payload_json).get("run_todo") or {}
             followup_id = (todo_tail.get("followup") or {}).get("id") if not plan_waiting else None
             items = list(barrier.items)
