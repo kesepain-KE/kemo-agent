@@ -343,7 +343,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 .msg.is-assistant > .msg-body .retry-boundary { margin-block: 8px; }
 .assistant-turn-status { margin: 0 0 8px; color: var(--text-secondary); font-size: var(--t-sm); font-weight: 600; }
 .assistant-turn-footer { display: flex; flex-wrap: wrap; gap: 8px 12px; margin-top: 10px; align-items: flex-start; }
-.assistant-turn-extras:not([hidden]) { display: grid; gap: 8px; margin-top: 12px; }
+.assistant-turn-extras:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 12px; }
 .assistant-turn-extras > .media-artifact { margin-block: 0; }
 .assistant-turn-usage { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 1 380px; min-width: 0; }
 .assistant-turn-actions { display: flex; flex: none; align-items: center; gap: 12px; margin-left: auto; }

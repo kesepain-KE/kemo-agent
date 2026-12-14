@@ -65,7 +65,7 @@ type OutputSection =
   | { kind: 'process'; items: OutputItem[] }
   | { kind: 'standalone'; entry: OutputItem }
 
-export function groupAssistantOutput(items: ChatItem[], finalMessage?: ChatItem, revealItems?: readonly ChatItem[]): OutputSection[] {
+export function groupAssistantOutput(items: ChatItem[], visibleReply?: ChatItem, revealItems?: readonly ChatItem[]): OutputSection[] {
   const sections: OutputSection[] = []
   let process: OutputItem[] | undefined
   let reasoning: { items: OutputItem[]; index: number } | undefined
@@ -103,7 +103,7 @@ export function groupAssistantOutput(items: ChatItem[], finalMessage?: ChatItem,
     }
     if (item.kind === 'tool' && reasoning) reasoning.items[reasoning.index].toolBoundary = item.id
 
-    if (item !== finalMessage && (item.kind === 'message' || item.kind === 'reasoning'
+    if (item !== visibleReply && (item.kind === 'message' || item.kind === 'reasoning'
       || item.kind === 'tool' || item.kind === 'retry_boundary'
       || item.kind === 'guidance')) {
       if (!process) {

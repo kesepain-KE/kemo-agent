@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, ListTodo } from 'lucide-react'
 import { getRunTodo, type TodoBoard } from '../api/todo'
 import { t } from '../i18n'
+import { HoverPreview } from './HoverPreview'
 import shared from './TaskPlanBubble.module.css'
 import styles from './RunTodoCard.module.css'
 
@@ -52,10 +53,12 @@ export function HistoricalRunTodo({ user, sessionId, integrationId }: {
   if (query.isSuccess && !query.data.board) {
     return <div className={styles.historyStatus} role="status">{t('暂无数据')}</div>
   }
-  return <RunTodoCard board={query.data?.board ?? null} error={query.isError} />
+  return <RunTodoCard board={query.data?.board ?? null} error={query.isError} historical />
 }
 
-export function RunTodoCard({ board, error }: { board: TodoBoard | null; error: boolean }) {
+export function RunTodoCard({ board, error, historical = false }: {
+  board: TodoBoard | null; error: boolean; historical?: boolean
+}) {
   const [collapsed, setCollapsed] = useState(false)
   const id = useId()
   const current = board?.items.filter(item => item.status !== 'superseded') ?? []
@@ -63,12 +66,13 @@ export function RunTodoCard({ board, error }: { board: TodoBoard | null; error: 
   const reason = board?.gate_reason ?? (board?.needs_review ? 'todo_goal_review' : null)
   const endReason = reason === 'todo_ended' ? board?.end_reason : null
   const notice = reason && gateLabels[reason] ? t(gateLabels[reason]) : ''
-  return <section className={`${shared.taskPlanBubble} ${styles.card}`}
+  const endText = endReason ? t('结束原因') + '：' + endReason : ''
+  return <section className={`${shared.taskPlanBubble} ${styles.card}${historical ? ' ' + styles.historical : ''}`}
     aria-label={t('Todo 清单')}>
     <header className={styles.header}>
       <div className={styles.heading}>
         <ListTodo size={17} aria-hidden="true" />
-        <strong title={board?.goal}>{t('Todo 清单')}</strong>
+        <strong title={!historical || collapsed ? board?.goal : undefined}>{t('Todo 清单')}</strong>
         {board && <span className={styles.count}>{completed}/{current.length}</span>}
         {board && <button type="button" className={shared.iconButton} aria-expanded={!collapsed}
           aria-controls={id} aria-label={t(collapsed ? '展开 Todo 清单' : '收起 Todo 清单')}
@@ -77,7 +81,9 @@ export function RunTodoCard({ board, error }: { board: TodoBoard | null; error: 
         </button>}
       </div>
       {board && !collapsed && <>
-        {board.goal && <div className={styles.goal} title={board.goal}>{board.goal}</div>}
+        {board.goal && (historical
+          ? <HoverPreview className={styles.goal} preview={board.goal}>{board.goal}</HoverPreview>
+          : <div className={styles.goal} title={board.goal}>{board.goal}</div>)}
         <div className={styles.meta}>
           <span>{t(board.mode === 'strict' ? '严格验收' : '辅助模式 · 未做客观验收')}</span>
           {board.finished && <span>{t(stopLabels[board.run_status] ?? '已结束')}</span>}
@@ -89,32 +95,41 @@ export function RunTodoCard({ board, error }: { board: TodoBoard | null; error: 
     </header>
     <div id={id} className={styles.body} hidden={collapsed || !board}
       role="region" aria-label={t('Todo 步骤')} tabIndex={0}>
-      {endReason && <p className={styles.notice}>{t('结束原因')}：{endReason}</p>}
+      {endText && (historical
+        ? <HoverPreview as="p" className={styles.notice + ' ' + styles.detailPreview} preview={endText}>{endText}</HoverPreview>
+        : <p className={styles.notice}>{endText}</p>)}
       {board && <ol className={styles.list} aria-label={t('Todo 事项')}>
-        {board.items.map(item => <li key={item.id} className={styles.item} data-status={item.status}>
-          <details>
-            <summary className={styles.itemHeading}>
-              <span className={styles.dot} aria-hidden="true" />
-              <span className={styles.title}>{item.title}</span>
-              <small>{t(itemLabels[item.status])}</small>
-              <ChevronDown className={styles.chevron} size={14} aria-hidden="true" />
-            </summary>
-            <div className={styles.itemDetails}>
-              {item.reason && <p>{item.reason}</p>}
-              {item.evidence.length > 0 ? <>
-                <strong>{t('验收证据')}</strong>
-                <ul>
-                  {item.evidence.map(proof => <li key={proof.check}>
-                    <strong>{proof.check}</strong> · Shell · {t('退出码')} {proof.exit_code}
-                    <code title={proof.execution_id}>#{proof.seq} · {proof.call_id}</code>
-                  </li>)}
-                </ul>
-              </> : !item.reason && <p>{t(board.mode === 'assisted' && item.status === 'completed'
-                ? '已标记完成，未做客观验收'
-                : '暂无验收证据')}</p>}
-            </div>
-          </details>
-        </li>)}
+        {board.items.map(item => {
+          const heading = <>
+            <span className={styles.dot} aria-hidden="true" />
+            <span className={styles.title}>{item.title}</span>
+            <small>{t(itemLabels[item.status])}</small>
+            <ChevronDown className={styles.chevron} size={14} aria-hidden="true" />
+          </>
+          return <li key={item.id} className={styles.item} data-status={item.status}>
+            <details>
+              {historical ? <HoverPreview as="summary" className={styles.itemHeading}
+                overflowSelector={'.' + styles.title} preview={item.title}>{heading}</HoverPreview>
+                : <summary className={styles.itemHeading}>{heading}</summary>}
+              <div className={styles.itemDetails}>
+                {item.reason && (historical
+                  ? <HoverPreview as="p" className={styles.detailPreview} preview={item.reason}>{item.reason}</HoverPreview>
+                  : <p>{item.reason}</p>)}
+                {item.evidence.length > 0 ? <>
+                  <strong>{t('验收证据')}</strong>
+                  <ul>
+                    {item.evidence.map(proof => <li key={proof.check}>
+                      <strong>{proof.check}</strong> · Shell · {t('退出码')} {proof.exit_code}
+                      <code title={proof.execution_id}>#{proof.seq} · {proof.call_id}</code>
+                    </li>)}
+                  </ul>
+                </> : !item.reason && <p>{t(board.mode === 'assisted' && item.status === 'completed'
+                  ? '已标记完成，未做客观验收'
+                  : '暂无验收证据')}</p>}
+              </div>
+            </details>
+          </li>
+        })}
       </ol>}
     </div>
   </section>

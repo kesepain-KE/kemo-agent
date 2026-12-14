@@ -481,6 +481,10 @@ export function reduceRunEvent(items: ChatItem[], event: RunEvent): ChatItem[] {
       && (boundaryReason === 'task_plan_approval_required' || boundaryReason === 'task_plan_created')
     const controlledStop = cancelled || (terminalStatus === 'limited' && !planCreated)
     const finalResponse = terminalStatus === 'completed' && !planCreated
+    const todoStopped = (terminalStatus === 'limited' || terminalStatus === 'partial')
+      && typeof event.metadata?.todo_gate_reason === 'string'
+    // Todo terminal text can be a stop notice, not the latest assistant message.
+    const useStopText = controlledStop && !todoStopped
     const unfinished = Array.isArray(event.metadata?.unfinished_tasks)
       ? event.metadata.unfinished_tasks.filter((value): value is Record<string, unknown> => Boolean(value) && typeof value === 'object')
       : []
@@ -498,7 +502,7 @@ export function reduceRunEvent(items: ChatItem[], event: RunEvent): ChatItem[] {
       if (item.kind === 'message') {
         return {
           ...item,
-          content: controlledStop && item.role === 'assistant' && item.streaming
+          content: useStopText && item.role === 'assistant' && item.streaming
             ? terminalText
             : item.content,
           streaming: false,
@@ -538,7 +542,7 @@ export function reduceRunEvent(items: ChatItem[], event: RunEvent): ChatItem[] {
       }
       return item
     })
-    let withTerminalText: ChatItem[] = controlledStop && !completed.some((item) => item.kind === 'message' && item.role === 'assistant')
+    let withTerminalText: ChatItem[] = useStopText && !completed.some((item) => item.kind === 'message' && item.role === 'assistant')
       ? [...completed, { id: eventId('assistant'), kind: 'message' as const, role: 'assistant' as const, content: terminalText }]
       : completed
     const finalItemIds = new Set(Array.isArray(event.metadata?.final_item_ids)
@@ -570,8 +574,6 @@ export function reduceRunEvent(items: ChatItem[], event: RunEvent): ChatItem[] {
     const withPlan: ChatItem[] = planCreated
       ? [...finalized, { id: `plan_creation_${planId}`, kind: 'plan_creation', planId }]
       : finalized
-    const todoStopped = (terminalStatus === 'limited' || terminalStatus === 'partial')
-      && typeof event.metadata?.todo_gate_reason === 'string'
     const savedUsage = event.metadata?.usage
     const usage = event.usage ?? (todoStopped && savedUsage && typeof savedUsage === 'object'
       ? savedUsage as Record<string, unknown> : undefined)
@@ -740,7 +742,7 @@ export function partitionAssistantTurnItems(items: ChatItem[]) {
   )
   return {
     assistantMessages,
-    finalAssistantMessage: [...assistantMessages].reverse().find((item) => item.level === 'final'),
+    finalAssistantMessage: [...assistantMessages].reverse().find((item) => item.level === 'final' && item.content.trim()),
     usageItems: currentAttempt.filter((item): item is UsageItem => item.kind === 'usage'),
     planItems: currentAttempt.filter(
       (item): item is TaskPlanItem => item.kind === 'task_plan' && item.presentation !== 'reference',

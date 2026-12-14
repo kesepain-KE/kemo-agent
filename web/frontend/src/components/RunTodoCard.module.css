@@ -30,7 +30,10 @@ section.card {
   scrollbar-width: thin;
 }
 .body[hidden] { display: none; }
-.body:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+.body:focus-visible, .historical .goal:focus-visible, .detailPreview:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: -2px;
+}
 .list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .item { min-width: 0; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
 .itemHeading {
@@ -55,7 +58,13 @@ section.card {
   overflow-wrap: anywhere;
   font-size: 13px;
 }
-.item details[open] .title { -webkit-line-clamp: unset; }
+.card:not(.historical) details[open] .title { -webkit-line-clamp: unset; }
+.detailPreview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
 .dot { flex: 0 0 7px; height: 7px; border-radius: 50%; background: var(--text-faint); }
 .item[data-status="in_progress"] .dot { background: var(--brand); }
 .item[data-status="completed"] .dot { background: var(--green); }

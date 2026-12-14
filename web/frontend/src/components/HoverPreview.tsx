@@ -7,10 +7,13 @@ interface HoverPreviewProps {
   preview: ReactNode
   className?: string
   ariaLabel?: string
+  as?: 'div' | 'p' | 'summary'
+  overflowSelector?: string
 }
 
-export function HoverPreview({ children, preview, className = '', ariaLabel }: HoverPreviewProps) {
-  const hostRef = useRef<HTMLDivElement>(null)
+export function HoverPreview({
+  children, preview, className = '', ariaLabel, as: Host = 'div', overflowSelector,
+}: HoverPreviewProps) {
   const previewRef = useRef<HTMLDivElement>(null)
   const openTimerRef = useRef<number | null>(null)
   const closeTimerRef = useRef<number | null>(null)
@@ -35,13 +38,14 @@ export function HoverPreview({ children, preview, className = '', ariaLabel }: H
       setPosition(null)
     }, 80)
   }
-  const open = () => {
+  const open = (host: HTMLElement) => {
     cancelTimers()
     if (position) return
     openTimerRef.current = window.setTimeout(() => {
       openTimerRef.current = null
-      const host = hostRef.current
-      if (!host || host.scrollHeight <= host.clientHeight + 1) return
+      const content = overflowSelector ? host.querySelector<HTMLElement>(overflowSelector) : host
+      if (!content || (content.scrollHeight <= content.clientHeight + 1
+        && content.scrollWidth <= content.clientWidth)) return
       const rect = host.getBoundingClientRect()
       const width = Math.min(Math.max(rect.width, 288), Math.max(288, window.innerWidth - 24))
       const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))
@@ -75,16 +79,15 @@ export function HoverPreview({ children, preview, className = '', ariaLabel }: H
   }, [])
 
   return <>
-    <div
-      ref={hostRef}
+    <Host
       className={className}
       tabIndex={0}
       aria-label={ariaLabel}
-      onPointerEnter={open}
+      onPointerEnter={event => open(event.currentTarget)}
       onPointerLeave={close}
-      onFocus={open}
+      onFocus={event => open(event.currentTarget)}
       onBlur={close}
-    >{children}</div>
+    >{children}</Host>
     {position ? createPortal(
       <div
         ref={previewRef}

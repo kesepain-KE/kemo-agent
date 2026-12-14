@@ -258,37 +258,47 @@ describe('ChatPageView streaming render boundaries', () => {
     const earlier = buildHistoryItems(cardHistory({
       session_id: 'older',
       messages: [{ role: 'user', content: '早期提问', integration_id: 'earlier' },
-        { role: 'assistant', content: '中断前留下的正文', integration_id: 'earlier', level: 'interim' }],
+        { role: 'assistant', content: '准备检查', integration_id: 'earlier', level: 'interim' },
+        { role: 'assistant', content: '中断前留下的正文', integration_id: 'earlier', level: 'interim' },
+        { role: 'assistant', content: ' ', reasoning: '后续思考', integration_id: 'earlier', level: 'interim' }],
       integrations: [{ integration_id: 'earlier', status: 'limited', has_todo: true }],
     }))
     view.rerender(<ChatStreamFixture items={[...earlier, ...recent, ...terminal]} />)
-    const old = view.container.querySelector<HTMLElement>('.msg.is-assistant')!
-    expect(within(old).getByRole('status')).toHaveTextContent('受限结束')
-    expect(within(old).getByText('中断前留下的正文')).not.toBeVisible()
-    fireEvent.click(within(old).getByRole('button', { name: '展开处理过程' }))
-    expect(within(old).getByText('中断前留下的正文')).toBeVisible()
-    expect(await within(old).findByText('步骤 earlier')).toBeVisible()
-    expect(within(old).queryByText('步骤 current')).toBeNull()
+    const old = within(view.container.querySelector<HTMLElement>('.msg.is-assistant')!)
+    expect(old.getByRole('status')).toHaveTextContent('受限结束 · 助手临时正文')
+    expect(old.getByText('中断前留下的正文')).toBeVisible()
+    expect(old.getByText('准备检查')).not.toBeVisible()
+    expect(old.queryByRole('button', { name: '复制智能体回复' })).toBeNull()
+    fireEvent.click(old.getByRole('button', { name: '展开处理过程' }))
+    expect(old.getByText('准备检查')).toBeVisible()
+    expect(old.getByText('中断前留下的正文')).toBeVisible()
+    expect(await old.findByText('步骤 earlier')).toBeVisible()
+    expect(old.queryByText('步骤 current')).toBeNull()
+    fireEvent.click(old.getByRole('button', { name: '折叠处理过程' }))
+    expect(old.getByText('中断前留下的正文')).toBeVisible()
     expect(reads).toEqual(['web:current', 'web:earlier'])
   })
 
   it.each([['limited', '受限结束'], ['partial', '部分完成']])(
-    'collapses unfinished Todo output on a live %s event without promoting it to a final answer', async (status, label) => {
+    'keeps the latest interim message visible on a live %s Todo stop without making it final', async (status, label) => {
       const user: ChatItem = { id: 'user-live', kind: 'message', role: 'user', content: '检查更新' }
-      const note: ChatItem = { id: 'note', kind: 'message', role: 'assistant', content: '看起来已更新完成', level: 'interim' }
-      const tool = toolItem('last-tool')
-      const items = [user, note, tool]
+      const note: ChatItem = { id: 'note', kind: 'message', role: 'assistant', content: '准备检查更新', level: 'interim' }
+      const items = reduceRunEvent([user, note, toolItem('last-tool')], {
+        type: 'text_delta', content: '安装包已核对，更新尚未完成。',
+      })
       const view = render(<ChatStreamFixture items={items} todoBoard={todoBoard('stopped')} />)
-      expect(await screen.findByText('看起来已更新完成')).toBeVisible()
+      expect(await screen.findByText('安装包已核对，更新尚未完成。')).toBeVisible()
       const terminal = reduceRunEvent(items, {
         type: 'done', metadata: { status, integration_id: 'stopped',
-          todo_gate_reason: 'todo_ended', usage: { total_tokens: 12 } },
+          todo_gate_reason: 'todo_ended', text: 'Todo 提前结束：需要确认环境', usage: { total_tokens: 12 } },
         usage: status === 'limited' ? { total_tokens: 12 } : undefined,
       })
       view.rerender(<ChatStreamFixture items={terminal} todoBoard={{ ...todoBoard('stopped', true), run_status: status }} />)
       const turn = view.container.querySelector<HTMLElement>('article.msg.is-assistant')!
-      expect(within(turn).getByRole('status')).toHaveTextContent(label)
-      expect(screen.getByText('看起来已更新完成')).not.toBeVisible()
+      expect(within(turn).getByRole('status')).toHaveTextContent(label + ' · 助手临时正文')
+      expect(within(turn).getByText('安装包已核对，更新尚未完成。')).toBeVisible()
+      expect(within(turn).getByText('准备检查更新')).not.toBeVisible()
+      expect(within(turn).queryByRole('button', { name: '复制智能体回复' })).toBeNull()
       expect(screen.queryByRole('button', { name: /file/ })).not.toBeInTheDocument()
       expect(screen.queryByRole('region', { name: '对话任务侧栏' })).not.toBeInTheDocument()
       expect(terminal).not.toContainEqual(expect.objectContaining({ level: 'final' }))

@@ -13,7 +13,7 @@ const user = 'rendering-fixture'
 const sessionId = 'chat-rendering'
 const userPath = '/api/users/' + user
 const sessionPath = userPath + '/sessions/' + sessionId
-const session = { session_id: sessionId, state: 'open', run_state: 'idle', title: '网页渲染验收', integration_count: 2 }
+const session = { session_id: sessionId, state: 'open', run_state: 'idle', title: '网页渲染验收', integration_count: 3 }
 const fence = (widget) => '```kemo-widget\n' + JSON.stringify(widget) + '\n```'
 const tableWidget = fence({
   schema_version: 1, id: 'grouped-table', component: 'data-table',
@@ -39,6 +39,19 @@ const graphWidget = fence({
   schema_version: 1, id: 'function-plot', component: 'interactive-visual',
   props: { kind: 'function', coefficients: [1, 0, 0], x_range: [-4, 4] },
 })
+const todoGoal = '核对源文件、汇总季度明细、检查正式产物并记录证据。'.repeat(10)
+const todoTitle = '复核季度明细和验收报告，按交付范围逐一核对文件。'.repeat(6)
+const todoReason = '替代原因：' + '这项检查已并入季度汇总验收，原记录保留供对照查阅。'.repeat(9)
+const todo = {
+  run_id: 'run_2', integration_id: 'i_2', goal: todoGoal, goal_revision: 1, revision: 3,
+  mode: 'assisted', needs_review: false, finished: true, run_status: 'completed',
+  gate_reason: null, waiting_for_guidance: false, end_reason: null,
+  items: Array.from({ length: 24 }, (_, i) => ({
+    id: String(i), title: i === 0 ? todoTitle : '步骤 ' + (i + 1), required: true,
+    status: i === 0 ? 'superseded' : 'completed', reason: i === 0 ? todoReason : '',
+    verification: 'unverified', evidence: [],
+  })),
+}
 const history = cardHistory({
   user, session_id: sessionId,
   messages: [
@@ -47,8 +60,14 @@ const history = cardHistory({
     { role: 'user', content: '查看季度明细' },
     { role: 'assistant', content: '正在核对季度数据。', level: 'interim' },
     { role: 'assistant', content: ['第二条[^1]。', tableWidget, '[^1]: 第二个来源'].join('\n\n') },
+    { role: 'user', content: '核对发布产物' },
+    { role: 'assistant', content: '先检查构建日志。', level: 'interim' },
+    { role: 'assistant', content: '构建产物已生成，发布尚未完成。', level: 'interim' },
   ],
-  integrations: [1, 2].map(integration_number => ({ integration_number, response_closed: true, status: 'completed' })),
+  integrations: [1, 2, 3].map(integration_number => ({
+    integration_number, response_closed: true, status: integration_number === 3 ? 'limited' : 'completed',
+    has_todo: integration_number >= 2,
+  })),
 })
 
 const fixtures = {
@@ -62,7 +81,7 @@ const fixtures = {
   ['GET ' + userPath + '/sessions']: { user, source: 'web', sessions: [session] },
   ['GET ' + userPath + '/preferences']: { user, appearance: { theme: 'light', font_size: 'medium', language: 'zh-CN' } },
   ['GET ' + userPath + '/overview']: {
-    user, session_id: sessionId, context: { usage: {}, limit: 384000, percent: 0, integration_count: 2 },
+    user, session_id: sessionId, context: { usage: {}, limit: 384000, percent: 0, integration_count: 3 },
     provider: { type: 'chat', model: '', configured: false },
     counts: { sessions: 1, knowledge_documents: 0, enabled_tools: 0, enabled_agents: 0, active_tasks: 0 },
     agents: [], activities: [], active_plan: null,
@@ -172,6 +191,39 @@ async function checkGraph(reply) {
   assert.equal(await graph.getByRole('status').textContent(), 'x = 0 · y = 0')
 }
 
+async function checkHistoricalTodo(page, reply) {
+  const card = reply.getByRole('region', { name: 'Todo 清单' })
+  const steps = card.getByRole('region', { name: 'Todo 步骤' })
+  const bubble = await reply.locator('.assistant-response > .bubble').last().boundingBox()
+  const rect = await card.boundingBox()
+  assert.ok(Math.abs(rect.x - bubble.x) <= 1 && rect.width <= bubble.width + 1,
+    'Historical Todo overflowed the reply column: ' + rect.width + ' > ' + bubble.width)
+  assert.ok(rect.height <= Math.min(350, page.viewportSize().height * .39) + 1, 'Todo exceeded its height cap')
+
+  const preview = (text) => page.getByRole('tooltip').filter({ hasText: text })
+  await card.getByText(todoGoal, { exact: true }).hover()
+  await preview(todoGoal).waitFor()
+  const first = steps.locator('summary').first()
+  await first.focus()
+  await preview(todoTitle).waitFor()
+  await first.press('Enter')
+  const reason = steps.getByText(todoReason, { exact: true })
+  await reason.hover()
+  await preview(todoReason).waitFor()
+  assert.equal(await preview(todoReason).evaluate(element => element.parentElement === document.body), true)
+
+  const scrolled = await steps.evaluate(element => {
+    element.scrollTop = element.scrollHeight
+    return { top: element.scrollTop, overflow: element.scrollWidth - element.clientWidth }
+  })
+  assert.ok(scrolled.top > 0 && scrolled.overflow <= 1, 'Todo steps must scroll vertically without horizontal overflow')
+  await steps.getByText('步骤 24', { exact: true }).click()
+  assert.equal(await steps.locator('details').last().getAttribute('open'), '')
+  await reply.getByRole('button', { name: '折叠处理过程' }).click()
+  await card.waitFor({ state: 'hidden' })
+  assert.equal(await page.getByRole('tooltip').count(), 0)
+}
+
 const server = await preview({ root, configFile: false, preview: { host: '127.0.0.1', port: 0 } })
 try {
   const origin = 'http://127.0.0.1:' + server.httpServer.address().port
@@ -193,6 +245,13 @@ try {
       if (!url.pathname.startsWith('/api/')) return route.continue()
       if (url.pathname === '/api/logo') return route.fulfill({ path: logo })
       if (url.pathname === userPath + '/avatar') return route.fulfill({ status: 204 })
+      if (url.pathname === sessionPath + '/todo' && url.searchParams.get('integration_id') === todo.integration_id) {
+        return route.fulfill({ json: { board: todo } })
+      }
+      if (url.pathname === sessionPath + '/todo' && url.searchParams.get('integration_id') === 'i_3') {
+        return route.fulfill({ json: { board: { ...todo, run_id: 'run_3', integration_id: 'i_3',
+          run_status: 'limited', gate_reason: 'no_progress_limit', items: [] } } })
+      }
       const key = request.method() + ' ' + url.pathname
       if (Object.hasOwn(fixtures, key)) return route.fulfill({ json: fixtures[key] })
       errors.push('Unexpected API call: ' + key)
@@ -206,12 +265,26 @@ try {
       await checkTable(page)
       await checkGraph(replies.first())
       const reply = replies.nth(1)
+      assert.equal(await reply.getByRole('region', { name: 'Todo 清单' }).count(), 0)
       await reply.getByRole('button', { name: '展开处理过程' }).click()
       await reply.getByText('正在核对季度数据。').waitFor()
       const copy = reply.getByRole('button', { name: '复制智能体回复' })
       await copy.click()
       await copy.getByText('已复制').waitFor()
       assert.equal(clipboardText, '第二条[^1]。\n\n季度明细见表。\n\n[^1]: 第二个来源')
+      await checkHistoricalTodo(page, reply)
+      const stopped = replies.nth(2)
+      const latest = stopped.getByText('构建产物已生成，发布尚未完成。')
+      const older = stopped.getByText('先检查构建日志。')
+      await latest.waitFor()
+      assert.equal(await stopped.getByRole('status').textContent(), '受限结束 · 助手临时正文')
+      assert.equal(await older.isVisible(), false)
+      assert.equal(await stopped.getByRole('button', { name: '复制智能体回复' }).count(), 0)
+      await stopped.getByRole('button', { name: '展开处理过程' }).click()
+      await older.waitFor()
+      await stopped.getByRole('region', { name: 'Todo 清单' }).waitFor()
+      await stopped.getByRole('button', { name: '折叠处理过程' }).click()
+      assert.equal(await latest.isVisible(), true)
       assert.deepEqual(errors, [])
     } catch (error) {
       if (errors.length) console.error(errors.join('\n'))
@@ -223,4 +296,4 @@ try {
 } finally {
   await server.close()
 }
-console.log('Chat checks passed in Chrome: rendering, table scrolling, interactive plot and final-only reply copy.')
+console.log('Chat checks passed in Chrome: rendering, table scrolling, interactive plot, final-only copy, historical Todo and interim reply.')

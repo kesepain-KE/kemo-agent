@@ -252,7 +252,10 @@ export const AssistantTurn = memo(function AssistantTurn({
     && (lastUsage.runStatus === 'limited' || lastUsage.runStatus === 'partial') ? lastUsage : undefined
   const foldProcess = Boolean(finalAssistantMessage || stoppedTodo)
   const showRetry = block.planId ? Boolean(finalAssistantMessage) : assistantMessages.length > 0
-  const copyableReply = finalAssistantMessage?.content.trim() ? finalAssistantMessage : undefined
+  const interimReply = !finalAssistantMessage && stoppedTodo
+    ? [...assistantMessages].reverse().find(item => item.level !== 'final' && item.content.trim())
+    : undefined
+  const visibleReply = finalAssistantMessage ?? interimReply
   const { sections, media } = useMemo(() => {
     const media: Extract<ChatItem, { kind: 'media' }>[] = []
     const items = foldProcess ? block.items.filter(item => {
@@ -260,8 +263,8 @@ export const AssistantTurn = memo(function AssistantTurn({
       media.push(item)
       return false
     }) : block.items
-    return { sections: groupAssistantOutput(items, finalAssistantMessage, revealItems), media }
-  }, [block.items, finalAssistantMessage, foldProcess, revealItems])
+    return { sections: groupAssistantOutput(items, visibleReply, revealItems), media }
+  }, [block.items, visibleReply, foldProcess, revealItems])
   const handoffs = useMemo(() => {
     const byExecution = new Map<string, HandoffItem[]>()
     for (const item of block.items) {
@@ -284,7 +287,7 @@ export const AssistantTurn = memo(function AssistantTurn({
   )
   if (hasExtras) processSections.push(extrasId)
   const processLabel = processOpen ? tr('折叠处理过程') : tr('展开处理过程')
-  const replyCopied = copyableReply?.id === copiedItem
+  const replyCopied = finalAssistantMessage?.id === copiedItem
   const hasPlanBubble = useMemo(
     () => block.items.some((item) => item.kind === 'task_plan'),
     [block.items],
@@ -304,11 +307,11 @@ export const AssistantTurn = memo(function AssistantTurn({
           >
             <KemoIcon name="refresh" size={14} />
           </button>
-          {copyableReply && (
+          {finalAssistantMessage && (
             <button type="button" className={`assistant-turn-copy ${replyCopied ? 'copy-feedback' : ''}`}
               aria-label="复制智能体回复" onClick={() => {
-                const text = copyableAssistantText(stripBackendJudgmentAsides(copyableReply.content))
-                if (text) void copyMessage(copyableReply.id, text)
+                const text = copyableAssistantText(stripBackendJudgmentAsides(finalAssistantMessage.content))
+                if (text) void copyMessage(finalAssistantMessage.id, text)
               }}>
               <KemoIcon name={replyCopied ? 'check' : 'copy'} size={13} />{replyCopied ? tr('已复制') : tr('复制')}
             </button>
@@ -359,6 +362,7 @@ export const AssistantTurn = memo(function AssistantTurn({
       <div className="msg-body">
         {stoppedTodo && <p className="assistant-turn-status" role="status">
           {tr(stoppedTodo.runStatus === 'limited' ? '受限结束' : '部分完成')}
+          {interimReply && <> · {tr('助手临时正文')}</>}
         </p>}
         {sections.map((section, index) => section.kind === 'standalone'
           ? renderItem(section.entry)
