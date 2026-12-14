@@ -17,6 +17,7 @@ from tests.support.gateway import add_upstream, instance, key, mutate, register
 ROOT = Path(sys.argv[1])
 KEY = "kemo_context_fidelity"
 SEEN = 0
+EMPTY_FIRST = os.environ.get("KEMO_FIXTURE_EMPTY_FIRST") == "1"
 
 
 def upstream(request):
@@ -36,13 +37,13 @@ def upstream(request):
             call["id"] == native_id for call in m.get("tool_calls", [])
         )), None)
         result = next((m for m in messages if m.get("tool_call_id") == native_id), None)
-        if (not thought or thought.get("reasoning_content") != f"SYNTHETIC_{label}"
+        if (not thought or thought.get("reasoning_content") != ("" if EMPTY_FIRST and index == 0 else f"SYNTHETIC_{label}")
                 or thought["tool_calls"][0]["function"]["arguments"] != '{ "value": "' + label + '" }'
                 or not result or label not in result["content"]):
             return httpx.Response(400, json={"error": {"message": "fixture_native_state_mismatch"}})
     if n < 2:
         label = "AB"[n]
-        message = {"reasoning_content": f"SYNTHETIC_{label}", "tool_calls": [{
+        message = {"reasoning_content": "" if EMPTY_FIRST and n == 0 else f"SYNTHETIC_{label}", "tool_calls": [{
             "id": f"call_NATIVE_{label}", "index": 0, "type": "function",
             "function": {"name": "echo", "arguments": '{ "value": "' + label + '" }'},
         }]}

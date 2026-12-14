@@ -14,11 +14,11 @@ from run.engine import iter_request_events
 from tests.core.test_automatic_chat_runtime import workspace
 
 
-def run(gateway, scratch, stream):
+def run(gateway, scratch, stream, empty_first):
     fixture = Path(__file__).with_name("context_fidelity_gateway_fixture.py")
     gateway_data = scratch / "gateway"
     gateway_data.mkdir(mode=0o700)
-    env = {**os.environ, "PYTHONPATH": str(gateway)}
+    env = {**os.environ, "PYTHONPATH": str(gateway), "KEMO_FIXTURE_EMPTY_FIRST": "1" if empty_first else "0"}
     owner = subprocess.Popen([sys.executable, str(fixture), str(gateway_data)], cwd=gateway,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, text=True)
     try:
@@ -53,7 +53,7 @@ def run(gateway, scratch, stream):
             code = (events[-1].error or {}).get("code", "not-completed")
             raise AssertionError(f"stream={stream}: independent receipts {receipts}, run error={code}, signals={[(e.type, e.error) for e in events if e.error]}")
         assert (gateway_data / "request-count.txt").read_text() == "3", "not exactly three upstream requests"
-        print(f"stream={stream}: Agent executed A and B, three native requests preserved reasoning and IDs")
+        print(f"stream={stream}, explicit-empty-first={empty_first}: Agent executed A and B, three native requests preserved reasoning and IDs")
     finally:
         owner.terminate()
         try:
@@ -68,5 +68,6 @@ if __name__ == "__main__":
     p.add_argument("--gateway", type=Path, required=True)
     args = p.parse_args()
     for stream in (False, True):
-        with TemporaryDirectory() as path:
-            run(args.gateway.resolve(), Path(path), stream)
+        for empty_first in (False, True):
+            with TemporaryDirectory() as path:
+                run(args.gateway.resolve(), Path(path), stream, empty_first)

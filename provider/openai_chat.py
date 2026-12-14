@@ -365,6 +365,7 @@ class OpenAIChatTransport:
         *,
         done_marker_received: bool,
         response_format: str,
+        native_fidelity: bool = False,
     ) -> Iterable[RunEvent]:
         if response.reasoning:
             yield RunEvent(
@@ -397,6 +398,7 @@ class OpenAIChatTransport:
                 tool_name=call.name,
                 arguments=call.arguments,
                 metadata=metadata,
+                internal={"native_chat_tool_id": call.id} if native_fidelity else {},
             )
         usage = response.usage.to_dict()
         yield RunEvent(type="usage", usage=usage)
@@ -422,7 +424,8 @@ class OpenAIChatTransport:
                     and response.raw.get("__kemo_reasoning_required_for_tools")
                 ),
             },
-            internal={CHAT_RAW_STATE_KEY: chat_state_from_raw(response.raw)},
+            internal={CHAT_RAW_STATE_KEY: chat_state_from_raw(response.raw),
+                      "native_chat_reasoning_empty": response.reasoning_empty},
         )
 
     def _response(self, data: dict[str, Any], request: ChatRequest) -> ChatResponse:
@@ -446,7 +449,12 @@ class OpenAIChatTransport:
             raise ProviderError("Chat Completions 响应缺少 message 对象", category="invalid_response")
         message = (checked_501 if isinstance(checked_501 := choice.get("message"), dict) else {})
         text = (message.get("content") or "") if self.is_deepseek else chat_content_text(message.get("content"))
-        reasoning = (message.get("reasoning_content") or "") if self.is_deepseek else chat_reasoning_text(message)
+        raw_reasoning = message.get("reasoning_content")
+        native_thinking = self.is_deepseek and request.native_fidelity
+        if native_thinking and raw_reasoning is not None and not isinstance(raw_reasoning, str):
+            raise ProviderError("invalid_native_reasoning", category="invalid_response", retryable=False)
+        reasoning_empty = native_thinking and raw_reasoning == ""
+        reasoning = (raw_reasoning or "") if self.is_deepseek else chat_reasoning_text(message)
         refusal = message.get("refusal")
         if refusal is not None:
             refusal = str(refusal)
@@ -490,11 +498,13 @@ class OpenAIChatTransport:
         missing_deepseek_tool_reasoning = (
             self.is_deepseek
             and bool(tool_calls)
-            and not bool(str(reasoning).strip())
+            and (raw_reasoning is None if native_thinking else not bool(str(reasoning).strip()))
         )
-        reasoning_missing_for_tools = missing_deepseek_tool_reasoning and self.deepseek_tool_reasoning_required
+        reasoning_missing_for_tools = missing_deepseek_tool_reasoning and (
+            native_thinking or self.deepseek_tool_reasoning_required
+        )
         reasoning_synthetic = (
-            not bool(str(reasoning).strip())
+            not native_thinking and not bool(str(reasoning).strip())
             and not reasoning_missing_for_tools
         )
         if reasoning_synthetic:
@@ -516,6 +526,7 @@ class OpenAIChatTransport:
             text=str(text),
             reasoning=str(reasoning),
             reasoning_synthetic=reasoning_synthetic,
+            reasoning_empty=reasoning_empty,
             tool_calls=tool_calls,
             refusal=refusal,
             annotations=[item for item in annotations if isinstance(item, dict)],
@@ -563,6 +574,8 @@ class OpenAIChatTransport:
         annotations: list[dict[str, Any]] = []
         last_logprobs: dict[str, Any] | None = None
         reasoning_parts: list[str] = []
+        native_reasoning_seen = False
+        native_thinking = self.is_deepseek and request.native_fidelity
         tool_parts: dict[int, dict[str, Any]] = {}
         raw_usage: dict[str, Any] = {}
         done_received = False
@@ -584,6 +597,7 @@ class OpenAIChatTransport:
                     parsed,
                     done_marker_received=False,
                     response_format="json_fallback",
+                    native_fidelity=request.native_fidelity,
                 )
                 return
             def lines():
@@ -652,8 +666,13 @@ class OpenAIChatTransport:
                         continue
                     finish_reason = (finish.strip() or finish_reason) if isinstance(finish := choice.get("finish_reason"), str) else finish_reason
                     delta = (checked_682 if isinstance(checked_682 := choice.get("delta"), dict) else {})
+                    raw_reasoning = delta.get("reasoning_content")
+                    if native_thinking and raw_reasoning is not None:
+                        if not isinstance(raw_reasoning, str):
+                            raise ProviderError("invalid_native_reasoning", category="invalid_response", retryable=False)
+                        native_reasoning_seen = True
                     reasoning = (chat_reasoning.add(delta) if chat_reasoning is not None
-                                 else delta.get("reasoning_content") or "")
+                                 else raw_reasoning or "")
                     text = (delta.get("content") or "") if self.is_deepseek else chat_content_text(delta.get("content"))
                     refusal = delta.get("refusal") or ""
                     if refusal:
@@ -729,12 +748,12 @@ class OpenAIChatTransport:
             missing_deepseek_tool_reasoning = (
                 self.is_deepseek
                 and bool(tool_parts)
-                and not bool(reasoning_parts)
+                and not (native_reasoning_seen if native_thinking else bool(reasoning_parts))
             )
             reasoning_required_for_tools = (
-                missing_deepseek_tool_reasoning and self.deepseek_tool_reasoning_required
+                missing_deepseek_tool_reasoning and (native_thinking or self.deepseek_tool_reasoning_required)
             )
-            reasoning_synthetic = not reasoning_parts and not reasoning_required_for_tools
+            reasoning_synthetic = not native_thinking and not reasoning_parts and not reasoning_required_for_tools
             if reasoning_synthetic:
                 yield RunEvent(
                     type="reasoning_delta",
@@ -808,7 +827,8 @@ class OpenAIChatTransport:
                     ),
                     "reasoning_required_for_tools": reasoning_required_for_tools,
                 },
-                internal={CHAT_RAW_STATE_KEY: chat_state},
+                internal={CHAT_RAW_STATE_KEY: chat_state,
+                          "native_chat_reasoning_empty": native_reasoning_seen and not reasoning_parts},
             )
         finally:
             response.close()

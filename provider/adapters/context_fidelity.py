@@ -1,7 +1,7 @@
 """Opt-in DeepSeek Chat preview envelope; no changes to the Kemo 2.0 item schemas."""
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any
 
 from provider.protocol.errors import CapabilityError
@@ -20,6 +20,7 @@ def invalid(category: str) -> CapabilityError:
 
 def turn_metadata(
     output: list[Any], native: dict[str, str], scope: str, *, finish: str, status: str,
+    reasoning_empty: bool = False,
 ) -> dict[str, Any] | None:
     if status not in {"completed", "requires_action"}:
         return None
@@ -28,11 +29,14 @@ def turn_metadata(
     thoughts = [item for item in output if isinstance(item, ReasoningItem)]
     messages = [item for item in output if isinstance(item, MessageItem)]
     calls = [item for item in output if isinstance(item, ToolCallItem)]
-    if not thoughts and not calls:
+    if not thoughts and not calls and not reasoning_empty:
         if not messages:
             raise invalid("upstream_terminal_mismatch")
         return {"version": 1, "scope": scope, "turns": []}
-    if len(thoughts) != 1 or not thoughts[0].content or thoughts[0].provider_state is not None:
+    if reasoning_empty:
+        if thoughts:
+            raise invalid("invalid_native_envelope")
+    elif len(thoughts) != 1 or not thoughts[0].content or thoughts[0].provider_state is not None:
         raise invalid("reasoning_replay_missing")
     if not calls and not messages:
         raise invalid("upstream_terminal_mismatch")
@@ -41,13 +45,23 @@ def turn_metadata(
             or len(set(native.values())) != len(native)
             or any(not 0 < len(value) <= 512 for value in native.values())):
         raise invalid("native_call_identity_conflict")
-    turn: dict[str, Any] = {"reasoning_item_id": thoughts[0].id, "tool_ids": native}
+    turn: dict[str, Any] = {"tool_ids": native}
+    if reasoning_empty:
+        turn["reasoning_empty"] = True
+    else:
+        turn["reasoning_item_id"] = thoughts[0].id
     if messages:
         turn["message_item_id"] = messages[0].id
     return {"version": 1, "scope": scope, "turns": [turn]}
 
 
-def native_projection(request: KemoRequest, envelope: object, *, scope: str) -> dict[str, str]:
+@dataclass(frozen=True, slots=True)
+class NativeProjection:
+    call_ids: dict[str, str]
+    empty_anchors: frozenset[str] = frozenset()
+
+
+def native_projection(request: KemoRequest, envelope: object, *, scope: str) -> NativeProjection:
     """Accept only complete contiguous Chat turns and exact available raw arguments."""
     if (not isinstance(envelope, dict) or set(envelope) - {"version", "scope", "turns"}
             or type(envelope.get("version")) is not int or envelope["version"] != 1
@@ -60,23 +74,43 @@ def native_projection(request: KemoRequest, envelope: object, *, scope: str) -> 
     seen_positions: set[int] = set()
     originals: dict[str, str] = {}
     original_ids: set[str] = set()
+    empty_anchors: set[str] = set()
     size = 0
     for entry in turns:
         if (not isinstance(entry, dict)
-                or set(entry) - {"reasoning_item_id", "message_item_id", "tool_ids"}
-                or not isinstance(entry.get("reasoning_item_id"), str)
+                or set(entry) - {"reasoning_item_id", "reasoning_empty", "message_item_id", "tool_ids"}
                 or not isinstance(entry.get("tool_ids"), dict)):
             raise invalid("invalid_native_envelope")
-        pos = by_id.get(entry["reasoning_item_id"], -1)
-        if pos < 0 or pos in seen_positions:
-            raise invalid("invalid_native_envelope")
-        reasoning = request.input[pos]
-        if not isinstance(reasoning, ReasoningItem) or not reasoning.content or reasoning.provider_state is not None:
-            raise invalid("reasoning_replay_missing")
-        size += len(reasoning.content.encode("utf-8"))
-        start = pos
-        pos += 1
+        ids = entry["tool_ids"]
         message_id = entry.get("message_item_id")
+        empty = entry.get("reasoning_empty") is True
+        if "reasoning_empty" in entry and (not empty or "reasoning_item_id" in entry):
+            raise invalid("invalid_native_envelope")
+        if empty:
+            if "message_item_id" in entry:
+                if not isinstance(message_id, str):
+                    raise invalid("invalid_native_envelope")
+                start = by_id.get(message_id, -1)
+            else:
+                # An object's map order is not authoritative; the typed batch is.
+                start = next((i for i, item in enumerate(request.input)
+                              if isinstance(item, ToolCallItem) and item.call_id in ids), -1)
+            if start < 0 or start in seen_positions:
+                raise invalid("invalid_native_envelope")
+            empty_anchors.add(request.input[start].id)
+            pos = start
+        else:
+            reasoning_id = entry.get("reasoning_item_id")
+            if not isinstance(reasoning_id, str):
+                raise invalid("invalid_native_envelope")
+            start = by_id.get(reasoning_id, -1)
+            if start < 0 or start in seen_positions:
+                raise invalid("invalid_native_envelope")
+            reasoning = request.input[start]
+            if not isinstance(reasoning, ReasoningItem) or not reasoning.content or reasoning.provider_state is not None:
+                raise invalid("reasoning_replay_missing")
+            size += len(reasoning.content.encode("utf-8"))
+            pos = start + 1
         if "message_item_id" in entry:
             if (pos >= len(request.input) or not isinstance(message_id, str)
                     or request.input[pos].id != message_id
@@ -88,7 +122,6 @@ def native_projection(request: KemoRequest, envelope: object, *, scope: str) -> 
             assert isinstance(call, ToolCallItem)
             calls.append(call)
             pos += 1
-        ids = entry["tool_ids"]
         if (set(ids) != {call.call_id for call in calls}
                 or (not calls and message_id is None)):
             raise invalid("native_call_identity_conflict")
@@ -116,7 +149,7 @@ def native_projection(request: KemoRequest, envelope: object, *, scope: str) -> 
     if any(isinstance(item, (ReasoningItem, ToolCallItem, ToolResultItem))
            and i not in seen_positions for i, item in enumerate(request.input)):
         raise invalid("reasoning_replay_missing")
-    return originals
+    return NativeProjection(originals, frozenset(empty_anchors))
 
 
 def to_native_wire(request: ChatRequest, ids: dict[str, str]) -> ChatRequest:
@@ -129,7 +162,7 @@ def to_native_wire(request: ChatRequest, ids: dict[str, str]) -> ChatRequest:
             calls = []
             for call in message["tool_calls"]:
                 call_id = call["id"]
-                if call_id not in ids or call_id in seen_calls or not message.get("reasoning_content"):
+                if call_id not in ids or call_id in seen_calls or not isinstance(message.get("reasoning_content"), str):
                     raise invalid("native_call_identity_conflict")
                 calls.append({**call, "id": ids[call_id]})
                 seen_calls.add(call_id)

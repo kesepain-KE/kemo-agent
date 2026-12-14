@@ -160,6 +160,8 @@ class ChatResponse:
     choice_count: int = 1
     raw: dict[str, Any] | None = None
     reasoning_synthetic: bool = False
+    # Present empty native thinking differs from an absent or null wire field.
+    reasoning_empty: bool = field(default=False, repr=False, kw_only=True)
 
 
 class ChatTransport(Protocol):

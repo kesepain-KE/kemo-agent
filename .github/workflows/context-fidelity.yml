@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  GATEWAY_SHA: b6afa98918219a61382a17a6c3eeb4b6a180c6a7
+  GATEWAY_SHA: 25487ff2498b2b265a83d50b45e4fa42706ceed4
 
 jobs:
   offline-contract:
@@ -50,7 +50,7 @@ jobs:
         run: PYTHONPATH="$PWD" python .github/scripts/check_context_fidelity_joint.py --gateway ../gateway
       - name: Agent deterministic tests
         working-directory: agent
-        run: python -m pytest -q tests/contracts/kemo_v2 tests/provider/test_context_fidelity_preview.py tests/core/test_native_fidelity_preview.py tests/cards/test_native_fidelity_capacity.py
+        run: python -m pytest -q tests/contracts/kemo_v2 tests/provider/test_context_fidelity_preview.py tests/core/test_native_fidelity_preview.py tests/cards/test_native_fidelity_capacity.py tests/cards/test_native_replay_migration.py tests/core/test_native_fidelity_restart.py
       - name: Gateway synthetic reasoning, ID, and terminal tests
         working-directory: gateway
-        run: python -m pytest -q tests/gateway/test_builtin_adapters.py tests/gateway/test_context_fidelity_task_loop.py
+        run: python -m pytest -q tests/gateway/test_builtin_adapters.py tests/gateway/test_context_fidelity_task_loop.py tests/gateway/test_context_fidelity_empty.py

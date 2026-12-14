@@ -10,7 +10,8 @@ from tests.provider.test_chat_profiles import response
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_direct_provider_roundtrip_demands_native_reasoning_and_ids(tmp_path, stream):
+@pytest.mark.parametrize("empty", [False, True])
+def test_direct_provider_roundtrip_demands_native_reasoning_and_ids(tmp_path, stream, empty):
     cfg = workspace(tmp_path, "deepseek-flash", stream=stream)
     cfg["provider"]["kemo_context_fidelity"] = True
     cfg.setdefault("todo", {})["enabled"] = False
@@ -27,14 +28,14 @@ def test_direct_provider_roundtrip_demands_native_reasoning_and_ids(tmp_path, st
                 return response({"content": "EARLY_FINAL_MISSING_NATIVE_ASSISTANT"}, stream=stream)
             last_tools = last_assistant["tool_calls"]
             prev = "A" if turn == 2 else "B"
-            if (last_assistant.get("reasoning_content") != f"SYNTHETIC_R_{prev}"
+            if (last_assistant.get("reasoning_content") != ("" if empty else f"SYNTHETIC_R_{prev}")
                     or [t["id"] for t in last_tools] != [f"call_NATIVE_{prev}"]
                     or not any(m["role"] == "tool" and m["tool_call_id"] == f"call_NATIVE_{prev}"
                                and f'"{prev}"' in m["content"] for m in upstream["messages"])):
                 return response({"content": "EARLY_FINAL_NATIVE_STATE_MISMATCH"}, stream=stream)
         if turn < 3:
             value = "A" if turn == 1 else "B"
-            return response({"reasoning_content": f"SYNTHETIC_R_{value}", "tool_calls": [
+            return response({"reasoning_content": "" if empty else f"SYNTHETIC_R_{value}", "tool_calls": [
                 {"index": 0, "id": f"call_NATIVE_{value}", "type": "function",
                  "function": {"name": "echo", "arguments": json.dumps({"value": value})}},
             ]}, stream=stream, tool=True)

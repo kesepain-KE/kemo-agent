@@ -48,6 +48,7 @@ from run.tasks import (
 )
 from run.conversation.todo import TodoPolicy, TodoStore
 from run.conversation.native_fidelity import NativeFidelity
+from run.cards.native_replay import load_native_checkpoint
 from run.tools import (
     ConsecutiveIdenticalToolCallTracker, ConsecutiveToolFailureTracker,
     STOP_CLEANUP_SECONDS, ShellInbox, ToolRegistry, ToolRuntime, apply_runtime_tool_policy,
@@ -127,6 +128,25 @@ def _apply_automatic_context_policy(
     return barrier
 
 
+def _init_native_fidelity(integration, runtime, *, enabled, resume_id, compress_only):
+    if runtime.get(FEATURE) is not True:
+        if resume_id and load_native_checkpoint(integration) is not None:
+            raise invalid_native_replay("native_replay_opt_out_requires_new_run")
+        return None
+    if not enabled or compress_only:
+        raise invalid_native_replay("native_replay_unavailable")
+    return NativeFidelity.restore(integration) if resume_id else NativeFidelity(integration.id)
+
+
+def _acknowledge_model_response(integration, fidelity, response, accepted_seq, continuation_required):
+    if fidelity is not None:
+        fidelity.accept_and_checkpoint(
+            integration, response, accepted_seq=accepted_seq, continuation_required=continuation_required,
+        )
+    else:
+        integration.request_finished(accepted_seq=accepted_seq, continuation_required=continuation_required)
+
+
 def run_conversation(request, *, root: Path, provider_factory, tool_registry_factory,
                      cancel_event: threading.Event):
     user, source, session_id = (request[key].strip() for key in ("user", "source", "session_id"))
@@ -177,11 +197,9 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
         resumed_record, settings, tool_settings = session.resumed_record, session.settings, session.tool_settings
         argument_repairs = session.argument_repairs
         reasoning, max_output_tokens = session.reasoning, session.max_output_tokens
-        fidelity = None
-        if runtime.get(FEATURE) is True:
-            if not reasoning.enabled or resume_id or compress_only:
-                raise invalid_native_replay("native_replay_unavailable")
-            fidelity = NativeFidelity(integration.id)
+        fidelity = _init_native_fidelity(
+            integration, runtime, enabled=reasoning.enabled, resume_id=resume_id, compress_only=compress_only,
+        )
         capacity, input_limit, output_reserve = session.capacity, session.input_limit, session.output_reserve
         context_policy = ContextPolicy.from_settings(settings, input_limit)
         capabilities = reasoning.capabilities
@@ -850,7 +868,7 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                     integration=integration,
                     observed_text=observed_text, observed_reasoning=observed_reasoning,
                     usage_total=usage_total, request_diagnostics=request_diagnostics,
-                    native_request=native_request, bundle=bundle, iteration=iteration,
+                    native_request=native_request, bundle=bundle, iteration=iteration, private_replay=fidelity is not None,
                 )
             except Exception as error:
                 if fidelity is not None or not is_context_length_exceeded(error) or overflow_attempts >= 3 or cancel_event.is_set():
@@ -895,11 +913,9 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                 invalid or any(call.name not in registry.tools for call in calls)
                 or provider_argument_error
             )
-            if fidelity is not None:
-                fidelity.accept(response)
-            integration.request_finished(
-                accepted_seq=barrier.snapshot.history.last_seq,
-                continuation_required=bool(calls or provider_argument_error),
+            _acknowledge_model_response(
+                integration, fidelity, response, barrier.snapshot.history.last_seq,
+                bool(calls or provider_argument_error),
             )
             request_inflight = False
             coordinator.acknowledge()
@@ -928,7 +944,7 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
                 response.usage.model_dump(mode="json", exclude_none=True)))
             interim_payload, final_payload = response_payloads(
                 response, model=runtime["model"],
-                allow_final=not dependencies_pending,
+                allow_final=not dependencies_pending, private_replay=fidelity is not None,
             )
             for payload in (interim_payload, final_payload):
                 if payload is not None:

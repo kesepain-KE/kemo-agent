@@ -1,4 +1,4 @@
-"""Run-local native replay for the opt-in DeepSeek v1 preview.
+"""Private native reasoning batch projection for the opt-in DeepSeek path.
 
 Authoritative batches never enter an extra RAW/VIEW payload. Committed CardStream
 events still own chronology and execution; this sidecar only projects matching
@@ -7,13 +7,22 @@ accepted responses when their full visible tool receipts are available.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+import hashlib
+import json
+import re
+from typing import TYPE_CHECKING, Any
+
+from pydantic import ValidationError
 
 from provider.adapters.context_fidelity import FEATURE, MAX_REPLAY_BYTES, invalid, turn_metadata
 from provider.protocol.models import Item, KemoResponse, ToolCallItem, ToolResultItem
 from run.cards.assembly import DynamicTail, RequestSnapshot, protocol_items
 from run.cards.meter import estimate_items_tokens
-from run.cards.models import Card
+from run.cards.native_replay import append_native_batch, load_native_checkpoint
+from run.cards.models import Card, json_text
+
+if TYPE_CHECKING:
+    from run.cards.execution import IntegrationStore
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,7 +41,7 @@ class NativeFidelity:
         self.native_ids: set[str] = set()
         self.sent_tails: dict[int, list[DynamicTail]] = {}
         self.last_tail: DynamicTail | None = None
-        self.fixed: tuple[str, str] | None = None
+        self.fixed: str | None = None
         self.replay_bytes = 0
 
     def accept(self, response: KemoResponse) -> None:
@@ -61,7 +70,8 @@ class NativeFidelity:
         calls = [item.call_id for item in response.output if isinstance(item, ToolCallItem)]
         # The exact DTO references are checked again here, before tool side effects.
         expected = turn_metadata(response.output, ids, scope, finish="tool_calls" if calls else "stop",
-                                 status=response.status)
+                                 status=response.status,
+                                 reasoning_empty=isinstance(turn, dict) and turn.get("reasoning_empty") is True)
         if expected != raw:
             raise invalid("invalid_native_envelope")
         if set(calls) & self.calls.keys() or self.native_ids.intersection(ids.values()):
@@ -75,6 +85,68 @@ class NativeFidelity:
         self.batches[response.id] = _Batch(response, turn)
         self.calls.update(dict.fromkeys(calls, response.id))
         self.native_ids.update(ids.values())
+
+    @staticmethod
+    def _fixed_digest(snapshot: RequestSnapshot) -> str:
+        return hashlib.sha256(json_text([snapshot.system_prompt, snapshot.schema_json]).encode("utf-8")).hexdigest()
+
+    @classmethod
+    def restore(cls, integration: IntegrationStore) -> NativeFidelity:
+        checkpoint = load_native_checkpoint(integration)
+        if checkpoint is None:
+            raise invalid("native_replay_checkpoint_missing")
+        state = checkpoint.state
+        digest = state.get("fixed_digest")
+        tails = state.get("tails")
+        if (
+            set(state) != {"version", "fixed_digest", "tails"}
+            or type(state.get("version")) is not int or state["version"] != 1
+            or not isinstance(digest, str) or re.fullmatch(r"[a-f0-9]{64}", digest) is None
+            or not isinstance(tails, list)
+        ):
+            raise invalid("native_replay_checkpoint_invalid")
+        replay = cls(integration.id)
+        replay.fixed = digest
+        prior_seq = -1
+        try:
+            for entry in tails:
+                if (not isinstance(entry, list) or len(entry) != 2
+                        or type(entry[0]) is not int or entry[0] < 0 or entry[0] <= prior_seq
+                        or not isinstance(entry[1], list) or not entry[1]):
+                    raise ValueError
+                seq, payloads = entry
+                group = []
+                for payload in payloads:
+                    if not isinstance(payload, str) or not isinstance(json.loads(payload), dict):
+                        raise ValueError
+                    group.append(DynamicTail(payload))
+                replay.sent_tails[seq] = group
+                replay.last_tail = group[-1]
+                prior_seq = seq
+            for response in checkpoint.batches:
+                replay.accept(KemoResponse.model_validate(response))
+        except (ValidationError, ValueError, TypeError):
+            raise invalid("native_replay_checkpoint_invalid") from None
+        return replay
+
+    def accept_and_checkpoint(
+        self, integration: IntegrationStore, response: KemoResponse, *,
+        accepted_seq: int, continuation_required: bool,
+    ) -> None:
+        if integration.id != self.integration_id or self.fixed is None:
+            raise invalid("native_replay_checkpoint_invalid")
+        self.accept(response)
+        state = {
+            "version": 1,
+            "fixed_digest": self.fixed,
+            "tails": [[seq, [tail.payload_json for tail in group]]
+                      for seq, group in self.sent_tails.items()],
+        }
+        append_native_batch(
+            integration, state=state, response=response.model_dump(mode="json", exclude_none=True),
+            ordinal=len(self.batches) - 1, accepted_seq=accepted_seq,
+            continuation_required=continuation_required,
+        )
 
     def _batch_for_card(self, card: Card) -> str | None:
         if card.integration_id != self.integration_id:
@@ -131,7 +203,7 @@ class NativeFidelity:
         cards = snapshot.history.cards
         if snapshot.virtual_items_json != "[]":
             raise invalid("native_virtual_input_unsupported")
-        fixed = (snapshot.system_prompt, snapshot.schema_json)
+        fixed = self._fixed_digest(snapshot)
         if self.fixed is not None and fixed != self.fixed:
             raise invalid("prefix_incompatible")
         if not cards:
@@ -175,7 +247,7 @@ class NativeFidelity:
         return result, history_tokens
 
     def request_extensions(self, snapshot: RequestSnapshot) -> dict[str, Any]:
-        self.fixed = (snapshot.system_prompt, snapshot.schema_json)
+        self.fixed = self._fixed_digest(snapshot)
         if snapshot.dynamic_tail != self.last_tail:
             tail = snapshot.dynamic_tail
             self.sent_tails.setdefault(snapshot.history.last_seq, []).append(tail)
