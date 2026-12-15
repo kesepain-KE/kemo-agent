@@ -34,6 +34,14 @@ _DEEPSEEK_UNSUPPORTED_PAYLOAD_FIELDS = frozenset(
 )
 
 
+def interrupted_finish_reason(reason: str) -> bool:
+    return reason in {"insufficient_system_resource", "aborted"}
+
+
+def supports_tool_choice(mode: str) -> bool:
+    return mode not in {"required", "named", "allowed"}
+
+
 def is_official_deepseek_url(base_url: str) -> bool:
     return (urlsplit(str(base_url)).hostname or "").casefold() == "api.deepseek.com"
 

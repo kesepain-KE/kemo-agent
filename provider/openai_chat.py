@@ -14,6 +14,7 @@ import urllib.request
 from typing import Any, Iterable
 
 from events import RunEvent
+from provider.http_identity import user_agent
 from provider.protocol.diagnostics import (
     safe_parse_error,
     safe_provider_message,
@@ -169,7 +170,7 @@ class OpenAIChatTransport:
             "Content-Type": "application/json",
             "Accept": "text/event-stream" if stream else "application/json",
             # Cloudflare 1010 等 UA 黑名单会拦截 Python-urllib 默认标识。
-            "User-Agent": "kemo-agent/2.2.0",
+            "User-Agent": user_agent(),
         }
         return headers
 

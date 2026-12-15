@@ -24,6 +24,7 @@ from provider.adapters.reliability import (
     start_cancel_watcher,
     transport_error,
 )
+from provider.http_identity import user_agent
 from provider.protocol.errors import StreamProtocolError, completed_without_output
 from provider.protocol.assets import AssetDescriptor
 from provider.protocol.diagnostics import safe_provider_body, safe_provider_message
@@ -50,11 +51,7 @@ from provider.protocol.streaming import (
 )
 from provider.protocol.validation import validate_provider_options, validate_request
 from provider.token_usage import complete_usage, merge_usage_snapshots
-from provider.schema import (
-    ProviderAuthError,
-    ProviderError,
-    ProviderTimeoutError,
-)
+from provider.schema import ProviderAuthError, ProviderError, ProviderTimeoutError
 
 
 class _MultipartUpload:
@@ -116,7 +113,7 @@ class KemoGatewayAdapter:
             "Content-Type": content_type,
             "Accept": "text/event-stream" if stream else "application/json",
             "X-Kemo-Protocol-Version": "2.0",
-            "User-Agent": "kemo-agent/2.2.0",
+            "User-Agent": user_agent(),
         }
         if last_event_id:
             headers["Last-Event-ID"] = last_event_id

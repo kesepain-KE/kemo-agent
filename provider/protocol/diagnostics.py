@@ -321,7 +321,7 @@ def incomplete_retry_metadata(
 
     if not isinstance(value, dict) and hasattr(value, "model_dump"):
         try:
-            value = value.model_dump(mode="python")
+            value = value.model_dump(mode="json")
         except Exception:
             value = {}
     source = value if isinstance(value, dict) else {}

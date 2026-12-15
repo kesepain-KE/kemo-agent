@@ -118,6 +118,7 @@ def resolve_chat_profile(config: dict[str, Any], model: str) -> EffectiveChatPro
             "extensions": {"capability_source": "builtin",
                            "capability_verification": "documented-endpoint" if is_official_deepseek_url(
                                str(config.get("base_url") or "")) else "assumed-relay",
+                           "tool_reasoning_replay": "reasoning_content",
                            "compatibility_profile": "deepseek-v4-chat-20261026"},
         })
 

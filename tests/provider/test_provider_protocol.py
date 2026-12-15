@@ -23,8 +23,8 @@ from unittest.mock import patch
 from pydantic import ValidationError
 
 from events import RunEvent
+from provider.adapters.compat_inbound import _content_blocks
 from provider.adapters.compat import (
-    _content_blocks,
     chat_request_to_kemo,
     chat_response_to_kemo,
     chat_stream_to_protocol,

@@ -10,8 +10,9 @@ from unittest.mock import patch
 import pytest
 
 from provider.adapters.chat_bridge import ChatBridgeProvider
+from provider.adapters.compat_fields import _protocol_usage_from_chat
 from provider.adapters.compat import (
-    _protocol_usage_from_chat, chat_request_to_kemo, kemo_request_to_chat,
+    chat_request_to_kemo, kemo_request_to_chat,
 )
 from provider.chat_compat import (
     CHAT_REASONING_PLACEHOLDER, CHAT_RAW_STATE_KEY, CHAT_STATE_KEY,
