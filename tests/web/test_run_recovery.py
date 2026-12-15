@@ -127,7 +127,7 @@ def test_chat_api_reports_missing_final_answer_in_sse_and_replay(root, monkeypat
     status = "partial" if pending_tool else "failed"
 
     async def check():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             reply = await client.post("/api/chat", json={**scope, "run_id": "run_missing_final", "prompt": "answer"})
             assert reply.status_code == 200
             events = [json.loads(data) for _, _, data in iter_sse_payloads(reply.text.splitlines())]

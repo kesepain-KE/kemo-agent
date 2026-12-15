@@ -9,7 +9,7 @@ from typing import Any
 import uuid
 
 from web.constants import TEXT_DOCUMENT_MAX_CHARS
-from web.errors import InvalidRequestError
+from web.errors import InvalidRequestError, WebServiceError
 from run.infra import invalidate_source_cache
 
 
@@ -29,6 +29,14 @@ def atomic_write(path: Path, data: bytes, *, check_temporary: Callable[[Path], N
     finally:
         if temporary.exists():
             temporary.unlink()
+
+
+def restore_tombstone(tombstone: Path, target: Path) -> None:
+    if tombstone.exists() and not target.exists():
+        try:
+            os.replace(tombstone, target)
+        except OSError as error:
+            raise WebServiceError(f"删除失败且无法恢复原目录，请检查暂存目录：{tombstone.name}") from error
 
 
 def validated_text(

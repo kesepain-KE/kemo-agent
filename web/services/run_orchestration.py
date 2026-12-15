@@ -1,6 +1,8 @@
 """One Web request owns one Run until the engine reports its real terminal."""
 from __future__ import annotations
 
+import logging
+
 from typing import Any, Callable
 from uuid import uuid4
 
@@ -63,8 +65,9 @@ def run_source(
             if callable(close):
                 try:
                     close()
-                except BaseException:
-                    pass
+                except BaseException as error:
+                    logging.getLogger(__name__).warning("run_iterator_close_failed run_id=%s error_type=%s",
+                                                        normalized_run_id, type(error).__name__)
         from web.services.run_events import retire_run
         try:
             if active.on_finish:

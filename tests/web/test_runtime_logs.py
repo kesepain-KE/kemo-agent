@@ -383,7 +383,7 @@ class RuntimeLogTests(unittest.TestCase):
     def test_route_validates_filters_and_pagination(self):
         async def check():
             app = create_app(service=self.backend)
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://localhost') as client:
                 response = await client.get('/api/users/alice/runtime/logs?category=threads')
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.json()['category'], 'threads')

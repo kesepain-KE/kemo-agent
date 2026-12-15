@@ -32,7 +32,7 @@ def seed(service, source="web", session_id="shared", user="alice", timestamp="20
 def request(service, body, source="web", session_id="shared"):
     async def invoke():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(service=service)),
-                                     base_url="http://test") as client:
+                                     base_url="http://localhost") as client:
             return await client.patch(f"/api/users/alice/sessions/{session_id}/marks",
                                       params={"source": source}, json=body)
     return asyncio.run(invoke())

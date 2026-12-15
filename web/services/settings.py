@@ -49,6 +49,7 @@ from run.config import (
 )
 from run.config import MainAgentSourcePolicy
 from update._utils import UpdateError, compare_versions, parse_version
+from update.manifest import validate_version_document
 from web.constants import (
     VERSION_CHECK_CACHE_SECONDS,
     VERSION_CHECK_TIMEOUT_SECONDS,
@@ -703,23 +704,18 @@ class SettingsServiceMixin:
                     VERSION_MANIFEST_URL,
                     VERSION_CHECK_TIMEOUT_SECONDS,
                 )
-                remote_version = str(remote.get("version") or "").strip()
-                parse_version(remote_version)
-                remote_components = remote.get("components")
-                if not isinstance(remote_components, dict):
-                    raise UpdateError("version.json 缺少 components")
+                validate_version_document(remote, "远程")
+                remote_version = str(remote["version"]).strip()
+                remote_components = remote["components"]
 
                 components: list[dict[str, str]] = []
                 has_component_update = False
                 has_component_ahead = False
                 for component_id in _VERSION_COMPONENT_IDS:
-                    remote_item = remote_components.get(component_id)
-                    if not isinstance(remote_item, dict):
-                        raise UpdateError(f"version.json 缺少 components.{component_id}")
+                    remote_item = remote_components[component_id]
                     local_item = local_components[component_id]
                     local_component_version = str(local_item.get("version") or "").strip()
                     remote_component_version = str(remote_item.get("version") or "").strip()
-                    parse_version(remote_component_version)
                     comparison = compare_versions(
                         local_component_version,
                         remote_component_version,
@@ -749,26 +745,28 @@ class SettingsServiceMixin:
                 else:
                     status = "up_to_date"
 
-                python_command = "python" if os.name == "nt" else "python3"
-                module_commands = {
-                    component_id: f"{python_command} update.py --module {component_id}"
-                    for component_id in _VERSION_COMPONENT_IDS
-                }
                 result: dict[str, Any] = {
                     "status": status,
                     "checked_at": checked_at,
                     "local_version": local_version,
                     "remote_version": remote_version,
+                    "root_update_available": overall_comparison < 0,
                     "components": components,
-                    "commands": {
-                        "check": f"{python_command} update.py --check",
-                        "all": f"{python_command} update.py --module all",
-                        "recommended": f"{python_command} update.py --module all",
-                        "modules": module_commands,
-                    },
                     "source": VERSION_MANIFEST_URL,
                     "read_only": True,
                 }
+                if (self.root / ".kemo-install.json").exists():
+                    result["managed_install"] = True
+                else:
+                    python = "python" if os.name == "nt" else "python3"
+                    check = f"{python} update.py --check"
+                    full = f"{python} update.py --module all"
+                    result["commands"] = {
+                        "check": check,
+                        "all": full,
+                        "recommended": check if overall_comparison > 0 or has_component_ahead else full,
+                        "modules": {name: f"{python} update.py --module {name}" for name in _VERSION_COMPONENT_IDS},
+                    }
             except _VersionCheckFailure as exc:
                 result = {
                     "status": "check_failed",

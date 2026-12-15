@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import logging
 import copy
 from collections import OrderedDict
 import re
@@ -693,8 +694,8 @@ class WebRunService(
                             if value.get("status") == "running" else value
                         ),
                     )
-            except PlanError:
-                pass
+            except PlanError as error:
+                logging.getLogger(__name__).warning("Plan pause after Web run failed (%s)", type(error).__name__)
 
         try:
             source_events = self.stream_chat(

@@ -22,7 +22,7 @@ def api(tmp_path):
 
     def request(method, path="/history/tags", *, user="alice", **kwargs):
         async def send():
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
                 return await client.request(method, f"/api/users/{user}{path}", **kwargs)
         return asyncio.run(send())
 
@@ -180,7 +180,7 @@ def test_tag_routes_follow_instance_auth(api):
     app = create_app(service=service, auth_config=WebAuthConfig(access_token="test-instance-token"))
 
     async def send():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             path = "/api/users/alice/history/tags"
             assert (await client.get(path)).status_code == 401
             assert (await client.post(path, json={"name": "开发"})).status_code == 401

@@ -35,7 +35,7 @@ class MemoryApiContractTests(unittest.TestCase):
             }))
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=create_app(service=WebRunService(root)), raise_app_exceptions=False),
-                base_url="http://test",
+                base_url="http://localhost",
             ) as client:
                 params = {"tier": "seven_days", "filename": "定位.md"}
                 prefix = "/api/users/alice/memory"
@@ -72,7 +72,7 @@ class MemoryApiContractTests(unittest.TestCase):
             app = create_app(service=WebRunService(root))
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
-                base_url="http://test",
+                base_url="http://localhost",
             ) as client:
                 summary = await client.get("/api/users/alice/memory/summary")
                 self.assertEqual(summary.status_code, 200, summary.text)

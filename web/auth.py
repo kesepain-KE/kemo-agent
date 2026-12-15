@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import ipaddress
+import logging
 import math
 import os
 import re
@@ -11,8 +13,11 @@ import secrets
 import threading
 import time
 from collections.abc import Mapping, MutableMapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
+
+from web.accounts import Account, load_accounts
 
 
 _COOKIE_NAME = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
@@ -32,7 +37,7 @@ def validate_web_bind(host: str, config: "WebAuthConfig") -> None:
     except ValueError:
         loopback = host.casefold() == "localhost"
     if not loopback and not config.enabled:
-        raise WebAuthConfigError("非回环 Web 监听必须配置 WEB_ACCESS_TOKEN 或 WEB_USERNAME/WEB_PASSWORD")
+        raise WebAuthConfigError("非回环 Web 监听必须配置 WEB_ACCESS_TOKEN、WEB_ACCOUNTS_FILE 或 WEB_USERNAME/WEB_PASSWORD")
 
 
 class WebAuthError(RuntimeError):
@@ -113,6 +118,11 @@ class WebAuthConfig:
     ip_window_seconds: int = 600
     ip_lock_seconds: int = 900
     trusted_proxies: tuple[str, ...] = ()
+    allowed_hosts: tuple[str, ...] = ()
+    allowed_origins: tuple[str, ...] = ()
+    max_json_body_bytes: int = 2 * 1024 * 1024
+    ip_max_keys: int = 10_000
+    accounts: tuple[Account, ...] = field(default=(), repr=False)
 
     def __post_init__(self) -> None:
         username = self.username.strip()
@@ -122,6 +132,15 @@ class WebAuthConfig:
         object.__setattr__(self, "cookie_name", cookie_name)
         object.__setattr__(self, "session_secret", session_secret)
         object.__setattr__(self, "trusted_proxies", tuple(self.trusted_proxies))
+        if self.accounts:
+            # Invalidate older signed sessions when accounts or grants change.
+            grants = [(a.name, a.profile, a.role, a.verifier) for a in self.accounts]
+            key = hmac.new(session_secret.encode(), repr(grants).encode(), hashlib.sha256).hexdigest()
+            object.__setattr__(self, "session_secret", key)
+            if username or self.password:
+                raise WebAuthConfigError("成员模式不与实例用户名密码混用")
+            if not self.ip_max_failures:
+                object.__setattr__(self, "ip_max_failures", 8)
         if bool(username) != bool(self.password):
             raise WebAuthConfigError("WEB_USERNAME 与 WEB_PASSWORD 必须同时配置或同时留空")
         if not _COOKIE_NAME.fullmatch(cookie_name):
@@ -133,11 +152,24 @@ class WebAuthConfig:
         if self.ip_lock_seconds < 1:
             raise WebAuthConfigError("WEB_AUTH_IP_LOCK_SECONDS 必须大于 0")
         _trusted_proxies(",".join(self.trusted_proxies))
+        if self.max_json_body_bytes < 1 or self.ip_max_keys < 1:
+            raise WebAuthConfigError("请求大小和限流容量必须为正整数")
+        if "*" in self.allowed_hosts:
+            if self.allowed_hosts != ("*",):
+                raise WebAuthConfigError("WEB_ALLOWED_HOSTS 中的 * 只能单独使用")
+            logging.getLogger(__name__).warning("WEB_ALLOWED_HOSTS=*：不限制 Web Host，仍检查来源与认证")
 
     @classmethod
-    def from_env(cls, environ: Mapping[str, str] | None = None) -> "WebAuthConfig":
+    def from_env(cls, environ: Mapping[str, str] | None = None, *, root: Path | None = None) -> "WebAuthConfig":
         source = os.environ if environ is None else environ
+        path = source.get("WEB_ACCOUNTS_FILE", "").strip()
+        base = root or Path.cwd()
         return cls(
+            accounts=load_accounts(base, base / path) if path else (),
+            allowed_hosts=tuple(v.strip().lower() for v in source.get("WEB_ALLOWED_HOSTS", "").split(",") if v.strip()),
+            allowed_origins=tuple(v.strip() for v in source.get("WEB_ALLOWED_ORIGINS", "").split(",") if v.strip()),
+            max_json_body_bytes=_env_positive_int(source, "WEB_MAX_JSON_BODY_BYTES", 2 * 1024 * 1024),
+            ip_max_keys=_env_positive_int(source, "WEB_AUTH_IP_MAX_KEYS", 10_000),
             access_token=source.get("WEB_ACCESS_TOKEN", ""),
             username=source.get("WEB_USERNAME", ""),
             password=source.get("WEB_PASSWORD", ""),
@@ -164,7 +196,7 @@ class WebAuthConfig:
 
     @property
     def password_enabled(self) -> bool:
-        return bool(self.username and self.password)
+        return bool(self.accounts or (self.username and self.password))
 
     @property
     def enabled(self) -> bool:
@@ -181,6 +213,7 @@ class WebAuthConfig:
             "password_enabled": self.password_enabled,
             "session_cookie_configured": bool(self.enabled and self.cookie_name),
             "ip_rate_limit_enabled": self.ip_max_failures > 0,
+            "unrestricted_host": self.allowed_hosts == ("*",),
         }
 
 
@@ -196,11 +229,21 @@ class WebAuthenticator:
         state = session.get(_SESSION_KEY) if session is not None else None
         return state if isinstance(state, dict) else None
 
+    def account(self, session: Mapping[str, Any] | None) -> Account | None:
+        state = self._state(session)
+        if not state or not state.get("authenticated"):
+            return None
+        return next((a for a in self.config.accounts if a.name == state.get("actor")), None)
+
     def is_authenticated(self, session: Mapping[str, Any] | None = None) -> bool:
         if not self.config.enabled:
             return True
         state = self._state(session)
         if not state or state.get("authenticated") is not True:
+            return False
+        if self.config.accounts and not self.account(session):
+            return False
+        if not self.config.accounts and "actor" in state:
             return False
         method = state.get("method")
         if self.config.requires_both:
@@ -233,7 +276,12 @@ class WebAuthenticator:
         return "password"
 
     def status(self, session: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        actor = self.account(session) if self.is_authenticated(session) else None
         return {
+            "mode": "members" if self.config.accounts else "personal",
+            "actor": actor.name if actor else None,
+            "role": actor.role if actor else None,
+            "profile": actor.profile if actor else None,
             "enabled": self.config.enabled,
             "authenticated": self.is_authenticated(session),
             "methods": {
@@ -253,19 +301,25 @@ class WebAuthenticator:
         if not _same_secret(str(token), self.config.access_token):
             raise WebAuthError("invalid_credentials", "认证信息无效", 401)
 
-    def authenticate_password(self, username: str, password: str) -> None:
+    def authenticate_password(self, username: str, password: str) -> Account | None:
         if not self.config.password_enabled:
             raise WebAuthError("auth_method_disabled", "账号密码认证未启用", 409)
+        if self.config.accounts:
+            account = next((a for a in self.config.accounts if a.name == username), None)
+            if not (account or self.config.accounts[0]).accepts(password) or not account:
+                raise WebAuthError("invalid_credentials", "认证信息无效", 401)
+            return account
         username_ok = _same_secret(str(username), self.config.username)
         password_ok = _same_secret(str(password), self.config.password)
         if not (username_ok and password_ok):
             raise WebAuthError("invalid_credentials", "认证信息无效", 401)
 
     @staticmethod
-    def establish(session: MutableMapping[str, Any], method: str) -> None:
+    def establish(session: MutableMapping[str, Any], method: str, actor: Account | None = None) -> None:
         session.clear()
         session[_SESSION_KEY] = {
             "authenticated": True,
+            **({"actor": actor.name} if actor else {}),
             "method": method,
             "issued_at": int(time.time()),
         }
@@ -294,6 +348,7 @@ class AuthFailureLimiter:
         self._lock = threading.Lock()
         self._failures: dict[tuple[str, str], list[float]] = {}
         self._locked_until: dict[tuple[str, str], float] = {}
+        self._next_sweep = 0.0
 
     @property
     def enabled(self) -> bool:
@@ -308,6 +363,20 @@ class AuthFailureLimiter:
             self._failures.pop(key, None)
         if self._locked_until.get(key, 0) <= now:
             self._locked_until.pop(key, None)
+
+    def _admit(self, key: tuple[str, str], now: float) -> None:
+        self._trim_locked(key, now)
+        if self._locked_until.get(key, 0) > now:
+            self._raise_locked(self._locked_until[key] - now)
+        if key in self._failures:
+            return
+        if now >= self._next_sweep:
+            for old in self._failures.keys() | self._locked_until.keys():
+                self._trim_locked(old, now)
+            self._next_sweep = now + min(30, self.config.ip_window_seconds, self.config.ip_lock_seconds)
+        if len(self._failures) + len(self._locked_until) >= self.config.ip_max_keys:
+            raise WebAuthError("auth_limiter_saturated", "认证请求过多，请稍后再试", 429,
+                               headers={"Retry-After": str(max(1, math.ceil(self._next_sweep - now)))})
 
     def _raise_locked(self, retry_after: float) -> None:
         seconds = max(1, math.ceil(retry_after))
@@ -324,10 +393,7 @@ class AuthFailureLimiter:
         key = (client_ip, stage)
         now = time.monotonic()
         with self._lock:
-            self._trim_locked(key, now)
-            locked_until = self._locked_until.get(key, 0)
-            if locked_until > now:
-                self._raise_locked(locked_until - now)
+            self._admit(key, now)
 
     def failure(self, client_ip: str, stage: str) -> None:
         if not self.enabled:
@@ -335,11 +401,12 @@ class AuthFailureLimiter:
         key = (client_ip, stage)
         now = time.monotonic()
         with self._lock:
-            self._trim_locked(key, now)
+            self._admit(key, now)
             failures = self._failures.setdefault(key, [])
             failures.append(now)
             if len(failures) >= self.config.ip_max_failures:
                 locked_until = now + self.config.ip_lock_seconds
+                self._failures.pop(key)
                 self._locked_until[key] = locked_until
                 self._raise_locked(self.config.ip_lock_seconds)
 

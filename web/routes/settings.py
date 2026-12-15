@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import FastAPI, Query
 from fastapi.responses import Response
 
+from run.memory import memory_storage_status
 from web.auth import WebAuthConfig
 from web.schemas import MemoryComparisonBody, MemoryReplacementBody, MemoryWriteBody, PreferencesBody, TextBody
 from web.service import WebRunService
@@ -21,8 +22,10 @@ def register_setting_routes(
     configured_auth: WebAuthConfig,
 ) -> None:
     @app.get("/api/users/{user}/settings")
-    async def settings(user: str) -> dict[str, Any]:
+    async def settings(user: str, include_storage_status: bool = Query(False)) -> dict[str, Any]:
         value = backend.settings(user)
+        if include_storage_status:
+            value["memory_storage"] = await asyncio.to_thread(memory_storage_status, backend.root, value["user"])
         return {**value, "authentication": configured_auth.public_summary()}
 
     @app.get("/api/version")

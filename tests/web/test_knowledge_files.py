@@ -32,7 +32,7 @@ class KnowledgeFilesystemTests(unittest.TestCase):
     def request(self, method: str, url: str, **kwargs):
         async def invoke():
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app, raise_app_exceptions=False),
-                                         base_url="http://test") as client:
+                                         base_url="http://localhost") as client:
                 return await client.request(method, url, **kwargs)
         return asyncio.run(invoke())
 

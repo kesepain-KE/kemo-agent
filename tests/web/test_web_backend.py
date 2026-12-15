@@ -821,7 +821,7 @@ class WebBackendTests(unittest.TestCase):
 
             transport = httpx.ASGITransport(app=app)
             with patch.object(path_helpers, "_scan_directory_summary", paused_scan):
-                async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
                     listing = asyncio.create_task(client.get(endpoint))
                     try:
                         await asyncio.wait_for(started.wait(), timeout=2)
@@ -1377,11 +1377,56 @@ class WebBackendTests(unittest.TestCase):
         async def invoke():
             transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
             async with httpx.AsyncClient(
-                transport=transport, base_url="http://test"
+                transport=transport, base_url="http://localhost"
             ) as client:
                 return await client.request(method, url, **kwargs)
 
         return asyncio.run(invoke())
+
+    def test_memory_schema_settings_probe_does_not_create_or_migrate_database(self) -> None:
+        _, root = self.make_root()
+        (root / "config").mkdir()
+        (root / "config/global_config.yaml").write_text("memory:\n  storage_schema_version: 3\n", encoding="utf-8")
+        (root / "users/alice/user_config.yaml").write_text("{}", encoding="utf-8")
+        app = create_app(root=root)
+        url = "/api/users/alice/settings"
+        path = root / "users/alice/improve/memory.sqlite3"
+
+        def settings_status():
+            response = self.request(app, "GET", f"{url}?include_storage_status=true")
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["schema_versions"]["memory_storage_schema"], 3)
+            return response.json()["memory_storage"]
+
+        plain = self.request(app, "GET", url)
+        self.assertEqual(plain.status_code, 200, plain.text)
+        self.assertNotIn("memory_storage", plain.json())
+        self.assertEqual(settings_status(), {"target_schema": 5, "current_schema": None, "state": "uninitialized"})
+        self.assertFalse(path.parent.exists())
+
+        path.mkdir(parents=True)
+        self.assertEqual(settings_status(), {"target_schema": 5, "current_schema": None, "state": "unavailable"})
+        path.rmdir()
+        path.write_bytes(b"not a SQLite database")
+        self.assertEqual(settings_status(), {"target_schema": 5, "current_schema": None, "state": "unavailable"})
+        self.assertEqual(path.read_bytes(), b"not a SQLite database")
+        path.unlink()
+
+        with sqlite3.connect(path) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("CREATE TABLE memory_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            self.assertEqual(settings_status(), {"target_schema": 5, "current_schema": None, "state": "unavailable"})
+            db.execute("INSERT INTO memory_meta VALUES ('schema_version', 'many')")
+            db.commit()
+            self.assertEqual(settings_status(), {"target_schema": 5, "current_schema": None, "state": "unavailable"})
+            db.execute("UPDATE memory_meta SET value='4' WHERE key='schema_version'")
+            db.commit()
+            before = path.read_bytes()
+            self.assertEqual(settings_status(), {"target_schema": 5, "current_schema": 4, "state": "ready"})
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(db.execute("SELECT value FROM memory_meta WHERE key='schema_version'").fetchone(), ("4",))
+            self.assertEqual(db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall(), [("memory_meta",)])
+        db.close()
 
     def skill_zip(self, files: dict[str, str | bytes]) -> bytes:
         buffer = io.BytesIO()
@@ -1497,7 +1542,7 @@ class WebBackendTests(unittest.TestCase):
         path.write_text((Path(__file__).resolve().parents[2] / "config/global_config.yaml").read_text("utf-8"), "utf-8")
         app = create_app(service=WebRunService(root))
         changes = {
-            "memory": {"profile": "work", "extraction_mode": "on_commit",
+            "memory": {"profile": "work", "extraction_mode": "background",
                        "domain_rules": {"relation": {"upgrade_threshold": None}},
                        "tiers": {"seven_days": {"days": None, "upgrade_threshold": None}}},
             "agents": {"daily_memory_review_time": "03:15, 14:30", "important_memory_review_hours": 0.5},
@@ -1530,6 +1575,8 @@ class WebBackendTests(unittest.TestCase):
         cases = [
             {"memory": {"profile": "unknown"}},
             {"memory": {"extraction_mode": "unknown"}},
+            {"memory": {"extraction_mode": "on_commit"}},
+            {"memory": {"domain_rules": {"state": {"upgrade_threshold": 1}}}},
             {"memory": {"extraction_input_tokens": 12}},
             {"memory": {"domain_rules": {"relation": {"upgrade_threshold": -1}}}},
             {"agents": {"daily_memory_review_time": "24:01"}},
@@ -1593,6 +1640,15 @@ class WebBackendTests(unittest.TestCase):
             data = json.loads(lines[1].removeprefix("data: "))
             parsed.append((event, data))
         return parsed
+
+    def test_legacy_runtime_redirect_and_unrestricted_host_visibility(self) -> None:
+        config = WebAuthConfig.from_env({"WEB_ALLOWED_HOSTS": "*"})
+        app = create_app(service=require_present(FakeService()), auth_config=config)
+        response = self.request(app, "GET", "/runtime?user=alice&session=current")
+        self.assertEqual(response.status_code, 308)
+        self.assertEqual(response.headers["location"], "/agents?user=alice&session=current")
+        self.assertTrue(self.request(app, "GET", "/api/health").json()["unrestricted_host"])
+        self.assertTrue(config.public_summary()["unrestricted_host"])
 
     def test_health_does_not_touch_run_provider(self) -> None:
         fake = FakeService()
@@ -1704,6 +1760,30 @@ class WebBackendTests(unittest.TestCase):
         refreshed = self.request(app, "GET", "/api/version/check?refresh=true")
         self.assertEqual(refreshed.status_code, 200, refreshed.text)
         self.assertEqual(len(fetches), 2)
+
+    def test_version_check_does_not_recommend_an_update_the_installer_will_refuse(self) -> None:
+        _, root = self.make_root()
+        local = {"version": "1.0.0", "components": {
+            name: {"version": "1.0.0"} for name in ("core", "agents", "plugins", "web")
+        }}
+        (root / "version.json").write_text(json.dumps(local), "utf-8")
+        remote = copy.deepcopy(local)
+        remote["version"] = "1.1.0"
+        remote["components"]["web"]["version"] = "0.9.0"
+        service = WebRunService(root, version_manifest_fetcher=lambda *_: remote)
+        result = service.version_check()
+        self.assertEqual(result["status"], "update_available")
+        self.assertTrue(result["root_update_available"])
+        self.assertEqual(result["commands"]["recommended"], result["commands"]["check"])
+        self.assertIn("--check", result["commands"]["recommended"])
+        (root / ".kemo-install.json").write_text('{"install_kind":"docker"}', "utf-8")
+        remote["version"] = local["version"]
+        remote["components"]["core"]["version"] = "1.1.0"
+        managed = service.version_check(refresh=True)
+        self.assertFalse(managed["root_update_available"])
+        self.assertEqual(managed["status"], "update_available")
+        self.assertNotIn("commands", managed)
+        self.assertTrue(managed["managed_install"])
 
     def test_version_check_reports_invalid_remote_manifest_as_failure(self) -> None:
         _, root = self.make_root()
@@ -2204,7 +2284,7 @@ class WebBackendTests(unittest.TestCase):
 
         async def invoke():
             transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
-            async with httpx.AsyncClient(transport=transport, base_url="https://test") as client:
+            async with httpx.AsyncClient(transport=transport, base_url="https://localhost") as client:
                 return await client.post("/api/auth/token", json={"token": "token-secret"})
 
         response = asyncio.run(invoke())
@@ -2235,7 +2315,7 @@ class WebBackendTests(unittest.TestCase):
         async def invoke():
             transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
             async with httpx.AsyncClient(
-                transport=transport, base_url="http://test"
+                transport=transport, base_url="http://localhost"
             ) as client:
                 status = await client.get("/api/auth/status")
                 health = await client.get("/api/health")
@@ -2346,7 +2426,7 @@ class WebBackendTests(unittest.TestCase):
         async def invoke():
             transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
             async with httpx.AsyncClient(
-                transport=transport, base_url="http://test"
+                transport=transport, base_url="http://localhost"
             ) as client:
                 status = await client.get("/api/auth/status")
                 login = await client.post(
@@ -2387,7 +2467,7 @@ class WebBackendTests(unittest.TestCase):
                 client=("198.51.100.11", 1234),
             )
             async with httpx.AsyncClient(
-                transport=first_transport, base_url="http://test"
+                transport=first_transport, base_url="http://localhost"
             ) as first:
                 first_failure = await first.post(
                     "/api/auth/token", json={"token": "wrong"}
@@ -2397,7 +2477,7 @@ class WebBackendTests(unittest.TestCase):
                     "/api/auth/token", json={"token": "token-secret"}
                 )
             async with httpx.AsyncClient(
-                transport=second_transport, base_url="http://test"
+                transport=second_transport, base_url="http://localhost"
             ) as second:
                 other_ip = await second.post(
                     "/api/auth/token", json={"token": "token-secret"}
@@ -2439,7 +2519,7 @@ class WebBackendTests(unittest.TestCase):
         async def invoke():
             transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
             async with httpx.AsyncClient(
-                transport=transport, base_url="http://test"
+                transport=transport, base_url="http://localhost"
             ) as client:
                 denied = await client.get("/api/users/alice/config/full")
                 await client.post("/api/auth/token", json={"token": "view-token"})
@@ -2486,14 +2566,14 @@ class WebBackendTests(unittest.TestCase):
                 app=second, raise_app_exceptions=False
             )
             async with httpx.AsyncClient(
-                transport=first_transport, base_url="http://test"
+                transport=first_transport, base_url="http://localhost"
             ) as first_client:
                 login = await first_client.post(
                     "/api/auth/token", json={"token": "token"}
                 )
                 cookie = first_client.cookies.get("instance_one")
             async with httpx.AsyncClient(
-                transport=second_transport, base_url="http://test"
+                transport=second_transport, base_url="http://localhost"
             ) as second_client:
                 second_client.cookies.set("instance_one", require_present(cookie), domain="test.local")
                 denied = await second_client.get("/api/users")
@@ -5596,6 +5676,7 @@ class WebBackendTests(unittest.TestCase):
         self.assertEqual(
             parsed[-1][1]["error"]["exception_type"], "MissingTerminalEvent"
         )
+        self.assertEqual(parsed[-1][1]["error"]["request_id"], missing.headers["x-request-id"])
 
         invalid = FakeService(events=["bad"])  # type: ignore[list-item]
         response = self.request(
@@ -5607,6 +5688,7 @@ class WebBackendTests(unittest.TestCase):
         parsed = self.parse_sse(response.text)
         self.assertEqual(parsed[-1][0], "error")
         self.assertEqual(parsed[-1][1]["error"]["exception_type"], "InvalidRunEvent")
+        self.assertEqual(parsed[-1][1]["error"]["request_id"], response.headers["x-request-id"])
 
     def test_observer_endpoints_return_real_sanitized_state(self) -> None:
         _, root = self.make_root()

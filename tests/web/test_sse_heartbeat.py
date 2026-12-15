@@ -100,7 +100,7 @@ async def invoke_chat(app, send, *, disconnected=None, spec="2.4", payload=None,
         "type": "http", "asgi": {"version": "3.0", "spec_version": spec},
         "http_version": "1.1", "method": "POST", "scheme": "http",
         "path": "/api/chat", "raw_path": b"/api/chat", "query_string": b"",
-        "root_path": "", "headers": [(b"content-type", b"application/json"), *headers],
+        "root_path": "", "headers": [(b"host", b"localhost"), (b"content-type", b"application/json"), *headers],
         "client": ("127.0.0.1", 1234), "server": ("127.0.0.1", 80),
     }
     await app(scope, receive, send)
@@ -491,7 +491,7 @@ class SSEHeartbeatTests(unittest.IsolatedAsyncioTestCase):
         )
         self.apps.append(app)
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test",
+            transport=httpx.ASGITransport(app=app), base_url="http://localhost",
         ) as client:
             response = await client.post("/api/auth/token", json={"token": "local-test-only"})
             self.assertEqual(response.status_code, 200)

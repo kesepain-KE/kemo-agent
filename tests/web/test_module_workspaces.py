@@ -105,6 +105,30 @@ def make_module(root: Path, *, kind: str = "expand", name: str = "demo", web: bo
     return target
 
 
+@pytest.mark.parametrize("restore_fails", [False, True])
+def test_failed_module_removal_reports_recovery_location(service, monkeypatch, restore_fails):
+    target = make_module(service.root, kind="sense")
+
+    def reject_removal(path):
+        if restore_fails:
+            def reject_restore(*args):
+                raise PermissionError("restore blocked")
+            scoped.setattr("web.services._io.os.replace", reject_restore)
+        raise PermissionError("removal blocked")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(shutil, "rmtree", reject_removal)
+        with pytest.raises(WebServiceError) as caught:
+            service.backend.delete_sense_module("alice", "demo")
+    if restore_fails:
+        saved, = target.parent.glob(".demo.*.deleting")
+        assert saved.name in str(caught.value) and not target.exists()
+    else:
+        saved = target
+        assert "感知模块删除失败" in str(caught.value)
+    assert (saved / "input.md").read_text("utf-8") == "真实采集数据"
+
+
 def grant(service: ModuleWorkspaceService, kind: str = "expand", module: str = "demo") -> dict:
     item, _ = service.describe("alice", kind, "global", module)
     service.set_permissions("alice", kind, "global", module, {
@@ -290,7 +314,7 @@ def test_http_reference_inventory_skips_internal_files(
     app = create_app(root=service.root, service=service.backend)
 
     async def run():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             complete = await client.get("/api/users/alice/expand")
             assert complete.status_code == 200
             complete_item = complete.json()["expands"][0]["items"][0]
@@ -330,7 +354,7 @@ def test_page_statistics_do_not_walk_module_dependencies(
     app = create_app(root=service.root, service=service.backend)
 
     async def run():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             response = await client.get(f"/api/users/alice/{endpoint}")
             assert response.status_code == 200, response.text
             data = response.json()
@@ -361,7 +385,7 @@ def test_inventory_disk_reads_do_not_block_web_requests(
     monkeypatch.setattr(service.backend, "expands" if endpoint == "expand" else "skills", slow_read)
 
     async def run():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             pending = asyncio.create_task(client.get(f"/api/users/alice/{endpoint}"))
             try:
                 assert await asyncio.to_thread(started.wait, 2)
@@ -485,14 +509,18 @@ def test_bridge_management_requires_web_session_and_workspace_permission(service
 
     async def run():
         transport = httpx.ASGITransport(app=app, client=("10.66.0.42", 32000))
-        async with httpx.AsyncClient(transport=transport, base_url="http://kemo.test") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
             async def open_dashboard():
                 return await client.post(workspace + "/instances", json={"page": "dashboard"})
 
             assert (await open_dashboard()).status_code == 401
-            assert (await client.post(native, json={"command": "initialize", "params": {}})).status_code == 401
+            for path in (native, workspace + "/panel/action"):
+                assert (await client.post(path, json={"command": "initialize", "params": {}})).status_code == 401
             assert not (target / "config.json").exists()
             assert (await client.post("/api/auth/token", json={"token": "test-web-token"})).status_code == 200
+            for path in (native, workspace + "/panel/action"):
+                rejected = await client.post(path, json={"command": "undeclared", "params": {}})
+                assert rejected.status_code == 400
             panel = await client.get(workspace + "/panel")
             assert panel.json()["panel"]["containers"][0]["data"]["bridge_state"] == "未初始化"
             assert "访问密钥" not in panel.text
@@ -681,7 +709,7 @@ def test_http_assets_enforce_csp_and_rpc_requires_instance_auth(service: ModuleW
     app = create_app(root=service.root, service=service.backend)
     app.state.module_workspaces = service
     async def run():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             response = await client.get(instance["asset_url"])
             assert response.status_code == 200
             assert "sandbox allow-scripts" in response.headers["content-security-policy"]

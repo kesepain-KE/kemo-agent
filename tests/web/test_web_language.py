@@ -30,7 +30,7 @@ def root(tmp_path: Path) -> Path:
 def test_language_persists_and_users_are_isolated(root: Path, language: str) -> None:
     async def exercise() -> None:
         app = create_app(service=WebRunService(root))
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             before = await client.get("/api/users/alice/preferences")
             assert before.json()["appearance"]["language"] == DEFAULT_WEB_LANGUAGE
             saved = await client.patch("/api/users/alice/config", json={"changes": {"web_ui": {"language": language}}})
@@ -48,7 +48,7 @@ def test_language_persists_and_users_are_isolated(root: Path, language: str) -> 
             assert (await client.get("/api/users/bob/preferences")).json()["appearance"]["language"] == "zh-CN"
             # Recreating the service simulates process/browser restart, not an in-memory preference.
         restarted = create_app(service=WebRunService(root))
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=restarted), base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=restarted), base_url="http://localhost") as client:
             assert (await client.get("/api/users/alice/preferences")).json()["appearance"]["language"] == language
 
     asyncio.run(exercise())
@@ -60,7 +60,7 @@ def test_invalid_language_never_changes_config(root: Path, invalid: object) -> N
         path = root / "users/alice/user_config.yaml"
         before = path.read_bytes()
         app = create_app(service=WebRunService(root))
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             response = await client.patch("/api/users/alice/config", json={"changes": {"web_ui": {"language": invalid}}})
             assert response.status_code == 400, response.text
             assert path.read_bytes() == before
@@ -80,7 +80,7 @@ def test_language_only_belongs_to_user_config(root: Path) -> None:
 
     async def exercise() -> None:
         app = create_app(service=WebRunService(root))
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             assert (await client.patch("/api/global-config", json={"changes": {"web_ui": {"language": "en"}}})).status_code == 400
             rejected = await client.patch("/api/users/bob/preferences", json={"language": "en"})
             assert rejected.status_code == 400
@@ -112,7 +112,7 @@ def test_retired_arabic_config_falls_back_without_breaking_other_saves(root: Pat
 
     async def exercise() -> None:
         app = create_app(service=WebRunService(root))
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             preferences = await client.get("/api/users/alice/preferences")
             assert preferences.json()["appearance"]["language"] == "zh-CN"
             assert path.read_bytes() == before

@@ -27,7 +27,7 @@ def test_operation_response_contracts_run_at_http_boundary(backend, monkeypatch,
     monkeypatch.setattr(backend, target, Mock(return_value=value))
     async def request():
         transport = httpx.ASGITransport(app=create_app(service=backend), raise_app_exceptions=False)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
             result = await client.request(method, path, json={} if method == "POST" else None)
             assert result.status_code == 500, result.text
             assert result.json()["error"]["code"] == "internal_error"
@@ -43,7 +43,7 @@ def test_workspace_no_longer_bypasses_response_validation(backend, monkeypatch, 
     monkeypatch.setattr(f"web.routes.workspace.{target}", Mock(return_value=payload))
     async def request():
         transport = httpx.ASGITransport(app=create_app(service=backend), raise_app_exceptions=False)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
             response = await client.get("/api/users/alice/workspace/" + endpoint)
             assert response.status_code == 500
     asyncio.run(request())
@@ -55,7 +55,7 @@ def test_auth_status_is_public_but_its_schema_is_not_optional(backend, monkeypat
     }))
     async def request():
         transport = httpx.ASGITransport(app=create_app(service=backend), raise_app_exceptions=False)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
             assert (await client.get("/api/auth/status")).status_code == 500
     asyncio.run(request())
 

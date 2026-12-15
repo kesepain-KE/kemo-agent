@@ -41,7 +41,7 @@ def request(service, url):
     async def invoke():
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=create_app(service=service)),
-            base_url="http://test",
+            base_url="http://localhost",
         ) as client:
             return await client.delete(url)
     return asyncio.run(invoke())

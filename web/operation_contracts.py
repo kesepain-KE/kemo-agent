@@ -12,6 +12,10 @@ class AuthMethodsResponse(ResponseObject):
 
 
 class AuthStatusResponse(ResponseObject):
+    mode: Literal["personal", "members"]
+    actor: str | None
+    role: Literal["owner", "member"] | None
+    profile: str | None
     enabled: bool
     authenticated: bool
     methods: AuthMethodsResponse

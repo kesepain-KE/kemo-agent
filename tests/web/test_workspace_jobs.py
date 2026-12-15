@@ -157,7 +157,7 @@ def test_authenticated_readonly_http_contract_and_parameter_validation(backend):
     app = create_app(service=backend, auth_config=WebAuthConfig(access_token="qa-token"))
 
     async def exercise():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             assert (await client.get("/api/users/alice/workspace/jobs")).status_code == 401
             assert (await client.post("/api/auth/token", json={"token": "qa-token"})).status_code == 200
             result = await client.get("/api/users/alice/workspace/jobs")

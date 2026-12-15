@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, Response
 
 from web.routes.files import _preview_response
@@ -15,8 +15,10 @@ from web.service import WebRunService
 
 def register_identity_routes(app: FastAPI, backend: WebRunService) -> None:
     @app.get("/api/users")
-    async def users() -> dict[str, Any]:
-        return {"users": backend.users()}
+    async def users(request: Request) -> dict[str, Any]:
+        profile = getattr(request.state, "member_profile", None)
+        users = backend.users()
+        return {"users": [u for u in users if u["name"] == profile] if profile else users}
 
     @app.get("/api/users/{user}/agents")
     async def agents(user: str) -> dict[str, Any]:

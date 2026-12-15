@@ -94,7 +94,7 @@ def test_download_thumbnail_is_scoped_checks_content_and_retains_only_small_prev
     app = create_app(service=service)
 
     async def exercise():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             endpoint = f"/api/users/alice/attachment-thumbnails/{checksum}"
             assert (await client.get(endpoint, params={"path": image.name})).status_code == 404
             assert (await client.get(endpoint, params={"area": "download", "path": image.name})).status_code == 200

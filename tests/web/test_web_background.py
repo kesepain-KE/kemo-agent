@@ -137,7 +137,7 @@ def test_background_api_lifecycle_and_range(root):
     async def exercise():
         backend = WebRunService(root)
         app = create_app(service=backend)
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             url = "/api/users/alice/background"
             empty = (await client.get(url + "/status")).json()
             assert empty["settings"] == DEFAULT_WEB_BACKGROUND and not empty["available"]
@@ -363,7 +363,7 @@ def test_concurrent_config_updates_and_background_replacements_are_serialized(ro
 def test_background_endpoints_are_not_public(root):
     async def exercise():
         app = create_app(service=WebRunService(root), auth_config=WebAuthConfig(access_token="test-only"))
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             for method, path in (("GET", "/status"), ("GET", ""), ("DELETE", ""), ("POST", "")):
                 response = await client.request(method, "/api/users/alice/background" + path)
                 assert response.status_code == 401
@@ -390,7 +390,7 @@ def test_template_background_copies_only_to_new_users(root):
 def test_background_not_accepted_in_theme_preference_or_global_api(root):
     async def exercise():
         app = create_app(service=WebRunService(root))
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             assert (await client.patch("/api/users/alice/preferences", json={"background": {"enabled": True}})).status_code == 400
             assert (await client.patch("/api/global-config", json={"changes": {"web_ui": {"background": {"enabled": True}}}})).status_code == 400
     asyncio.run(exercise())

@@ -109,8 +109,8 @@ class StreamCleanup:
                 # Never infer that a cancelled Task means its thread exited.
                 # The built-in consumer has already been explicitly closed.
                 return
-            except Exception:
-                pass
+            except Exception as error:
+                _logger.warning("Pending Web stream read failed during close (%s)", type(error).__name__)
         if not concurrent_close and callable(close):
             await asyncio.to_thread(close)
 

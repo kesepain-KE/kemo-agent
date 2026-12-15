@@ -37,7 +37,7 @@ def test_invalid_bodies_are_rejected_before_side_effects(backend, monkeypatch, m
     monkeypatch.setattr(backend, service_method, target)
 
     async def request():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(service=backend)), base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(service=backend)), base_url="http://localhost") as client:
             response = await client.request(method, "/api/users/alice" + path, json=body)
         assert response.status_code == 400, response.text
         assert response.json()["error"]["code"] == "invalid_request"
@@ -57,7 +57,7 @@ def test_retired_plan_mutation_methods_remain_unavailable(backend, method, path)
     async def request():
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=create_app(service=backend)),
-            base_url="http://test",
+            base_url="http://localhost",
         ) as client:
             response = await client.request(
                 method,
@@ -78,6 +78,28 @@ def test_every_lazy_runtime_section_preserves_response_contract(backend, section
     result = RuntimeResponse.model_validate(payload)
     assert result.tokens.timezone == "Asia/Shanghai"
     assert not any(key.startswith("_status_") for key in result.tokens.model_dump())
+
+
+def test_maintenance_does_not_initialize_or_upgrade_memory(backend):
+    from contextlib import closing
+    import sqlite3
+    from run.memory.store import database_path, connection
+
+    path = database_path(backend.root, "alice")
+    backend.runtime_status("alice", sections="maintenance")
+    assert not path.exists()
+    # Build the fixture elsewhere so the observed path has never entered the ready cache.
+    path.parent.mkdir(exist_ok=True, parents=True)
+    (backend.root / "users/fixture").mkdir()
+    with connection(backend.root, "fixture", write=True) as db:
+        db.execute("UPDATE memory_meta SET value='4' WHERE key='schema_version'")
+    with closing(sqlite3.connect(path)) as db:
+        with closing(sqlite3.connect(database_path(backend.root, "fixture"))) as source:
+            source.backup(db)
+        before = db.execute("PRAGMA data_version").fetchone()
+        backend.runtime_status("alice", sections="maintenance")
+        assert db.execute("PRAGMA data_version").fetchone() == before
+        assert db.execute("SELECT value FROM memory_meta WHERE key='schema_version'").fetchone() == ("4",)
 
 
 def test_maintenance_exposes_interrupted_system_task_count(backend):
@@ -116,7 +138,7 @@ def test_congestion_http_snapshots_follow_shared_slots_without_building_prompts(
 
     async def snapshot():
         transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 4321))
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
             response = await client.get("/api/users/alice/runtime/status?session_id=pool-space&sections=congestion")
         assert response.status_code == 200, response.text
         assert response.json()["included_sections"] == ["congestion"]
@@ -144,7 +166,7 @@ def test_direct_asgi_entry_rejects_remote_unauthenticated_access(backend, monkey
 
     async def request():
         transport = httpx.ASGITransport(app=create_app(service=backend), client=("203.0.113.8", 4321))
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
             denied = await client.get("/api/users")
             health = await client.get("/api/health")
         assert denied.status_code == 403
@@ -173,7 +195,7 @@ def test_no_auth_proxy_boundary_is_fail_closed(backend, headers, trusted, expect
     async def request():
         app = create_app(service=backend, auth_config=WebAuthConfig(trusted_proxies=trusted))
         transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 4321))
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
             assert (await client.get("/api/users", headers=headers)).status_code == expected
             assert (await client.get("/api/auth/status")).status_code == 200
     asyncio.run(request())
@@ -187,7 +209,7 @@ def test_no_auth_unknown_peer_is_not_assumed_local(peer):
 def test_duplicate_forwarded_headers_cannot_hide_the_remote_hop(backend):
     async def request():
         app = create_app(service=backend, auth_config=WebAuthConfig(trusted_proxies=("127.0.0.1",)))
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             response = await client.get("/api/users", headers=[
                 ("x-forwarded-for", "127.0.0.1"), ("x-forwarded-for", "203.0.113.8"),
             ])

@@ -37,7 +37,7 @@ class CronCreationApiTests(unittest.TestCase):
         async def invoke():
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=self.app, raise_app_exceptions=False),
-                base_url="http://test",
+                base_url="http://localhost",
             ) as client:
                 return await client.request(method, path, json=payload)
         return asyncio.run(invoke())

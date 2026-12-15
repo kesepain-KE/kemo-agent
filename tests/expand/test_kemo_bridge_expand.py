@@ -10,6 +10,7 @@ import yaml
 import json
 import os
 import shutil
+import sqlite3
 from pathlib import Path
 import subprocess
 import sys
@@ -260,6 +261,26 @@ class KemoBridgeExpandTests(unittest.TestCase):
         self.assertNotIn('session_id: str = Query("", max_length=256)', source)
         self.assertNotIn("len(subscribed_session_id) > 256", source)
         self.assertIn("FastAPIPath(..., min_length=1, max_length=SESSION_ID_MAX_LENGTH)", source)
+
+    def test_failed_replay_append_cannot_be_committed_by_next_run(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            path = Path(directory) / "runs.sqlite3"
+            store = bridge_run_broker.RunStore(path)
+            stack.callback(store.close)
+            for run_id in ("a", "b"):
+                store.create("alice", {"run_id": run_id, "session_id": "s"})
+            db = sqlite3.connect(path)
+            stack.callback(db.close)
+            db.execute("""CREATE TRIGGER fail_update BEFORE UPDATE OF last_event_id ON app_runs
+                          WHEN NEW.run_id='a' BEGIN SELECT RAISE(ABORT, 'update failed'); END""")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "update failed"):
+                store.append("alice", "a", "failed event")
+            store.set_status("alice", "b", "running")
+            self.assertEqual(store.events_after("alice", "a", 0), [])
+            self.assertEqual(store.get("alice", "a")["last_event_id"], 0)
+            db.execute("DROP TRIGGER fail_update")
+            self.assertEqual(store.append("alice", "a", "retry").event_id, 1)
+            self.assertEqual(store.get("alice", "b")["status"], "running")
 
     def test_bridge_run_scope_lookup_is_user_scoped_without_replay_loading(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

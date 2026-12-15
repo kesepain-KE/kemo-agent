@@ -22,7 +22,7 @@ class CronHistorySettingsApiTests(unittest.TestCase):
             (root / 'users/alice').mkdir(parents=True)
             app = create_app(service=WebRunService(root))
             async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url='http://test'
+                transport=httpx.ASGITransport(app=app), base_url='http://localhost'
             ) as client:
                 response = await client.get('/api/global-config')
                 self.assertEqual(response.status_code, 200)

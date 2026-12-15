@@ -23,6 +23,7 @@ from run.config import load_prompt_source_registry
 from run.config import MainAgentSourcePolicy
 from store.runtime.bindings import manual_change
 from web.errors import InvalidRequestError, NotFoundError, WebServiceError
+from web.services._io import restore_tombstone
 from web.services._paths import _reject_tree_links
 from web.services.module_panels import (
     load_module_panel,
@@ -286,11 +287,7 @@ class SenseServiceMixin:
                 os.replace(target, tombstone)
                 shutil.rmtree(tombstone)
             except OSError as exc:
-                if tombstone.exists() and not target.exists():
-                    try:
-                        os.replace(tombstone, target)
-                    except OSError:
-                        pass
+                restore_tombstone(tombstone, target)
                 raise WebServiceError(f"感知模块删除失败：{logical_name}") from exc
         return {
             "user": name,

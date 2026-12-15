@@ -112,7 +112,7 @@ def test_http_authentication_no_store_and_no_mutations(backend):
     _, child = register(backend)
     app = create_app(service=backend, auth_config=WebAuthConfig(access_token='qa-token'))
     async def exercise():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://testserver') as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://localhost') as client:
             base = '/api/users/alice/workspace/agents'
             assert (await client.get(base)).status_code == 401
             assert (await client.post('/api/auth/token', json={'token': 'qa-token'})).status_code == 200
@@ -183,7 +183,7 @@ def test_http_retains_budget_stop_fields_and_hides_pending_guidance(backend):
         _guidance=["private-not-yet-delivered"], usage={"provider_request_count": 8})
     app = create_app(service=backend, auth_config=WebAuthConfig())
     async def exercise():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             response = await client.get(f"/api/users/alice/workspace/agents/{child.id}?source=web&session_id=scope")
             assert response.status_code == 200
             record = response.json()["task"]
@@ -236,7 +236,7 @@ def test_closed_parent_controls_are_scoped_and_never_expose_guidance_text(backen
 
     async def exercise():
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://testserver",
+            transport=httpx.ASGITransport(app=app), base_url="http://localhost",
         ) as client:
             detail_url = f"/api/users/alice/workspace/agents/{child.id}?source=web&session_id=scope"
             detail = await client.get(detail_url)

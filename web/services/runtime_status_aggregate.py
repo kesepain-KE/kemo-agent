@@ -381,8 +381,8 @@ def runtime_status(
         memory_updates = []
         store = MemoryStore(service.root, name, config)
         day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        weight_activity = store.weight_activity(day_start, day_start + timedelta(days=1))
-        for item in store.list_items():
+        items, weight_activity = store.maintenance_snapshot(day_start, day_start + timedelta(days=1))
+        for item in items:
             updated = _parse_datetime(item.get("updated_at"))
             activity = weight_activity.get(str(item.get("filename") or ""), {})
             applied = _parse_datetime(activity.get("applied_at"))

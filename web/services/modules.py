@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from web.service import WebRunService
 
 from datetime import datetime
+import logging
 import os
 from pathlib import Path, PurePosixPath
 import shutil
@@ -39,6 +40,7 @@ from web.constants import (
     _MESSAGE_LOG_LIMIT,
 )
 from web.errors import InvalidRequestError, NotFoundError, WebServiceError
+from web.services._io import restore_tombstone
 from web.services._paths import _flat_files, _reject_tree_links, _visible_children
 from run.modules.paths import module_path
 from web.services.module_workspace_actions import invoke_expand_action
@@ -317,11 +319,7 @@ class MessageExpandServiceMixin:
                     self.message_transport_remover(config.platform, name)
                 shutil.rmtree(tombstone)
             except Exception as exc:
-                if tombstone.exists() and not target.exists():
-                    try:
-                        os.replace(tombstone, target)
-                    except OSError:
-                        pass
+                restore_tombstone(tombstone, target)
                 raise WebServiceError(f"消息模块删除失败：{logical_name}") from exc
         try:
             store = LogStore(self.root)
@@ -330,8 +328,8 @@ class MessageExpandServiceMixin:
                 user=name,
             )
             store.delete_message_route_state(config.machine_id, user=name)
-        except Exception:
-            pass
+        except Exception as error:
+            logging.getLogger(__name__).warning("Message log cleanup failed (%s)", type(error).__name__)
         return {
             "user": name,
             "module": logical_name,
@@ -780,11 +778,7 @@ class MessageExpandServiceMixin:
                 os.replace(target, tombstone)
                 shutil.rmtree(tombstone)
             except OSError as exc:
-                if tombstone.exists() and not target.exists():
-                    try:
-                        os.replace(tombstone, target)
-                    except OSError:
-                        pass
+                restore_tombstone(tombstone, target)
                 raise WebServiceError(f"用户拓展删除失败：{logical_name}") from exc
         return {
             "user": name,

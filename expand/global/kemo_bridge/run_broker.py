@@ -56,7 +56,7 @@ class RunStore:
         self._lock = threading.RLock()
         self._connection = sqlite3.connect(path, check_same_thread=False)
         self._connection.row_factory = sqlite3.Row
-        with self._lock:
+        with self._lock, self._connection:
             self._connection.execute("PRAGMA journal_mode=WAL")
             self._connection.execute("PRAGMA synchronous=NORMAL")
             self._connection.execute("PRAGMA foreign_keys=ON")
@@ -116,9 +116,7 @@ class RunStore:
                 ).fetchall()
             ]
             self._delete_run_ids_locked(deferred)
-            self._connection.commit()
             self._prune_locked(now=now)
-            self._connection.commit()
 
     def close(self) -> None:
         with self._lock:
@@ -151,7 +149,7 @@ class RunStore:
         client_id = str(payload.get("client_id") or "").strip()
         if not run_id or not session_id:
             raise ValueError("run_id_and_session_id_required")
-        with self._lock:
+        with self._lock, self._connection:
             existing = self._connection.execute(
                 "SELECT * FROM app_runs WHERE run_id=?",
                 (run_id,),
@@ -180,7 +178,6 @@ class RunStore:
                     json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
                 ),
             )
-            self._connection.commit()
             return self.get(username, run_id), True
 
     def get(self, username: str, run_id: str) -> dict[str, Any]:
@@ -204,7 +201,7 @@ class RunStore:
             raise ValueError("invalid_run_status")
         now = int(time.time())
         finished_at = now if status in TERMINAL_STATUSES else 0
-        with self._lock:
+        with self._lock, self._connection:
             canonical = self._resolve_run_id_locked(username, run_id)
             cursor = self._connection.execute(
                 """UPDATE app_runs SET status=?,updated_at=?,finished_at=?,error=?
@@ -213,13 +210,12 @@ class RunStore:
             )
             if cursor.rowcount != 1:
                 raise KeyError(run_id)
-            self._connection.commit()
         return self.get(username, run_id)
 
     def append(self, username: str, run_id: str, data: str) -> StoredEvent:
         now = int(time.time())
         terminal = _terminal_status(data)
-        with self._lock:
+        with self._lock, self._connection:
             canonical = self._resolve_run_id_locked(username, run_id)
             row = self._connection.execute(
                 "SELECT username,last_event_id,status FROM app_runs WHERE run_id=?",
@@ -243,7 +239,6 @@ class RunStore:
                    WHERE run_id=?""",
                 (status, now, finished_at, event_id, error[:500], canonical),
             )
-            self._connection.commit()
         return StoredEvent(event_id, data, now)
 
     @contextmanager
@@ -334,15 +329,14 @@ class RunStore:
         return self._delete_run_ids_locked(list(dict.fromkeys(run_ids)))
 
     def prune(self, *, now: int | None = None) -> list[str]:
-        with self._lock:
+        with self._lock, self._connection:
             deleted = self._prune_locked(now=int(time.time()) if now is None else int(now))
-            self._connection.commit()
             return deleted
 
     def delete_session(self, username: str, session_id: str) -> list[str]:
         """Delete replay copies for terminal runs in one deleted conversation."""
 
-        with self._lock:
+        with self._lock, self._connection:
             self._connection.execute(
                 """UPDATE app_runs SET delete_when_terminal=1
                    WHERE username=? AND session_id=?
@@ -359,13 +353,12 @@ class RunStore:
                 ).fetchall()
             ]
             deleted = self._delete_run_ids_locked(run_ids)
-            self._connection.commit()
             return deleted
 
     def delete_user(self, username: str) -> list[str]:
         """Delete replay copies for every terminal run owned by one user."""
 
-        with self._lock:
+        with self._lock, self._connection:
             self._connection.execute(
                 """UPDATE app_runs SET delete_when_terminal=1
                    WHERE username=?
@@ -382,13 +375,12 @@ class RunStore:
                 ).fetchall()
             ]
             deleted = self._delete_run_ids_locked(run_ids)
-            self._connection.commit()
             return deleted
 
     def delete_if_requested(self, username: str, run_id: str) -> bool:
         """Finish a deferred conversation deletion after its active run ends."""
 
-        with self._lock:
+        with self._lock, self._connection:
             canonical = self._resolve_run_id_locked(username, run_id)
             row = self._connection.execute(
                 "SELECT status,delete_when_terminal FROM app_runs "
@@ -402,7 +394,6 @@ class RunStore:
             ):
                 return False
             self._delete_run_ids_locked([canonical])
-            self._connection.commit()
             return True
 
 

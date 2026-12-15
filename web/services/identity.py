@@ -12,7 +12,7 @@ from run.agents import discover_agents
 from store.runtime.bindings import manual_change
 from web.constants import _AGENT_NAME_RE
 from web.errors import InvalidRequestError, NotFoundError, WebServiceError
-from web.services._io import atomic_write as _atomic_write
+from web.services._io import atomic_write as _atomic_write, restore_tombstone
 from web.services._paths import (
     _agent_registration_value,
     _flat_files,
@@ -144,11 +144,7 @@ class IdentityServiceMixin:
                 os.replace(definition.directory, tombstone)
                 shutil.rmtree(tombstone)
             except OSError as exc:
-                if tombstone.exists() and not definition.directory.exists():
-                    try:
-                        os.replace(tombstone, definition.directory)
-                    except OSError:
-                        pass
+                restore_tombstone(tombstone, definition.directory)
                 raise WebServiceError(f"用户子代理删除失败：{agent_name}") from exc
         return {
             "user": name,

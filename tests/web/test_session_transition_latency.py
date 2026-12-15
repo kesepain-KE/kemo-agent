@@ -154,7 +154,7 @@ def test_slow_page_reads_do_not_block_creating_a_session(root, method, path):
             finished.set()
 
     async def check():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             slow_request = asyncio.create_task(client.get(path))
             try:
                 assert await asyncio.to_thread(started.wait, 6)
@@ -185,7 +185,7 @@ def test_deleting_a_session_does_not_block_unrelated_web_requests(root):
         return original_delete(*args, **kwargs)
 
     async def check():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             pending = asyncio.create_task(client.delete("/api/users/alice/sessions/old"))
             try:
                 assert await asyncio.to_thread(started.wait, 2)

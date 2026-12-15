@@ -70,7 +70,8 @@ def register_module_routes(app: FastAPI, backend: WebRunService) -> None:
             body.clear_secrets,
         )
 
-    @app.post("/api/users/{user}/expand/{scope}/{module_name}/panel/action")
+    @app.post("/api/users/{user}/module-workspaces/expand/{scope}/{module_name}/panel/action")
+    @app.post("/api/users/{user}/expand/{scope}/{module_name}/panel/action", deprecated=True)
     async def invoke_expand_panel_action(
         user: str,
         scope: str,

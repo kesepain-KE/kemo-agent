@@ -54,7 +54,7 @@ class WebMessageApiTests(unittest.TestCase):
 
         async def invoke():
             transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
                 return await client.request(method, url)
 
         return asyncio.run(invoke())

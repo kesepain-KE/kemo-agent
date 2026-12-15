@@ -94,7 +94,6 @@ _NULLABLE_MEMORY_FIELDS = {
     *(f"memory.tiers.{tier}.{field}" for tier in ("seven_days", "one_month", "half_year")
       for field in ("days", "upgrade_threshold", "next")),
     "memory.domain_rules.relation.upgrade_threshold",
-    "memory.domain_rules.state.upgrade_threshold",
 }
 
 
@@ -226,6 +225,14 @@ def validate_settings_patch(config: dict[str, Any], changes: dict[str, Any], *, 
             and (config.get("agents") or {}).get("max_active_context_tokens") == 0):
         raise ValueError("手动软上限必须大于 0")
     if "memory" in changes:
+        memory = changes["memory"]
+        if isinstance(memory, dict):
+            if str(memory.get("extraction_mode")).strip().casefold() == "on_commit" or "auto_extract_on_commit" in memory:
+                raise ValueError("on_commit 已废弃，请使用 background")
+            rules = memory.get("domain_rules")
+            state = rules.get("state") if isinstance(rules, dict) else None
+            if isinstance(state, dict) and "upgrade_threshold" in state:
+                raise ValueError("状态记忆不晋升，不能设置晋升阈值")
         memory_domain_rules(config)
         memory_extraction_mode(config)
         memory_extraction_input_tokens(config)
