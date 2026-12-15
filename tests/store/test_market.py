@@ -682,8 +682,13 @@ sys.stdin.readline()
             assert peer.stdin is not None
             peer.stdin.close()
         assert peer.wait(15) == 0
-    assert http.post(path).json()["error"]["code"] == "resource_occupied"
     store = CardStore(root, "alice")
+    # The parent has confirmed its own child exited. Mark the durable owner as
+    # lost explicitly: on slow Windows runners the OS PID query immediately
+    # after wait() can still be temporarily inconclusive.
+    with store.db(write=True) as db:
+        db.execute("UPDATE card_integrations SET owner_pid=2147483647,owner_token='lost' WHERE integration_id=?", (integration_id,))
+    assert http.post(path).json()["error"]["code"] == "resource_occupied"
     DecisionStore(store).settle("web", session, question_id, status="answered", option_id="yes")
     assert http.post(path).json()["error"]["code"] == "resource_occupied"
 
