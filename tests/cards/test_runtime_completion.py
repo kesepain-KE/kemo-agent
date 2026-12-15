@@ -278,7 +278,7 @@ def test_required_shell_waits_for_receipt_then_resumes_without_reexecution(root,
         finally:
             for job_id in job_ids:
                 _finish(root, "alice", job_id, exit_code=0, output_tail=["[stdout] complete"])
-        events = future.result(4)
+        events = future.result(EVENT_WAIT)
     assert events[-1].metadata["status"] == "completed"
     assert len(requests) == 4 and len(job_ids) == 2
     state = json.loads(text_from_content(requests[-1].input[-1].content).split("\n", 1)[1])["async_tasks"]
