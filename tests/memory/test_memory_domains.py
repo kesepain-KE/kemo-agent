@@ -100,6 +100,14 @@ def test_default_profile_and_domain_rules_are_independent_copies():
     assert memory_domain_rules(COMPANION)["relation"]["upgrade_threshold"] == 1
 
 
+def test_legacy_state_threshold_is_ignored_without_changing_expiry_or_source():
+    state = {"upgrade_threshold": 3, "refresh_expiry_on_update": False}
+    with pytest.warns(FutureWarning, match="状态记忆不晋升"):
+        rules = memory_domain_rules({"memory": {"domain_rules": {"state": state}}})
+    assert rules["state"] == {"upgrade_threshold": None, "refresh_expiry_on_update": False}
+    assert state["upgrade_threshold"] == 3
+
+
 def test_memory_prompts_preserve_thematic_personal_context():
     root = Path(__file__).resolve().parents[2]
     extraction = (root / "agents/self_improve/AGENT.md").read_text("utf-8")

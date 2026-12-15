@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 from pathlib import Path
 import threading
 from typing import Any, Callable
@@ -569,8 +570,8 @@ class RuntimeHost:
         if self.on_error is not None:
             try:
                 self.on_error(component, exc)
-            except Exception:
-                pass
+            except Exception as error:
+                logging.getLogger(__name__).warning("Runtime error callback failed (%s)", type(error).__name__)
 
     @staticmethod
     def _error_payload(exc: BaseException) -> dict[str, str]:

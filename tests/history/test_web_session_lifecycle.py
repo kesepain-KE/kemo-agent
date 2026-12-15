@@ -498,6 +498,28 @@ class LifecycleWorkerTests(unittest.TestCase):
             self.assertFalse(workers[0].is_alive())
         asyncio.run(check())
 
+    def test_queue_start_failure_still_closes_queue_and_joins_workers(self):
+        service = WebRunService(self.root)
+        directory = service.market.state.directory
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "market.sqlite3").touch()
+        app = create_app(root=self.root, service=service)
+        previous = set(threading.enumerate())
+
+        async def check():
+            async with app.router.lifespan_context(app):
+                self.fail("startup should fail before accepting requests")
+
+        with (
+            patch.object(service.market.queue, "start", side_effect=RuntimeError("queue unavailable")),
+            patch.object(service.market.queue, "close") as close,
+            self.assertRaisesRegex(RuntimeError, "queue unavailable"),
+        ):
+            asyncio.run(check())
+        close.assert_called_once_with()
+        self.assertFalse([t for t in threading.enumerate() if t not in previous
+                          and t.name in {"web-empty-session-cleanup", "decision-recovery"}])
+
     def test_app_lifespan_runs_one_delayed_startup_pass(self):
         service = WebRunService(self.root)
         service.startup_inspection_delay_seconds = 0

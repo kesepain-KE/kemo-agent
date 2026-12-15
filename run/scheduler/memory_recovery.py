@@ -12,7 +12,7 @@ def recover_pending_memory(scheduler, user):
     if mode == "disabled":
         return result
     statuses = {"queued", "failed", "processing"}
-    if mode in {"background", "on_commit"}:
+    if mode == "background":
         statuses.add("pending")
     claim = claim_pending_memory(scheduler.root, user,
                                  input_tokens=memory_extraction_input_tokens(config), statuses=statuses)

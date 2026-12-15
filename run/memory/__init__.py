@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import threading
 import unicodedata
+import warnings
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,7 +13,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from run.memory.sqlite import SqliteMemoryStore
-from run.memory.store import MEMORY_DB_SCHEMA_VERSION
+from run.memory.store import MEMORY_DB_SCHEMA_VERSION, memory_storage_status as memory_storage_status
 from run.memory.fulltext import search_batch as search_fulltext_batch
 
 
@@ -26,7 +27,7 @@ DEFAULT_DOMAIN_RULES = {
     "state": {"upgrade_threshold": None, "refresh_expiry_on_update": True},
 }
 MEMORY_EXTRACTION_MODES = frozenset(
-    {"disabled", "compression_only", "background", "on_commit"}
+    {"disabled", "compression_only", "background"}
 )
 DEFAULT_EXTRACTION_INPUT_TOKENS = 12000
 DEFAULT_EXTRACTION_MAX_CANDIDATES_PER_BATCH = 30
@@ -139,12 +140,13 @@ def memory_extraction_mode(config: dict[str, Any]) -> str:
         raise MemoryConfigError("memory 必须是对象")
     raw_mode = raw_memory.get("extraction_mode")
     if raw_mode is None:
-        return (
-            "on_commit"
-            if raw_memory.get("auto_extract_on_commit") is True
-            else "compression_only"
-        )
+        if raw_memory.get("auto_extract_on_commit") is not True:
+            return "compression_only"
+        raw_mode = "on_commit"
     mode = str(raw_mode).strip().casefold()
+    if mode == "on_commit":
+        warnings.warn("on_commit 已废弃，按 background 处理；请改用 memory.extraction_mode", FutureWarning, stacklevel=2)
+        return "background"
     if mode not in MEMORY_EXTRACTION_MODES:
         allowed = ", ".join(sorted(MEMORY_EXTRACTION_MODES))
         raise MemoryConfigError(f"memory.extraction_mode 只允许 {allowed}")
@@ -181,6 +183,9 @@ def memory_domain_rules(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
             raise MemoryConfigError(
                 f"memory.domain_rules.{name}.upgrade_threshold 必须是非负整数或 null"
             )
+    if rules["state"]["upgrade_threshold"] is not None:
+        warnings.warn("状态记忆不晋升，已忽略 state.upgrade_threshold", FutureWarning, stacklevel=2)
+        rules["state"]["upgrade_threshold"] = None
     if type(rules["state"]["refresh_expiry_on_update"]) is not bool:
         raise MemoryConfigError("memory.domain_rules.state.refresh_expiry_on_update 必须是 bool")
     return rules if profile == "companion" else {}

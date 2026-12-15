@@ -104,10 +104,9 @@ class MemoryLifecycleTests(unittest.TestCase):
 
     def test_extraction_mode_resolves_explicit_and_legacy_configuration(self) -> None:
         self.assertEqual(memory_extraction_mode({"memory": {}}), "compression_only")
-        self.assertEqual(
-            memory_extraction_mode({"memory": {"auto_extract_on_commit": True}}),
-            "on_commit",
-        )
+        for legacy in ({"auto_extract_on_commit": True}, {"extraction_mode": "on_commit"}):
+            with self.assertWarnsRegex(FutureWarning, "background"):
+                self.assertEqual(memory_extraction_mode({"memory": legacy}), "background")
         self.assertEqual(
             memory_extraction_mode({"memory": {"auto_extract_on_commit": False}}),
             "compression_only",

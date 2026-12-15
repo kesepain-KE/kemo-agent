@@ -10,6 +10,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
+from stat import S_ISREG
 import threading
 from typing import Iterator
 
@@ -298,10 +299,18 @@ def connection(
 
 
 @contextmanager
-def inspect_database(root: Path, user: str) -> Iterator[sqlite3.Connection | None]:
+def inspect_database(root: Path, user: str, *, strict_path: bool = False) -> Iterator[sqlite3.Connection | None]:
     """Read an existing memory database without creating or migrating it."""
     path = database_path(root, user)
-    if not path.is_file():
+    if strict_path:
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            yield None
+            return
+        if not (S_ISREG(mode) or S_ISREG(path.stat().st_mode)):
+            raise OSError("记忆库路径不是普通文件")
+    elif not path.is_file():
         yield None
         return
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
@@ -309,6 +318,24 @@ def inspect_database(root: Path, user: str) -> Iterator[sqlite3.Connection | Non
         db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
         yield db
+
+
+def memory_storage_status(root: Path, user: str) -> dict[str, int | str | None]:
+    target = MEMORY_DB_SCHEMA_VERSION
+    unavailable: dict[str, int | str | None] = {
+        "target_schema": target, "current_schema": None, "state": "unavailable",
+    }
+    try:
+        with inspect_database(root, user, strict_path=True) as db:
+            if db is None:
+                return {"target_schema": target, "current_schema": None, "state": "uninitialized"}
+            row = db.execute("SELECT value FROM memory_meta WHERE key='schema_version'").fetchone()
+            value = str(row[0]) if row is not None else ""
+            if value.isascii() and value.isdecimal() and (current := int(value)) > 0:
+                return {"target_schema": target, "current_schema": current, "state": "ready"}
+    except (OSError, sqlite3.Error, ValueError):
+        return unavailable
+    return unavailable
 
 
 def prepare_memory_v4(path: Path) -> Path:

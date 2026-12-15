@@ -158,7 +158,7 @@ async def _check_web_preview_and_confirmation(root, pair):
     backend = WebRunService(root)
     path = "/api/users/alice/memory/replacements"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(service=backend)),
-                                 base_url="http://test") as client:
+                                 base_url="http://localhost") as client:
         preview = await client.get(path + "/preview", params={"older_ref": OLD_REF, "newer_ref": NEW_REF})
         assert preview.status_code == 200, preview.text
         assert preview.headers["Cache-Control"] == "private, no-store"

@@ -17,7 +17,7 @@ import sqlite3
 from typing import Any
 
 from run.memory.sources import HistorySourceBatch, register_sources, registered_cards
-from run.memory.store import connection, database_path
+from run.memory.store import connection, database_path, inspect_database
 from run.memory.sqlite_support import (
     content_hash as _hash,
     entry_from_row as _entry_from_row,
@@ -571,13 +571,30 @@ class CandidateStoreMixin:
 
     def weight_activity(self, start: datetime, end: datetime) -> dict[str, dict[str, Any]]:
         """Actual increments applied in a processing interval, excluding creation."""
+        with inspect_database(self.root, self.user) as database:
+            if database is None:
+                return {}
+            return self._weight_activity(database, start, end)
+
+    @staticmethod
+    def _weight_activity(database: sqlite3.Connection, start: datetime, end: datetime) -> dict[str, dict[str, Any]]:
         api = _memory_api()
-        with connection(self.root, self.user) as database:
-            rows = database.execute(
-                """SELECT f.filename, MAX(e.created_at) AS applied_at, COUNT(*) AS increments
-                   FROM memory_weight_events e JOIN memory_fragments f ON f.id=e.fragment_id
-                   WHERE e.reason != 'creation' AND e.created_at >= ? AND e.created_at < ?
-                   GROUP BY f.id""", (api.iso(start), api.iso(end)),
-            ).fetchall()
+        rows = database.execute(
+            """SELECT f.filename, MAX(e.created_at) AS applied_at, COUNT(*) AS increments
+               FROM memory_weight_events e JOIN memory_fragments f ON f.id=e.fragment_id
+               WHERE e.reason != 'creation' AND e.created_at >= ? AND e.created_at < ?
+               GROUP BY f.id""", (api.iso(start), api.iso(end)),
+        ).fetchall()
         return {row["filename"]: {"applied_at": row["applied_at"], "increments": row["increments"]}
-                for row in rows}
+            for row in rows}
+
+    def maintenance_snapshot(self, start: datetime, end: datetime) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+        from run.memory.store import inspect_database
+
+        with inspect_database(self.root, self.user, strict_path=True) as database:
+            if database is None:
+                return [], {}
+            rows = database.execute(
+                "SELECT filename, tier, weight, content_updated_at AS updated_at FROM memory_fragments"
+            )
+            return [dict(row) for row in rows], self._weight_activity(database, start, end)

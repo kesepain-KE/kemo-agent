@@ -681,7 +681,8 @@ class CronStore:
                 for path in paths:
                     try:
                         tasks.append(self._load(path, include_runtime=False))
-                    except (CronError, CronValidationError):
+                    except (CronError, CronValidationError) as error:
+                        logging.getLogger(__name__).warning("Skipping unreadable cron definition (%s)", type(error).__name__)
                         continue
                 return tasks
 

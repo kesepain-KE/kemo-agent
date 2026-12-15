@@ -79,7 +79,7 @@ companion 不以 durable=true 或长期稳定门槛拒绝 relation/state，fact 
 - 可接纳证据下界为本档位 creation 日期，没有该登记时用进入档位日；更早的乱序证据保守跳过。生命周期仍以实际入库/晋升时间计算。
 - `last_weight_date` 只表示最大已加权证据日期；乱序证据不使其倒退。普通晋升清除旧档位日锁，早于新档位进入日的证据不能再次加分；拆分子片维持继承的 tier_entered_at 下界。
 - 旧目标必须绑定本次完整 `search_many` 回执的 memory_ref 与正文哈希；reinforce 不改正文，revise 才写新正文；旧 upsert 兼容转换并同样校验。
-- on_commit 和后台恢复统一按用户证据及 RAW seq 范围计算批次幂等 ID；replayed=true 仅为回执重放。返回 weighted / daily_locked / content_updated / weight_skipped，区分加分、锁定与跳过。
+- 后台提取与恢复统一按用户证据及 RAW seq 范围计算批次幂等 ID；replayed=true 仅为回执重放。返回 weighted / daily_locked / content_updated / weight_skipped，区分加分、锁定与跳过。
 - Web 日锁由宿主返回 Shanghai 日期和 weight_locked_today；weighted_today 排除 creation。维护列表按事件处理时间纳入纯加权，不把补提取证据日误当作处理日。
 - 进入新档位后 weight 归零，重新计算该档位的固定到期时间。
 - 永久记忆不记录权重。
@@ -116,7 +116,7 @@ companion 不以 durable=true 或长期稳定门槛拒绝 relation/state，fact 
 
 ## 数据与执行边界
 
-- `memory.extraction_mode` 控制可认领的 RAW 范围；默认 `compression_only` 在会话关闭或 VIEW 压缩成功后排队，`background` 也允许 Maintenance 领取 pending RAW。兼容值 `on_commit` 当前与 `background` 一样只允许后台领取，不会在请求线程同步提取。
+- `memory.extraction_mode` 控制可认领的 RAW 范围；默认 `compression_only` 在会话关闭或 VIEW 压缩成功后排队，`background` 也允许 Maintenance 领取 pending RAW。旧 `on_commit` 和未设置模式时的 `auto_extract_on_commit: true` 在读取时告警并映射到 `background`，不在请求线程同步提取；新配置不要写入旧值。状态记忆只可配置更新时是否续期，不按权重晋升。
 - 后台向 `self_improve` 只传安全过滤的用户正文、引导正文与助手最终正文（排除临时/重试残片与已撤回整合）；create/revise/forget 只收用户原话，助手只可 reinforce 检索绑定的已有事实，且需宿主关联到同整合的明确用户背书；推理、工具结果和 important 不作来源。
 - 权重口径是“不同日期出现次数”，事件保存 user/assistant/manual/historical_migration 来源，用户/助手共用日锁，单纯复述注入记忆不得加权。
 - 输入按 `memory.extraction_input_tokens` 的 DeepSeek token 预算组织同一整合；超长正文无损分页保留 seq/card_id/偏移，后续答案页附带有界 context_only 用户背景；满页继续整理未返回主题；实际候选批次上限不变，超限进入共用 memory_work_items 待办。源提取和候选全部完成后才推进历史游标；饱和无进展时失败关闭。

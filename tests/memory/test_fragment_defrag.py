@@ -162,7 +162,7 @@ def test_merge_requires_boolean_confirmation_over_http(root, duplicates):
     async def check():
         path = "/api/users/alice/memory"
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(service=WebRunService(root))),
-                                     base_url="http://test") as client:
+                                     base_url="http://localhost") as client:
             report = await client.post(path + "/duplicates/scan")
             assert report.status_code == 200
             assert report.json()["pairs"] == [{"keep_ref": KEEP, "duplicate_ref": DUP}]
