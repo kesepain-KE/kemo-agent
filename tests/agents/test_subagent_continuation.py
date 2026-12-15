@@ -298,7 +298,9 @@ def timed_out_task(workspace):
     write_plugin(root)
     provider = Provider([[call()], {**OUTPUT, "status": "partial"}])
     scheduler, coordinator, ownership, task_id = start(root, config, provider)
-    scheduler.wait(task_id, 5, source="web", session_id="scope")
+    # This fixture establishes a checkpoint, not a scheduling latency contract.
+    # Slow Windows runners need room for startup, the tool and timeout cleanup.
+    scheduler.wait(task_id, 30, source="web", session_id="scope")
     return root, config, provider, scheduler, coordinator, ownership, task_id
 
 
