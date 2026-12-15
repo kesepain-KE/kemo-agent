@@ -33,7 +33,7 @@ def publishable(name: str, *, user_plugins: tuple[str, ...] = ()) -> bool:
     if preserved_seed(name):
         return True
     parts = Path(name).parts
-    if parts[0] == 'store' and parts[:2] != ('store', 'runtime'):
+    if parts[0] == 'store' and parts[:2] != ('store', 'runtime') and name != 'store/README.md':
         return False
     if parts[0] not in DIRECTORIES and name not in ROOT_FILES:
         return False
