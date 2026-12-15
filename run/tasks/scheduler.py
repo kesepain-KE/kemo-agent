@@ -7,6 +7,7 @@ performed by a normal main-agent Run so the active plan injection is used.
 
 from __future__ import annotations
 
+import logging
 import threading
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -195,5 +196,5 @@ class TaskPlanScheduler:
         if self.on_error is not None:
             try:
                 self.on_error(component, exc)
-            except Exception:
-                pass
+            except Exception as error:
+                logging.getLogger(__name__).warning("Plan error callback failed (%s)", type(error).__name__)

@@ -154,7 +154,7 @@ def market_app(tmp_path, monkeypatch):
     monkeypatch.setattr(queue, "get_agent_scheduler", scheduler)
     app = create_app(root=tmp_path)
     try:
-        with TestClient(app, client=("127.0.0.1", 51111)) as http:
+        with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 51111)) as http:
             yield http, app.state.web_service.market, provider
     finally:
         provider.gate.set()
@@ -364,7 +364,7 @@ def test_reference_admission_pins_live_run_and_rejects_stale_intent(host, monkey
         market.state.root, event_source=functools.partial(iter_request_events, provider_factory=lambda _: ChatProvider(),
                                                          tool_registry_factory=lambda *_: ToolRegistry({})),
     )
-    with TestClient(create_app(service=service), client=("127.0.0.1", 51112)) as chat:
+    with TestClient(create_app(service=service), base_url="http://localhost", client=("127.0.0.1", 51112)) as chat:
         request = {"user": "alice", "session_id": "package-chat", "run_id": "run_package_reference",
                    "prompt": "请整理笔记", "capability_references": [draft, draft]}
         assert chat.post("/api/chat", json={**request, "user": "bob"}).status_code == 409
@@ -1516,7 +1516,7 @@ def test_queued_definition_change_blocks_and_interrupted_writes_are_not_replayed
     assert wait_task(http, second)["status"] == "blocked"
     market.queue.close()
     reopened = create_app(root=market.state.root)
-    with TestClient(reopened, client=("127.0.0.1", 51111)) as resumed:
+    with TestClient(reopened, base_url="http://localhost", client=("127.0.0.1", 51111)) as resumed:
         result = wait_task(resumed, pending)
         assert result["status"] == "interrupted_unknown"
         assert not result["can_retry"]
@@ -1527,7 +1527,7 @@ def test_queued_definition_change_blocks_and_interrupted_writes_are_not_replayed
 def test_backup_authentication_and_web_body_bounds(host):
     http, market, _, _ = host
     protected = create_app(root=market.state.root, auth_config=WebAuthConfig(access_token="market-test-token"))
-    with TestClient(protected, client=("127.0.0.1", 51111)) as private:
+    with TestClient(protected, base_url="http://localhost", client=("127.0.0.1", 51111)) as private:
         assert private.get(ALICE + "/sources").status_code == 401
         ok(private.post("/api/auth/token", json={"token": "market-test-token"}))
         assert private.get(ALICE + "/sources").headers["cache-control"] == "private, no-store"
