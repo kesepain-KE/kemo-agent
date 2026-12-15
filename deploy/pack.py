@@ -12,14 +12,16 @@ import zipfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.append(str(ROOT))
 from core.common import DeployError, digest, json_bytes, no_links, read_json, relative, version
 from core.policy import preserved_seed, protected, user_plugin_directories
 from core.yamllite import loads, dumps
 from core.source import parse_archive
 from license_assets import check_release_files
+from web.web_build import OUTPUTS, require_official, verify
 from vendor_fd import EXECUTABLES as FD_EXECUTABLES, REQUIRED as FD_FILES
 
-ROOT = Path(__file__).resolve().parent.parent
 DIRECTORIES = {'run', 'provider', 'plugins', 'agents', 'config', 'cron', 'message', 'knowledge', 'expand', 'sense', 'skills', 'template', 'tests', 'update', 'web', 'deploy', 'store'}
 ROOT_FILES = {'version.json', 'cli.py', 'events.py', 'setup.py', 'update.py', 'requirements.txt', 'requirements-dev.txt', 'agents.md', 'kemo.yaml.example', 'LICENSE', 'kemo-agent.ico', 'kemo-agent.jpg', 'kemo-web-UI.png', 'readme.md', 'README.md', 'README_EN.md', 'restart.py', 'start_web.py', 'user_create.py'}
 
@@ -95,6 +97,7 @@ def main(argv=None):
     parser.add_argument('--repo', type=Path, default=ROOT)
     parser.add_argument('--out', type=Path, default=ROOT / 'deploy/artifacts')
     parser.add_argument('--include-untracked', action='store_true', help='Explicit development-only inclusion; publish from a committed checkout by default')
+    parser.add_argument('--official', action='store_true', help='Enforce clean main or a matching main tag also during dry-run')
     parser.add_argument('--check-release', action='store_true',
                         help='Validate the selected release tree and report pending license reviews without writing a bundle')
     args = parser.parse_args(argv)
@@ -108,7 +111,13 @@ def main(argv=None):
         dist = root / 'web/frontend/dist'
         if not (dist / 'index.html').is_file():
             raise DeployError('Build Web first: npm ci && npm run build in web/frontend')
-        names.update(p.relative_to(root).as_posix() for p in dist.rglob('*') if p.is_file())
+        manifest = verify(root, release=True)
+        if args.official or not (args.check_release or args.include_untracked):
+            if args.include_untracked:
+                raise DeployError('Official packaging cannot include untracked files')
+            require_official(root, manifest)
+        for folder in OUTPUTS:
+            names.update(p.relative_to(root).as_posix() for p in (root / folder).rglob('*') if p.is_file())
         user_plugins = user_plugin_directories(root)
         files = {}
         for name in sorted(names):
@@ -140,7 +149,7 @@ def main(argv=None):
         if missing := sorted(FD_FILES - files.keys()):
             raise DeployError('Missing fd dependency files in release: ' + ', '.join(missing)
                               + '. Run python deploy/vendor_fd.py and include the files in Git.')
-        pending = check_release_files(files, release_version, verify_only=args.check_release)
+        pending = check_release_files(files, release_version, verify_only=args.check_release and not args.official)
         if args.check_release:
             print('Release license inputs match the source snapshot and built frontend.')
             if pending:

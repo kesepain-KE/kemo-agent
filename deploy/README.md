@@ -2,10 +2,10 @@
 
 此目录包含部署器、测试、打包工具和四种渠道入口。**不导入主框架，不改动主框架文件；只有部署器本身零第三方依赖，应用运行依赖仍须安装。**
 
-> 当前主框架稳定版本 **2.2.0（源码定档）**，配套网关为 **2.1.0**，知识图谱基线为 **1.6.0**。本页远程命令仅在
+> 当前主框架稳定版本 **2.3.0（源码定档）**，配套网关为 **2.3.0**，知识图谱基线为 **1.6.0**。本页远程命令仅在
 > 安装脚本及对应 Release/npm/GHCR 产物发布后可用；Git push 不会自动发布这些资产。
 > 中英文快速开始分别见 `../readme.md`、`../README_EN.md`，日常命令与渠道选择见
-> `../knowledge/global/release/deployment-and-release.md`。旧版的本地验收包不能改名充当 2.2.0，须重新构建打包。
+> `../knowledge/global/release/deployment-and-release.md`。旧版的本地验收包不能改名充当 2.3.0，须重新构建打包。
 
 ## 1. 发布合同：一个版本、一份应用包
 
@@ -49,15 +49,18 @@ Release 尚未发布时，远程安装会明确失败，不把“缺包”误报
 
 ## 2. 开发和发布打包
 
-先按项目流程完成前端生产构建，再在仓库根目录运行：
+前端使用 Node.js 22.13 及以上、Python 和 npm，唯一依赖锁为 `web/frontend/package-lock.json`。在仓库根目录执行：
 
 ```powershell
-python -B deploy/pack.py
+npm --prefix web/frontend ci
+npm --prefix web/frontend run build
+python -B deploy/pack.py --check-release
 ```
 
-默认只选择 Git 跟踪的交付文件，额外加入前端 `dist`。首次开发时，部署器尚未
-纳入 Git，可以显式传入 `--include-untracked` 做本地验收；正式发布应从经过
-审核、已提交的工作树打包。打包器读取工作树内容，**不保证它与 HEAD 一致**。
+主站与四个模块界面先构建到独立暂存目录。通过 UI 检查且构建输入未改变后再逐个切换，切换异常时恢复旧目录。失败的暂存目录保留供排查。
+`web/frontend/dist/build-manifest.json` 记录源码和锁文件摘要、产物哈希、Node 版本、构建时间、渠道、分支、提交及基线 SHA。打包前核对输入、文件清单与当前提交，不能只用旧的 `index.html` 判定已构建。
+
+正式发布只接受干净的 `main`，或在 `origin/main` 历史内且与当前版本匹配的标签检出。先获取完整历史和最新的 `origin/main`，再执行 `python -B deploy/pack.py --check-release --official`。通过后，`python -B deploy/pack.py` 才会写包。开发分支允许同版本号，不具备正式发布资格；未跟踪源码仅用 `--check-release --include-untracked` 做本地预检，不与 `--official` 混用。预检不写包，也不代表已完成安装验证。
 
 ### 第三方许可快照
 
@@ -149,8 +152,8 @@ npm 命名空间、GHCR 权限、镜像标签和 Release 资产由发布者管�
 需要 Python 3.10+；Linux 发行版还须提供可用的 `venv`/`ensurepip`。
 
 ```powershell
-python deploy/deploy.py install windows --source "D:\packages\kemo-agent-release-2.2.0.zip" --install-root "D:\apps\kemo-agent" --yes
-python deploy/deploy.py update --platform windows --source "D:\packages\kemo-agent-release-2.2.0.zip" --install-root "D:\apps\kemo-agent" --dry-run
+python deploy/deploy.py install windows --source "D:\packages\kemo-agent-release-2.3.0.zip" --install-root "D:\apps\kemo-agent" --yes
+python deploy/deploy.py update --platform windows --source "D:\packages\kemo-agent-release-2.3.0.zip" --install-root "D:\apps\kemo-agent" --dry-run
 ```
 
 Windows 默认安装根为 `%USERPROFILE%\.kemo-agent`；Linux 和 npm 为
@@ -336,12 +339,12 @@ requirements 存在版本范围，因此这不是依赖可复现锁定方案。
 
 ## 7. 验证
 
-2.2.0 定档的当前版本、四个组件、CLI、前端 package/lock 和文档需同时通过版本门禁。
+2.3.0 定档的当前版本、四个组件、CLI、前端 package/lock 和文档需同时通过版本门禁。
 `deploy/npm/package.json` 仍为无独立版本的 private 模板；实际 npm、Release 和 Docker 构建上下文
 由 `pack.py` 从根版本生成，不手工改模板号、不重命名旧包。
 
 ```sh
-python .github/scripts/check_versions.py --tag v2.2.0
+python .github/scripts/check_versions.py --tag v2.3.0
 python -m pytest tests/deploy -q
 # 兼容仅在 deploy 子系统中运行的旧入口：
 python -B -m unittest discover -s deploy/tests -v
@@ -352,10 +355,14 @@ node --check deploy/npm/bin/kemo.cjs
 包含：本地首装/升级、数据保留、配置合并、版本漂移、降级拒绝、ZIP 校验、只读
 dry-run、锁冲突、异常回滚、子进程强制退出后恢复、成功备份保留数量。
 
-完整本机定档验收：
+在仓库根目录复核源码和打包输入（先按第 2 节构建）：
 
 ```powershell
-python "开发临时目录/release_check.py" --timeout 3600 --report "tmp/release-check-2.2.0.json"
+python -B .github/scripts/check_versions.py
+python -B .github/scripts/check_repository_hygiene.py
+python -B .github/scripts/check_agents_manual.py
+python -B -m pytest -q tests/deploy
+python -B deploy/pack.py --check-release
 ```
 
 构建后分发验收除原有安装链路外，还检查通用子代理、

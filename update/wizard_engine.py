@@ -150,6 +150,8 @@ def check_preconditions(plan: UpdatePlan) -> None:
             raise UpdateError(f"Web 构建产物路径不是目录：{dist}")
         if not (plan.source / "web/frontend/package.json").is_file():
             raise UpdateError("目标源码缺少 Web 前端构建配置。")
+        if not (plan.source / "web/frontend/package-lock.json").is_file():
+            raise UpdateError("目标源码缺少 Web 前端 package-lock.json。")
         if not _resolve_npm_command():
             raise UpdateError("未找到 npm，无法构建 Web 前端；请先安装 Node.js/npm。")
     if plan.refresh_deps and not (plan.source / "requirements.txt").is_file():

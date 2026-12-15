@@ -262,9 +262,8 @@ def _execute(
         if plan.build_web:
             with _stage(receipt, 3, "构建 Web 前端"):
                 receipt.dependencies_started = True
-                written.append("web/frontend/dist/")
-                if not (root / "web/frontend/package-lock.json").is_file():
-                    written.append("web/frontend/package-lock.json")
+                from web.web_build import OUTPUTS
+                written.extend(OUTPUTS)
                 build_web_frontend(root=root, dry_run=False)
         else:
             wizard.show_stage(StageUpdate(3, "构建 Web 前端", "skipped"))

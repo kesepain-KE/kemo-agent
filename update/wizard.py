@@ -65,8 +65,7 @@ def show_plan(plan: UpdatePlan) -> None:
             print(f"  配置阻断：{issue}")
     steps = []
     if plan.build_web:
-        install = "ci" if (plan.source / "web/frontend/package-lock.json").is_file() else "install"
-        steps.append(f"npm {install} + npm run build")
+        steps.append("npm ci + npm run build")
     if plan.refresh_deps:
         steps.append("刷新 Python 依赖")
     print("  构建与依赖：" + ("；".join(steps) if steps else "不执行"))

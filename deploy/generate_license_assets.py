@@ -266,7 +266,7 @@ def vendored_inventory(installed: Path):
 
     katex = installed / 'node_modules/katex'
     katex_version = read_json(katex / 'package.json')['version']
-    if katex_version != '0.16.47':
+    if katex_version != '0.19.1':
         raise DeployError('Review font license evidence for this KaTeX version')
     fonts = sorted(file for file in (ROOT / DIST / 'assets').glob('KaTeX*')
                    if file.suffix in ('.ttf', '.woff', '.woff2'))

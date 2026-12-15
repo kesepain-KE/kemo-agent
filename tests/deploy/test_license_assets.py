@@ -149,7 +149,18 @@ def test_pack_writes_identical_release_bytes_for_all_channels_only_when_reviewed
         target = root / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(body)
+    from web.web_build import MANIFEST, OUTPUTS, build_identity, inputs, outputs
+    (root / 'web/web_build.py').write_text('# build fixture')
+    for folder in OUTPUTS[:-1]:
+        target = root / folder / 'index.html'
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text('<!doctype html>')
     subprocess.run(['git', 'init', '-q', str(root)], check=True)
+    subprocess.run(['git', '-C', str(root), '-c', 'user.name=Local fixture', '-c', 'user.email=fixture@example.invalid',
+                    'commit', '-q', '--allow-empty', '--no-gpg-sign', '-m', 'Fixture baseline'], check=True)
+    (root / MANIFEST).write_bytes(json_bytes({
+        'schema_version': 1, **inputs(root), 'files': outputs(root), **build_identity(root),
+    }))
     args = ['--repo', str(root), '--out', str(out), '--include-untracked']
     assert pack_main([*args, '--check-release']) == 0
     assert not out.exists()

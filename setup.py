@@ -171,25 +171,28 @@ def _build_web(assume_yes: bool) -> bool:
         _ok("前端目录不存在，跳过 Web 构建")
         return True
 
-    dist_dir = web_dir / "dist"
-    if dist_dir.is_dir() and any(dist_dir.iterdir()):
-        _ok("web/frontend/dist 已存在，跳过构建")
-        return True
+    from web.web_build import verify
 
+    if not (web_dir / "package-lock.json").is_file():
+        _fail("前端缺少 package-lock.json，请恢复源码锁文件")
+        return False
+    try:
+        verify(ROOT)
+    except (OSError, ValueError) as exc:
+        _warn(f"Web 产物需要重新构建：{exc}")
+    else:
+        _ok("Web 主站和模块资源与源码一致，跳过构建")
+        return True
     npm = _resolve_npm()
     if not npm:
-        if dist_dir.is_dir() and any(dist_dir.iterdir()):
-            _ok("未找到 npm，但 dist 已存在，跳过")
-            return True
-        _warn("未找到 npm。请安装 Node.js 后手动构建：")
-        print(f"    cd {web_dir}")
-        print("    npm install && npm run build")
-        return True
-
-    _ok(f"npm: {npm}")
-    if not _run([npm, "install"], cwd=web_dir):
+        _fail("找不到 npm：请安装 Node.js 22.13+ 后重新执行安装")
         return False
-    if not _run([npm, "run", "build"], cwd=web_dir):
+    if not _run([npm, "ci"], cwd=web_dir) or not _run([npm, "run", "build"], cwd=web_dir):
+        return False
+    try:
+        verify(ROOT)
+    except (OSError, ValueError) as exc:
+        _fail(f"Web 产物校验失败：{exc}")
         return False
     _ok("Web 前端构建完成")
     return True
@@ -263,6 +266,9 @@ def main(argv: list[str] | None = None) -> int:
     print("  ═" + "═" * 48)
     print("      kemo-agent 部署向导")
     print("  ═" + "═" * 48)
+
+    if args.skip_web:
+        print("  注意：--skip-web 跳过前端构建与产物校验，不能作为发布验收。")
 
     steps = [
         ("Python 环境", _check_python),

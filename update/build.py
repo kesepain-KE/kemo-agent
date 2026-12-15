@@ -14,11 +14,12 @@ def build_web_frontend(*, root: Path = ROOT, dry_run: bool) -> None:
     package_json = web_dir / "package.json"
     if not package_json.is_file():
         raise UpdateError(f"未找到前端构建配置: {package_json}")
-    install_command = "ci" if (web_dir / "package-lock.json").is_file() else "install"
+    if not (web_dir / "package-lock.json").is_file():
+        raise UpdateError("前端缺少 package-lock.json，不能执行 npm ci")
     if dry_run:
         print(
             f"[dry-run] 将在 {web_dir} 执行 "
-            f"npm {install_command} && npm run build"
+            "npm ci && npm run build"
         )
         return
     npm_command = _resolve_npm_command()
@@ -28,11 +29,13 @@ def build_web_frontend(*, root: Path = ROOT, dry_run: bool) -> None:
             "请安装 Node.js，然后重新执行更新。"
         )
     print(green("正在构建 Web 前端..."))
-    run([npm_command, install_command], cwd=web_dir)
+    run([npm_command, "ci"], cwd=web_dir)
     run([npm_command, "run", "build"], cwd=web_dir)
-    dist_dir = web_dir / "dist"
-    if not dist_dir.is_dir() or not any(dist_dir.iterdir()):
-        raise UpdateError("Web 前端构建失败：web/frontend/dist 为空")
+    from web.web_build import verify
+    try:
+        verify(root)
+    except (OSError, ValueError) as exc:
+        raise UpdateError(f"Web 构建产物校验失败：{exc}") from exc
     print(green("Web 前端已构建"))
 
 

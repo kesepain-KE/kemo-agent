@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import signal
@@ -27,6 +28,9 @@ from run.config import load_kemo_yaml, project_root
 from run.infra import install_terminal_capture, restore_terminal_capture
 from run.scheduler import build_host
 from run.config import ensure_user, list_users, user_template_dir
+from update._utils import UpdateError, compare_versions, write_json_atomic
+from update.constants import MODULES
+from update.manifest import load_local_version_document, validate_version_document
 from web.auth import WebAuthConfig, WebAuthConfigError
 
 
@@ -39,12 +43,9 @@ _RUNTIME_WEB_ENDPOINT_ENV = "KEMO_AGENT_WEB_BASE_URL"
 # ── 版本信息 ──────────────────────────────────────────────────────
 
 def _read_version_json(root: Path) -> dict | None:
-    path = root / "version.json"
-    if not path.is_file():
-        return None
     try:
-        return json.loads(path.read_text("utf-8"))
-    except (OSError, json.JSONDecodeError):
+        return load_local_version_document(root=root)
+    except UpdateError:
         return None
 
 
@@ -68,9 +69,9 @@ def _print_banner(root: Path) -> None:
             ver = info.get("version", "?")
             cnt = info.get("count")
             extra = ""
-            if cnt is not None:
+            if type(cnt) is int:
                 extra = f" {cnt} items" if cnt > 0 else " (empty)"
-            line = f"  {name:<18s} {ver:<10s}{extra}"
+            line = f"  {name:<18s} {ver!s:<10s}{extra}"
             print(f"│{line:<46s}│")
     print(f"└{BAR}┘")
 
@@ -91,29 +92,35 @@ def _cache_path(root: Path) -> Path:
     return root / "tmp" / "version-check-cache.json"
 
 
+def _valid_remote(data: Any) -> bool:
+    if not isinstance(data, dict):
+        return False
+    try:
+        validate_version_document(data, "远程")
+    except UpdateError:
+        return False
+    return True
+
+
 def _read_cache(root: Path) -> dict | None:
     path = _cache_path(root)
     if not path.is_file():
         return None
     try:
         data = json.loads(path.read_text("utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return None
     if not isinstance(data, dict):
         return None
-    cached_at = data.get("cached_at", 0)
-    if not isinstance(cached_at, (int, float)):
+    cached_at = data.get("cached_at")
+    if not isinstance(cached_at, (int, float)) or not 0 <= time.time() - cached_at < _CACHE_TTL:
         return None
-    if time.time() - cached_at > _CACHE_TTL:
-        return None
-    return data.get("remote")
+    remote = data.get("remote")
+    return remote if _valid_remote(remote) else None
 
 
 def _write_cache(root: Path, remote_data: dict) -> None:
-    path = _cache_path(root)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    cache = {"cached_at": time.time(), "remote": remote_data}
-    path.write_text(json.dumps(cache, ensure_ascii=False), "utf-8")
+    write_json_atomic(_cache_path(root), {"cached_at": time.time(), "remote": remote_data})
 
 
 def _build_opener(timeout: float) -> urllib.request.OpenerDirector:
@@ -131,7 +138,6 @@ def _build_opener(timeout: float) -> urllib.request.OpenerDirector:
 def _fetch_remote(timeout: float) -> dict | None:
     """Try each mirror URL in order, return parsed JSON or None."""
     opener = _build_opener(timeout)
-    last_error: str | None = None
     for url in _VERSION_URLS:
         try:
             req = urllib.request.Request(
@@ -140,13 +146,11 @@ def _fetch_remote(timeout: float) -> dict | None:
             )
             with opener.open(req, timeout=timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-            if isinstance(data, dict):
-                return data
-        except Exception as exc:
-            last_error = str(exc)
+        except (OSError, ValueError, http.client.HTTPException):
             continue
-    if last_error:
-        print("  (版本检查: 所有镜像源均失败)", file=sys.stderr)
+        if _valid_remote(data):
+            return data
+    print("  (版本检查: 未取得有效的远程版本清单)", file=sys.stderr)
     return None
 
 
@@ -156,48 +160,42 @@ def _check_version(root: Path, *, timeout: float = 5.0) -> str | None:
     if local_data is None:
         return None
 
-    # 先读缓存
     remote_data = _read_cache(root)
     if remote_data is None:
         remote_data = _fetch_remote(timeout)
-        if remote_data is not None:
-            _write_cache(root, remote_data)
-        else:
-            return None  # 网络不通静默跳过
-
-    def _cmp(a: str, b: str) -> int:
+        if remote_data is None:
+            return None
         try:
-            pa = tuple(int(x) for x in str(a).strip().split("."))
-            pb = tuple(int(x) for x in str(b).strip().split("."))
-        except ValueError:
-            return 0
-        if pa < pb:
-            return -1
-        if pa > pb:
-            return 1
-        return 0
+            _write_cache(root, remote_data)
+        except OSError as exc:
+            print(f"  (版本检查: 缓存写入失败，{type(exc).__name__})", file=sys.stderr)
 
-    local_ver = str(local_data.get("version", ""))
-    remote_ver = str(remote_data.get("version", ""))
-    local_comp = local_data.get("components", {})
-    remote_comp = remote_data.get("components", {})
-
-    outdated: list[str] = []
-    for name in ("core", "agents", "plugins", "web"):
-        lv = str(local_comp.get(name, {}).get("version", ""))
-        rv = str(remote_comp.get(name, {}).get("version", ""))
-        if lv and rv and _cmp(lv, rv) < 0:
+    local_ver, remote_ver = local_data["version"], remote_data["version"]
+    overall = compare_versions(local_ver, remote_ver)
+    ahead = overall > 0
+    outdated = []
+    for name in MODULES:
+        lv = local_data["components"][name]["version"]
+        rv = remote_data["components"][name]["version"]
+        comparison = compare_versions(lv, rv)
+        if comparison < 0:
             outdated.append(f"{name} ({lv}→{rv})")
+        elif comparison > 0:
+            ahead = True
 
-    if not outdated and _cmp(local_ver, remote_ver) >= 0:
-        return f"✅ 已是最新版本 ({local_ver})"
+    if not outdated and overall >= 0:
+        return f"本地版本较新 ({local_ver})" if ahead else f"✅ 已是最新版本 ({local_ver})"
 
-    if not outdated:
-        return None
-
-    lines = [f"⚠ 发现更新: {local_ver} → {remote_ver}"]
-    lines.append(f"  更新板块: {', '.join(outdated)}")
-    lines.append("  运行 python update.py 更新")
+    lines = [f"⚠ 发现更新: {local_ver} → {remote_ver}" if overall < 0 else "⚠ 发现板块更新"]
+    if outdated:
+        lines.append(f"  更新板块: {', '.join(outdated)}")
+    python = "python" if os.name == "nt" else "python3"
+    if (root / ".kemo-install.json").exists():
+        lines.append("  请通过原安装渠道更新。")
+    elif ahead:
+        lines.append(f"  部分本地版本较新，不能整包降级。请先运行 {python} update.py --check")
+    else:
+        lines.append(f"  运行 {python} update.py 更新")
     return "\n".join(lines)
 
 
@@ -207,8 +205,8 @@ def _version_check_thread(root: Path) -> None:
         hint = _check_version(root, timeout=5.0)
         if hint:
             print(hint)
-    except Exception:
-        pass  # 任何异常都不影响启动
+    except Exception as exc:
+        print(f"  (版本检查失败: {type(exc).__name__})", file=sys.stderr)
 
 # ------------------------------------------------------------------------------------------
 # 帮手
@@ -394,7 +392,7 @@ def _run_main(
     try:
         web_host = _resolve_web_host(args.host)
         base_port = _resolve_web_port(args.port)
-        auth_config = WebAuthConfig.from_env()
+        auth_config = WebAuthConfig.from_env(root=root)
         from web.auth import validate_web_bind
         validate_web_bind(web_host, auth_config)
     except (ValueError, WebAuthConfigError) as exc:

@@ -52,6 +52,7 @@ def installation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path,
     write(source, "cron/scheduler.py", "# updated source\n")
     write(source, "cron/task_cron_system/sentinel.json", '{"time": "09:00"}')
     write(source, "web/frontend/package.json", '{"scripts": {"build": "node build.js"}}')
+    write(source, "web/frontend/package-lock.json", "{}")
     write(source, "web/frontend/build.js", "// new source")
     monkeypatch.setattr(cli, "_load_remote_for_run", lambda *args, **kwargs: (version("2.2.1"), source))
     monkeypatch.setattr(cli, "_print_platform_warning", Mock())
@@ -240,6 +241,7 @@ def test_failed_build_restores_actual_source_config_and_dist_before_migration(in
     write(root, "runtime/web.log", "local log")
     write(root, "operator-note.txt", "unmanaged notes")
     write(root, "web/frontend/dist/index.html", "old dist")
+    write(root, "expand/global/kemo_bridge/ui/dist/index.html", "old bridge")
     write(root, "cron/task_cron_system/sentinel.json", '{"time": "08:00", "status": "disabled"}')
     write(root, "expand/global/kemo_gateway_status/module.yaml", "name: old\ninput_open: true\n")
     write(root, "expand/global/kemo_graph/data/kemo_graph_status.json", '{"preview": "old"}')
@@ -260,6 +262,7 @@ def test_failed_build_restores_actual_source_config_and_dist_before_migration(in
         assert not (root / "expand/global/kemo_graph/data/kemo_graph_status.json").exists()
         write(root, "web/frontend/dist/index.html", "broken dist")
         write(root, "web/frontend/dist/broken.js", "partial output")
+        write(root, "expand/global/kemo_bridge/ui/dist/partial.js", "partial bridge")
         write(root, "web/frontend/package-lock.json", "{}")
         raise UpdateError("injected frontend build failure")
 

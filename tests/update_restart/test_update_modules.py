@@ -400,6 +400,7 @@ class UpdateModuleTests(unittest.TestCase):
             root = Path(temporary)
             web_dir = root / "web" / "frontend"
             write_json(web_dir / "package.json", {"name": "web"})
+            write_json(web_dir / "package-lock.json", {})
             write(web_dir / "dist" / "index.html", "stale")
             with (
                 mock.patch.object(build_update, "_resolve_npm_command", return_value=None),

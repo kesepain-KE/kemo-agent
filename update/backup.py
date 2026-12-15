@@ -89,10 +89,11 @@ def restore_backup(
     if not backup_dir.is_dir():
         raise FileNotFoundError(f"备份不存在: {backup_dir}")
     if written_paths is not None:
+        from web.web_build import OUTPUTS
         for name in reversed(dict.fromkeys(written_paths)):
             source, target = backup_dir / name, root / name
             regular_path(root, target)
-            if name == "web/frontend/dist/":
+            if name in OUTPUTS:
                 if source.is_dir():
                     sync_directory(source, target, delete=True)
                 elif target.is_dir():

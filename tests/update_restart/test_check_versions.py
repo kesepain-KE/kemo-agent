@@ -42,8 +42,10 @@ def run_check(
 def build_release_tree(root: Path, version: str = "1.2.7") -> None:
     """Create a minimal repository layout that satisfies every base check."""
     (root / "version.json").write_text(
-        '{"version": "%s", "components": {"core": {"version": "%s"}}}'
-        % (version, version),
+        json.dumps({
+            "version": version,
+            "components": {name: {"version": version} for name in ("core", "agents", "plugins", "web")},
+        }),
         encoding="utf-8",
     )
     frontend = root / "web" / "frontend"
