@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import { expect, it } from 'vitest'
-import { KemoIcon, ReferenceIcon } from './ReferenceIcon'
+import { KemoIcon, ReferenceIcon } from '../components/KemoIcon'
 import { icon } from './icons.js'
 
 it('uses the same local artwork and motion parts in React and the reference pages', () => {

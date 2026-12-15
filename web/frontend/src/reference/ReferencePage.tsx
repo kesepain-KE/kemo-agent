@@ -1,23 +1,29 @@
 import { t as tr, useLanguage } from '../i18n'
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate, useOutletContext } from 'react-router-dom'
 import * as api from '../api/client'
 import type { ShellOutletContext } from '../components/appShellTypes'
+import { CronEditorDialog } from '../components/CronEditorDialog'
 import { DocumentMarkdown } from '../components/DocumentMarkdown'
 import { ModulePanel } from '../components/ModulePanel'
-import { RuntimeCongestion } from '../components/RuntimeCongestion'
-import type { KnowledgeDocumentSummary, ModulePanelDefinition, ModulePanelResponse, ModulePanelValue, ExpandScope, RuntimeStatusResponse, TasksResponse } from '../types/api'
-import { KnowledgeFilePreview } from './KnowledgeFilePreview'
-import { disposeReferencePage, renderReferencePage, toast } from './runtime.js'
+import { AgentsView, SkillsView } from './CatalogView'
+import { MemoryView } from './MemoryView'
+import { setContext } from './shared.js'
+import { TaskViews } from './TaskViews'
+import { TaskHeader } from './TaskHeader'
+import { StatusView } from './StatusView'
+import type { ModulePanelDefinition, ModulePanelResponse, ModulePanelValue, ExpandScope, TasksResponse } from '../types/api'
+import { KnowledgeView } from './KnowledgeView'
+import { disposeReferencePage, renderSection, toast } from './runtime.js'
 
 type PageData = Record<string, any>
 
 /** 按路由读取真实库存，不加载样例数据，也不为了首屏读取全部用户资源。 */
-export async function loadReferenceData(route: string, user: string, sessionId: string): Promise<PageData> {
+export async function loadReferenceData(route: string, user: string, sessionId: string, signal?: AbortSignal): Promise<PageData> {
   switch (route) {
-    case '/agents': return { agents: await api.getAgents(user) }
+    case '/agents': return { agents: await api.getAgents(user, signal) }
     case '/skills': return { skills: await api.getSkills(user) }
     case '/knowledge': return { knowledge: await api.getKnowledge(user) }
     case '/memory': {
@@ -28,7 +34,7 @@ export async function loadReferenceData(route: string, user: string, sessionId: 
       } }
     }
     case '/tasks': {
-      const tasks = await api.getTasks(user, sessionId)
+      const tasks = await api.getTasks(user, sessionId, signal)
       // 不把系统维护任务的执行记录混入用户任务记录。record_id 老数据可能为空。
       tasks.executions = tasks.executions.filter(item => item.kind !== 'cron' || item.user_defined !== false)
         .map((item, index) => ({ ...item, record_id: item.record_id || `${item.kind}:${item.task_id}:${item.updated_at}:${index}` }))
@@ -36,60 +42,10 @@ export async function loadReferenceData(route: string, user: string, sessionId: 
     }
     case '/sense': return { sense: await api.getSense(user) }
     case '/expand': return { expand: await api.getExpands(user) }
-    case '/runtime': {
-      const [agents, messages, expand] = await Promise.all([api.getAgents(user), api.getMessageStatus(user), api.getExpands(user)])
-      return { agents, messages, expand }
-    }
     default: throw new Error(`未注册的业务页面：${route}`)
   }
 }
 
-function useRuntimeSection(user: string, sessionId: string, sections: string[], active = true) {
-  return useQuery({
-    queryKey: ['runtime-status', user, sessionId, sections.join(',')],
-    queryFn: ({ signal }) => api.getRuntimeStatus(user, sessionId, sections, signal),
-    enabled: Boolean(user) && active,
-    refetchInterval: 30_000,
-    refetchOnWindowFocus: false,
-  })
-}
-
-function included(data: RuntimeStatusResponse | undefined, section: string) {
-  return data?.included_sections?.includes(section) ? data : undefined
-}
-
-function useRuntimeView(user: string, sessionId: string, tab: string) {
-  const apiRead = useRuntimeSection(user, sessionId, ['api'])
-  const maintenance = useRuntimeSection(user, sessionId, ['maintenance'])
-  const prompt = useRuntimeSection(user, sessionId, ['summary', 'prompt'], tab === 'prompt')
-  const tokens = useRuntimeSection(user, sessionId, ['tokens'], tab === 'tokens')
-  const external = useRuntimeSection(user, sessionId, ['external'], tab === 'external')
-  const provider = included(apiRead.data, 'api')?.api
-  const readCapabilities = Boolean(user && tab === 'api' && provider?.type === 'kemo' && provider.configured)
-  const capabilities = useQuery({
-    queryKey: ['runtime-status', user, sessionId, 'capabilities', provider?.model, provider?.base_url],
-    queryFn: ({ signal }) => api.getKemoModelCapabilities(user, provider!.model, false, signal),
-    enabled: readCapabilities,
-    refetchInterval: 30_000,
-    refetchOnWindowFocus: false,
-  })
-  const reads = new Map([['api', apiRead], ['maintenance', maintenance], ['prompt', prompt], ['tokens', tokens], ['external', external]])
-  const detail = reads.get(tab)
-  return {
-    tab, provider,
-    context: included(prompt.data, 'summary')?.context,
-    routes: included(external.data, 'external')?.message_routes.summary,
-    maintenance: included(maintenance.data, 'maintenance')?.system_cron,
-    maintenancePending: maintenance.isPending,
-    maintenanceError: maintenance.error?.message,
-    runtime: included(detail?.data, tab),
-    detailPending: detail?.isPending,
-    detailError: detail?.error?.message,
-    capability: readCapabilities ? capabilities.data?.capabilities : undefined,
-    capabilityPending: readCapabilities && capabilities.isPending,
-    capabilityError: readCapabilities ? capabilities.error?.message : undefined,
-  }
-}
 
 function EmbeddedPanel({ user, kind, name, scope, initial, panelError, refresh }: {
   user: string; kind: 'sense' | 'expand'; name: string; scope: ExpandScope;
@@ -132,7 +88,14 @@ function EmbeddedPanel({ user, kind, name, scope, initial, panelError, refresh }
     })} />
 }
 
-/** 原样例 DOM 的 React 组合根；协议组件仍由生产版安全渲染器负责。 */
+// 局部编辑器可在抽屉或正文中移动；离开文档后仅卸载该位置的 portal。
+class ReferenceSlot extends HTMLElement {
+  onChange?: (connected: boolean) => void
+  connectedCallback() { this.onChange?.(true) }
+  disconnectedCallback() { this.onChange?.(false) }
+}
+if (!customElements.get('kemo-reference-slot')) customElements.define('kemo-reference-slot', ReferenceSlot)
+
 export function ReferencePage() {
   const language = useLanguage()
   const { user, sessionId, chatRunning, sessions } = useOutletContext<ShellOutletContext>()
@@ -140,23 +103,29 @@ export function ReferencePage() {
   const navigate = useNavigate()
   const client = useQueryClient()
   const hostRef = useRef<HTMLDivElement>(null)
+  const sectionRef = useRef<HTMLDivElement>(null)
+  const [portals, setPortals] = useState<Map<HTMLElement, React.ReactPortal>>(new Map())
   const route = location.pathname
   const isStatus = route === '/status'
   const params = Object.fromEntries(new URLSearchParams(location.search))
   const viewState = useMemo(() => ({}), [route, user, sessionId, location.search])
-  const [selectedTab, setSelectedTab] = useState<{ viewState: object; tab: string }>()
-  const statusTab = selectedTab?.viewState === viewState ? selectedTab.tab : params.tab ?? ''
-  const status = useRuntimeView(isStatus ? user : '', sessionId, statusTab)
-  const renderRef = useRef<{ active: boolean; busy: boolean; updateStatus?: (view: typeof status) => void } | null>(null)
+  const legacy = ['/sense', '/expand'].includes(route)
+  const [selected, setSelected] = useState<{ viewState: object; tab: string }>()
+  const tab = selected?.viewState === viewState ? selected.tab : ['cron', 'exec'].includes(params.tab) ? params.tab : 'plans'
+  const [cronEditor, setCronEditor] = useState<{ viewState: object; taskId?: string; reenable: boolean }>()
+  const [cronDetailRevision, setCronDetailRevision] = useState(0)
+  const closeCronEditor = useCallback(() => setCronEditor(undefined), [])
+  const refreshCronDetail = useCallback(() => setCronDetailRevision(revision => revision + 1), [])
+  const renderRef = useRef<{ active: boolean; busy: boolean } | null>(null)
   const forceRefreshRef = useRef(false)
   const queryKey = ['reference-page', route, user, route === '/tasks' ? sessionId : '']
   const pageQuery = useQuery({
     queryKey,
-    queryFn: () => {
+    queryFn: context => {
       const previous = client.getQueryData<PageData>(queryKey)
-      if (previous && !forceRefreshRef.current && (renderRef.current?.busy || document.querySelector('.overlay') ||
+      if (legacy && previous && !forceRefreshRef.current && (renderRef.current?.busy || document.querySelector('.overlay:not([data-reference-independent])') ||
         hostRef.current?.contains(document.activeElement) && document.activeElement?.matches('input,textarea,select'))) return previous
-      return loadReferenceData(route, user, sessionId)
+      return loadReferenceData(route, user, sessionId, context.signal)
     },
     enabled: Boolean(user) && !isStatus,
     staleTime: 0,
@@ -172,34 +141,20 @@ export function ReferencePage() {
       return false
     },
   })
-  useEffect(() => {
-    if ((!isStatus && !pageQuery.data) || !hostRef.current) return
+  const snapshot = legacy ? pageQuery.data : Boolean(pageQuery.data)
+  useLayoutEffect(() => {
     const host = hostRef.current
-    const roots: Array<{ root: Root; node: HTMLElement; mounted: boolean; disposed: boolean }> = []
+    const section = sectionRef.current
+    if (!pageQuery.data || !host || !section || isStatus) return
     const cleanups: Array<() => void> = []
     const ctx: any = {
       user, sessionId, running: chatRunning, params, viewState, active: true, busy: false, host,
-      selectStatusTab: (tab: string) => setSelectedTab({ viewState, tab }),
       registerCleanup: (cleanup: () => void) => cleanups.push(cleanup),
       navigate: (path: string, extra: Record<string, string> = {}) => {
         const query = new URLSearchParams({ user, ...(sessionId ? { session: sessionId } : {}), ...extra })
         navigate(`${path}?${query}`)
       },
-      navigatePlan: async (plan: any) => {
-        if (chatRunning) throw new Error('请先结束当前运行，再切换计划会话')
-        if ((plan.source || 'web') !== 'web' || !plan.session_id) throw new Error('此计划必须在其原来源渠道执行')
-        const owner = sessions?.find(item => item.session_id === plan.session_id)
-        if (!owner) throw new Error('计划所属会话已清理或不可用，不能为孤立计划创建新会话')
-        if (ctx.active) ctx.navigate('/chat', { session: plan.session_id, plan_id: plan.plan_id })
-      },
       refresh: async () => {
-        if (isStatus) {
-          await Promise.all([
-            client.refetchQueries({ queryKey: ['runtime-status', user, sessionId], type: 'active' }, { throwOnError: true }),
-            ctx.refreshLogs?.(),
-          ])
-          return
-        }
         forceRefreshRef.current = true
         try {
           const result = await pageQuery.refetch()
@@ -208,70 +163,84 @@ export function ReferencePage() {
         await Promise.all(['overview', 'tasks', 'knowledge', 'skills', 'sense', 'expands', 'memory', 'agents', 'message-status']
           .map(key => client.invalidateQueries({ queryKey: [key, user] })))
       },
-      restoreSwitches: () => { void pageQuery.refetch() },
+      restoreSwitches: legacy ? () => { void pageQuery.refetch() } : undefined,
     }
     const mount = (content: React.ReactNode) => {
-      const node = document.createElement('div')
-      const root = createRoot(node)
-      const entry = { root, node, mounted: false, disposed: false }
-      roots.push(entry)
-      queueMicrotask(() => { if (ctx.active && !entry.disposed) root.render(content) })
+      const node = document.createElement('kemo-reference-slot') as ReferenceSlot
+      node.style.display = 'block'
+      node.onChange = connected => {
+        if (!ctx.active) return
+        setPortals(previous => {
+          const next = new Map(previous)
+          if (connected) next.set(node, createPortal(content, node))
+          else next.delete(node)
+          return next
+        })
+      }
       return node
     }
-    ctx.mountCongestion = () => mount(
-      <QueryClientProvider client={client}><RuntimeCongestion user={user} sessionId={sessionId} /></QueryClientProvider>)
-    ctx.mountKnowledgePreview = (document: KnowledgeDocumentSummary, onClose: () => void, onEdit?: () => void) =>
-      mount(<KnowledgeFilePreview document={document} user={user} onClose={onClose} onEdit={onEdit} />)
     ctx.mountMarkdown = (content: string, options: { readOnly?: boolean } = {}) => mount(<DocumentMarkdown content={content} onWidgetAction={options.readOnly ? undefined : action => {
       if (action.type === 'copy') void import('../utils/clipboard').then(({ copyText }) => copyText(action.text))
       else ctx.navigate('/chat', { prompt: action.text }) // 业务文档动作只回填，不自动发起运行。
     }} />)
     ctx.mountPanel = (panel: ModulePanelDefinition | null, options: any) => {
-      // Provider 与缓存上下文不能依赖原型的自绘表单或任意 HTML。
-      return mount(<QueryClientProvider client={client}>
-          <EmbeddedPanel user={user} kind={options.kind || 'expand'} name={options.name}
-            scope={options.scope || 'global'} initial={panel} panelError={options.panelError} refresh={ctx.refresh} />
-        </QueryClientProvider>)
+      return mount(<EmbeddedPanel user={user} kind={options.kind || 'expand'} name={options.name}
+        scope={options.scope || 'global'} initial={panel} panelError={options.panelError} refresh={ctx.refresh} />)
     }
-    try {
-      host.replaceChildren(renderReferencePage(route, ctx, pageQuery.data ?? {}))
-    } catch (error) {
-      const alert = document.createElement('div')
-      alert.className = 'banner banner-danger'; alert.setAttribute('role', 'alert')
-      alert.textContent = `页面渲染失败：${error instanceof Error ? error.message : String(error)}`
-      host.replaceChildren(alert)
-      console.error(error)
+    setContext(ctx)
+    if (legacy) {
+      try {
+        section.append(renderSection(route, ctx, pageQuery.data))
+      } catch (error) {
+        const alert = document.createElement('div')
+        alert.className = 'banner banner-danger'; alert.setAttribute('role', 'alert')
+        alert.textContent = `页面渲染失败：${error instanceof Error ? error.message : String(error)}`
+        section.append(alert)
+        console.error(error)
+      }
     }
     renderRef.current = ctx
-    // 当本地标签/预览切换移除 DOM 时，及时卸载其 React 桥接组件。
-    const observer = new MutationObserver(() => {
-      for (const entry of roots) {
-        if (entry.disposed) continue
-        if (entry.mounted && !entry.node.isConnected) {
-          entry.disposed = true
-          queueMicrotask(() => entry.root.unmount())
-        } else if (entry.node.isConnected) entry.mounted = true
-      }
-    })
-    observer.observe(document.body, { childList: true, subtree: true })
-    roots.forEach(entry => { entry.mounted = entry.node.isConnected })
     return () => {
-      disposeReferencePage(ctx); cleanups.forEach(cleanup => cleanup()); observer.disconnect(); renderRef.current = null
-      const remaining = roots.filter(entry => !entry.disposed)
-      remaining.forEach(entry => { entry.disposed = true })
-      queueMicrotask(() => remaining.forEach(entry => entry.root.unmount()))
-      host.replaceChildren()
+      disposeReferencePage(ctx)
+      cleanups.forEach(cleanup => cleanup())
+      renderRef.current = null
+      if (legacy) section.textContent = ''
+      setPortals(previous => previous.size ? new Map() : previous)
     }
-  }, [isStatus, pageQuery.data, route, user, sessionId, location.search, client, navigate, viewState, language])
-  useEffect(() => { renderRef.current?.updateStatus?.(status) })
+  }, [isStatus, tab, snapshot, route, user, sessionId, location.search, client, navigate, viewState, language])
 
   if (!user) return <div className="empty"><div className="empty-title">{tr("请先选择用户")}</div></div>
-  if (!isStatus && pageQuery.isLoading) return <div className="reference-loading" role="status"><span className="spinner" />{tr("正在读取真实数据…")}</div>
+  if (isStatus) return <StatusView key={JSON.stringify([user, sessionId, location.search])} user={user} sessionId={sessionId} initialTab={params.tab} />
+  if (pageQuery.isLoading) return <div className="reference-loading" role="status"><span className="spinner" />{tr("正在读取真实数据…")}</div>
   if (pageQuery.isError && !pageQuery.data) return <div className="page"><div className="page-inner"><div className="banner banner-danger" role="alert">
     {pageQuery.error instanceof Error ? pageQuery.error.message : tr('读取失败')}
     <button className="btn btn-outline" onClick={() => void pageQuery.refetch()}>{tr("重试")}</button>
   </div></div></div>
   return <>{pageQuery.isError && <div className="banner banner-warning" role="alert">{tr("刷新失败，当前显示上次成功读取的数据。")}<button onClick={() => void pageQuery.refetch()}>{tr("重试")}</button></div>}
-    <div key={isStatus ? JSON.stringify([user, sessionId]) : route} className="reference-page-host" ref={hostRef} />
+    <div key={JSON.stringify([route, user, sessionId, location.search])} className="reference-page-host" ref={hostRef}>
+      <div className={route === '/knowledge' ? 'page knowledge-page' : 'page'}><div className="page-inner wide">
+        {route === '/tasks' && pageQuery.data && <TaskHeader tasks={pageQuery.data.tasks} tab={tab}
+          select={next => setSelected({ viewState, tab: next })} create={() => setCronEditor({ viewState, reenable: false })}
+          refresh={() => void pageQuery.refetch()} />}
+        {pageQuery.data && route === '/agents' && <AgentsView user={user} data={pageQuery.data.agents} />}
+        {pageQuery.data && route === '/skills' && <SkillsView user={user} data={pageQuery.data.skills} />}
+        {pageQuery.data && route === '/knowledge' && <KnowledgeView user={user} data={pageQuery.data.knowledge} />}
+        {pageQuery.data && route === '/memory' && <MemoryView user={user} initial={params.tier} data={pageQuery.data.memory} important={pageQuery.data.important} />}
+        {pageQuery.data && route === '/tasks' && <TaskViews user={user} tasks={pageQuery.data.tasks} tab={tab} running={Boolean(chatRunning)}
+          revision={cronDetailRevision} edit={(taskId, reenable = false) => setCronEditor({ viewState, taskId, reenable })}
+          enter={plan => {
+            if (chatRunning) return toast(tr('请先结束当前运行，再切换计划会话'), { kind: 'error' })
+            if ((plan.source || 'web') !== 'web' || !plan.session_id) return toast(tr('此计划必须在其原来源渠道执行'), { kind: 'error' })
+            if (!sessions?.some(item => item.session_id === plan.session_id)) return toast(tr('计划所属会话已清理或不可用，不能为孤立计划创建新会话'), { kind: 'error' })
+            navigate('/chat?' + new URLSearchParams({ user, session: plan.session_id, plan_id: plan.plan_id }))
+          }} />}
+        <div ref={sectionRef} style={{ display: 'contents' }} />
+      </div></div>
+    </div>
+    {Array.from(portals.values())}
+    {route === '/tasks' && cronEditor && cronEditor.viewState === viewState && <CronEditorDialog
+      key={JSON.stringify([user, sessionId, cronEditor.taskId, cronEditor.reenable])}
+      user={user} taskId={cronEditor.taskId} reenable={cronEditor.reenable}
+      onClose={closeCronEditor} onSaved={refreshCronDetail} />}
   </>
 }

@@ -6,7 +6,7 @@ import { getAgentTask, getAgentTasks } from '../api/workspace'
 import { openWorkspaceAgentTask, openWorkspaceAgents } from '../store/workspace'
 import { t, useLanguage } from '../i18n'
 import { ToolCallCard } from './RunEventCards'
-import { agentStatus } from './workspace/AgentTasks'
+import { agentStatus } from './workspace/agentStatus'
 import styles from './workspace/Workspace.module.css'
 
 export function agentTaskId(value: unknown, depth = 0): string | undefined {

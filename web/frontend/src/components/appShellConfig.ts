@@ -53,6 +53,8 @@ export const slashCommands = [
   { command: '/exit 或 /quit', description: '退出 CLI 交互模式' },
 ]
 
+export const memberPages = new Set(['/chat', '/tasks', '/memory', '/files'])
+
 export const navGroups = [
   {
     label: '核心工作区',
@@ -101,7 +103,6 @@ export const pageTitles: Record<string, string> = {
   '/files': '文件空间',
   '/messages': '外部消息',
   '/status': '运行诊断',
-  '/runtime': '运行模块',
   '/profile': '身份与人格',
   '/settings': '配置',
 }

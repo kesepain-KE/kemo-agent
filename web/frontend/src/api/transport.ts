@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { describeError } from '../i18n/errors'
 import { validateApiResponse } from './contracts'
 import type { RunEvent } from '../types/api'
 
@@ -12,8 +13,9 @@ export class ApiError extends Error {
     message: string,
     public readonly status: number,
     public readonly code = 'request_failed',
+    public readonly requestId = '',
   ) {
-    super(message)
+    super(describeError(code, message) + (requestId ? ' [' + requestId + ']' : ''))
   }
 }
 
@@ -24,24 +26,29 @@ const apiErrorSchema = z.object({
   }),
 })
 
+export async function responseError(response: Response, label = '请求失败') {
+  let payload: z.infer<typeof apiErrorSchema> | undefined
+  try {
+    const parsed = apiErrorSchema.safeParse(await response.json())
+    payload = parsed.success ? parsed.data : undefined
+  } catch {
+    payload = undefined
+  }
+  return new ApiError(
+    payload?.error?.message || `${label}（${response.status}）`,
+    response.status,
+    payload?.error?.code,
+    response.status >= 500 ? response.headers.get('X-Request-Id') || '' : '',
+  )
+}
+
 export async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${apiBase}${path}`, {
     credentials: 'same-origin',
     ...init,
   })
   if (!response.ok) {
-    let payload: z.infer<typeof apiErrorSchema> | undefined
-    try {
-      const parsed = apiErrorSchema.safeParse(await response.json())
-      payload = parsed.success ? parsed.data : undefined
-    } catch {
-      payload = undefined
-    }
-    const error = new ApiError(
-      payload?.error?.message || `请求失败（${response.status}）`,
-      response.status,
-      payload?.error?.code,
-    )
+    const error = await responseError(response)
     if (
       response.status === 401
       && error.code === 'authentication_required'

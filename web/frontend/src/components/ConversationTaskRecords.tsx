@@ -5,7 +5,7 @@ import { getAgentTasks, getShellJobs, type AgentTask, type ShellJob } from '../a
 import { t, useLanguage } from '../i18n'
 import { openWorkspaceAgentTask, openWorkspaceJob } from '../store/workspace'
 import { formatDateTime } from './ModuleUi'
-import { agentStatus } from './workspace/AgentTasks'
+import { agentStatus } from './workspace/agentStatus'
 import styles from './ConversationFilesPopover.module.css'
 
 const BATCH = 6

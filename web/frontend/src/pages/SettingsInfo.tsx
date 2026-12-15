@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { t as tr } from '../i18n'
-import { KemoIcon } from '../reference/ReferenceIcon'
+import { KemoIcon } from '../components/KemoIcon'
 
 export function InfoPortrait({ src, alt, avatar = false }: { src: string; alt: string; avatar?: boolean }) {
   return <img

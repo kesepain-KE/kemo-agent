@@ -1,3 +1,4 @@
+import { describeError } from '../i18n/errors'
 import type { QueryClient } from '@tanstack/react-query'
 import { ApiError, commandPlan, retryPlanStep, streamChat, withdrawIntegration } from '../api/client'
 import { refreshSessionSummary } from '../api/sessionSummary'
@@ -310,7 +311,7 @@ return async (
               : undefined
             setRunErrorNoticeFor(targetUser, activeSession, {
               id: eventId('run-error'),
-              message: `最终错误：${String(event.error?.message || failure?.message || '智能体运行失败')}`,
+              message: tr('最终错误：{message}', { message: describeError(event.error?.code ?? failure?.code, String(event.error?.message || failure?.message || tr('智能体运行失败'))) }),
             })
           } else {
             setRunErrorNoticeFor(targetUser, activeSession, null)
@@ -329,7 +330,7 @@ return async (
           setRunRetryNoticeFor(targetUser, activeSession, null)
           setRunErrorNoticeFor(targetUser, activeSession, {
             id: eventId('run-error'),
-            message: `最终错误：${String(event.error?.message || '智能体运行失败')}`,
+            message: tr('最终错误：{message}', { message: describeError(event.error?.code, String(event.error?.message || tr('智能体运行失败'))) }),
           })
           playFailureSoundOnce(runId, event)
           submittedUploadsRef.current.delete(runId)
@@ -374,10 +375,10 @@ return async (
     refreshOverview()
   } catch (error) {
     deltaBatcher.flush()
-    if (references.length && error instanceof ApiError && error.status === 409) {
+    if (error instanceof ApiError && (error.code === 'credential_in_chat' || (references.length && error.status === 409))) {
       updateChatRunItems(user, activeSession, (current: ChatItem[]) => current.filter(item => item.id !== userMessageId))
       setRunErrorNoticeFor(targetUser, activeSession, { id: eventId('run-error'), message: error.message })
-      void queryClient.invalidateQueries({ queryKey: packageReferencesKey(targetUser) })
+      if (references.length) void queryClient.invalidateQueries({ queryKey: packageReferencesKey(targetUser) })
       if (!options.preserveDraft) {
         const store = useChatDraftStore.getState()
         const current = store.drafts[finalDraftKey] ?? EMPTY_CHAT_DRAFT
@@ -618,7 +619,7 @@ const executePlan = async (plan: PlanSummary) => {
             const failure = event.metadata?.failure && typeof event.metadata.failure === 'object'
               ? event.metadata.failure as Record<string, unknown>
               : undefined
-            setRunErrorNoticeFor(targetUser, activeSession, { id: eventId('run-error'), message: `最终错误：${String(event.error?.message || failure?.message || '任务计划执行失败')}` })
+            setRunErrorNoticeFor(targetUser, activeSession, { id: eventId('run-error'), message: tr('最终错误：{message}', { message: describeError(event.error?.code ?? failure?.code, String(event.error?.message || failure?.message || tr('任务计划执行失败'))) }) })
           } else {
             setRunErrorNoticeFor(targetUser, activeSession, null)
           }
@@ -628,7 +629,7 @@ const executePlan = async (plan: PlanSummary) => {
           terminalReceived = true
           committed = event.metadata?.committed !== false
           setRunRetryNoticeFor(targetUser, activeSession, null)
-          setRunErrorNoticeFor(targetUser, activeSession, { id: eventId('run-error'), message: `最终错误：${String(event.error?.message || '任务计划执行失败')}` })
+          setRunErrorNoticeFor(targetUser, activeSession, { id: eventId('run-error'), message: tr('最终错误：{message}', { message: describeError(event.error?.code, String(event.error?.message || tr('任务计划执行失败'))) }) })
           playFailureSoundOnce(runId, event)
         }
         const updated = event.type === 'tool_call_result' ? extractPlanSummary(event.result) : null

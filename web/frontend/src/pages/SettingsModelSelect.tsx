@@ -3,7 +3,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { SettingsModelOption } from './settingsSupport'
 import { useAnchoredPopover } from '../hooks/useAnchoredPopover'
-import { KemoIcon } from '../reference/ReferenceIcon'
+import { KemoIcon } from '../components/KemoIcon'
 
 export function ModelSelectField({
   label,

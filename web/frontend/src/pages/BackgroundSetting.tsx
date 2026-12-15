@@ -7,7 +7,7 @@ import { GlobalConfirmDialog } from '../components/GlobalConfirmDialog'
 import { formatBytes, RefreshActionButton } from '../components/ModuleUi'
 import { useBackground, useBackgroundPlayback } from '../hooks/useBackground'
 import { t, useLanguage } from '../i18n'
-import { KemoIcon } from '../reference/ReferenceIcon'
+import { KemoIcon } from '../components/KemoIcon'
 
 export function BackgroundSetting({ user }: { user: string }) {
   useLanguage()

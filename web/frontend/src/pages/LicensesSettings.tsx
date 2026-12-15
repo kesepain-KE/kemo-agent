@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { z } from 'zod'
 import { t as tr, useLanguage } from '../i18n'
-import { KemoIcon } from '../reference/ReferenceIcon'
+import { KemoIcon } from '../components/KemoIcon'
 import { InfoSection, ProjectLink } from './SettingsInfo'
 import { repository } from './siteMeta'
 

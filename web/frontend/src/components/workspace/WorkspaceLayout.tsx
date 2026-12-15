@@ -1,15 +1,16 @@
 import { type CSSProperties, type KeyboardEvent, type ReactNode, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { t, useLanguage } from '../../i18n'
 import { useIconReplay } from '../../hooks/useIconReplay'
-import { KemoIcon } from '../../reference/ReferenceIcon'
+import { KemoIcon } from '../KemoIcon'
 import { openWorkspaceAgents, openWorkspaceBlank, openWorkspaceJobs, openWorkspaceModuleConsole, openWorkspaceStoreTasks, openWorkspaceSummary, useWorkspaceStore, type WorkspaceTab } from '../../store/workspace'
-import { FilePreview } from '../../reference/FilePreview'
 import { GlobalConfirmDialog } from '../GlobalConfirmDialog'
 import { ShellJobs, ShellJobView } from './ShellJobs'
-import { AgentTasks, AgentTaskView } from './AgentTasks'
 import { ScratchNote } from './ScratchNote'
 import styles from './Workspace.module.css'
 
+const FilePreview = lazy(() => import('../../reference/FilePreview').then(module => ({ default: module.FilePreview })))
+const AgentTasks = lazy(() => import('./AgentTasks').then(module => ({ default: module.AgentTasks })))
+const AgentTaskView = lazy(() => import('./AgentTasks').then(module => ({ default: module.AgentTaskView })))
 const StoreTasks = lazy(() => import('./StoreTasks').then(module => ({ default: module.StoreTasks })))
 const ModuleConsole = lazy(() => import('./ModuleConsole').then(module => ({ default: module.ModuleConsole })))
 const SessionSummaryCard = lazy(() => import('./SessionSummaryCard').then(module => ({ default: module.SessionSummaryCard })))
@@ -40,7 +41,9 @@ function FilePane({ user, tab, active }: { user: string; tab: Extract<WorkspaceT
   </div>
 }
 
-export function WorkspaceLayout({ user, sessionId, children }: { user: string; sessionId: string; children: ReactNode }) {
+export function WorkspaceLayout({ user, sessionId, isMember = false, children }: {
+  user: string; sessionId: string; isMember?: boolean; children: ReactNode
+}) {
   useLanguage()
   const workspace = useWorkspaceStore(state => state.users[user])
   const root = useRef<HTMLDivElement>(null)
@@ -131,8 +134,8 @@ export function WorkspaceLayout({ user, sessionId, children }: { user: string; s
           <button type="button" className={styles.icon} aria-label={t('草稿本')} title={t('草稿本')} onClick={() => openWorkspaceBlank(user)}><KemoIcon name="notebookPen" /></button>
           <button type="button" className={styles.icon} aria-label={t('智能体任务')} title={t('智能体任务')} onClick={() => openWorkspaceAgents(user)}><KemoIcon name="bot" /></button>
           <button type="button" className={styles.icon} aria-label={t('Shell 后台任务')} title={t('Shell 后台任务')} onClick={() => openWorkspaceJobs(user)}><KemoIcon name="tasks" /></button>
-          <button type="button" className={styles.icon} aria-label={t('能力安装任务')} title={t('能力安装任务')} onClick={() => openWorkspaceStoreTasks(user)}><KemoIcon name="packageCheck" /></button>
-          <button type="button" className={styles.icon} aria-label={t('模块操控台')} title={t('模块操控台')} onClick={() => openWorkspaceModuleConsole(user)}><KemoIcon name="panelsTopLeft" /></button>
+          {!isMember && <button type="button" className={styles.icon} aria-label={t('能力安装任务')} title={t('能力安装任务')} onClick={() => openWorkspaceStoreTasks(user)}><KemoIcon name="packageCheck" /></button>}
+          {!isMember && <button type="button" className={styles.icon} aria-label={t('模块操控台')} title={t('模块操控台')} onClick={() => openWorkspaceModuleConsole(user)}><KemoIcon name="panelsTopLeft" /></button>}
           <button type="button" className={styles.icon} aria-label={t('摘要卡片')} title={t('摘要卡片')} onClick={() => openWorkspaceSummary(user)}><KemoIcon name="layers" /></button>
           <div className={styles.headControls}>
             <button type="button" className={styles.icon} aria-label={zoomLabel} title={zoomLabel} data-icon-playing={zoom.playing || undefined}
@@ -161,18 +164,17 @@ export function WorkspaceLayout({ user, sessionId, children }: { user: string; s
         {tabs.map((tab, index) => {
           const active = Boolean(open && tab.id === workspace?.activeId)
           return <section className={styles.pane} id={`workspace-pane-${index}`} role="tabpanel" aria-labelledby={`workspace-tab-${index}`} hidden={!active} key={`${user}:${tab.id}`}>
-            {tab.type === 'blank' ? <ScratchNote user={user} sessionId={sessionId} />
-              : tab.type === 'file' ? <FilePane user={user} tab={tab} active={active} />
+            <Suspense fallback={<p className={styles.hint} role="status">{t('加载中…')}</p>}>
+              {tab.type === 'blank' ? <ScratchNote user={user} sessionId={sessionId} />
+                : tab.type === 'file' ? <FilePane user={user} tab={tab} active={active} />
                 : tab.type === 'jobs' ? <ShellJobs user={user} sessionId={sessionId} active={active} />
-                  : tab.type === 'agents' ? <AgentTasks user={user} sessionId={sessionId} active={active} />
-                    : tab.type === 'agent-task' ? <AgentTaskView user={user} taskId={tab.taskId} sessionId={tab.sessionId} source={tab.source} active={active} />
-                      : tab.type === 'job' ? <ShellJobView user={user} jobId={tab.jobId} sessionId={tab.sessionId} source={tab.source} active={active} />
-                        : <Suspense fallback={<p className={styles.hint} role="status">{t('加载中…')}</p>}>
-                          {tab.type === 'store-tasks' ? <StoreTasks key={user} user={user} active={active} />
-                            : tab.type === 'summary'
-                              ? active && <SessionSummaryCard key={sessionId} user={user} sessionId={sessionId} />
-                              : <ModuleConsole user={user} active={active} onDirtyChange={onConsoleDirty} />}
-                        </Suspense>}
+                : tab.type === 'agents' ? <AgentTasks user={user} sessionId={sessionId} active={active} />
+                : tab.type === 'agent-task' ? <AgentTaskView user={user} taskId={tab.taskId} sessionId={tab.sessionId} source={tab.source} active={active} />
+                : tab.type === 'job' ? <ShellJobView user={user} jobId={tab.jobId} sessionId={tab.sessionId} source={tab.source} active={active} />
+                : tab.type === 'store-tasks' ? <StoreTasks key={user} user={user} active={active} />
+                : tab.type === 'summary' ? active && <SessionSummaryCard key={sessionId} user={user} sessionId={sessionId} />
+                : <ModuleConsole user={user} active={active} onDirtyChange={onConsoleDirty} />}
+            </Suspense>
           </section>
         })}
       </div>

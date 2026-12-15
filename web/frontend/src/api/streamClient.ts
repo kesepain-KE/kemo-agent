@@ -1,4 +1,4 @@
-import type { ApiErrorPayload, GuidanceHandoffAction, GuidanceMode, RunEvent } from '../types/api'
+import type { GuidanceHandoffAction, GuidanceMode, RunEvent } from '../types/api'
 import { z } from 'zod'
 import {
   ApiError,
@@ -6,6 +6,7 @@ import {
   isProvisionalRunError,
   isUnknownRunEvent,
   requestJson,
+  responseError,
   runEventSchema,
 } from './transport'
 
@@ -242,14 +243,7 @@ async function openChatStream(options: StreamChatOptions): Promise<void> {
     }),
     signal: options.signal,
   })
-  if (!response.ok) {
-    const payload = (await response.json().catch(() => undefined)) as ApiErrorPayload | undefined
-    throw new ApiError(
-      payload?.error?.message || `聊天请求失败（${response.status}）`,
-      response.status,
-      payload?.error?.code,
-    )
-  }
+  if (!response.ok) throw await responseError(response, '聊天请求失败')
   if (!response.body) throw new ApiError('浏览器没有提供流式响应正文', 0)
 
   const reader = response.body.getReader()

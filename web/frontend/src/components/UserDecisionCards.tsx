@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { CircleHelp, Clock3 } from 'lucide-react'
-import { KemoIcon } from '../reference/ReferenceIcon'
+import { KemoIcon } from './KemoIcon'
 import { answerDecision, getDecisions, type UserDecision } from '../api/decisions'
 import { t, useLanguage } from '../i18n'
 import shared from './TaskPlanBubble.module.css'

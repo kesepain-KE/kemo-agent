@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { patchUserConfig } from '../api/client'
-import { languages, normalizeLanguage, t, useLanguage, type Language } from '../i18n'
+import { languages, loadMessages, normalizeLanguage, t, useLanguage, type Language } from '../i18n'
 import { cacheLanguage, useUiStore } from '../store/ui'
 import type { PreferencesResponse } from '../types/api'
 
@@ -29,6 +29,7 @@ export function LanguageSetting({ user }: { user: string }) {
     onMutate: async ({ owner, target }) => {
       // A late initial GET must not overwrite the optimistic selection.
       await client.cancelQueries({ queryKey: ['preferences', owner] })
+      await loadMessages(target)
       update(owner, target)
     },
     onSuccess: (_response, { owner, target }) => {

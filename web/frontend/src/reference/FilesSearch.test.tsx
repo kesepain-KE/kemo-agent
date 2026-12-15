@@ -6,7 +6,7 @@ import { expect, it } from 'vitest'
 import { server } from '../test/server'
 import type { ShellOutletContext } from '../components/appShellTypes'
 import type { FileListEntry } from '../types/api'
-import { FilesPage } from './FilesPage'
+import { FilesPage } from '../pages/FilesPage'
 
 const endpoint = '/api/users/alice/files/file_upload'
 const folder: FileListEntry = {

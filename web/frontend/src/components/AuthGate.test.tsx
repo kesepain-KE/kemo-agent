@@ -23,6 +23,15 @@ function renderGate(path = '/') {
 }
 
 describe('AuthGate', () => {
+  it('成员进入管理页时只保留自己的档案，不带入其他档案的会话', async () => {
+    server.use(http.get('/api/auth/status', () => HttpResponse.json({
+      enabled: true, authenticated: true, methods: { token: false, password: true },
+      session_cookie_configured: true, mode: 'members', role: 'member', profile: 'alice', actor: 'reader',
+    })))
+    renderGate('/settings?user=bob&session=foreign')
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/chat\?user=alice$/))
+  })
+
   it('鉴权关闭时保持兼容并直接进入工作区', async () => {
     renderGate('/chat')
     expect(await screen.findByText('protected workspace')).toBeInTheDocument()

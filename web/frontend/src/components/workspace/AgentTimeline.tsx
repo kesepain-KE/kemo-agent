@@ -1,5 +1,5 @@
 import { AlertCircle, CheckCircle2, CircleHelp, CircleSlash, Wrench } from 'lucide-react'
-import { KemoIcon } from '../../reference/ReferenceIcon'
+import { KemoIcon } from '../KemoIcon'
 import type { AgentTaskEvent } from '../../api/workspace'
 import { t , useLanguage } from '../../i18n'
 import { formatDateTime } from '../ModuleUi'

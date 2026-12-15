@@ -17,7 +17,7 @@ import styles from './InlineWidget.module.css'
 function ComparisonWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { component: 'comparison-card' }> }) {
   const { title, description, status, items, calculation, highlight } = widget.props
   return (
-    <section className={styles.widget} aria-label={title || '对比卡片'}>
+    <section className={styles.widget} aria-label={title || tr('对比卡片')}>
       <WidgetHeader title={title} description={description} status={status} />
       <div className={styles.comparisonGrid}>
         {items.map((item, index) => (
@@ -65,9 +65,9 @@ function BarChartWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { 
   const ticks = useMemo(() => Array.from({ length: 5 }, (_, index) => chartMaximum * (4 - index) / 4), [chartMaximum])
   const minimumWidth = Math.max(440, data.length * 58)
   return (
-    <section className={styles.widget} aria-label={title || '柱状图'}>
+    <section className={styles.widget} aria-label={title || tr('柱状图')}>
       <WidgetHeader title={title} description={description} />
-      <div className={styles.chartScroll} tabIndex={0} aria-label={`${title || '柱状图'}，可横向滚动`}>
+      <div className={styles.chartScroll} tabIndex={0} aria-label={tr('{title}，可横向滚动', { title: title || tr('柱状图') })}>
         <div className={styles.chart} style={{ minWidth: `${minimumWidth}px` }}>
           <div className={styles.chartTicks} aria-hidden="true">
             {ticks.map((tick) => <span key={tick}><i />{formatChartNumber(tick)}</span>)}
@@ -111,10 +111,10 @@ function BarChartWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { 
         </div>
       </div>
       <details className={styles.dataDetails}>
-        <summary><ChevronDown size={14} aria-hidden="true" />查看图表数据</summary>
+        <summary><ChevronDown size={14} aria-hidden="true" />{tr('查看图表数据')}</summary>
         <div className={styles.tableScroll}>
           <table>
-            <thead><tr><th>项目</th><th>数值</th><th>{tr("说明")}</th></tr></thead>
+            <thead><tr><th>{tr('项目')}</th><th>{tr('数值')}</th><th>{tr("说明")}</th></tr></thead>
             <tbody>
               {data.map((item, index) => (
                 <tr key={`${item.label}-row-${index}`}>
@@ -156,10 +156,10 @@ function LineChartWidget({ widget }: { widget: Extract<InlineWidgetDefinition, {
   const ticks = Array.from({ length: 5 }, (_, index) => chartMax - range * index / 4)
   const active = activeIndex === null ? null : data[activeIndex]
   return (
-    <section className={styles.widget} aria-label={title || '折线图'}>
+    <section className={styles.widget} aria-label={title || tr('折线图')}>
       <WidgetHeader title={title} description={description} />
       <div className={styles.lineChartWrap}>
-        <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${title || '折线图'}，共 ${data.length} 个数据点`}>
+        <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={tr('{title}，共 {count} 个数据点', { title: title || tr('折线图'), count: data.length })}>
           {ticks.map((tick, index) => {
             const y = top + index / 4 * (height - top - bottom)
             return <g key={`${tick}-${index}`} aria-hidden="true"><line x1={left} y1={y} x2={width - right} y2={y} /><text x={left - 8} y={y + 4}>{formatChartNumber(tick)}</text></g>
@@ -212,11 +212,11 @@ function PieChartWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { 
   }).join(', ')
   const active = activeIndex === null ? null : data[activeIndex]
   return (
-    <section className={styles.widget} aria-label={title || '饼图'}>
+    <section className={styles.widget} aria-label={title || tr('饼图')}>
       <WidgetHeader title={title} description={description} />
       <div className={styles.pieLayout}>
         <div className={styles.pieStage}>
-          <div className={`${styles.pie} ${donut ? styles.donut : ''}`} style={{ background: `conic-gradient(${stops})` }} role="img" aria-label={`${title || '饼图'}，总计 ${formatChartNumber(total)}${unit}`} />
+          <div className={`${styles.pie} ${donut ? styles.donut : ''}`} style={{ background: `conic-gradient(${stops})` }} role="img" aria-label={tr('{title}，总计 {total}', { title: title || tr('饼图'), total: formatChartNumber(total) + unit })} />
           <div className={styles.pieCenter}><strong>{active ? formatChartNumber(active.value) : formatChartNumber(total)}</strong><span>{active?.label || unit || tr('合计')}</span></div>
         </div>
         <div className={styles.pieLegend}>
@@ -251,10 +251,10 @@ function ChartDataDetails({ data, value }: {
   useLanguage()
   return (
     <details className={styles.dataDetails}>
-      <summary><ChevronDown size={14} aria-hidden="true" />查看图表数据</summary>
+      <summary><ChevronDown size={14} aria-hidden="true" />{tr('查看图表数据')}</summary>
       <div className={styles.tableScroll}>
         <table>
-          <thead><tr><th>项目</th><th>数值</th><th>{tr("说明")}</th></tr></thead>
+          <thead><tr><th>{tr('项目')}</th><th>{tr('数值')}</th><th>{tr("说明")}</th></tr></thead>
           <tbody>{data.map((item, index) => <tr key={`${item.label}-${index}`}><td>{item.label}</td><td>{value(item)}</td><td>{item.detail || '—'}</td></tr>)}</tbody>
         </table>
       </div>
@@ -265,7 +265,7 @@ function ChartDataDetails({ data, value }: {
 function MetricGridWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { component: 'metric-grid' }> }) {
   const { title, description, items } = widget.props
   return (
-    <section className={styles.widget} aria-label={title || '指标摘要'}>
+    <section className={styles.widget} aria-label={title || tr('指标摘要')}>
       <WidgetHeader title={title} description={description} />
       <div className={styles.metricGrid}>
         {items.map((item, index) => (
@@ -283,7 +283,7 @@ function MetricGridWidget({ widget }: { widget: Extract<InlineWidgetDefinition, 
 function ProgressListWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { component: 'progress-list' }> }) {
   const { title, description, items } = widget.props
   return (
-    <section className={styles.widget} aria-label={title || '进度列表'}>
+    <section className={styles.widget} aria-label={title || tr('进度列表')}>
       <WidgetHeader title={title} description={description} />
       <div className={styles.progressList}>
         {items.map((item, index) => {
@@ -307,7 +307,7 @@ function ProgressListWidget({ widget }: { widget: Extract<InlineWidgetDefinition
 function TimelineWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { component: 'timeline' }> }) {
   const { title, description, items } = widget.props
   return (
-    <section className={styles.widget} aria-label={title || '时间线'}>
+    <section className={styles.widget} aria-label={title || tr('时间线')}>
       <WidgetHeader title={title} description={description} />
       <ol className={styles.timeline}>
         {items.map((item, index) => (
@@ -328,7 +328,7 @@ function TimelineWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { 
 function KeyValueWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { component: 'key-value' }> }) {
   const { title, description, items } = widget.props
   return (
-    <section className={styles.widget} aria-label={title || '键值详情'}>
+    <section className={styles.widget} aria-label={title || tr('键值详情')}>
       <WidgetHeader title={title} description={description} />
       <dl className={styles.keyValueGrid}>
         {items.map((item, index) => (
@@ -344,7 +344,7 @@ function KeyValueWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { 
 function CalloutWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { component: 'callout' }> }) {
   const { title, content, tone } = widget.props
   return (
-    <aside className={`${styles.widget} ${styles.callout} ${toneClass(tone)}`} aria-label={title || '提示'}>
+    <aside className={`${styles.widget} ${styles.callout} ${toneClass(tone)}`} aria-label={title || tr('提示')}>
       {title ? <strong>{title}</strong> : null}<p>{content}</p>
     </aside>
   )
@@ -354,7 +354,7 @@ function ListWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { comp
   const { title, description, ordered, items } = widget.props
   const Tag = ordered ? 'ol' : 'ul'
   return (
-    <section className={styles.widget} aria-label={title || '列表'}>
+    <section className={styles.widget} aria-label={title || tr('列表')}>
       <WidgetHeader title={title} description={description} />
       <Tag className={styles.richList}>
         {items.map((item, index) => typeof item === 'string'
@@ -368,12 +368,12 @@ function ListWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { comp
 function CalculationWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { component: 'calculation' }> }) {
   const { title, description, steps, result } = widget.props
   return (
-    <section className={styles.widget} aria-label={title || '计算过程'}>
+    <section className={styles.widget} aria-label={title || tr('计算过程')}>
       <WidgetHeader title={title} description={description} />
       <ol className={styles.calculationSteps}>
         {steps.map((step, index) => (
           <li key={`${step.expression}-${index}`}>
-            <span>{step.label || `步骤 ${index + 1}`}</span>
+            <span>{step.label || `${tr('步骤')} ${index + 1}`}</span>
             <code>{step.expression}</code>
             {step.result ? <strong>{step.result}</strong> : null}
           </li>
@@ -381,7 +381,7 @@ function CalculationWidget({ widget }: { widget: Extract<InlineWidgetDefinition,
       </ol>
       {result ? (
         <div className={`${styles.calculationResult} ${toneClass(result.tone)}`}>
-          <span>{result.label || '结果'}</span><strong>{displayValue(result.value)}</strong>
+          <span>{result.label || tr('结果')}</span><strong>{displayValue(result.value)}</strong>
         </div>
       ) : null}
     </section>
@@ -413,7 +413,7 @@ function TabsWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { comp
   const { title, description, tabs, default_index: defaultIndex = 0 } = widget.props
   const [activeIndex, setActiveIndex] = useState(Math.min(defaultIndex, tabs.length - 1))
   const active = tabs[activeIndex]
-  return <section className={styles.widget} aria-label={title || '标签页'}>
+  return <section className={styles.widget} aria-label={title || tr('标签页')}>
     <WidgetHeader title={title} description={description} />
     <div className={styles.tabList} role="tablist">{tabs.map((tab, index) => <button key={`${tab.label}-${index}`} type="button" role="tab" aria-selected={index === activeIndex} onClick={() => setActiveIndex(index)}>{tab.label}{tab.badge ? <span>{tab.badge}</span> : null}</button>)}</div>
     <div className={styles.tabPanel} role="tabpanel"><p>{active.content}</p></div>
@@ -423,7 +423,7 @@ function TabsWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { comp
 function AccordionWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { component: 'accordion' }> }) {
   const { title, description, items, allow_multiple: allowMultiple = true } = widget.props
   const [openItems, setOpenItems] = useState(() => new Set(items.flatMap((item, index) => item.default_open ? [index] : [])))
-  return <section className={styles.widget} aria-label={title || '折叠面板'}>
+  return <section className={styles.widget} aria-label={title || tr('折叠面板')}>
     <WidgetHeader title={title} description={description} />
     <div className={styles.accordionList}>{items.map((item, index) => {
       const open = openItems.has(index)
@@ -444,25 +444,25 @@ function DiffViewWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { 
   const beforeLines = before.split('\n')
   const afterLines = after.split('\n')
   const length = Math.max(beforeLines.length, afterLines.length)
-  return <section className={styles.widget} aria-label={title || filename || '差异视图'}>
+  return <section className={styles.widget} aria-label={title || filename || tr('差异视图')}>
     <WidgetHeader title={title || filename} description={description} status={language ? { label: language, tone: 'neutral' } : undefined} />
     <div className={styles.diffGrid}>
-      <div><strong>修改前</strong>{Array.from({ length }, (_, index) => <code className={beforeLines[index] === afterLines[index] ? '' : styles.diffRemoved} key={index}><i>{index + 1}</i>{beforeLines[index] ?? ''}</code>)}</div>
-      <div><strong>修改后</strong>{Array.from({ length }, (_, index) => <code className={beforeLines[index] === afterLines[index] ? '' : styles.diffAdded} key={index}><i>{index + 1}</i>{afterLines[index] ?? ''}</code>)}</div>
+      <div><strong>{tr('修改前')}</strong>{Array.from({ length }, (_, index) => <code className={beforeLines[index] === afterLines[index] ? '' : styles.diffRemoved} key={index}><i>{index + 1}</i>{beforeLines[index] ?? ''}</code>)}</div>
+      <div><strong>{tr('修改后')}</strong>{Array.from({ length }, (_, index) => <code className={beforeLines[index] === afterLines[index] ? '' : styles.diffAdded} key={index}><i>{index + 1}</i>{afterLines[index] ?? ''}</code>)}</div>
     </div>
   </section>
 }
 
 function BadgeGroupWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { component: 'badge-group' }> }) {
   const { title, description, items } = widget.props
-  return <section className={styles.widget} aria-label={title || '标签组'}><WidgetHeader title={title} description={description} /><div className={styles.badgeGroup}>{items.map((item, index) => <span className={toneClass(item.tone)} key={`${item.label}-${index}`}><b>{item.label}</b>{item.value ? <small>{item.value}</small> : null}</span>)}</div></section>
+  return <section className={styles.widget} aria-label={title || tr('标签组')}><WidgetHeader title={title} description={description} /><div className={styles.badgeGroup}>{items.map((item, index) => <span className={toneClass(item.tone)} key={`${item.label}-${index}`}><b>{item.label}</b>{item.value ? <small>{item.value}</small> : null}</span>)}</div></section>
 }
 
 function GaugeWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { component: 'gauge' }> }) {
   const { title, description, label, value, min = 0, max = 100, unit = '', tone } = widget.props
   const percentage = Math.max(0, Math.min(100, (value - min) / (max - min) * 100))
-  return <section className={styles.widget} aria-label={title || label || '仪表盘'}><WidgetHeader title={title} description={description} /><div className={styles.gaugeLayout}>
-    <div className={`${styles.gauge} ${toneClass(tone)}`} style={{ background: `conic-gradient(currentColor 0 ${percentage * .75}%, var(--surface-3) ${percentage * .75}% 75%, transparent 75%)` }} role="meter" aria-label={label || title || '当前值'} aria-valuemin={min} aria-valuemax={max} aria-valuenow={value}><div><strong>{formatChartNumber(value)}{unit}</strong><span>{label || '当前值'}</span></div></div>
+  return <section className={styles.widget} aria-label={title || label || tr('仪表盘')}><WidgetHeader title={title} description={description} /><div className={styles.gaugeLayout}>
+    <div className={`${styles.gauge} ${toneClass(tone)}`} style={{ background: `conic-gradient(currentColor 0 ${percentage * .75}%, var(--surface-3) ${percentage * .75}% 75%, transparent 75%)` }} role="meter" aria-label={label || title || tr('当前值')} aria-valuemin={min} aria-valuemax={max} aria-valuenow={value}><div><strong>{formatChartNumber(value)}{unit}</strong><span>{label || tr('当前值')}</span></div></div>
     <div className={styles.gaugeScale}><span>{formatChartNumber(min)}{unit}</span><b>{formatChartNumber(percentage)}%</b><span>{formatChartNumber(max)}{unit}</span></div>
   </div></section>
 }
@@ -479,12 +479,12 @@ function SeriesChartWidget({ widget }: { widget: Extract<InlineWidgetDefinition,
   const chartMin = chartType === 'line' ? min - padding : 0
   const chartMax = Math.max(chartMin + Number.EPSILON, max + padding)
   const range = chartMax - chartMin
-  return <section className={styles.widget} aria-label={title || '多系列图表'}><WidgetHeader title={title} description={description} /><div className={styles.seriesLegend}>{series.map((item, index) => <span className={toneClass(item.tone)} key={`${item.name}-${index}`}><i style={{ background: piePalette[index % piePalette.length] }} />{item.name}</span>)}</div>{chartType === 'line' ? <div className={styles.multiLineWrap}><svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${title || '多系列折线图'}，${series.length} 个系列`}>
+  return <section className={styles.widget} aria-label={title || tr('多系列图表')}><WidgetHeader title={title} description={description} /><div className={styles.seriesLegend}>{series.map((item, index) => <span className={toneClass(item.tone)} key={`${item.name}-${index}`}><i style={{ background: piePalette[index % piePalette.length] }} />{item.name}</span>)}</div>{chartType === 'line' ? <div className={styles.multiLineWrap}><svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={tr('{title}，{count} 个系列', { title: title || tr('多系列折线图'), count: series.length })}>
     {Array.from({ length: 5 }, (_, index) => { const y = top + index / 4 * (height - top - bottom); const value = chartMax - range * index / 4; return <g key={index}><line x1={left} y1={y} x2={width - right} y2={y}/><text x={left - 8} y={y + 4}>{formatChartNumber(value)}</text></g> })}
     {series.map((item, seriesIndex) => { const points = item.data.map((value, index) => ({ x: left + (categories.length === 1 ? 0 : index / (categories.length - 1)) * (width - left - right), y: top + (chartMax - value) / range * (height - top - bottom) })); return <g key={item.name}><polyline points={points.map((point) => `${point.x},${point.y}`).join(' ')} style={{ stroke: piePalette[seriesIndex % piePalette.length] }} />{points.map((point, index) => <circle key={index} cx={point.x} cy={point.y} r="4" style={{ stroke: piePalette[seriesIndex % piePalette.length] }}><title>{item.name} · {categories[index]}：{formatChartNumber(item.data[index])}{unit}</title></circle>)}</g> })}
     {categories.map((category, index) => (categories.length <= 12 || index === 0 || index === categories.length - 1) ? <text key={category} x={left + (categories.length === 1 ? 0 : index / (categories.length - 1)) * (width - left - right)} y={height - 18} textAnchor="middle">{category.slice(0, 10)}</text> : null)}
   </svg></div> : <div className={styles.multiBarScroll}><div className={styles.multiBarChart} style={{ minWidth: `${Math.max(460, categories.length * Math.max(72, series.length * 22))}px`, gridTemplateColumns: `repeat(${categories.length}, minmax(62px, 1fr))` }}>{categories.map((category, categoryIndex) => <div className={styles.multiBarCategory} key={`${category}-${categoryIndex}`}><div className={stacked ? styles.stackedBars : styles.groupedBars}>{series.map((item, seriesIndex) => <i key={item.name} title={`${item.name} · ${category}：${formatChartNumber(item.data[categoryIndex])}${unit}`} style={{ height: `${Math.max(1, item.data[categoryIndex] / chartMax * 100)}%`, background: piePalette[seriesIndex % piePalette.length] }} />)}</div><span>{category}</span></div>)}</div></div>}
-    <details className={styles.dataDetails}><summary><ChevronDown size={14} aria-hidden="true" />查看图表数据</summary><div className={styles.tableScroll}><table><thead><tr><th>项目</th>{series.map((item) => <th key={item.name}>{item.name}</th>)}</tr></thead><tbody>{categories.map((category, index) => <tr key={category}><td>{category}</td>{series.map((item) => <td key={item.name}>{formatChartNumber(item.data[index])}{unit}</td>)}</tr>)}</tbody></table></div></details>
+    <details className={styles.dataDetails}><summary><ChevronDown size={14} aria-hidden="true" />{tr('查看图表数据')}</summary><div className={styles.tableScroll}><table><thead><tr><th>{tr('项目')}</th>{series.map((item) => <th key={item.name}>{item.name}</th>)}</tr></thead><tbody>{categories.map((category, index) => <tr key={category}><td>{category}</td>{series.map((item) => <td key={item.name}>{formatChartNumber(item.data[index])}{unit}</td>)}</tr>)}</tbody></table></div></details>
   </section>
 }
 
@@ -495,8 +495,8 @@ function ScatterChartWidget({ widget }: { widget: Extract<InlineWidgetDefinition
   const xMin = Math.min(...xs); const xMax = Math.max(...xs); const yMin = Math.min(...ys); const yMax = Math.max(...ys)
   const xRange = Math.max(Number.EPSILON, xMax - xMin); const yRange = Math.max(Number.EPSILON, yMax - yMin)
   const active = activeIndex === null ? null : data[activeIndex]
-  return <section className={styles.widget} aria-label={title || '散点图'}><WidgetHeader title={title} description={description} /><div className={styles.scatterWrap}>
-    <svg viewBox="0 0 720 320" role="img" aria-label={`${title || '散点图'}，共 ${data.length} 个点`}><line x1="55" y1="270" x2="700" y2="270"/><line x1="55" y1="20" x2="55" y2="270"/><text x="680" y="300">{xLabel}</text><text x="10" y="22">{yLabel}</text>{data.map((item, index) => <circle key={`${item.label}-${index}`} className={toneClass(item.tone)} cx={55 + (item.x - xMin) / xRange * 645} cy={270 - (item.y - yMin) / yRange * 250} r="6" tabIndex={0} onPointerEnter={() => setActiveIndex(index)} onPointerLeave={() => setActiveIndex(null)} onFocus={() => setActiveIndex(index)} onBlur={() => setActiveIndex(null)} aria-label={`${item.label}：${xLabel} ${item.x}，${yLabel} ${item.y}`} />)}</svg>
+  return <section className={styles.widget} aria-label={title || tr('散点图')}><WidgetHeader title={title} description={description} /><div className={styles.scatterWrap}>
+    <svg viewBox="0 0 720 320" role="img" aria-label={tr('{title}，共 {count} 个点', { title: title || tr('散点图'), count: data.length })}><line x1="55" y1="270" x2="700" y2="270"/><line x1="55" y1="20" x2="55" y2="270"/><text x="680" y="300">{xLabel}</text><text x="10" y="22">{yLabel}</text>{data.map((item, index) => <circle key={`${item.label}-${index}`} className={toneClass(item.tone)} cx={55 + (item.x - xMin) / xRange * 645} cy={270 - (item.y - yMin) / yRange * 250} r="6" tabIndex={0} onPointerEnter={() => setActiveIndex(index)} onPointerLeave={() => setActiveIndex(null)} onFocus={() => setActiveIndex(index)} onBlur={() => setActiveIndex(null)} aria-label={`${item.label}：${xLabel} ${item.x}，${yLabel} ${item.y}`} />)}</svg>
     {active ? <div className={styles.chartInlineTooltip}><strong>{active.label}</strong><span>{xLabel} {formatChartNumber(active.x)} · {yLabel} {formatChartNumber(active.y)}</span>{active.detail ? <small>{active.detail}</small> : null}</div> : null}
   </div></section>
 }
@@ -505,20 +505,20 @@ function HeatmapWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { c
   const { title, description, x_labels: xLabels, y_labels: yLabels, cells, min, max, unit = '' } = widget.props
   const values = cells.map((cell) => cell.value); const low = min ?? Math.min(...values); const high = max ?? Math.max(...values); const range = Math.max(Number.EPSILON, high - low)
   const cellMap = new Map(cells.map((cell) => [`${cell.x}:${cell.y}`, cell]))
-  return <section className={styles.widget} aria-label={title || '热力图'}><WidgetHeader title={title} description={description} /><div className={styles.heatmapScroll}><div className={styles.heatmap} style={{ gridTemplateColumns: `minmax(6rem, auto) repeat(${xLabels.length}, minmax(42px, 1fr))` }}><span />{xLabels.map((label) => <b key={label}>{label}</b>)}{yLabels.flatMap((rowLabel, y) => [<b key={`row-${rowLabel}`}>{rowLabel}</b>, ...xLabels.map((_, x) => {
+  return <section className={styles.widget} aria-label={title || tr('热力图')}><WidgetHeader title={title} description={description} /><div className={styles.heatmapScroll}><div className={styles.heatmap} style={{ gridTemplateColumns: `minmax(6rem, auto) repeat(${xLabels.length}, minmax(42px, 1fr))` }}><span />{xLabels.map((label) => <b key={label}>{label}</b>)}{yLabels.flatMap((rowLabel, y) => [<b key={`row-${rowLabel}`}>{rowLabel}</b>, ...xLabels.map((_, x) => {
     const cell = cellMap.get(`${x}:${y}`); const ratio = cell ? Math.max(0, Math.min(1, (cell.value - low) / range)) : 0
-    return <span key={`${x}:${y}`} title={cell ? `${cell.label || `${rowLabel} / ${xLabels[x]}`}：${formatChartNumber(cell.value)}${unit}` : '无数据'} style={{ background: cell ? `color-mix(in srgb, var(--brand) ${Math.round(18 + ratio * 72)}%, var(--surface-2))` : 'var(--surface-2)' }}>{cell ? formatChartNumber(cell.value) : '—'}</span>
+    return <span key={`${x}:${y}`} title={cell ? `${cell.label || `${rowLabel} / ${xLabels[x]}`}：${formatChartNumber(cell.value)}${unit}` : tr('无数据')} style={{ background: cell ? `color-mix(in srgb, var(--brand) ${Math.round(18 + ratio * 72)}%, var(--surface-2))` : 'var(--surface-2)' }}>{cell ? formatChartNumber(cell.value) : '—'}</span>
   })])}</div></div></section>
 }
 
 function CalendarWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { component: 'calendar' }> }) {
   const { title, description, month, items } = widget.props
-  return <section className={styles.widget} aria-label={title || month || '日历'}><WidgetHeader title={title || month} description={description} /><div className={styles.calendarList}>{items.map((item, index) => <article className={toneClass(item.tone)} key={`${item.date}-${item.title}-${index}`}><time>{item.date}</time><div><strong>{item.title}</strong>{item.description ? <p>{item.description}</p> : null}</div></article>)}</div></section>
+  return <section className={styles.widget} aria-label={title || month || tr('日历')}><WidgetHeader title={title || month} description={description} /><div className={styles.calendarList}>{items.map((item, index) => <article className={toneClass(item.tone)} key={`${item.date}-${item.title}-${index}`}><time>{item.date}</time><div><strong>{item.title}</strong>{item.description ? <p>{item.description}</p> : null}</div></article>)}</div></section>
 }
 
 function KanbanWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { component: 'kanban' }> }) {
   const { title, description, columns } = widget.props
-  return <section className={styles.widget} aria-label={title || '看板'}><WidgetHeader title={title} description={description} /><div className={styles.kanban}>{columns.map((column, index) => <section className={toneClass(column.tone)} key={`${column.title}-${index}`}><header><strong>{column.title}</strong><span>{column.items.length}</span></header><div>{column.items.map((item, itemIndex) => <article className={toneClass(item.tone)} key={`${item.title}-${itemIndex}`}><strong>{item.title}</strong>{item.description ? <p>{item.description}</p> : null}{item.meta ? <small>{item.meta}</small> : null}</article>)}</div></section>)}</div></section>
+  return <section className={styles.widget} aria-label={title || tr('看板')}><WidgetHeader title={title} description={description} /><div className={styles.kanban}>{columns.map((column, index) => <section className={toneClass(column.tone)} key={`${column.title}-${index}`}><header><strong>{column.title}</strong><span>{column.items.length}</span></header><div>{column.items.map((item, itemIndex) => <article className={toneClass(item.tone)} key={`${item.title}-${itemIndex}`}><strong>{item.title}</strong>{item.description ? <p>{item.description}</p> : null}{item.meta ? <small>{item.meta}</small> : null}</article>)}</div></section>)}</div></section>
 }
 
 function ActionButton({ button, onAction }: { button: { label: string; action: InlineWidgetAction; tone?: InlineWidgetTone; disabled?: boolean }; onAction?: (action: InlineWidgetAction) => void }) {
@@ -527,24 +527,24 @@ function ActionButton({ button, onAction }: { button: { label: string; action: I
 
 function ButtonGroupWidget({ widget, onAction }: { widget: Extract<InlineWidgetDefinition, { component: 'button-group' }>; onAction?: (action: InlineWidgetAction) => void }) {
   const { title, description, buttons } = widget.props
-  return <section className={styles.widget} aria-label={title || '操作按钮'}><WidgetHeader title={title} description={description} /><div className={styles.actionRow}>{buttons.map((button, index) => <ActionButton key={`${button.label}-${index}`} button={button} onAction={onAction} />)}</div></section>
+  return <section className={styles.widget} aria-label={title || tr('操作按钮')}><WidgetHeader title={title} description={description} /><div className={styles.actionRow}>{buttons.map((button, index) => <ActionButton key={`${button.label}-${index}`} button={button} onAction={onAction} />)}</div></section>
 }
 
 function FollowUpWidget({ widget, onAction }: { widget: Extract<InlineWidgetDefinition, { component: 'follow-up' }>; onAction?: (action: InlineWidgetAction) => void }) {
   const { title, description, prompts } = widget.props
-  return <section className={styles.widget} aria-label={title || '建议追问'}><WidgetHeader title={title || '你可以继续问'} description={description} /><div className={styles.followUpList}>{prompts.map((prompt, index) => <button type="button" disabled={!onAction} key={`${prompt.label}-${index}`} onClick={() => onAction?.({ type: prompt.send ? 'send-message' : 'fill-input', text: prompt.text })}><strong>{prompt.label}</strong><span>{prompt.text}</span></button>)}</div></section>
+  return <section className={styles.widget} aria-label={title || tr('建议追问')}><WidgetHeader title={title || tr('你可以继续问')} description={description} /><div className={styles.followUpList}>{prompts.map((prompt, index) => <button type="button" disabled={!onAction} key={`${prompt.label}-${index}`} onClick={() => onAction?.({ type: prompt.send ? 'send-message' : 'fill-input', text: prompt.text })}><strong>{prompt.label}</strong><span>{prompt.text}</span></button>)}</div></section>
 }
 
 function ConfirmWidget({ widget, onAction }: { widget: Extract<InlineWidgetDefinition, { component: 'confirm' }>; onAction?: (action: InlineWidgetAction) => void }) {
   useLanguage()
   const { title, description, message, confirm, cancel_label: cancelLabel = tr('取消') } = widget.props
   const [dismissed, setDismissed] = useState(false)
-  return <section className={styles.widget} aria-label={title || tr('确认操作')}><WidgetHeader title={title} description={description} /><p className={styles.actionMessage}>{dismissed ? '已取消此操作。' : message}</p>{!dismissed ? <div className={styles.actionRow}><ActionButton button={confirm} onAction={onAction} /><button type="button" className={styles.actionButton} onClick={() => setDismissed(true)}>{cancelLabel}</button></div> : null}</section>
+  return <section className={styles.widget} aria-label={title || tr('确认操作')}><WidgetHeader title={title} description={description} /><p className={styles.actionMessage}>{dismissed ? tr('已取消此操作。') : message}</p>{!dismissed ? <div className={styles.actionRow}><ActionButton button={confirm} onAction={onAction} /><button type="button" className={styles.actionButton} onClick={() => setDismissed(true)}>{cancelLabel}</button></div> : null}</section>
 }
 
 function ApprovalWidget({ widget, onAction }: { widget: Extract<InlineWidgetDefinition, { component: 'approval' }>; onAction?: (action: InlineWidgetAction) => void }) {
   const { title, description, request, approve, reject } = widget.props
-  return <section className={styles.widget} aria-label={title || '审批请求'}><WidgetHeader title={title} description={description} status={{ label: '等待用户决定', tone: 'warning' }} /><p className={styles.actionMessage}>{request}</p><div className={styles.actionRow}><ActionButton button={approve} onAction={onAction} />{reject ? <ActionButton button={reject} onAction={onAction} /> : null}</div></section>
+  return <section className={styles.widget} aria-label={title || tr('审批请求')}><WidgetHeader title={title} description={description} status={{ label: '等待用户决定', tone: 'warning' }} /><p className={styles.actionMessage}>{request}</p><div className={styles.actionRow}><ActionButton button={approve} onAction={onAction} />{reject ? <ActionButton button={reject} onAction={onAction} /> : null}</div></section>
 }
 
 function templateFormValue(template: string, values: Record<string, string | number | boolean>): string {
@@ -563,7 +563,7 @@ function FormWidget({ widget, onAction }: { widget: Extract<InlineWidgetDefiniti
     setError('')
     onAction?.({ type: submit.action, text: templateFormValue(submit.template, values) })
   }
-  return <section className={styles.widget} aria-label={title || '信息表单'}><WidgetHeader title={title} description={description} /><div className={styles.formGrid}>{fields.map((field) => <label key={field.name}><span>{field.label}{field.required ? ' *' : ''}</span>{field.type === 'textarea' ? <textarea value={String(values[field.name] ?? '')} placeholder={field.placeholder} onChange={(event) => update(field.name, event.target.value)} /> : field.type === 'select' ? <select value={String(values[field.name] ?? '')} onChange={(event) => update(field.name, event.target.value)}><option value="">请选择</option>{field.options?.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}</select> : field.type === 'radio' ? <div className={styles.radioGroup}>{field.options?.map((option) => <label key={option.value}><input type="radio" name={`${widget.id}-${field.name}`} checked={values[field.name] === option.value} onChange={() => update(field.name, option.value)} />{option.label}</label>)}</div> : field.type === 'checkbox' ? <input type="checkbox" checked={Boolean(values[field.name])} onChange={(event) => update(field.name, event.target.checked)} /> : <input type={field.type} value={String(values[field.name] ?? '')} placeholder={field.placeholder} onChange={(event) => update(field.name, field.type === 'number' ? event.target.value === '' ? '' : Number(event.target.value) : event.target.value)} />}</label>)}</div>{error ? <p className={styles.formError}>{error}</p> : null}<div className={styles.actionRow}><button type="button" className={`${styles.actionButton} ${toneClass(submit.tone)}`} disabled={!onAction} onClick={submitForm}>{submit.label}</button>{resetLabel ? <button type="button" className={styles.actionButton} onClick={() => { setValues(defaults()); setError('') }}>{resetLabel}</button> : null}</div></section>
+  return <section className={styles.widget} aria-label={title || tr('信息表单')}><WidgetHeader title={title} description={description} /><div className={styles.formGrid}>{fields.map((field) => <label key={field.name}><span>{field.label}{field.required ? ' *' : ''}</span>{field.type === 'textarea' ? <textarea value={String(values[field.name] ?? '')} placeholder={field.placeholder} onChange={(event) => update(field.name, event.target.value)} /> : field.type === 'select' ? <select value={String(values[field.name] ?? '')} onChange={(event) => update(field.name, event.target.value)}><option value="">{tr('请选择')}</option>{field.options?.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}</select> : field.type === 'radio' ? <div className={styles.radioGroup}>{field.options?.map((option) => <label key={option.value}><input type="radio" name={`${widget.id}-${field.name}`} checked={values[field.name] === option.value} onChange={() => update(field.name, option.value)} />{option.label}</label>)}</div> : field.type === 'checkbox' ? <input type="checkbox" checked={Boolean(values[field.name])} onChange={(event) => update(field.name, event.target.checked)} /> : <input type={field.type} value={String(values[field.name] ?? '')} placeholder={field.placeholder} onChange={(event) => update(field.name, field.type === 'number' ? event.target.value === '' ? '' : Number(event.target.value) : event.target.value)} />}</label>)}</div>{error ? <p className={styles.formError}>{error}</p> : null}<div className={styles.actionRow}><button type="button" className={`${styles.actionButton} ${toneClass(submit.tone)}`} disabled={!onAction} onClick={submitForm}>{submit.label}</button>{resetLabel ? <button type="button" className={styles.actionButton} onClick={() => { setValues(defaults()); setError('') }}>{resetLabel}</button> : null}</div></section>
 }
 
 function ImageWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { component: 'image' }> }) {
@@ -573,13 +573,13 @@ function ImageWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { com
 
 function GalleryWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { component: 'gallery' }> }) {
   const { title, description, images, columns = 3 } = widget.props
-  return <section className={styles.widget} aria-label={title || '图片画廊'}><WidgetHeader title={title} description={description} /><div className={styles.gallery} style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>{images.map((item, index) => <figure key={`${item.src}-${index}`}><img src={item.src} alt={item.alt} loading="lazy" referrerPolicy="no-referrer" />{item.caption ? <figcaption>{item.caption}</figcaption> : null}</figure>)}</div></section>
+  return <section className={styles.widget} aria-label={title || tr('图片画廊')}><WidgetHeader title={title} description={description} /><div className={styles.gallery} style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>{images.map((item, index) => <figure key={`${item.src}-${index}`}><img src={item.src} alt={item.alt} loading="lazy" referrerPolicy="no-referrer" />{item.caption ? <figcaption>{item.caption}</figcaption> : null}</figure>)}</div></section>
 }
 
 function CarouselWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { component: 'carousel' }> }) {
   const { title, description, images, start_index: startIndex = 0 } = widget.props
   const [index, setIndex] = useState(Math.min(startIndex, images.length - 1)); const item = images[index]
-  return <section className={styles.widget} aria-label={title || '图片轮播'}><WidgetHeader title={title} description={description} /><figure className={styles.carousel}><img src={item.src} alt={item.alt} loading="lazy" referrerPolicy="no-referrer" />{item.caption ? <figcaption>{item.caption}</figcaption> : null}<div><button type="button" onClick={() => setIndex((value) => (value - 1 + images.length) % images.length)}>上一张</button><span>{index + 1} / {images.length}</span><button type="button" onClick={() => setIndex((value) => (value + 1) % images.length)}>下一张</button></div></figure></section>
+  return <section className={styles.widget} aria-label={title || tr('图片轮播')}><WidgetHeader title={title} description={description} /><figure className={styles.carousel}><img src={item.src} alt={item.alt} loading="lazy" referrerPolicy="no-referrer" />{item.caption ? <figcaption>{item.caption}</figcaption> : null}<div><button type="button" onClick={() => setIndex((value) => (value - 1 + images.length) % images.length)}>{tr('上一张')}</button><span>{index + 1} / {images.length}</span><button type="button" onClick={() => setIndex((value) => (value + 1) % images.length)}>{tr('下一张')}</button></div></figure></section>
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -613,8 +613,8 @@ function GenericValue({ value, depth = 0 }: { value: unknown; depth?: number }) 
 function GenericCardWidget({ widget }: { widget: Extract<InlineWidgetDefinition, { component: 'generic-card' }> }) {
   const { title, description, requested_component: requestedComponent, ...content } = widget.props
   return (
-    <section className={styles.widget} aria-label={title || requestedComponent || '通用组件'}>
-      <WidgetHeader title={title || requestedComponent || '通用组件'} description={description} status={requestedComponent ? { label: requestedComponent, tone: 'brand' } : undefined} />
+    <section className={styles.widget} aria-label={title || requestedComponent || tr('通用组件')}>
+      <WidgetHeader title={title || requestedComponent || tr('通用组件')} description={description} status={requestedComponent ? { label: requestedComponent, tone: 'brand' } : undefined} />
       <div className={styles.genericContent}><GenericValue value={content} /></div>
     </section>
   )
@@ -664,14 +664,15 @@ function RenderedInlineWidget({ widget, onAction }: { widget: InlineWidgetDefini
 }
 
 export function InlineWidgetBlock({ source, blocked = false, onAction }: { source: string; blocked?: boolean; onAction?: (action: InlineWidgetAction) => void }) {
+  useLanguage()
   const parsed = useMemo(() => blocked ? null : parseInlineWidget(source), [blocked, source])
   if (blocked) {
     return (
       <aside className={`${styles.feedback} ${styles.invalid}`} role="note">
         <TriangleAlert size={18} aria-hidden="true" />
         <div>
-          <strong>组件数量超过限制</strong>
-          <span>单条回复最多渲染 24 个可视化组件。</span>
+          <strong>{tr('组件数量超过限制')}</strong>
+          <span>{tr('单条回复最多渲染 24 个可视化组件。')}</span>
         </div>
       </aside>
     )
@@ -682,7 +683,7 @@ export function InlineWidgetBlock({ source, blocked = false, onAction }: { sourc
     <aside className={`${styles.feedback} ${styles.invalid}`} role="note">
       <TriangleAlert size={18} aria-hidden="true" />
       <div>
-        <strong>组件无法预览</strong>
+        <strong>{tr('组件无法预览')}</strong>
         <span>{parsed.message}</span>
         {parsed.fallbackText ? <p>{parsed.fallbackText}</p> : null}
       </div>
@@ -691,12 +692,13 @@ export function InlineWidgetBlock({ source, blocked = false, onAction }: { sourc
 }
 
 export function InlineWidgetPending({ interrupted = false }: { interrupted?: boolean }) {
+  useLanguage()
   return (
     <aside className={`${styles.feedback} ${interrupted ? styles.invalid : styles.pending}`} role="status" aria-live="polite">
       {interrupted ? <TriangleAlert size={18} aria-hidden="true" /> : <LoaderCircle className={styles.spinner} size={18} aria-hidden="true" />}
       <div>
-        <strong>{interrupted ? '组件未生成完整' : '正在生成可视化组件…'}</strong>
-        <span>{interrupted ? '本次尝试在组件声明闭合前结束。' : '组件完成后会直接显示在正文中。'}</span>
+        <strong>{interrupted ? tr('组件未生成完整') : tr('正在生成可视化组件…')}</strong>
+        <span>{interrupted ? tr('本次尝试在组件声明闭合前结束。') : tr('组件完成后会直接显示在正文中。')}</span>
       </div>
     </aside>
   )

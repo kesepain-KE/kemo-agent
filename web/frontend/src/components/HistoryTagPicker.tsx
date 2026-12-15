@@ -6,7 +6,7 @@ import {
   renameHistoryTag, setSessionTagAssignment, type ArchiveTag,
 } from '../api/historyTags'
 import { t } from '../i18n'
-import { KemoIcon } from '../reference/ReferenceIcon'
+import { KemoIcon } from './KemoIcon'
 import type { SessionsResponse } from '../types/api'
 import { GlobalConfirmDialog } from './GlobalConfirmDialog'
 import styles from './HistoryTagPicker.module.css'

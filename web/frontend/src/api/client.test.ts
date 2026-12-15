@@ -427,3 +427,14 @@ describe('parseSseFrames', () => {
     expect(updatedUser).toBe('kesepain')
   })
 })
+
+
+it('keeps the server trace ID visible on a failed request', async () => {
+  server.use(http.get('/api/users/alice/sessions', () => HttpResponse.json(
+    { error: { code: 'internal_error', message: 'failed' } },
+    { status: 500, headers: { 'X-Request-Id': 'web_test123' } },
+  )))
+  await expect(getSessions('alice')).rejects.toMatchObject({
+    requestId: 'web_test123', message: expect.stringContaining('web_test123'),
+  })
+})

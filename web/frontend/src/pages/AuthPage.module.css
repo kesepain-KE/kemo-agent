@@ -179,7 +179,6 @@
 .footer { display: flex; align-items: flex-start; justify-content: center; gap: 7px; margin-top: 22px; padding: 0 12px; color: var(--text-tertiary); }
 .footer > svg { flex: none; margin-top: 2px; }
 .footer p { max-width: 320px; font-size: calc(12rem / 14.5); line-height: 1.7; }
-.footer p > span { display: block; }
 .state { display: flex; flex-direction: column; align-items: center; gap: 14px; text-align: center; }
 .state h1 { font-size: calc(20rem / 14.5); line-height: 1.5; }
 .state p { color: var(--text-secondary); font-size: var(--t-sm); line-height: 1.7; }
@@ -192,4 +191,15 @@
   .steps { gap: 8px; padding-bottom: 20px; margin-bottom: 22px; }
   .step { gap: 6px; font-size: calc(12rem / 14.5); }
   .footer { padding-inline: 4px; }
+}
+
+.language {
+  display: block;
+  margin: 0 0 12px auto;
+  padding: 4px 8px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  color: inherit;
+  background: var(--bg-card, Canvas);
+  font-size: 13px;
 }

@@ -1,6 +1,7 @@
+import { t as tr, useLanguage } from '../i18n'
 import { useState } from 'react'
 import { Check, CheckCircle2, Circle, Info, Pause, Pencil, Play, RotateCcw, X, XCircle } from 'lucide-react'
-import { KemoIcon } from '../reference/ReferenceIcon'
+import { KemoIcon } from './KemoIcon'
 import type { PlanStepSummary, PlanSummary } from '../types/api'
 import { GlobalConfirmDialog } from './GlobalConfirmDialog'
 import styles from './TaskPlanBubble.module.css'
@@ -29,8 +30,8 @@ export interface TaskPlanBubbleProps {
   startBlockedNotice?: string
 }
 
-const planLabels: Record<TaskPlanStatus, string> = { pending: '等待批准', approved: '已批准', paused: '已暂停', running: '执行中', completed: '已完成', failed: '执行失败', rejected: '已拒绝', cancelled: '已取消' }
-const stepLabels: Record<TaskStepStatus, string> = { pending: '等待执行', running: '正在执行', paused: '已暂停', completed: '已完成', failed: '执行失败', skipped: '已跳过', cancelled: '已取消' }
+const planLabels: Record<TaskPlanStatus, string> = { pending: tr('等待批准'), approved: '已批准', paused: '已暂停', running: '执行中', completed: '已完成', failed: '执行失败', rejected: tr('已拒绝'), cancelled: '已取消' }
+const stepLabels: Record<TaskStepStatus, string> = { pending: tr('等待执行'), running: tr('正在执行'), paused: '已暂停', completed: '已完成', failed: '执行失败', skipped: '已跳过', cancelled: '已取消' }
 function cx(...names: Array<string | false | null | undefined>) { return names.filter(Boolean).join(' ') }
 function icon(status: TaskStepStatus) {
   if (status === 'running') return <KemoIcon name="spinner" />
@@ -41,23 +42,24 @@ function icon(status: TaskStepStatus) {
   return null
 }
 function notice(status: TaskPlanStatus, autoAccept: boolean, current?: TaskPlanStep, retryable?: TaskPlanStep) {
-  if (status === 'pending') return autoAccept ? '批准后自动开始执行。' : '请批准计划后开始执行。'
+  if (status === 'pending') return autoAccept ? tr('批准后自动开始执行。') : tr('请批准计划后开始执行。')
   if (status === 'paused') return retryable
     ? autoAccept
-      ? '任务计划已暂停。重试失败步骤后将按 auto_accept 自动恢复执行。'
-      : '任务计划已暂停。重试会先重置失败步骤；是否自动继续由“修正后自动激活”配置决定。'
-    : '任务计划已暂停。修改计划后可继续执行剩余步骤。'
-  if (status === 'completed') return '任务计划中的全部步骤均已执行完成。'
+      ? tr('任务计划已暂停。重试失败步骤后将按 auto_accept 自动恢复执行。')
+      : tr('任务计划已暂停。重试会先重置失败步骤；是否自动继续由“修正后自动激活”配置决定。')
+    : tr('任务计划已暂停。修改计划后可继续执行剩余步骤。')
+  if (status === 'completed') return tr('任务计划中的全部步骤均已执行完成。')
   if (status === 'failed') return retryable
     ? autoAccept
       ? `步骤“${retryable.title}”执行失败；重试后将按 auto_accept 自动恢复执行。`
       : `步骤“${retryable.title}”执行失败；重试后是否自动继续由“修正后自动激活”配置决定。`
-    : current ? `步骤“${current.title}”执行失败，请检查执行结果。` : '任务执行失败，请检查任务日志。'
-  if (status === 'rejected' || status === 'cancelled') return '该任务计划已停止，不会继续执行。'
-  return '任务计划已批准，等待运行时执行。'
+    : current ? `步骤“${current.title}”执行失败，请检查执行结果。` : tr('任务执行失败，请检查任务日志。')
+  if (status === 'rejected' || status === 'cancelled') return tr('该任务计划已停止，不会继续执行。')
+  return tr('任务计划已批准，等待运行时执行。')
 }
 
 export function TaskPlanBubble({ title, description = '', status, steps, autoAccept = false, approvalDeadline, collapsed = false, className, onToggleCollapse, onReject, onModify, onApprove, onPause, onRetry, onRetryStep, activationNotice, startBlockedNotice }: TaskPlanBubbleProps) {
+  const language = useLanguage()
   const [confirmPause, setConfirmPause] = useState(false)
   const completed = steps.filter((step) => step.status === 'completed').length
   const current = steps.find((step) => step.status === 'running' || step.status === 'failed')
@@ -65,21 +67,21 @@ export function TaskPlanBubble({ title, description = '', status, steps, autoAcc
   const progress = steps.length ? Math.round(completed * 100 / steps.length) : 0
   const normalizedStatus: TaskPlanStatus = status === 'approved' ? 'pending' : status
   const approvalDate = status === 'pending' && approvalDeadline ? new Date(approvalDeadline * 1000) : null
-  const approvalNotice = approvalDate && <>未答复时将于 <time dateTime={approvalDate.toISOString()}>{approvalDate.toLocaleString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</time> 后自动进入执行队列。</>
+  const approvalNotice = approvalDate && <time dateTime={approvalDate.toISOString()}>{tr('未答复时将于 {time} 后自动进入执行队列。', { time: approvalDate.toLocaleString(language, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) })}</time>
   const startNotice = (status === 'pending' || (status === 'paused' && !(retryableStep && onRetryStep)))
     ? startBlockedNotice : undefined
-  return <section data-task-plan="" className={cx(styles.taskPlanBubble, styles[`planStatus_${normalizedStatus}`], collapsed && styles.collapsed, className)} aria-label={`任务计划：${title}`}>
+  return <section data-task-plan="" className={cx(styles.taskPlanBubble, styles[`planStatus_${normalizedStatus}`], collapsed && styles.collapsed, className)} aria-label={tr('任务计划：{title}', { title })}>
     <div className={styles.header}>
       <div className={styles.headerIdentity}><div className={styles.planIcon}><KemoIcon name="tasks" size={22} /></div><div className={styles.headerText}><h3 className={styles.title} title={title}>{title}</h3>{!collapsed && description && <p className={styles.description} title={description}>{description}</p>}</div></div>
-      <div className={styles.headerMeta}><div className={cx(styles.statusPill, styles[`statusPill_${normalizedStatus}`])}><strong>{planLabels[status]}</strong></div><div className={styles.stepCountPill}>{steps.length} 步</div>{onToggleCollapse && <button type="button" className={styles.iconButton} onClick={onToggleCollapse} aria-label={collapsed ? '展开任务计划' : '折叠任务计划'} aria-expanded={!collapsed}><KemoIcon name="chevronDown" size={18} /></button>}</div>
+      <div className={styles.headerMeta}><div className={cx(styles.statusPill, styles[`statusPill_${normalizedStatus}`])}><strong>{tr(planLabels[status])}</strong></div><div className={styles.stepCountPill}>{tr('{count} 步', { count: steps.length })}</div>{onToggleCollapse && <button type="button" className={styles.iconButton} onClick={onToggleCollapse} aria-label={collapsed ? tr('展开任务计划') : tr('折叠任务计划')} aria-expanded={!collapsed}><KemoIcon name="chevronDown" size={18} /></button>}</div>
     </div>
-    {collapsed ? <div className={styles.collapsedSummary}>{status === 'running' ? <><KemoIcon name="spinner" size={17} /><span>正在执行{current ? `：${current.title}` : ''}</span><strong>{completed}/{steps.length}</strong></> : status === 'completed' ? <><CheckCircle2 size={17} /><span>任务计划已完成</span><strong>{completed}/{steps.length}</strong></> : status === 'failed' ? <><XCircle size={17} /><span>任务计划执行失败</span></> : <><Info size={17} /><span>{startNotice || (status === 'pending' ? '任务计划等待用户批准' : `任务计划${planLabels[status]}`)}</span></>}</div> : <>
-      {status === 'running' && <div className={styles.progressSection}><div className={styles.progressHeader}><span>执行进度 {completed}/{steps.length}</span><strong>{progress}%</strong></div><div className={styles.progressTrack}><div className={styles.progressBar} style={{ width: `${progress}%` }} /></div></div>}
-      <div className={styles.stepList} role="list" aria-label="任务计划步骤" tabIndex={0}>
+    {collapsed ? <div className={styles.collapsedSummary}>{status === 'running' ? <><KemoIcon name="spinner" size={17} /><span>{tr('正在执行')}{current ? `：${current.title}` : ''}</span><strong>{completed}/{steps.length}</strong></> : status === 'completed' ? <><CheckCircle2 size={17} /><span>{tr('任务计划已完成')}</span><strong>{completed}/{steps.length}</strong></> : status === 'failed' ? <><XCircle size={17} /><span>{tr('任务计划执行失败')}</span></> : <><Info size={17} /><span>{startNotice || (status === 'pending' ? tr('任务计划等待用户批准') : `任务计划${tr(planLabels[status])}`)}</span></>}</div> : <>
+      {status === 'running' && <div className={styles.progressSection}><div className={styles.progressHeader}><span>{tr('执行进度')} {completed}/{steps.length}</span><strong>{progress}%</strong></div><div className={styles.progressTrack}><div className={styles.progressBar} style={{ width: `${progress}%` }} /></div></div>}
+      <div className={styles.stepList} role="list" aria-label={tr('任务计划步骤')} tabIndex={0}>
         {steps.map((step, index) => {
           const stepStatus = step.status ?? 'pending'
           return <div key={step.id} role="listitem" className={cx(styles.stepRow, styles[`stepStatus_${stepStatus}`])}>
-            <div className={styles.stepNumber} role="img" aria-label={stepLabels[stepStatus]} title={stepLabels[stepStatus]}>
+            <div className={styles.stepNumber} role="img" aria-label={tr(stepLabels[stepStatus])} title={tr(stepLabels[stepStatus])}>
               {stepStatus === 'pending' ? index + 1 : icon(stepStatus)}
             </div>
             <div className={styles.stepContent}>
@@ -88,7 +90,7 @@ export function TaskPlanBubble({ title, description = '', status, steps, autoAcc
                   <span>{step.title}</span><KemoIcon name="chevronDown" size={14} />
                 </summary>
                 {step.description && <div className={styles.stepDescription}>{step.description}</div>}
-                {step.dependency && <div className={styles.dependency}>依赖 {step.dependency}</div>}
+                {step.dependency && <div className={styles.dependency}>{tr('依赖')} {step.dependency}</div>}
               </details> : <div className={styles.stepTitle} title={step.title}><span>{step.title}</span></div>}
             </div>
           </div>
@@ -99,7 +101,7 @@ export function TaskPlanBubble({ title, description = '', status, steps, autoAcc
           type="button"
           className={styles.pauseButton}
           onClick={() => setConfirmPause(true)}
-        ><Pause size={15} />暂停任务</button>
+        ><Pause size={15} />{tr('暂停任务')}</button>
       </div> : <div className={cx(styles.notice, styles[`notice_${normalizedStatus}`])}>
         <Info size={17} />
         <span className={styles.noticeCopy}>{startNotice
@@ -107,26 +109,26 @@ export function TaskPlanBubble({ title, description = '', status, steps, autoAcc
           : approvalNotice || activationNotice || notice(status, autoAccept, current, retryableStep)}</span>
       </div>}
       {status === 'pending' && <div className={styles.actionBar}>
-        <button type="button" className={cx(styles.actionButton, styles.rejectButton)} disabled={!onReject} onClick={onReject}><X size={17} />拒绝</button>
-        <button type="button" className={cx(styles.actionButton, styles.modifyButton)} disabled={!onModify} onClick={onModify}><Pencil size={16} />修改</button>
-        <button type="button" className={cx(styles.actionButton, styles.approveButton)} disabled={!onApprove || Boolean(startNotice)} onClick={onApprove}><Play size={17} fill="currentColor" />批准执行</button>
+        <button type="button" className={cx(styles.actionButton, styles.rejectButton)} disabled={!onReject} onClick={onReject}><X size={17} />{tr('拒绝')}</button>
+        <button type="button" className={cx(styles.actionButton, styles.modifyButton)} disabled={!onModify} onClick={onModify}><Pencil size={16} />{tr('修改')}</button>
+        <button type="button" className={cx(styles.actionButton, styles.approveButton)} disabled={!onApprove || Boolean(startNotice)} onClick={onApprove}><Play size={17} fill="currentColor" />{tr('批准执行')}</button>
       </div>}
       {status === 'paused' && <div className={styles.actionBar}>
-        <button type="button" className={cx(styles.actionButton, styles.modifyButton)} disabled={!onModify} onClick={onModify}><Pencil size={16} />修改计划</button>
-        {retryableStep && onRetryStep ? <button type="button" className={cx(styles.actionButton, styles.approveButton)} onClick={() => onRetryStep(retryableStep.id)}><RotateCcw size={17} />重试步骤</button>
-          : <button type="button" className={cx(styles.actionButton, styles.approveButton)} disabled={!onRetry || Boolean(startNotice)} onClick={onRetry}><Play size={17} fill="currentColor" />继续执行</button>}
+        <button type="button" className={cx(styles.actionButton, styles.modifyButton)} disabled={!onModify} onClick={onModify}><Pencil size={16} />{tr('修改计划')}</button>
+        {retryableStep && onRetryStep ? <button type="button" className={cx(styles.actionButton, styles.approveButton)} onClick={() => onRetryStep(retryableStep.id)}><RotateCcw size={17} />{tr('重试步骤')}</button>
+          : <button type="button" className={cx(styles.actionButton, styles.approveButton)} disabled={!onRetry || Boolean(startNotice)} onClick={onRetry}><Play size={17} fill="currentColor" />{tr('继续执行')}</button>}
       </div>}
-      {status === 'failed' && <div className={styles.actionBar}><button type="button" className={cx(styles.actionButton, styles.modifyButton)} onClick={onModify}><Pencil size={16} />修改计划</button>{retryableStep && onRetryStep && <button type="button" className={cx(styles.actionButton, styles.approveButton)} onClick={() => onRetryStep(retryableStep.id)}><RotateCcw size={17} />重试步骤</button>}</div>}
+      {status === 'failed' && <div className={styles.actionBar}><button type="button" className={cx(styles.actionButton, styles.modifyButton)} onClick={onModify}><Pencil size={16} />{tr('修改计划')}</button>{retryableStep && onRetryStep && <button type="button" className={cx(styles.actionButton, styles.approveButton)} onClick={() => onRetryStep(retryableStep.id)}><RotateCcw size={17} />{tr('重试步骤')}</button>}</div>}
     </>}
     <div className={styles.bottomPointer} aria-hidden="true" />
     <GlobalConfirmDialog
       open={confirmPause}
-      title="暂停任务？"
-      description="任务将在当前步骤结束后暂停，剩余步骤会保留，可稍后继续执行。"
+      title={tr('暂停任务？')}
+      description={tr('任务将在当前步骤结束后暂停，剩余步骤会保留，可稍后继续执行。')}
       icon={<Pause size={20} />}
       tone="warning"
-      confirmLabel="暂停任务"
-      cancelLabel="继续执行"
+      confirmLabel={tr('暂停任务')}
+      cancelLabel={tr('继续执行')}
       onConfirm={() => { setConfirmPause(false); onPause?.() }}
       onCancel={() => setConfirmPause(false)}
     />

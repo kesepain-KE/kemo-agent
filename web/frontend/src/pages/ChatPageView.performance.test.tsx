@@ -7,7 +7,6 @@ import { cardHistory } from '../test/cardHistory'
 import { server } from '../test/server'
 import { AssistantTurn, assistantTurnPropsEqual } from './ChatPageView'
 import { ChatStreamFixture, createChatStreamItems } from '../test/chatStreamFixture'
-import { stripBackendJudgmentAsides } from './assistantOutput'
 import { buildHistoryItems, reduceRunEvent, resetCurrentRoundItemsForRetry } from './chatState'
 
 const probes = vi.hoisted(() => ({ partition: vi.fn(), copy: vi.fn() }))
@@ -356,26 +355,6 @@ describe('ChatPageView streaming render boundaries', () => {
     expect(probes.copy).toHaveBeenCalledWith('最新正文')
     expect(nextCopyMessage).toHaveBeenCalledWith('copy-answer', '最新正文')
     expect(copyMessage).not.toHaveBeenCalled()
-  })
-
-  it('hides backend duplicate-call asides from the final reply and copied text', () => {
-    const copyMessage = vi.fn()
-    const aside = '（第二次调用被系统判定为重复调用已拦截，时间以上面这次实测结果为准。）'
-    const content = `时区偏移：+0800（Asia/Shanghai）\n${aside}`
-    const props = {
-      block: { id: 'turn-backend-aside', kind: 'assistant' as const, items: [
-        { id: 'answer-backend-aside', kind: 'message' as const, role: 'assistant' as const, content, level: 'final' as const },
-      ] },
-      user: 'alice', sessionId: 'session-1', running: false, conversationBusy: '',
-      lastUserMessage: undefined, copiedItem: '', copyMessage,
-      resolvePlan: (plan: PlanSummary) => plan,
-      revealPlan: vi.fn(), regenerateLastResponse: vi.fn(), handleWidgetAction: vi.fn(),
-    }
-    const view = render(<AssistantTurn {...props} />)
-    expect(view.container.textContent).toContain('Asia/Shanghai')
-    expect(view.container.textContent).not.toContain('第二次调用')
-    fireEvent.click(screen.getByRole('button', { name: '复制智能体回复' }))
-    expect(copyMessage).toHaveBeenCalledWith('answer-backend-aside', stripBackendJudgmentAsides(content))
   })
 
   it('copies only the confirmed reply after a retry, with widget text instead of its JSON', () => {

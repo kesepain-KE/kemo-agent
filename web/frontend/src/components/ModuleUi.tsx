@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { t, useLanguage } from '../i18n'
 import { useUiStore } from '../store/ui'
 import { AlertCircle, Inbox } from 'lucide-react'
-import { KemoIcon } from '../reference/ReferenceIcon'
+import { KemoIcon } from './KemoIcon'
 
 export function RefreshActionButton({
   pending,

@@ -18,7 +18,7 @@ import {
 } from 'lucide-react'
 import type { SessionSummary } from '../types/api'
 import type { ArchiveTag } from '../api/historyTags'
-import { KemoIcon } from '../reference/ReferenceIcon'
+import { KemoIcon } from './KemoIcon'
 import { GlobalConfirmDialog } from './GlobalConfirmDialog'
 import { formatDateTime } from './ModuleUi'
 import { ReadOnlySessionHistoryDialog } from './ReadOnlySessionHistoryDialog'
@@ -66,7 +66,7 @@ interface SummaryPreview {
   placement: 'above' | 'below'
 }
 
-const WEEKDAY_LABELS = ['一', '二', '三', '四', '五', '六', '日']
+
 
 function padDatePart(value: number): string {
   return String(value).padStart(2, '0')
@@ -98,7 +98,7 @@ function monthFromDate(value: string): { year: number; month: number } {
 function archiveDateLabel(value: string): string {
   if (!value) return ''
   const [year, month, day] = value.split('-').map(Number)
-  return `${year}年${month}月${day}日`
+  return t('{year}年{month}月{day}日', { year, month, day })
 }
 
 function monthGrid(year: number, month: number) {
@@ -141,7 +141,8 @@ export function HistorySearchDrawer({
   onRetrySummary,
   onLoadMore = () => undefined,
 }: HistorySearchDrawerProps) {
-  useLanguage()
+  const language = useLanguage()
+  const weekday = useMemo(() => new Intl.DateTimeFormat(language, { weekday: language === 'zh-CN' ? 'narrow' : 'short' }), [language])
   const [query, setQuery] = useState('')
   const [pendingSessionId, setPendingSessionId] = useState('')
   const [deleteSessionId, setDeleteSessionId] = useState('')
@@ -412,9 +413,9 @@ export function HistorySearchDrawer({
       <div className="drawer-head">
         <div className="context-drawer-heading">
           <strong>{t("历史对话")}</strong>
-          <span>{t('已加载 {count} 条跨渠道对话', { count: sessions.length })} · Web 可切换，定时任务与其他渠道只读查看</span>
+          <span>{t('已加载 {count} 条跨渠道对话', { count: sessions.length })} · {t('Web 可切换，定时任务与其他渠道只读查看')}</span>
         </div>
-        <button className="icon-btn" type="button" onClick={closeDrawer} aria-label="关闭历史对话"><X size={17} /></button>
+        <button className="icon-btn" type="button" onClick={closeDrawer} aria-label={t('关闭历史对话')}><X size={17} /></button>
       </div>
       <div className={`drawer-body ${styles.body}`}>
         <form className={styles.searchBox} data-has-query={Boolean(query)} onSubmit={(event) => { event.preventDefault(); onSearchChange?.(query.trim()) }}>
@@ -423,22 +424,22 @@ export function HistorySearchDrawer({
             ref={searchRef}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜索历史对话名称…"
-            aria-label="搜索历史对话名称"
+            placeholder={t('搜索历史对话名称…')}
+            aria-label={t('搜索历史对话名称')}
           />
           <button type="button" className={styles.searchClear}
             disabled={!query} aria-hidden={!query} tabIndex={query ? 0 : -1}
             onClick={() => { setQuery(''); onSearchChange?.(''); searchRef.current?.focus() }}
-            aria-label="清空历史搜索"><X size={15} /></button>
+            aria-label={t('清空历史搜索')}><X size={15} /></button>
           {onSearchChange && <button type="submit" className={styles.searchSubmit} aria-label={t('搜索历史对话')}><Search size={17} /></button>}
         </form>
 
-        <section className={styles.dateFilter} aria-label="历史归档日期筛选">
+        <section className={styles.dateFilter} aria-label={t('历史归档日期筛选')}>
           <button
             ref={dateToggleRef}
             type="button"
             className={`${styles.dateFilterToggle} ${selectedDate ? styles.dateFilterActive : ''}`}
-            aria-label="按日期筛选历史归档"
+            aria-label={t('按日期筛选历史归档')}
             aria-expanded={calendarOpen}
             aria-haspopup="dialog"
             aria-controls={calendarOpen ? calendarId : undefined}
@@ -446,8 +447,8 @@ export function HistorySearchDrawer({
           >
             <CalendarDays size={17} />
             <span>
-              <strong>{selectedDateText || '选择归档日期'}</strong>
-              <small>{selectedDate ? '正在查看该自然日的历史对话' : '按上海自然日筛选历史归档'}</small>
+              <strong>{selectedDateText || t('选择归档日期')}</strong>
+              <small>{selectedDate ? t('正在查看该自然日的历史对话') : t('按上海自然日筛选历史归档')}</small>
             </span>
             <ChevronDown className={calendarOpen ? styles.dateFilterChevronOpen : ''} size={17} />
           </button>
@@ -472,7 +473,7 @@ export function HistorySearchDrawer({
         </div>
 
         <div className={styles.actionBar}>
-          <span>{selectedDateText ? `${selectedDateText} · ` : ''}{t('已加载 {count} 条历史对话', { count: sessions.length })} · {webSessions.length} 条 Web{appSessions.length ? ` · ${appSessions.length} 条 APP` : ''}</span>
+          <span>{selectedDateText ? `${selectedDateText} · ` : ''}{t('已加载 {count} 条历史对话', { count: sessions.length })} · {t('{count} 条 Web', { count: webSessions.length })}{appSessions.length ? ' · ' + t('{count} 条 APP', { count: appSessions.length }) : ''}</span>
           <button
             type="button"
             disabled={loading || error || chatRunning || Boolean(switchingSessionId) || Boolean(pendingAction)}
@@ -488,14 +489,14 @@ export function HistorySearchDrawer({
           </button>
         </div>
 
-        {chatRunning && <div className={styles.notice}>当前对话会在后台继续运行，可以切换到其他对话。</div>}
-        {switchingSessionId && <div className={styles.progressNotice}><LoaderCircle size={15} />正在保存当前对话并切换…</div>}
+        {chatRunning && <div className={styles.notice}>{t('当前对话会在后台继续运行，可以切换到其他对话。')}</div>}
+        {switchingSessionId && <div className={styles.progressNotice}><LoaderCircle size={15} />{t('正在保存当前对话并切换…')}</div>}
         {actionError && <div className={styles.errorNotice}>{actionError}</div>}
         {mutationError && !deleteTarget && !deleteAllOpen && <div className={styles.errorNotice}>{mutationError}</div>}
 
         <div className={styles.results} data-tag-picker-open={Boolean(tagPicker)} onScroll={() => setSummaryPreview(null)}>
-          {loading && <div className={styles.empty}><LoaderCircle className={styles.spinning} size={22} /><strong>正在加载历史对话</strong></div>}
-          {error && !loading && <div className={styles.empty}><History size={22} /><strong>历史对话加载失败</strong><span>{t("关闭后重新打开即可再次加载。")}</span></div>}
+          {loading && <div className={styles.empty}><LoaderCircle className={styles.spinning} size={22} /><strong>{t('正在加载历史对话')}</strong></div>}
+          {error && !loading && <div className={styles.empty}><History size={22} /><strong>{t('历史对话加载失败')}</strong><span>{t("关闭后重新打开即可再次加载。")}</span></div>}
           {!loading && !error && filteredSessions.map((session) => {
             const source = session.source || 'web'
             const mutable = source === 'web'
@@ -536,7 +537,7 @@ export function HistorySearchDrawer({
                 type="button"
                 className={styles.sessionSelect}
                 disabled={mutable && (Boolean(switchingSessionId) || Boolean(pendingAction))}
-                aria-label={`${mutable ? t('打开') : '只读查看'}对话 ${displayName}`}
+                aria-label={mutable ? t('打开对话 {name}', { name: displayName }) : t('只读查看对话 {name}', { name: displayName })}
                 onFocus={(event) => {
                   if (session.summary?.trim()) showSummaryPreview(session.summary, event.currentTarget)
                 }}
@@ -553,9 +554,9 @@ export function HistorySearchDrawer({
                   {['queued', 'processing'].includes(summaryStatus)
                     ? <span>{t("正在生成摘要…")}</span>
                     : summaryExhausted
-                      ? <span className={styles.summaryFailed}>摘要生成失败 · 已停止自动重试</span>
+                      ? <span className={styles.summaryFailed}>{t('摘要生成失败 · 已停止自动重试')}</span>
                       : ['failed', 'retry_wait'].includes(summaryStatus)
-                        ? <span className={styles.summaryFailed}>摘要生成失败 · 第 {attempt}/{maxAttempts} 次{retryAt ? ` · ${retryAt} 自动重试` : ' · 等待自动重试'}</span>
+                        ? <span className={styles.summaryFailed}>{t('摘要生成失败 · 第 {attempt}/{max} 次', { attempt, max: maxAttempts })} · {retryAt ? t('{time} 自动重试', { time: retryAt }) : t('等待自动重试')}</span>
                         : session.summary?.trim()
                           ? <span
                               className={styles.summaryText}
@@ -563,7 +564,7 @@ export function HistorySearchDrawer({
                               onMouseLeave={() => setSummaryPreview(null)}
                             >{session.summary}</span>
                           : null}
-                  <small>{sourceLabel} · {session.integration_count || 0} 次整合 · {session.last_seq || 0} 张卡片 · {formatDateTime(session.updated_at)}</small>
+                  <small>{sourceLabel} · {t('{rounds} 次整合 · {cards} 张卡片', { rounds: session.integration_count || 0, cards: session.last_seq || 0 })} · {formatDateTime(session.updated_at)}</small>
                   <small className={memoryStatus === 'failed' ? styles.memoryFailed : styles.memoryState}>{t("记忆")} {memoryStatus} · RAW seq {memoryProcessed}/{memoryTarget}</small>
                 </span>
                 <span className={`${styles.stateBadge} ${active ? styles.activeBadge : ''}`}>
@@ -576,8 +577,8 @@ export function HistorySearchDrawer({
                 {canRetrySummary && <button
                   type="button"
                   className={styles.retryButton}
-                  aria-label={`重新生成摘要 ${displayName}`}
-                  title="立即重新生成摘要"
+                  aria-label={`${t('重新生成摘要')} ${displayName}`}
+                  title={t('立即重新生成摘要')}
                   disabled={Boolean(retryingSessionId) || Boolean(pendingAction)}
                   onClick={() => { void retrySummary(session.session_id) }}
                 >
@@ -586,8 +587,8 @@ export function HistorySearchDrawer({
                 <button
                   type="button"
                   className={styles.deleteButton}
-                  aria-label={`删除对话 ${displayName}`}
-                  title={`删除 ${displayName}`}
+                  aria-label={t('删除对话 {name}', { name: displayName })}
+                  title={`${t('删除')} ${displayName}`}
                   disabled={Boolean(switchingSessionId) || Boolean(pendingAction) || Boolean(retryingSessionId) || (chatRunning && active)}
                   onClick={() => beginDelete(session.session_id)}
                 >
@@ -610,13 +611,13 @@ export function HistorySearchDrawer({
           {!loading && !error && filteredSessions.length === 0 && <div className={styles.empty}>
             <Search size={22} />
             <strong>{tag ? t('当前标签筛选下没有历史对话') : sessions.length === 0 ? (favoritesOnly ? t('暂无收藏的对话') : selectedDate ? '该日期没有历史对话' : t('暂无历史对话')) : t('没有匹配的对话')}</strong>
-            <span>{tag ? t('可以调整其他条件，或清除标签筛选。') : sessions.length === 0 ? (selectedDate ? '请选择其他日期，或清除日期筛选查看全部归档。' : 'Web、CLI、定时任务或外部消息完成对话后会在这里生成历史记录。') : '请尝试输入其他对话名称或渠道。'}</span>
+            <span>{tag ? t('可以调整其他条件，或清除标签筛选。') : sessions.length === 0 ? (selectedDate ? '请选择其他日期，或清除日期筛选查看全部归档。' : 'Web、CLI、定时任务或外部消息完成对话后会在这里生成历史记录。') : t('请尝试输入其他对话名称或渠道。')}</span>
           </div>}
         </div>
       </div>
       </>}
     </aside>
-    {open && <button ref={backdropRef} className="drawer-backdrop" aria-label="关闭历史对话"
+    {open && <button ref={backdropRef} className="drawer-backdrop" aria-label={t('关闭历史对话')}
       onClick={() => { if (tagPicker) closeTagPicker(); else if (calendarOpen) setCalendarOpen(false); else closeDrawer() }} />}
     {tagPicker && onTagChange && <HistoryTagPicker key={JSON.stringify([user, tagPicker.archive])}
       user={user} target={tagPicker} selectedTag={tag} backdrop={backdropRef.current}
@@ -626,14 +627,14 @@ export function HistorySearchDrawer({
       onDelete={id => { if (tag?.id === id) onTagChange(null) }} />}
     {open && calendarOpen && createPortal(
       <div ref={calendarRef} id={calendarId} className={styles.calendar}
-        style={calendarPosition} role="dialog" aria-label="选择历史归档日期">
+        style={calendarPosition} role="dialog" aria-label={t('选择历史归档日期')}>
         <header className={styles.calendarHeader}>
-          <button type="button" onClick={() => moveCalendarMonth(-1)} aria-label="上一个月"><ChevronLeft size={21} /></button>
-          <strong>{visibleMonth.year}年{visibleMonth.month + 1}月</strong>
-          <button type="button" onClick={() => moveCalendarMonth(1)} aria-label="下一个月"><ChevronRight size={21} /></button>
+          <button type="button" onClick={() => moveCalendarMonth(-1)} aria-label={t('上一个月')}><ChevronLeft size={21} /></button>
+          <strong>{t('{year}年{month}月', { year: visibleMonth.year, month: visibleMonth.month + 1 })}</strong>
+          <button type="button" onClick={() => moveCalendarMonth(1)} aria-label={t('下一个月')}><ChevronRight size={21} /></button>
         </header>
         <div className={styles.calendarGrid}>
-          {WEEKDAY_LABELS.map((label) => <span key={label} className={styles.weekday}>{label}</span>)}
+          {Array.from({ length: 7 }, (_, i) => <span key={i} className={styles.weekday}>{weekday.format(new Date(2024, 0, 1 + i))}</span>)}
           {calendarDays.map((item) => {
             const selected = item.value === selectedDate
             const today = item.value === todayDate
@@ -642,7 +643,7 @@ export function HistorySearchDrawer({
               type="button"
               className={`${styles.calendarDay} ${!item.inMonth ? styles.calendarDayOutside : ''} ${today ? styles.calendarDayToday : ''} ${selected ? styles.calendarDaySelected : ''}`}
               disabled={item.value > todayDate}
-              aria-label={`${item.year}年${item.month + 1}月${item.day}日`}
+              aria-label={archiveDateLabel(item.value)}
               aria-pressed={selected}
               data-today={today || undefined}
               onClick={() => chooseArchiveDate(item.value)}
@@ -651,7 +652,7 @@ export function HistorySearchDrawer({
         </div>
         <footer className={styles.calendarFooter}>
           <button type="button" onClick={clearArchiveDate}>{t("清除")}</button>
-          <button type="button" onClick={() => chooseArchiveDate(todayDate)}>今天</button>
+          <button type="button" onClick={() => chooseArchiveDate(todayDate)}>{t('今天')}</button>
         </footer>
       </div>,
       document.body,
@@ -670,11 +671,11 @@ export function HistorySearchDrawer({
     <ReadOnlySessionHistoryDialog user={user} session={readOnlySession} onClose={() => setReadOnlySession(null)} />
     <GlobalConfirmDialog
       open={Boolean(pendingSession)}
-      title="确认切换历史对话？"
+      title={t('确认切换历史对话？')}
       detail={pendingSession ? sessionDisplayName(pendingSession) : ''}
-      description="切换前会保存当前对话。智能体运行期间切换可能造成状态异常，请确认当前运行已经结束。"
+      description={t('切换前会保存当前对话。智能体运行期间切换可能造成状态异常，请确认当前运行已经结束。')}
       icon={<AlertTriangle size={22} />}
-      confirmLabel="确认切换"
+      confirmLabel={t('确认切换')}
       onCancel={() => setPendingSessionId('')}
       onConfirm={confirmSwitch}
     />
@@ -694,13 +695,13 @@ export function HistorySearchDrawer({
     />
     <GlobalConfirmDialog
       open={deleteAllOpen}
-      title="确认删除全部历史对话？"
+      title={t('确认删除全部历史对话？')}
       detail={t("全部渠道 · 包含只读对话")}
       description={t('Web、APP、CLI、定时任务及外部消息的完整历史（含未加载记录）将永久删除，包括已置顶、收藏和打过标签的对话，不受搜索、日期、收藏或标签筛选限制，且无法撤销。不删除标签定义、已提取的记忆、附件文件或定时任务本身。')}
       error={mutationError}
       icon={<Trash2 size={21} />}
       tone="danger"
-      confirmLabel="确认全部删除"
+      confirmLabel={t('确认全部删除')}
       pendingLabel="正在全部删除…"
       pending={pendingAction === 'delete_all'}
       onCancel={() => { setDeleteAllOpen(false); setMutationError('') }}

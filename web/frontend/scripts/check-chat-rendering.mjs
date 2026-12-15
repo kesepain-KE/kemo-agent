@@ -56,7 +56,7 @@ const history = cardHistory({
   user, session_id: sessionId,
   messages: [
     { role: 'user', content: '查看计算说明' },
-    { role: 'assistant', content: ['**函数曲线**。第一条[^1]：$y=x^2$。', '$$\n\\sum_{i=1}^3 i = 6\n$$', graphWidget, '[^1]: 第一个来源'].join('\n\n') },
+    { role: 'assistant', content: ['**函数曲线**。第一条[^1]：$y=x^2$。', '$$\n\\sum_{i=1}^3 i = 6\n$$', graphWidget, '```mermaid\nflowchart LR\nA[开始] --> B[完成]\n```', '[^1]: 第一个来源'].join('\n\n') },
     { role: 'user', content: '查看季度明细' },
     { role: 'assistant', content: '正在核对季度数据。', level: 'interim' },
     { role: 'assistant', content: ['第二条[^1]。', tableWidget, '[^1]: 第二个来源'].join('\n\n') },
@@ -177,6 +177,9 @@ async function checkTable(page) {
 async function checkGraph(reply) {
   await reply.locator('strong').filter({ hasText: /^函数曲线$/ }).waitFor()
   await reply.locator('.katex-display').waitFor()
+  const diagram = reply.frameLocator('iframe[sandbox][src^="data:text/html"]')
+  await diagram.locator('svg .node').first().waitFor({ state: 'attached' })
+  assert.equal(await diagram.locator('svg .node').count(), 2)
   await reply.locator('p .katex').waitFor()
   const graph = reply.getByRole('region', { name: '函数图像' })
   const curve = graph.locator('polyline')
@@ -236,6 +239,18 @@ try {
     await page.addInitScript(() => {
       Object.defineProperty(navigator, 'clipboard', { value: { writeText: window.recordFixtureClipboard } })
     })
+    const source = await browser.newPage()
+    await source.setContent('<h1>Local PDF preview</h1>')
+    const pdf = await source.pdf()
+    await source.close()
+    const filesPath = userPath + '/files/file_upload'
+    fixtures['GET ' + filesPath] = {
+      user, scope: 'file_upload', path: '', search: '', root: 'users/' + user + '/file_upload',
+      summary: { total_files: 1, total_dirs: 0, total_size: pdf.length },
+      pagination: { page: 1, page_size: 6, total_items: 1, total_pages: 1, has_previous: false, has_next: false },
+      entries: [{ name: 'sample.pdf', relative_path: 'sample.pdf', parent_path: '', extension: '.pdf',
+        type: 'file', size: pdf.length, child_count: 0, updated_at: 1 }],
+    }
     const errors = []
     page.on('pageerror', error => errors.push(error.message))
     await page.route('**/*', async route => {
@@ -244,6 +259,7 @@ try {
       if (url.origin !== origin) return route.abort()
       if (!url.pathname.startsWith('/api/')) return route.continue()
       if (url.pathname === '/api/logo') return route.fulfill({ path: logo })
+      if (url.pathname === filesPath + '/preview') return route.fulfill({ contentType: 'application/pdf', body: pdf })
       if (url.pathname === userPath + '/avatar') return route.fulfill({ status: 204 })
       if (url.pathname === sessionPath + '/todo' && url.searchParams.get('integration_id') === todo.integration_id) {
         return route.fulfill({ json: { board: todo } })
@@ -285,6 +301,18 @@ try {
       await stopped.getByRole('region', { name: 'Todo 清单' }).waitFor()
       await stopped.getByRole('button', { name: '折叠处理过程' }).click()
       assert.equal(await latest.isVisible(), true)
+      assert.equal(await page.evaluate(() => performance.getEntriesByType('resource').some(entry => entry.name.includes('/assets/catalogs-'))), false)
+      fixtures['GET ' + userPath + '/preferences'].appearance.language = 'en'
+      await page.goto(origin + '/chat?' + new URLSearchParams({ user, session: sessionId, localeCheck: 'en' }))
+      await page.getByRole('link', { name: 'Knowledge', exact: true }).waitFor()
+      assert.equal(await page.locator('html').getAttribute('lang'), 'en')
+      await page.getByText('构建产物已生成，发布尚未完成。').waitFor()
+      await page.goto(origin + '/files?' + new URLSearchParams({ user, session: sessionId }))
+      const file = page.locator('.reference-file-main', { hasText: 'sample.pdf' })
+      await file.waitFor()
+      assert.equal(await page.evaluate(() => performance.getEntriesByType('resource').some(entry => entry.name.includes('/assets/vendor-pdf-'))), false)
+      await file.click()
+      await page.locator('.file-pdf-page canvas[data-rendered="true"]').waitFor()
       assert.deepEqual(errors, [])
     } catch (error) {
       if (errors.length) console.error(errors.join('\n'))
@@ -296,4 +324,4 @@ try {
 } finally {
   await server.close()
 }
-console.log('Chat checks passed in Chrome: rendering, table scrolling, interactive plot, final-only copy, historical Todo and interim reply.')
+console.log('Chat checks passed in Chrome: rendering, table scrolling, interactive plot, final-only copy, historical Todo, interim reply, lazy translations and PDF preview.')

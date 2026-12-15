@@ -1,4 +1,4 @@
-import { KemoIcon } from '../reference/ReferenceIcon'
+import { KemoIcon } from './KemoIcon'
 import type { CompressionStatus } from '../store/compressionStatus'
 
 export function CompressionStatusIndicator({ status, className = '' }: { status: CompressionStatus; className?: string }) {

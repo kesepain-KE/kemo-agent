@@ -13,7 +13,7 @@ import { openWorkspacePath } from '../store/workspace'
 import { t, useLanguage } from '../i18n'
 import { nativeMediaStatus, parseNativeInputs, toolNativeInputs } from './nativeMedia'
 import { ConversationTaskRecords } from './ConversationTaskRecords'
-import { KemoIcon } from '../reference/ReferenceIcon'
+import { KemoIcon } from './KemoIcon'
 
 interface ConversationFilesPopoverProps {
   user: string

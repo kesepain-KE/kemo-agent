@@ -197,7 +197,7 @@ const dataTablePropsSchema = z.object({
     sortable: z.boolean().optional(),
     hidden: z.boolean().optional(),
   }).strip()).min(1).max(12).refine((columns) => new Set(columns.map((column) => column.key)).size === columns.length, '列键不能重复'),
-  rows: z.array(z.record(tableCellSchema)).min(1).max(1_000),
+  rows: z.array(z.record(z.string(), tableCellSchema)).min(1).max(1_000),
   searchable: z.boolean().optional(),
   page_size: z.number().int().min(5).max(100).optional(),
 }).strict()

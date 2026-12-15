@@ -1,0 +1,129 @@
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from 'react-router-dom'
+import { t as tr, useLanguage } from '../i18n'
+import * as api from '../api/client'
+import type { RuntimeStatusResponse } from '../types/api'
+import { RuntimeCongestion } from '../components/RuntimeCongestion'
+import { DocumentMarkdown } from '../components/DocumentMarkdown'
+import { fmtNum } from './shared.js'
+import { ReferenceIcon } from '../components/KemoIcon'
+import { RUNTIME_TABS, renderStatusPanel } from './status.js'
+
+function useRuntimeSection(user: string, sessionId: string, sections: string[], active = true) {
+  return useQuery({
+    queryKey: ['runtime-status', user, sessionId, sections.join(',')],
+    queryFn: ({ signal }) => api.getRuntimeStatus(user, sessionId, sections, signal),
+    enabled: Boolean(user) && active,
+    refetchInterval: 30_000,
+    refetchOnWindowFocus: false,
+  })
+}
+
+function included(data: RuntimeStatusResponse | undefined, section: string) {
+  return data?.included_sections?.includes(section) ? data : undefined
+}
+
+function useRuntimeView(user: string, sessionId: string, tab: string) {
+  const apiRead = useRuntimeSection(user, sessionId, ['api'])
+  const maintenance = useRuntimeSection(user, sessionId, ['maintenance'])
+  const prompt = useRuntimeSection(user, sessionId, ['summary', 'prompt'], tab === 'prompt')
+  const tokens = useRuntimeSection(user, sessionId, ['tokens'], tab === 'tokens')
+  const external = useRuntimeSection(user, sessionId, ['external'], tab === 'external')
+  const provider = included(apiRead.data, 'api')?.api
+  const readCapabilities = Boolean(user && tab === 'api' && provider?.type === 'kemo' && provider.configured)
+  const capabilities = useQuery({
+    queryKey: ['runtime-status', user, sessionId, 'capabilities', provider?.model, provider?.base_url],
+    queryFn: ({ signal }) => api.getKemoModelCapabilities(user, provider!.model, false, signal),
+    enabled: readCapabilities,
+    refetchInterval: 30_000,
+    refetchOnWindowFocus: false,
+  })
+  const reads = new Map([['api', apiRead], ['maintenance', maintenance], ['prompt', prompt], ['tokens', tokens], ['external', external]])
+  const detail = reads.get(tab)
+  return {
+    tab, provider,
+    context: included(prompt.data, 'summary')?.context,
+    routes: included(external.data, 'external')?.message_routes.summary,
+    maintenance: included(maintenance.data, 'maintenance')?.system_cron,
+    maintenancePending: maintenance.isPending,
+    maintenanceError: maintenance.error?.message,
+    runtime: included(detail?.data, tab),
+    detailPending: detail?.isPending,
+    detailError: detail?.error?.message,
+    capability: readCapabilities ? capabilities.data?.capabilities : undefined,
+    capabilityPending: readCapabilities && capabilities.isPending,
+    capabilityError: readCapabilities ? capabilities.error?.message : undefined,
+  }
+}
+
+export function StatusView({ user, sessionId, initialTab }: { user: string; sessionId: string; initialTab?: string }) {
+  const language = useLanguage()
+  const [tab, select] = useState(RUNTIME_TABS.find(item => item.key === initialTab)?.key ?? '')
+  const view = useRuntimeView(user, sessionId, tab)
+  const { context, provider, routes, runtime, maintenanceError, detailError } = view
+  const count = view.maintenance?.pending_confirmation_count
+  const client = useQueryClient()
+  const navigate = useNavigate()
+  const panel = useRef<HTMLDivElement>(null)
+  const markdown = useMemo(() => document.createElement('div'), [])
+  const viewState = useRef({})
+  const logs = useRef<(() => Promise<void>) | undefined>(undefined)
+  useLayoutEffect(() => {
+    const host = panel.current
+    if (!host || (!runtime && tab !== 'logs')) return
+    const ctx = {
+      user, active: true, viewState: viewState.current, refreshLogs: undefined,
+      navigate: (path: string, extra: Record<string, string> = {}) => {
+        const query = new URLSearchParams({ user, ...(sessionId ? { session: sessionId } : {}), ...extra })
+        navigate(path + '?' + query)
+      },
+      mountMarkdown: () => markdown,
+    }
+    const detail = renderStatusPanel(ctx, view)
+    host.append(detail.element)
+    logs.current = ctx.refreshLogs
+    return () => {
+      ctx.active = false
+      logs.current = undefined
+      detail.dispose()
+      detail.element.remove()
+    }
+  }, [tab, runtime, user, sessionId, language, navigate, markdown, view.capability, view.capabilityPending, view.capabilityError, tab === 'api' ? context?.max_tokens : undefined])
+  const refresh = () => Promise.all([
+    client.refetchQueries({ queryKey: ['runtime-status', user, sessionId], type: 'active' }), logs.current?.(),
+  ])
+  const cards = [
+    { key: 'api', label: 'API 配置', icon: 'cpu', value: provider?.model, foot: provider && provider.type + ' · ' + tr(provider.configured ? '已配置' : '待配置') },
+    { key: 'tokens', label: '上下文占用', icon: 'gauge', value: context?.available ? Number(context.percent).toFixed(1) + '%' : '—',
+      foot: context && (context.available ? fmtNum(context.used_tokens) + ' / ' + fmtNum(context.max_tokens) + ' tokens' : tr('暂不可用')) },
+    { key: 'prompt', label: '上下文卡片', icon: 'chat', value: context && context.cards_active + ' / ' + context.last_seq,
+      foot: context && (context.available && context.compression_threshold != null ? tr('压缩阈值') + ' ' + fmtNum(context.compression_threshold) + ' tokens' : tr('压缩阈值暂不可用')) },
+    { key: 'external', label: '消息路由', icon: 'route', value: routes && routes.connected_transports + ' / ' + routes.total_transports,
+      foot: routes && tr(routes.error_transports ? '部分异常' : '无错误通道') },
+  ]
+  return <div className="reference-page-host"><div className="page"><div className="page-inner wide">
+    {count != null && count > 0 && <div role="status" className="banner banner-warning" aria-label={tr('系统维护任务待确认')}>
+      {tr('有 {count} 个系统维护任务因中断暂停，等待确认后恢复。', { count })} {tr('请先核对已执行操作，再显式恢复任务。')}</div>}
+    {maintenanceError ? <div role="alert" className="banner banner-warning">{tr('系统维护任务状态读取失败')}: {maintenanceError}</div>
+      : count == null && <div className="runtime-muted" role="status">{tr(view.maintenancePending ? '正在读取系统维护任务状态…' : '系统维护任务状态未提供')}</div>}
+    <div className="page-head"><div><h1 className="page-title">{tr('运行诊断')}</h1>
+      <div className="page-desc">{tr('查看提示词上下文、Token 用量、模型配置、外部组件与运行日志。')}</div></div>
+      <button className="btn btn-outline" onClick={() => void refresh()}><ReferenceIcon name="refresh" small />{tr('刷新')}</button></div>
+    <div className="stat-row">{cards.map(item => <button key={item.key} className="stat ki-trigger"
+      style={{ textAlign: 'left', borderColor: tab === item.key ? 'var(--accent)' : undefined }} onClick={() => select(item.key)}>
+      <div className="stat-label"><ReferenceIcon name={item.icon} small />{tr(item.label)}</div>
+      <div className="stat-value" style={item.key === 'api' ? { fontSize: 'var(--t-md)', marginTop: 8 } : undefined}>{item.value || '—'}</div>
+      <div className="stat-foot">{item.foot || tr('未读取')}</div></button>)}</div>
+    <div className="tabs">{RUNTIME_TABS.map(item => <button key={item.key} aria-pressed={tab === item.key}
+      className={'tab ki-trigger' + (tab === item.key ? ' is-active' : '')} onClick={() => select(item.key)}>
+      <ReferenceIcon name={item.icon} small />{tr(item.label)}</button>)}</div>
+    {tab === 'maintenance' && <RuntimeCongestion user={user} sessionId={sessionId} />}
+    {!tab ? <div className="runtime-muted">{tr('选择标签查看详情')}</div> : detailError
+      ? <div role="alert" className="banner banner-warning">{runtime ? tr('刷新失败，当前显示上次成功读取的数据。') : detailError}</div>
+      : !runtime && tab !== 'logs' && <div className="runtime-muted" role="status">{tr(view.detailPending ? '正在读取真实数据…' : '服务端未返回此分区')}</div>}
+    <div ref={panel} />
+    {tab === 'prompt' && runtime && createPortal(<DocumentMarkdown content={runtime.prompt.content || tr('（本次提示词为空）')} />, markdown)}
+  </div></div></div>
+}

@@ -13,13 +13,13 @@ import { icon } from './icons.js'
 export let Current;
 export const Store = {user:'', sessionId:'', running:false};
 export const Bus = {emit: (_event, payload) => navigate('/chat', {prompt:payload?.text || ''})};
-export let LIVE_AGENTS, LIVE_SKILLS, LIVE_KNOWLEDGE, LIVE_MEMORY, LIVE_IMPORTANT_MEMORY;
-export let LIVE_TASKS, LIVE_SENSE, LIVE_EXPANDS, LIVE_MESSAGES;
 export const navigate = (path, params={}) => Current.navigate(path, params);
 export const renderMarkdownWithWidgets = (content, options = {}) => Current.mountMarkdown(String(content ?? ''), options);
 
-export function closeOverlays() {
-  Overlay.stack.slice().forEach(entry => entry.close());
+export function closeOverlays({ preserveIndependent = false } = {}) {
+  Overlay.stack.slice().forEach(entry => {
+    if (!preserveIndependent || !entry.overlay.hasAttribute('data-reference-independent')) entry.close();
+  });
 }
 export async function readDetail(fn, onResult) {
   const ctx = Current;
@@ -461,7 +461,7 @@ export const Overlay = {
   stack: [],
   /**
    * 打开弹层。
-   * opts: { title, sub, body(Node), foot(Node[]), size, onClose, dismissable }
+   * opts: { title, sub, body(Node), foot(Node[]), size, onClose, dismissable, canClose, independent }
    */
   modal(opts) {
     const body = h('div.modal-body');
@@ -472,38 +472,48 @@ export const Overlay = {
           h('div.modal-title', opts.title),
           opts.sub ? h('div.modal-sub', opts.sub) : null,
         ),
-        h('button.icon-btn', { onclick: () => close(), 'aria-label': tr('关闭') }, h('span', { html: icon('close') })),
+        h('button.icon-btn', { onclick: () => dismiss(), 'aria-label': tr('关闭') }, h('span', { html: icon('close') })),
       ) : null,
       body,
       opts.foot ? h('div.modal-foot' + (opts.footBetween ? '.between' : ''), opts.foot) : null,
     );
-    const overlay = h('div.overlay.overlay-center', { role: 'dialog', 'aria-modal': 'true', 'aria-label':opts.title || tr('操作窗口') }, modal);
+    const overlay = h('div.overlay.overlay-center', { role: 'dialog', 'aria-modal': 'true', 'aria-label':opts.title || tr('操作窗口'),
+      'data-reference-independent': opts.independent }, modal);
     const previousFocus=document.activeElement;
+    let closed = false;
     const close = () => {
+      if (closed) return;
+      closed = true;
       overlay.remove();
       document.removeEventListener('keydown', onKey);
       Overlay.stack = Overlay.stack.filter((s) => s !== entry);
       if (opts.onClose) opts.onClose();
       if(previousFocus?.isConnected)previousFocus.focus();
     };
+    const dismiss = () => {
+      if (opts.canClose?.() !== false) close();
+    };
     const onKey = (ev) => {
       if(Overlay.stack.at(-1)?.overlay!==overlay)return;
-      if (ev.key === 'Escape' && opts.dismissable !== false) { ev.stopPropagation(); close(); }
+      if (ev.key === 'Escape' && opts.dismissable !== false) { ev.stopPropagation(); dismiss(); }
       if(ev.key==='Tab'){
-        const focusable=$$('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),a[href]',modal);
+        const focusable=$$('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),a[href]',modal)
+          .filter(el => !el.closest('[inert], [hidden]'));
+        if (!focusable.length) { ev.preventDefault(); return; }
         const first=focusable[0],last=focusable.at(-1);
         if(ev.shiftKey && document.activeElement===first){ev.preventDefault();last?.focus()}
         else if(!ev.shiftKey && document.activeElement===last){ev.preventDefault();first?.focus()}
       }
     };
     if (opts.dismissable !== false) {
-      overlay.addEventListener('mousedown', (ev) => { if (ev.target === overlay) close(); });
+      overlay.addEventListener('mousedown', (ev) => { if (ev.target === overlay) dismiss(); });
     }
     document.addEventListener('keydown', onKey);
     document.body.appendChild(overlay);
     const entry = { overlay, close };
     Overlay.stack.push(entry);
     setTimeout(() => {
+      if (closed) return;
       const f = modal.querySelector('input, textarea, button.btn-primary');
       if (f) f.focus();
     }, 60);
@@ -758,11 +768,4 @@ export function sortableTh(label, key, state, onSort, extra) {
 
 
 export function setContext(ctx) { Current=ctx; Object.assign(Store,{user:ctx.user,sessionId:ctx.sessionId,running:ctx.running}); }
-export function setLiveData(data) {
-  LIVE_AGENTS=data.agents; LIVE_SKILLS=data.skills; LIVE_KNOWLEDGE=data.knowledge;
-  LIVE_MEMORY=data.memory; LIVE_IMPORTANT_MEMORY=data.important;
-  LIVE_TASKS=data.tasks; LIVE_SENSE=data.sense; LIVE_EXPANDS=data.expand;
-  LIVE_MESSAGES=data.messages;
-}
-
 export { Api, icon };

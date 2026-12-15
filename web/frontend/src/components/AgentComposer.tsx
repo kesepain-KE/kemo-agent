@@ -3,7 +3,7 @@ import type { ChangeEvent, ClipboardEvent, KeyboardEvent, ReactNode } from 'reac
 import { useId, useRef, useState } from 'react'
 import { useSpeechRecognition } from '../hooks/useSpeechRecognition'
 import { useComposerAutosize } from '../hooks/useComposerAutosize'
-import { KemoIcon } from '../reference/ReferenceIcon'
+import { KemoIcon } from './KemoIcon'
 import type { GuidanceMode } from '../types/api'
 import { composerSlashCommands, type ConversationCommandAction } from './appShellConfig'
 

@@ -5,7 +5,7 @@ import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { server } from '../test/server'
 import type { ShellOutletContext } from '../components/appShellTypes'
-import { FilesPage } from './FilesPage'
+import { FilesPage } from '../pages/FilesPage'
 
 const writeText = vi.fn<() => Promise<void>>()
 const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')

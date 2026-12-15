@@ -26,6 +26,7 @@ function renderPage(files = documents, folders = directories) {
     summary: { documents: files.length, user_documents: 1, shared_documents: 1, global_documents: 0 }, source_policy: {},
   })))
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client.setQueryDefaults(['knowledge-editor'], { staleTime: 15_000 })
   const context = { user: 'kesepain', sessionId: 's1', chatRunning: false } as ShellOutletContext
   return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/knowledge']}>
     <Routes><Route element={<Outlet context={context} />}><Route path="*" element={<ReferencePage />} /></Route></Routes>
@@ -356,6 +357,20 @@ describe('真实路径知识库', () => {
     fireEvent.click(screen.getByRole('button', { name: '预览' }))
     expect(await screen.findByRole('heading', { name: '未保存的新正文' })).toBeInTheDocument()
     expect(textReads).toHaveBeenCalledTimes(1)
+  })
+
+  it('同一文件重新进入编辑时读取最新正文，不复用上一次的编辑缓存', async () => {
+    let content = '第一版'
+    server.use(http.get('/api/users/kesepain/knowledge/shared/document', () => HttpResponse.json({ content })))
+    renderPage([documents[1]])
+    fireEvent.click(await screen.findByRole('treeitem', { name: '共享' }))
+    for (const version of ['第一版', '外部已更新']) {
+      content = version
+      fireEvent.click(await screen.findByRole('treeitem', { name: 'notes.md' }))
+      await screen.findByText('测试内容', { exact: false })
+      fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+      expect(await screen.findByRole('textbox', { name: '知识文件内容' })).toHaveValue(version)
+    }
   })
 
   it('JSON 只预览，不开放编辑或读取编辑接口', async () => {

@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { applyDocumentLanguage, defaultLanguage, normalizeLanguage, type Language } from '../i18n/locales'
+import { hasMessages, loadMessages } from '../i18n/resources'
 
 type Theme = 'light' | 'dark'
 type FontSize = 'small' | 'medium' | 'large'
@@ -9,6 +10,7 @@ interface UiState {
   fontSize: FontSize
   language: Language
   languageUser: string
+  languageError: boolean
   sidebarCollapsed: boolean
   drawerOpen: boolean
   setTheme: (theme: Theme) => void
@@ -32,11 +34,26 @@ export function cacheLanguage(language: Language, user: string) {
   try { localStorage.setItem(`kemo-language:${user}`, language) } catch { /* server remains authoritative */ }
 }
 
+let languageRevision = 0
+
+function activate(set: (value: Partial<UiState>) => void, language: Language, user: string) {
+  const revision = ++languageRevision
+  const apply = (value: Language, languageError = false) => {
+    if (revision !== languageRevision) return
+    applyDocumentLanguage(value)
+    set({ language: value, languageUser: user, languageError })
+  }
+  if (hasMessages(language)) return apply(language)
+  apply(defaultLanguage)
+  void loadMessages(language).then(() => apply(language), () => apply(defaultLanguage, true))
+}
+
 export const useUiStore = create<UiState>((set) => ({
   theme: readValue('kemo-theme', ['light', 'dark'], 'light'),
   fontSize: readValue('kemo-font-size', ['small', 'medium', 'large'], 'medium'),
   language: defaultLanguage,
   languageUser: '',
+  languageError: false,
   sidebarCollapsed: readValue('kemo-sidebar', ['expanded', 'collapsed'], 'expanded') === 'collapsed',
   drawerOpen: false,
   setTheme: (theme) => {
@@ -50,14 +67,12 @@ export const useUiStore = create<UiState>((set) => ({
   setLanguage: (value, user) => {
     const language = normalizeLanguage(value)
     cacheLanguage(language, user)
-    applyDocumentLanguage(language)
-    set({ language, languageUser: user })
+    activate(set, language, user)
   },
   activateLanguage: (user) => {
     let language: Language = defaultLanguage
     try { language = normalizeLanguage(localStorage.getItem(`kemo-language:${user}`)) } catch { /* private browsing */ }
-    applyDocumentLanguage(language)
-    set({ language, languageUser: user })
+    activate(set, language, user)
   },
   toggleSidebar: () =>
     set((state) => {

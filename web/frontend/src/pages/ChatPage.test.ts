@@ -7,13 +7,42 @@ import { createElement as h } from 'react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { AppShell } from '../components/AppShell'
 import { server } from '../test/server'
-import { ChatPage, archiveTerminalPlansInConversation, buildHistoryItems, buildScheduledTaskItems, buildSenseDataItems, buildUserMessageMarkers, compactPlanAssistantText, createDeltaEventBatcher, executeStopRequest, extractPlanSummary, finalizeCurrentRoundItems, formatSenseUpdateInterval, groupConversationItems, isFailedRunCompletion, isNearScrollBottom, isRetryAttemptProgress, isSuccessfulRunCompletion, mediaArtifactUrl, mergeHistoryPages, partitionAssistantTurnItems, prepareRunUserMessage, reduceRunEvent, removeSubmittedUploads, resetCurrentRoundItemsForRetry, resolveHistoryUserMessages, selectDockedPlan } from './ChatPage'
+import { ChatPage, archiveTerminalPlansInConversation, buildHistoryItems, buildScheduledTaskItems, buildSenseDataItems, buildUserMessageMarkers, createDeltaEventBatcher, executeStopRequest, extractPlanSummary, finalizeCurrentRoundItems, formatSenseUpdateInterval, groupConversationItems, isFailedRunCompletion, isNearScrollBottom, isRetryAttemptProgress, isSuccessfulRunCompletion, mediaArtifactUrl, mergeHistoryPages, partitionAssistantTurnItems, prepareRunUserMessage, reduceRunEvent, removeSubmittedUploads, resetCurrentRoundItemsForRetry, resolveHistoryUserMessages, selectDockedPlan } from './ChatPage'
 import type { ChatItem, CronTaskSummary, HistoryResponse, MediaArtifact, PlanSummary, RunEvent, SenseSourceSummary } from '../types/api'
 import { resetProviderResponseForRetry } from './chatState'
 import { splitInlineWidgets } from '../components/Chat/inlineWidgetProtocol'
 import { mergeHistoryAndLiveItems, shouldPrefetchEarlierHistory } from './chatHistory'
 import { chatDraftKey, useChatDraftStore } from '../store/chatDrafts'
 import { packageReferenceDraft } from '../components/capabilityReferences'
+
+it('拒收含凭据的消息时恢复内存草稿，不误报断流', async () => {
+  const draft = '这是被拒收的测试消息'
+  const key = chatDraftKey('kesepain', 's1')
+  useChatDraftStore.getState().setMessage(key, draft, [])
+  server.use(http.post('/api/chat', () => HttpResponse.json({
+    error: { code: 'credential_in_chat', message: '请移除凭据后重试' },
+  }, { status: 400 })))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const view = render(h(QueryClientProvider, { client },
+    h(MemoryRouter, { initialEntries: ['/chat?user=kesepain&session=s1'] },
+      h(Routes, null, h(Route, { path: '/', element: h(AppShell) },
+        h(Route, { path: 'chat', element: h(ChatPage) }))),
+    ),
+  ))
+  try {
+    const input = await screen.findByRole('textbox', { name: '消息内容' })
+    await waitFor(() => expect(input).toBeEnabled())
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await screen.findByText('请移除凭据后重试')
+    await waitFor(() => expect(input).toHaveValue(draft))
+    expect(screen.queryByText(/响应连接已中断/)).toBeNull()
+    expect(screen.queryByText(draft, { selector: ':not(textarea)' })).toBeNull()
+  } finally {
+    view.unmount()
+    client.clear()
+    useChatDraftStore.getState().clearDraft(key)
+  }
+})
 
 it('过期能力包引用保留正文、附件和旧修订，用户重选后才提交新修订', async () => {
   const base = { binding_id: 'notes-user', binding_scope: 'user' as const, version: '1.0.0',
@@ -648,12 +677,6 @@ describe('reduceRunEvent', () => {
     expect(separated.map(block => block.kind)).toEqual(['user', 'assistant', 'user', 'assistant'])
     expect(separated[1]).not.toHaveProperty('planTail')
     expect(separated[3]).toMatchObject({ id: executionTurn.id, planTail: true })
-  })
-
-  it('消息流中的计划详情压缩为轻量确认文本', () => {
-    expect(compactPlanAssistantText('新计划已生成：\n\n| 步骤 | 操作 |\n| --- | --- |', true)).toBe('任务计划已创建，请在左侧计划卡片中查看并确认。')
-    expect(compactPlanAssistantText('普通回复正文', true)).toBe('普通回复正文')
-    expect(compactPlanAssistantText('新计划已生成：完整步骤', false)).toBe('新计划已生成：完整步骤')
   })
 
   it('最近活动只保留用户未完成定时任务', () => {

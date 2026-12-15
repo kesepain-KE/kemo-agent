@@ -5,11 +5,11 @@ import { t, useLanguage } from '../../i18n'
 import * as api from '../../market/api'
 import { InstallDialog } from '../../market/InstallDialog'
 import { actionLabels } from '../../market/shared'
-import { KemoIcon } from '../../reference/ReferenceIcon'
+import { KemoIcon } from '../KemoIcon'
 import { openWorkspaceAgentTask } from '../../store/workspace'
 import { GlobalConfirmDialog } from '../GlobalConfirmDialog'
 import { formatDateTime } from '../ModuleUi'
-import { agentStatus } from './AgentTasks'
+import { agentStatus } from './agentStatus'
 import styles from './Workspace.module.css'
 
 const phases: Record<string, string> = {

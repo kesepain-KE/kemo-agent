@@ -6,7 +6,7 @@ import { Check, Search } from 'lucide-react'
 import { ApiError, getChatProviderModels, getKemoProviderModels } from '../api/client'
 import type { ProviderSummary } from '../types/api'
 import { providerSaveFilter, saveUserConfig } from '../providerConfigSave'
-import { KemoIcon } from '../reference/ReferenceIcon'
+import { KemoIcon } from './KemoIcon'
 import styles from './ComposerModelSelect.module.css'
 
 interface ComposerModelSelectProps {

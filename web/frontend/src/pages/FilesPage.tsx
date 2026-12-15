@@ -7,12 +7,12 @@ import { requestJson } from '../api/transport'
 import type { ShellOutletContext } from '../components/appShellTypes'
 import type { FileListEntry, FileSortBy, FileSortOrder, TmpFilesResponse, UserFilesResponse } from '../types/api'
 import { GlobalConfirmDialog } from '../components/GlobalConfirmDialog'
-import { FilePreview, fileKind as kind, type FileArea } from './FilePreview'
+import { FilePreview, fileKind as kind, type FileArea } from '../reference/FilePreview'
 import { formatBytes, formatDateTime } from '../components/ModuleUi'
 import { copyText } from '../utils/clipboard'
 import { workspaceFilePath } from '../utils/filePath'
-import { ReferenceIcon } from './ReferenceIcon'
-import { toast } from './runtime.js'
+import { ReferenceIcon } from '../components/KemoIcon'
+import { toast } from '../reference/runtime.js'
 import { openWorkspaceFile, useWorkspaceStore } from '../store/workspace'
 
 type Area = FileArea
@@ -24,7 +24,7 @@ const areas: Array<{ key: Area; label: string }> = [
 /** 样例的文件空间布局；排序、搜索、目录和分页均交给后端，不用静态数组模拟。 */
 export function FilesPage() {
   useLanguage()
-  const { user } = useOutletContext<ShellOutletContext>()
+  const { user, isMember } = useOutletContext<ShellOutletContext>()
   const workspaceOpen = useWorkspaceStore(state => Boolean(state.users[user]?.open))
   const client = useQueryClient()
   const [area, setArea] = useState<Area>('file_upload')
@@ -72,9 +72,9 @@ export function FilesPage() {
     onSuccess: async () => {
       setError(''); setRename(null); setConfirm(null); setSelected([]); setPreview(null)
       await client.invalidateQueries({ queryKey: ['reference-files', user] })
-      toast('文件操作已完成', { kind: 'success' })
+      toast(tr('文件操作已完成'), { kind: 'success' })
     },
-    onError: cause => setError(cause instanceof Error ? cause.message : '文件操作失败'),
+    onError: cause => setError(cause instanceof Error ? cause.message : tr('文件操作失败')),
   })
   const goPath = (value: string) => { setPath(value); setSearch(''); setKeyword(''); setPage(1); setSelected([]); setPreview(null) }
   const entries = searchPending ? [] : fileQuery.data?.entries ?? []
@@ -89,7 +89,7 @@ export function FilesPage() {
   const upload = (files: FileList) => {
     if (area === 'tmp') { setError('全局临时区没有网页上传接口，请选择用户上传或智能体产物。'); return }
     const list = Array.from(files)
-    if (list.some(file => file.size > 80 * 1024 * 1024)) { setError('每个文件不能超过 80 MiB。'); return }
+    if (list.some(file => file.size > 80 * 1024 * 1024)) { setError(tr('每个文件不能超过 80 MiB。')); return }
     mutation.mutate(async () => { for (const file of list) await api.uploadUserFile(user, area, path, file) })
   }
   const submitRename = () => {
@@ -99,39 +99,39 @@ export function FilesPage() {
     mutation.mutate(() => api.moveUserFile(user, area, rename.relative_path, parent ? `${parent}/${newName.trim()}` : newName.trim()))
   }
   return <div className="page file-space-page"><div className="page-inner wide">
-    <div className="page-head"><div><div className="page-title">{tr("文件空间")}</div><div className="page-desc">三个区域的影响范围不同：用户上传与产物按用户隔离，全局临时区不隔离。列表由后端排序分页。</div></div>
+    <div className="page-head"><div><div className="page-title">{tr("文件空间")}</div><div className="page-desc">{isMember ? tr('用户上传与智能体产物仅在当前档案中显示。') : tr('三个区域的影响范围不同：用户上传与产物按用户隔离，全局临时区不隔离。列表由后端排序分页。')}</div></div>
       <div className="page-head-actions"><button className="btn btn-outline" onClick={() => void refresh()} disabled={searchPending || fileQuery.isFetching}><ReferenceIcon name="refresh" small />{tr("刷新")}</button>
         <button className="btn btn-primary" onClick={() => inputRef.current?.click()} disabled={area === 'tmp' || mutation.isPending}><ReferenceIcon name="upload" small />{tr("上传到当前目录")}</button></div></div>
     <input ref={inputRef} type="file" multiple hidden aria-label={tr("上传文件")} onChange={event => { if (event.target.files?.length) upload(event.target.files); event.currentTarget.value = '' }} />
-    <div className="tabs">{areas.map(item => <button key={item.key} className={`tab ${area === item.key ? 'is-active' : ''}`} onClick={() => { setArea(item.key); goPath('') }}>{item.label}</button>)}</div>
+    <div className="tabs">{areas.filter(item => !isMember || item.key !== 'tmp').map(item => <button key={item.key} className={`tab ${area === item.key ? 'is-active' : ''}`} onClick={() => { setArea(item.key); goPath('') }}>{tr(item.label)}</button>)}</div>
     <div className={`split files-split ${workspaceOpen ? 'workspace-file-view' : ''}`}><div className="file-list-column">
     <div className="toolbar file-toolbar"><div className="search-box"><ReferenceIcon name="search" small /><input className="input" type="search" aria-label={tr('在此空间搜索文件或文件夹')} placeholder={tr('搜索文件名、文件夹名或路径…')} value={search} onChange={event => { setPreview(null); setSearch(event.target.value); if (!event.target.value.trim()) setKeyword(''); setPage(1); setSelected([]) }} /></div>
       <select className="select filter-select" aria-label={tr("文件排序")} value={sortBy} onChange={event => { setPreview(null); setSortBy(event.target.value as FileSortBy); setPage(1) }}><option value="name">{tr("按名称")}</option><option value="updated_at">{tr("按更新时间")}</option><option value="size">{tr("按大小")}</option></select>
-      <button className="btn btn-outline btn-sm" onClick={() => { setPreview(null); setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc') }}><ReferenceIcon name={sortOrder === 'asc' ? 'arrowUp' : 'arrowDown'} small />{sortOrder === 'asc' ? tr('升序') : tr('降序')}</button><div className="spacer" /><span className="faint">{fileQuery.data?.summary.total_files ?? '—'} 文件 · {formatBytes(fileQuery.data?.summary.total_size ?? 0)}{fileQuery.data?.summary.truncated && <> · {tr('空间统计不完整')}</>}</span>
+      <button className="btn btn-outline btn-sm" onClick={() => { setPreview(null); setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc') }}><ReferenceIcon name={sortOrder === 'asc' ? 'arrowUp' : 'arrowDown'} small />{sortOrder === 'asc' ? tr('升序') : tr('降序')}</button><div className="spacer" /><span className="faint">{fileQuery.data?.summary.total_files ?? '—'} {tr('文件')} · {formatBytes(fileQuery.data?.summary.total_size ?? 0)}{fileQuery.data?.summary.truncated && <> · {tr('空间统计不完整')}</>}</span>
     </div>
     <div className="file-breadcrumb"><button className="file-crumb" onClick={() => goPath('')}><ReferenceIcon name="folderOpen" small /></button>
       {path.split('/').filter(Boolean).map((segment, index, segments) => <span key={index}> / <button className="file-crumb" onClick={() => goPath(segments.slice(0, index + 1).join('/'))}>{segment}</button></span>)}</div>
     {error && <div className="banner banner-danger" role="alert">{error}<button className="icon-btn" onClick={() => setError('')} aria-label={tr("关闭错误")}>×</button></div>}
     {!searchPending && fileQuery.isError && <div className="banner banner-danger" role="alert">{fileQuery.error instanceof Error ? fileQuery.error.message : tr('目录读取失败')}</div>}
     {searchTruncated && <div className="banner" role="status">{tr('搜索未覆盖全部条目，结果可能不完整。')}</div>}
-    {selected.length > 0 && <div className="selection-bar"><ReferenceIcon name="checkCircle" small /><strong>已选择 {selected.length} 项</strong><div className="spacer" />
+    {selected.length > 0 && <div className="selection-bar"><ReferenceIcon name="checkCircle" small /><strong>{tr('已选择 {count} 项', { count: selected.length })}</strong><div className="spacer" />
       <button className="btn btn-ghost btn-sm" onClick={() => setSelected([])}>{tr("取消选择")}</button><button className="btn btn-danger btn-sm" onClick={() => setConfirm('selected')}>{tr("删除选中")}</button></div>}
-    <div className="card reference-file-card"><div className="card-head"><label className="reference-check-label"><input type="checkbox" aria-label={tr("选择当前页全部文件")} checked={allSelected} onChange={() => setSelected(allSelected ? [] : entries.map(file => file.relative_path))} /><strong>{keyword ? tr('搜索结果') : tr('当前目录')}</strong><span className="section-count">{(searchPending ? undefined : fileQuery.data?.pagination.total_items) ?? '—'} 项</span></label>
+    <div className="card reference-file-card"><div className="card-head"><label className="reference-check-label"><input type="checkbox" aria-label={tr("选择当前页全部文件")} checked={allSelected} onChange={() => setSelected(allSelected ? [] : entries.map(file => file.relative_path))} /><strong>{keyword ? tr('搜索结果') : tr('当前目录')}</strong><span className="section-count">{tr('{count} 项', { count: (searchPending ? undefined : fileQuery.data?.pagination.total_items) ?? '—' })}</span></label>
       <button className="btn btn-ghost btn-sm" onClick={() => setConfirm('all')} disabled={mutation.isPending}><ReferenceIcon name="trash" small />{tr("清空空间")}</button></div>
       {searchPending || fileQuery.isLoading ? <div className="reference-loading"><span className="spinner" />{tr("正在读取目录…")}</div> : entries.length === 0 && !fileQuery.isError ? <div className="empty"><ReferenceIcon name="folder" /><div className="empty-title">{searchTruncated ? tr('已扫描的范围内未找到匹配项') : keyword ? tr('没有匹配的文件或文件夹') : tr('当前目录是空的')}</div></div> : <div className="list reference-file-list">
         {entries.map(file => <div className={`list-row ${selected.includes(file.relative_path) || preview?.relative_path === file.relative_path ? 'is-active' : ''}`} key={file.relative_path}>
-          <input type="checkbox" aria-label={`选择 ${file.name}`} checked={selected.includes(file.relative_path)} onChange={() => setSelected(current => current.includes(file.relative_path) ? current.filter(value => value !== file.relative_path) : [...current, file.relative_path])} />
+          <input type="checkbox" aria-label={tr('选择 {name}', { name: file.name })} checked={selected.includes(file.relative_path)} onChange={() => setSelected(current => current.includes(file.relative_path) ? current.filter(value => value !== file.relative_path) : [...current, file.relative_path])} />
           <button className="reference-file-main ki-trigger" onClick={() => file.type === 'directory' ? goPath(file.relative_path)
             : workspaceOpen ? openWorkspaceFile(user, area, file) : setPreview(file)}>
             <div className={`file-icon ${file.type === 'directory' ? 'is-dir' : `is-${kind(file)}`}`}><ReferenceIcon name={file.type === 'directory' ? 'folder' : ['text', 'document'].includes(kind(file)) ? 'fileText' : kind(file)} small /></div>
-            <div className="reference-entry-copy"><div className="file-name">{file.name}</div><div className="file-path">{file.type === 'directory' ? `${file.child_count} 个子项` : file.relative_path}</div></div>
+            <div className="reference-entry-copy"><div className="file-name">{file.name}</div><div className="file-path">{file.type === 'directory' ? tr('{count} 个子项', { count: file.child_count }) : file.relative_path}</div></div>
           </button>
           <span className="reference-file-size">{file.type === 'directory' ? '—' : formatBytes(file.size)}</span><span className="reference-file-time">{formatDateTime(file.updated_at)}</span>
           <div className="reference-file-actions">
             {file.type === 'file' && <button className="icon-btn" aria-label={`${tr('在工作面板打开')} ${file.name}`} title={tr('在工作面板打开')} onClick={() => openWorkspaceFile(user, area, file)}><ReferenceIcon name="panelRight" small /></button>}
-            {file.type === 'file' && <a className="icon-btn" href={downloadUrl(file)} download={file.name} aria-label={`下载 ${file.name}`}><ReferenceIcon name="download" small /></a>}
-            <button className="icon-btn" disabled={area === 'tmp' || file.type === 'directory'} aria-label={`重命名 ${file.name}`} onClick={() => { setRename(file); setNewName(file.name); setError('') }}><ReferenceIcon name="edit" small /></button>
-            <button className="icon-btn" aria-label={`复制 ${file.name} 路径`} onClick={() => void copyText(workspaceFilePath(user, area, file.relative_path)).then(() => toast('已复制相对路径', { kind: 'success' })).catch(() => setError(tr('复制失败')))}><ReferenceIcon name="copy" small /></button>
+            {file.type === 'file' && <a className="icon-btn" href={downloadUrl(file)} download={file.name} aria-label={`${tr('下载')} ${file.name}`}><ReferenceIcon name="download" small /></a>}
+            <button className="icon-btn" disabled={area === 'tmp' || file.type === 'directory'} aria-label={`${tr('重命名')} ${file.name}`} onClick={() => { setRename(file); setNewName(file.name); setError('') }}><ReferenceIcon name="edit" small /></button>
+            <button className="icon-btn" aria-label={tr('复制 {name} 路径', { name: file.name })} onClick={() => void copyText(workspaceFilePath(user, area, file.relative_path)).then(() => toast(tr('已复制相对路径'), { kind: 'success' })).catch(() => setError(tr('复制失败')))}><ReferenceIcon name="copy" small /></button>
           </div>
         </div>)}
       </div>}
@@ -141,7 +141,7 @@ export function FilesPage() {
       ? <FilePreview key={`${user}:${area}:${preview.relative_path}`} file={preview} user={user} area={area} onClose={() => setPreview(null)} />
       : <section className="editor-panel file-detail-panel"><div className="editor-head"><div className="editor-title">{tr("文件详情")}</div></div>
         <div className="file-detail-body"><div className="empty"><ReferenceIcon name="fileText" /><div className="empty-title">{tr("选择一个文件")}</div>
-          <div className="empty-desc">在左侧选择文件查看内容，可点击放大预览。</div></div></div></section>}
+          <div className="empty-desc">{tr('在左侧选择文件查看内容，可点击放大预览。')}</div></div></div></section>}
     </aside>}</div>
     {rename && <div className="overlay overlay-center" role="dialog" aria-modal="true" aria-label={tr("重命名文件")}><div className="modal modal-sm"><div className="modal-head"><div className="modal-title">{tr("重命名文件")}</div><button className="icon-btn" onClick={() => setRename(null)} aria-label={tr("关闭重命名")}>×</button></div><div className="modal-body"><label className="field"><span className="field-label">{tr("新名称")}</span><input className="input" value={newName} autoFocus onChange={event => setNewName(event.target.value)} /></label>{error && <div className="banner banner-danger">{error}</div>}</div><div className="modal-foot"><button className="btn btn-ghost" onClick={() => setRename(null)}>{tr("取消")}</button><button className="btn btn-primary" disabled={mutation.isPending} onClick={submitRename}>{mutation.isPending ? tr('重命名中…') : tr('重命名')}</button></div></div></div>}
     <GlobalConfirmDialog open={Boolean(confirm)} title={confirm === 'all' ? area === 'tmp' ? tr('清空全局临时区') : tr('清空当前区域') : tr('删除选中的文件')}

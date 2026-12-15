@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { iconDefinition } from './icons.js'
+import { iconDefinition } from '../reference/icons.js'
 
 interface KemoIconProps {
   name: string

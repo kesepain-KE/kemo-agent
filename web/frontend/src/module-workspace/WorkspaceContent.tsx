@@ -46,7 +46,7 @@ export function WorkspaceContent({ user, item, page, refresh, onDirtyChange, onE
           if (command === 'refresh') await core.checkMessageModule(user, item.module)
           else await api.invokeAction(user, item, command, params)
         } else {
-          const receipt = await core.invokeExpandModulePanelAction(user, item.scope, item.module, command, params)
+          const receipt = await api.invokePanelAction(user, item, command, params)
           if (type === 'copy') return receipt
         }
         await panel.refetch(); await refresh()

@@ -2,7 +2,7 @@ import { t as tr, useLanguage } from '../i18n'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { copyFeedbackDuration } from '../utils/copyFeedback'
 import { AlertCircle, ArrowDownRight, CheckCircle2, Clock, Square, Wrench } from 'lucide-react'
-import { KemoIcon } from '../reference/ReferenceIcon'
+import { KemoIcon } from './KemoIcon'
 import { chooseGuidanceHandoff } from '../api/streamClient'
 import { ApiError } from '../api/transport'
 import type { ChatItem, GuidanceHandoffAction } from '../types/api'
@@ -180,7 +180,7 @@ export const ReasoningTrace = memo(function ReasoningTrace({ item, reveal = fals
   return (
     <article className={`trace ${streaming ? 'streaming' : 'complete'} ${open ? 'open' : ''}`}>
       <button className="trace-head" onClick={toggle} aria-expanded={open}>
-        <span>{streaming ? '正在思考' : '思考过程'}</span><KemoIcon name="chevronDown" size={15} />
+        <span>{streaming ? tr('正在思考') : tr('思考过程')}</span><KemoIcon name="chevronDown" size={15} />
       </button>
       <div className="trace-collapse" inert={!open} aria-hidden={!open}><div>
       <div
@@ -192,10 +192,10 @@ export const ReasoningTrace = memo(function ReasoningTrace({ item, reveal = fals
         }}
       >
         <pre ref={textRef}>
-          {item.content ? <StreamText text={item.content} from={from} /> : '等待内容…'}
+          {item.content ? <StreamText text={item.content} from={from} /> : tr('等待内容…')}
         </pre>
         <div className="trace-body-actions">
-          <button className={`event-copy-btn ${copied ? 'copy-feedback' : ''}`} onClick={() => void copy()} disabled={!item.content} aria-label="复制思考过程"><KemoIcon name={copied ? 'check' : 'copy'} size={13} />{copied ? tr('已复制') : tr('复制')}</button>
+          <button className={`event-copy-btn ${copied ? 'copy-feedback' : ''}`} onClick={() => void copy()} disabled={!item.content} aria-label={tr('复制思考过程')}><KemoIcon name={copied ? 'check' : 'copy'} size={13} />{copied ? tr('已复制') : tr('复制')}</button>
         </div>
       </div>
       </div></div>
@@ -244,7 +244,7 @@ export const ToolCallCard = memo(function ToolCallCard({ item, user = '', sessio
     <article className={`tool-call ${open ? 'open' : ''}`}>
       <button className="tool-call-head" onClick={() => { setMounted(true); setOpen((value) => !value) }} aria-expanded={open}>
         <span className="tool-call-icon"><Wrench size={15} /></span>
-        <span className="tool-call-copy"><strong>{item.name || '未知工具'}</strong></span>
+        <span className="tool-call-copy"><strong>{item.name || tr('未知工具')}</strong></span>
         <span className="tool-call-summary" title={argumentSummary}>{argumentSummary}</span>
         <span className="tool-call-meta">
           <span className="tool-elapsed">{elapsed}</span>
@@ -265,13 +265,13 @@ export const ToolCallCard = memo(function ToolCallCard({ item, user = '', sessio
       <NativeMediaLinks user={user} item={item} />
       <div className="tool-call-collapse" inert={!open} aria-hidden={!open}><div>
       {body && <div className="tool-call-body">
-        {item.status === 'still_running' && <p role="status">超时后未确认退出，执行结果尚未确认，请先核对状态，勿重复执行。</p>}
+        {item.status === 'still_running' && <p role="status">{tr('超时后未确认退出，执行结果尚未确认，请先核对状态，勿重复执行。')}</p>}
         <div className="tool-call-grid">
-          <div className="tool-call-panel"><label>输入参数</label><pre>{body.arguments}</pre></div>
+          <div className="tool-call-panel"><label>{tr('输入参数')}</label><pre>{body.arguments}</pre></div>
           <div className={`tool-call-panel ${body.result === null ? 'waiting' : ''}`}>
-            <label>{['cancelled', 'cancelling', 'stop_exit_unconfirmed'].includes(item.status) ? '结果快照（不完整）' : tr("返回结果")}</label>
+            <label>{['cancelled', 'cancelling', 'stop_exit_unconfirmed'].includes(item.status) ? tr('结果快照（不完整）') : tr("返回结果")}</label>
             {body.result === null
-              ? <div className="tool-result-waiting"><KemoIcon name="spinner" className="tool-running-spinner" size={14} />工具仍在运行，完成后显示结果</div>
+              ? <div className="tool-result-waiting"><KemoIcon name="spinner" className="tool-running-spinner" size={14} />{tr('工具仍在运行，完成后显示结果')}</div>
               : <pre>{body.result}</pre>}
           </div>
         </div>
@@ -351,13 +351,13 @@ export const UsageCard = memo(function UsageCard({ item }: { item: Extract<ChatI
   const completion = metric(item.usage.completion_tokens)
   const cached = item.usage.cached_prompt_tokens == null ? undefined : metric(item.usage.cached_prompt_tokens)
   const hitRate = item.usage.cache_hit_rate == null ? undefined : metric(item.usage.cache_hit_rate)
-  return <article className="usage-card" role="group" aria-label={item.planTotal ? '任务计划运行统计' : `${item.round ? `第 ${item.round} 轮` : '本轮'}运行统计`}>
+  return <article className="usage-card" role="group" aria-label={item.planTotal ? tr('任务计划运行统计') : item.round ? tr('第 {round} 轮运行统计', { round: item.round }) : tr('本轮运行统计')}>
     <div className="usage-card-head">
-      <span className="usage-summary-chip"><small>输入</small><strong>{prompt.toLocaleString()}</strong></span>
-      <span className="usage-summary-chip"><small>输出</small><strong>{completion.toLocaleString()}</strong></span>
-      <span className="usage-summary-chip"><small>缓存</small><strong>{cached === undefined ? '—' : cached.toLocaleString()}</strong></span>
-      <span className="usage-summary-chip"><small>命中率</small><strong>{hitRate === undefined ? '—' : `${(hitRate * 100).toFixed(1)}%`}</strong></span>
-      {item.providerRequestCount !== undefined ? <span className="usage-summary-chip" title="本轮所有模型请求的累计计量"><small>请求</small><strong>{item.providerRequestCount}</strong></span> : null}
+      <span className="usage-summary-chip"><small>{tr('输入')}</small><strong>{prompt.toLocaleString()}</strong></span>
+      <span className="usage-summary-chip"><small>{tr('输出')}</small><strong>{completion.toLocaleString()}</strong></span>
+      <span className="usage-summary-chip"><small>{tr('缓存')}</small><strong>{cached === undefined ? '—' : cached.toLocaleString()}</strong></span>
+      <span className="usage-summary-chip"><small>{tr('命中率')}</small><strong>{hitRate === undefined ? '—' : `${(hitRate * 100).toFixed(1)}%`}</strong></span>
+      {item.providerRequestCount !== undefined ? <span className="usage-summary-chip" title={tr('本轮所有模型请求的累计计量')}><small>{tr('请求')}</small><strong>{item.providerRequestCount}</strong></span> : null}
       <span className="usage-summary-chip"><small>{tr("耗时")}</small><strong>{elapsedLabel(item.elapsedMs)}</strong></span>
     </div>
   </article>

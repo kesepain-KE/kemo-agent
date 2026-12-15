@@ -1,3 +1,4 @@
+import { t as tr, useLanguage } from '../i18n'
 import {
   useCallback,
   useEffect,
@@ -64,6 +65,7 @@ export function UserMessageNavigator({
   navigating = false,
   onNavigate,
 }: UserMessageNavigatorProps) {
+  useLanguage()
   const markerKey = markers.map((marker) => marker.id).join('\u0001')
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -256,10 +258,10 @@ export function UserMessageNavigator({
       <button
         className={`user-message-hotspot ${styles.hotspot}`}
         type="button"
-        aria-label="用户消息历史"
+        aria-label={tr('用户消息历史')}
         aria-expanded={open}
         aria-controls={panelId}
-        title="用户消息历史"
+        title={tr('用户消息历史')}
         onPointerEnter={handlePointerEnter}
         onPointerLeave={handlePointerLeave}
         onFocus={openPanel}
@@ -268,7 +270,7 @@ export function UserMessageNavigator({
         <span
           className={`user-message-progress ${styles.progress}${navigating ? ` loading ${styles.loading}` : ''}`}
           role="progressbar"
-          aria-label="当前轮次位置"
+          aria-label={tr('当前轮次位置')}
           aria-valuemin={1}
           aria-valuemax={Math.max(1, totalRounds)}
           aria-valuenow={Math.max(1, activeRound)}
@@ -279,14 +281,14 @@ export function UserMessageNavigator({
         <span className={styles.triggerLabel} aria-hidden="true">{activeRound}</span>
       </button>
 
-      {navigating && !open ? <span className={styles.locating} aria-hidden="true">正在定位消息…</span> : null}
+      {navigating && !open ? <span className={styles.locating} aria-hidden="true">{tr('正在定位消息…')}</span> : null}
 
       {open ? (
         <div
           id={panelId}
           className={`user-message-panel ${styles.panel}`}
           role="dialog"
-          aria-label="用户消息历史"
+          aria-label={tr('用户消息历史')}
           onPointerEnter={handlePointerEnter}
           onPointerLeave={handlePointerLeave}
         >
@@ -296,8 +298,8 @@ export function UserMessageNavigator({
               type="search"
               value={query}
               onChange={onSearchChange}
-              placeholder="搜索本对话的用户消息"
-              aria-label="搜索本对话的用户消息"
+              placeholder={tr('搜索本对话的用户消息')}
+              aria-label={tr('搜索本对话的用户消息')}
             />
             <svg className={styles.searchIcon} viewBox="0 0 24 24" aria-hidden="true">
               <circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" strokeWidth="2" />
@@ -307,9 +309,9 @@ export function UserMessageNavigator({
 
           <div className={styles.summary}>
             <span className={styles.summaryCount}>
-              {query.trim() ? `匹配 ${filtered.length} 条` : `${totalRounds} 轮对话`}
+              {query.trim() ? tr('匹配 {count} 条', { count: filtered.length }) : tr('{count} 轮对话', { count: totalRounds })}
             </span>
-            <span className={styles.summaryHint}>{navigating ? '正在定位消息…' : '仅本对话的用户消息'}</span>
+            <span className={styles.summaryHint}>{navigating ? tr('正在定位消息…') : tr('仅本对话的用户消息')}</span>
           </div>
 
           <div
@@ -318,7 +320,7 @@ export function UserMessageNavigator({
             onScroll={onListScroll}
           >
             {shown.length === 0 ? (
-              <p className={styles.empty}>没有匹配的用户消息</p>
+              <p className={styles.empty}>{tr('没有匹配的用户消息')}</p>
             ) : (
               <ul className={styles.listItems} role="list">
                 {shown.map((marker) => {
@@ -332,7 +334,7 @@ export function UserMessageNavigator({
                         title={marker.content}
                         onClick={() => activate(marker)}
                       >
-                        <span className={styles.itemRound}>第 {marker.integration_number} 轮</span>
+                        <span className={styles.itemRound}>{tr('第 {round} 轮', { round: marker.integration_number })}</span>
                         <span className={`user-message-item-text ${styles.itemText}`}>
                           {compactUserMessagePreview(marker.content, 120)}
                         </span>
@@ -348,7 +350,7 @@ export function UserMessageNavigator({
                 type="button"
                 onClick={showMore}
               >
-                继续显示（还有 {filtered.length - shownCount} 条）
+                {tr('继续显示（还有 {count} 条）', { count: filtered.length - shownCount })}
               </button>
             ) : null}
           </div>
@@ -356,7 +358,7 @@ export function UserMessageNavigator({
       ) : null}
 
       <span className={`user-message-progress-status ${styles.status}`} role="status" aria-live="polite">
-        {navigating ? '正在定位消息。' : ''}当前第 {Math.max(1, activeRound)} 轮，共 {Math.max(1, totalRounds)} 轮
+        {navigating ? tr('正在定位消息。') : ''}{tr('当前第 {round} 轮，共 {total} 轮', { round: Math.max(1, activeRound), total: Math.max(1, totalRounds) })}
       </span>
     </div>
   )

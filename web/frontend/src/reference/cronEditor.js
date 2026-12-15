@@ -1,11 +1,11 @@
 import { t as tr } from '../i18n'
-import { h, icon, $$, fill, $, Overlay, mutate, Api, Store, append, on, closeOverlays } from './shared.js'
+import { h, icon, $$, fill, Overlay } from './shared.js'
 import { CRON_TIMEOUT_ERROR, MAX_CRON_TIMEOUT_SECONDS, cronTimeoutMode, cronTimeoutPatch } from '../cronTimeout'
 import { CRON_RETRY_NOTICE, cronRetryDraft, cronRetryNumbers, cronRetryPatch } from '../cronRetry'
 
 export const CRON_TYPE_LABEL = { once: '单次', daily: '每日', weekly: '每周', monthly: '每月', recurring: '周期' };
 
-export function openCronDialog(task, ctx, reenable = false) {
+export function openCronDialog(task, { reenable, onSave, onClose }) {
   const isEdit = !!task;
   const model = {
     title: task?.title || '',
@@ -59,6 +59,7 @@ export function openCronDialog(task, ctx, reenable = false) {
 
   const scheduleHost = h('div');
   const errorHost = h('div', { style: { display: 'none' } });
+  const saveError = h('div.banner.banner-danger', { role: 'alert', hidden: true });
 
   function drawSchedule() {
     fill(scheduleHost);
@@ -161,7 +162,7 @@ export function openCronDialog(task, ctx, reenable = false) {
     scheduleHost.append(...fields);
   }
 
-  let modal = null;   // validate() 会读取它做按钮禁用，必须先声明
+  let pending = false;
 
   function validate() {
     const errs = [];
@@ -199,8 +200,7 @@ export function openCronDialog(task, ctx, reenable = false) {
     } else {
       errorHost.style.display = 'none';
     }
-    const btn = modal ? modal.overlay.querySelector('.btn-primary') : null;
-    if (btn) btn.disabled = errs.length > 0;
+    saveButton.disabled = pending || errs.length > 0;
     return errs.length === 0;
   }
 
@@ -236,41 +236,63 @@ export function openCronDialog(task, ctx, reenable = false) {
     h('div.field-hint', tr(CRON_RETRY_NOTICE)));
   body.append(titleField, promptField, typeRow, scheduleHost,
     h('label.field', h('span.field-label', tr('单次执行时限')), timeoutMode), timeoutInput,
-    h('fieldset.field', h('legend.field-label', tr('失败重试')), retryInputs[0], retryExtra), errorHost);
-  drawSchedule();
-  validate();
+    h('fieldset.field', h('legend.field-label', tr('失败重试')), retryInputs[0], retryExtra), errorHost, saveError);
 
-  modal = Overlay.modal({
+  const cancel = h('button.btn.btn-ghost', { onclick: () => { if (!pending) modal.close(); } }, tr('取消'));
+  const saveLabel = reenable ? tr('保存并启用') : isEdit ? '保存修改' : '创建任务';
+  const saveButton = h('button.btn.btn-primary', { onclick: submit }, saveLabel);
+  const modal = Overlay.modal({
     title: reenable ? tr('重新排期') : isEdit ? '编辑定时任务' : '创建定时任务',
     sub: isEdit ? task.task_id : '提交后由服务端重算 next_run_at',
     body,
     size: 'lg',
-    foot: [
-      h('button.btn.btn-ghost', { onclick: () => Overlay.stack[Overlay.stack.length - 1].close() }, tr('取消')),
-      h('button.btn.btn-primary', {
-        onclick: () => {
-          if (!validate()) return;
-          const payload = {title: model.title.trim(), prompt: model.prompt.trim(), type: model.type};
-          if (!isEdit || reenable) payload.status = 'enabled';
-          if (model.type === 'once' && model.next_run_at && (!isEdit || reenable || model.next_run_at !== initialRunAt)) {
-            payload.next_run_at = model.next_run_at.slice(0, 19) + (model.next_run_at.length === 16 ? ':00' : '') + '+08:00';
-          }
-          if (['daily','weekly','monthly'].includes(model.type)) {
-            if (model.times.length) payload.times = [...model.times].sort(); else payload.time = model.time;
-            payload.start_date = model.start_date || null; payload.end_date = model.end_date || null;
-          }
-          if (model.type === 'weekly') payload.weekdays = model.weekdays;
-          if (model.type === 'monthly') payload.month_days = model.month_days;
-          if (model.type === 'recurring') payload.interval_seconds = model.interval_seconds;
-          if (model.type !== 'once') payload.max_runs = model.max_runs === '' ? null : Number(model.max_runs);
-          Object.assign(payload, cronTimeoutPatch(model.timeoutMode, model.timeout, task));
-          Object.assign(payload, cronRetryPatch(model.retry, task));
-          void mutate(() => isEdit ? Api.updateCron(Store.user, task.task_id, payload) : Api.createCron(Store.user, payload),
-            isEdit ? '定时任务已更新' : '定时任务已创建', () => closeOverlays());
-
-        },
-      }, reenable ? tr('保存并启用') : isEdit ? '保存修改' : '创建任务'),
-    ],
+    independent: true,
+    canClose: () => !pending,
+    onClose,
+    foot: [cancel, saveButton],
   });
+  const closeButton = modal.overlay.querySelector('.modal-head .icon-btn');
+  drawSchedule();
   validate();
+  return modal;
+
+  async function submit() {
+    if (pending || !validate()) return;
+    const payload = { title: model.title.trim(), prompt: model.prompt.trim(), type: model.type };
+    if (!isEdit || reenable) payload.status = 'enabled';
+    if (model.type === 'once' && model.next_run_at && (!isEdit || reenable || model.next_run_at !== initialRunAt)) {
+      payload.next_run_at = model.next_run_at.slice(0, 19) + (model.next_run_at.length === 16 ? ':00' : '') + '+08:00';
+    }
+    if (['daily','weekly','monthly'].includes(model.type)) {
+      if (model.times.length) payload.times = [...model.times].sort(); else payload.time = model.time;
+      payload.start_date = model.start_date || null; payload.end_date = model.end_date || null;
+    }
+    if (model.type === 'weekly') payload.weekdays = model.weekdays;
+    if (model.type === 'monthly') payload.month_days = model.month_days;
+    if (model.type === 'recurring') payload.interval_seconds = model.interval_seconds;
+    if (model.type !== 'once') payload.max_runs = model.max_runs === '' ? null : Number(model.max_runs);
+    Object.assign(payload, cronTimeoutPatch(model.timeoutMode, model.timeout, task));
+    Object.assign(payload, cronRetryPatch(model.retry, task));
+
+    pending = true;
+    body.inert = true;
+    saveError.hidden = true;
+    closeButton.disabled = cancel.disabled = saveButton.disabled = true;
+    saveButton.textContent = tr('正在保存…');
+    modal.overlay.setAttribute('aria-busy', 'true');
+    try {
+      await onSave(payload);
+      modal.close();
+    } catch (error) {
+      saveError.textContent = error instanceof Error ? error.message : tr('保存定时任务失败');
+      saveError.hidden = false;
+    } finally {
+      pending = false;
+      body.inert = false;
+      closeButton.disabled = cancel.disabled = false;
+      saveButton.textContent = saveLabel;
+      modal.overlay.removeAttribute('aria-busy');
+      validate();
+    }
+  }
 }

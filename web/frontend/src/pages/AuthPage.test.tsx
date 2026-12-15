@@ -20,6 +20,19 @@ const passwordStatus: AuthStatusResponse = {
 }
 
 describe('AuthPage', () => {
+  it('登录前切换语言保留用户名，不切换认证阶段', async () => {
+    const { unmount } = render(<AuthPage status={passwordStatus} onAuthenticated={vi.fn()} />)
+    try {
+      fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'reader' } })
+      fireEvent.change(screen.getByRole('combobox'), { target: { value: 'en' } })
+      expect(await screen.findByLabelText('Username')).toHaveValue('reader')
+      expect(screen.getByRole('heading')).toHaveTextContent('Sign in to workspace')
+    } finally {
+      unmount()
+      useUiStore.getState().setLanguage('zh-CN', '')
+    }
+  })
+
   it('认证前也应用已保存的主题与字号', () => {
     const previous = useUiStore.getState()
     useUiStore.setState({ theme: 'dark', fontSize: 'large' })

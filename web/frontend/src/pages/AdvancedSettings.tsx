@@ -13,7 +13,7 @@ type Field = {
 const groups: Array<{ title: string; description: string; fields: Field[] }> = [
   { title: '记忆策略与提取', description: '全局默认值；用户记忆模式和各层注入数量可在“记忆与上下文”覆盖。', fields: [
     { path: 'memory.profile', title: '默认记忆模式', description: '陪伴模式保存事实、关系和状态；工作模式仅保存事实。', kind: 'select', fallback: 'companion', options: [['companion', '陪伴模式'], ['work', '工作模式']] },
-    { path: 'memory.extraction_mode', title: '记忆提取模式', description: '选择每次提交后提取，或仅在压缩和会话归档时提取。', kind: 'select', fallback: 'compression_only', options: [['compression_only', '压缩与归档时提取'], ['on_commit', '每次提交后提取']] },
+    { path: 'memory.extraction_mode', title: '记忆提取模式', description: '后台提取还会处理待提取的原始记录，不阻塞对话。', kind: 'select', fallback: 'compression_only', options: [['disabled', '关闭自动提取'], ['compression_only', '压缩与归档时提取'], ['background', '后台提取']] },
     { path: 'memory.extraction_input_tokens', title: '记忆提取输入预算', description: '每批记忆提取允许读取的 Token 数。', kind: 'number', fallback: 12000, min: 512, max: 64000 },
     { path: 'memory.extraction_max_candidates_per_batch', title: '每批候选记忆上限', description: '每批提取最多返回的候选条数。', kind: 'number', fallback: 30, min: 1, max: 40 },
     { path: 'memory.history_read_enabled', title: '允许读取历史', description: '控制历史检索能力；不改变已有对话的存储。', kind: 'boolean', fallback: true },
@@ -28,8 +28,7 @@ const groups: Array<{ title: string; description: string; fields: Field[] }> = [
       { path: `memory.tiers.${key}.next`, title: `${label}记忆下一层`, description: '固定晋升路径，只读展示。', kind: 'readonly', fallback: next },
     ]),
     { path: 'memory.domain_rules.relation.upgrade_threshold', title: '关系记忆晋升阈值', description: '关系记忆的晋升权重；留空表示不自动晋升。', kind: 'number', fallback: 1, min: 0, nullable: true },
-    { path: 'memory.domain_rules.state.upgrade_threshold', title: '状态记忆晋升阈值', description: '当前状态域始终不晋升；此配置值保留供核对。', kind: 'number', fallback: null, min: 0, nullable: true },
-    { path: 'memory.domain_rules.state.refresh_expiry_on_update', title: '更新状态记忆时续期', description: '更新状态记忆时重新计算其有效期。', kind: 'boolean', fallback: true },
+    { path: 'memory.domain_rules.state.refresh_expiry_on_update', title: '更新状态记忆时续期', description: '状态记忆不晋升；开启后，更新时重新计算有效期。', kind: 'boolean', fallback: true },
   ] },
   { title: '提示词字符预算', description: '各提示词片段的独立字符上限。', fields: (
     [['user_soul', '用户人格', 12000], ['agents_manual', '操作手册', 26000], ['task_plan', '任务计划', 6000], ['perception', '感知数据', 20000], ['expand_data', '拓展数据', 20000], ['skill_prompts', '技能说明', 80000], ['plugin_prompts', '插件说明', 80000]] as const
@@ -45,7 +44,7 @@ const groups: Array<{ title: string; description: string; fields: Field[] }> = [
   { title: '工具、压缩与资源', description: '控制工具使用、压缩等待和短期资源接续。', fields: [
     { path: 'tools.enabled', title: '允许调用工具', description: '全局工具总开关。', kind: 'boolean', fallback: true },
     { path: 'task_plan.auto_retry_on_fix', title: '计划修复后自动重试', description: '计划修复成功后自动继续执行。', kind: 'boolean', fallback: false },
-    { path: 'agents.compression_timeout_seconds', title: '上下文压缩超时（秒）', description: '单次历史压缩的最大等待时间。', kind: 'number', fallback: 180, min: 0.01, step: 0.01 },
+    { path: 'agents.compression_timeout_seconds', title: '上下文压缩超时（秒）', description: '单次历史压缩的最大等待时间。', kind: 'number', fallback: 1800, min: 0.01, step: 0.01 },
     { path: 'agent_runtime.timeout_survival_seconds', title: '子代理超时后存活时间（秒）', description: '超时后的子代理继续存活和接续的期限。', kind: 'number', fallback: 120, min: 0 },
     { path: 'media_assets.ttl_seconds', title: '媒体资源存活时间（秒）', description: '上传文件和生成产物的 asset_id 可接续使用的时间。', kind: 'number', fallback: 120, min: 1 },
   ] },
@@ -67,6 +66,9 @@ function readField(config: Record<string, unknown>, field: Field): string | bool
   if (field.kind === 'readonly') return String(field.fallback)
   let value: unknown = config
   for (const key of field.path.split('.')) value = record(value)[key]
+  if (field.path === 'memory.extraction_mode') {
+    if (value === 'on_commit' || (value == null && record(record(config).memory).auto_extract_on_commit === true)) return 'background'
+  }
   if (value === undefined) value = field.fallback
   if (field.kind === 'boolean') return value as boolean
   if (Array.isArray(value)) return value.join(', ')

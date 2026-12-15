@@ -1,5 +1,5 @@
 import { t as tr } from '../i18n'
-import { Current, LIVE_SENSE, h, pageHead, refreshPage, icon, Bus, statTile, fmtNum, fill, fmtRelative, fmtDateTime, makeCopyButton, makeSwitch, mutate, Api, Store, Overlay, LIVE_EXPANDS, $$, emptyState, renderMarkdownWithWidgets, makePager, clamp } from './shared.js'
+import { Current, h, pageHead, refreshPage, icon, Bus, statTile, fmtNum, fill, fmtRelative, fmtDateTime, makeCopyButton, makeSwitch, mutate, Api, Store, Overlay, $$, emptyState, renderMarkdownWithWidgets, makePager, clamp } from './shared.js'
 import { expandDataContent, expandDataFragment } from './expandDataPreview.js'
 /* ============================================================================
    pages/modules · 感知 / 拓展（同构，均含动态面板）
@@ -45,9 +45,9 @@ function moduleRefreshButton(refresh, message) {
   }, h('span', { html: icon('refresh', 'icon-sm') }), '刷新采集');
 }
 
-export function renderSensePage(ctx) {
+export function renderSenseContent(ctx, { sense }) {
   const view = ctx.viewState.sense || (ctx.viewState.sense = {});
-  let selectedName = LIVE_SENSE.sources.find(s => s.name === view.selectedName)?.name || LIVE_SENSE.sources[0]?.name;
+  let selectedName = sense.sources.find(s => s.name === view.selectedName)?.name || sense.sources[0]?.name;
   let previewMode = view.previewMode || 'overview';
   let detailTab = view.detailTab || 'data';
   let page = view.page || 1;
@@ -56,8 +56,7 @@ export function renderSensePage(ctx) {
     Object.assign(view, { selectedName, previewMode, detailTab, page });
   }
 
-  const pageEl = h('div.page', h('div.page-inner.wide'));
-  const inner = pageEl.firstElementChild;
+  const inner = document.createDocumentFragment();
 
   inner.appendChild(pageHead({
     title: tr('感知'),
@@ -72,14 +71,14 @@ export function renderSensePage(ctx) {
   }));
 
   inner.appendChild(h('div.stat-row',
-    statTile('感知模块', LIVE_SENSE.summary.registered, { icon: 'sense', foot: '全局注册总数' }),
-    statTile('当前启用', LIVE_SENSE.summary.enabled, { icon: 'checkCircle', color: 'var(--success)', foot: '当前用户白名单内' }),
-    statTile('注入 Tokens', LIVE_SENSE.injection.estimated_tokens, {
-      icon: 'activity', unit: 'tok', foot: `${fmtNum(LIVE_SENSE.injection.injected_chars)} 字符 · ${LIVE_SENSE.injection.injected_items}/${LIVE_SENSE.injection.registered_items} 项`,
+    statTile('感知模块', sense.summary.registered, { icon: 'sense', foot: '全局注册总数' }),
+    statTile('当前启用', sense.summary.enabled, { icon: 'checkCircle', color: 'var(--success)', foot: '当前用户白名单内' }),
+    statTile('注入 Tokens', sense.injection.estimated_tokens, {
+      icon: 'activity', unit: 'tok', foot: `${fmtNum(sense.injection.injected_chars)} 字符 · ${sense.injection.injected_items}/${sense.injection.registered_items} 项`,
     }),
-    statTile('异常模块', LIVE_SENSE.summary.unhealthy, {
-      icon: 'alertTriangle', color: LIVE_SENSE.summary.unhealthy ? 'var(--warning)' : null,
-      foot: LIVE_SENSE.summary.unhealthy ? '需要检查数据文件' : '全部健康',
+    statTile('异常模块', sense.summary.unhealthy, {
+      icon: 'alertTriangle', color: sense.summary.unhealthy ? 'var(--warning)' : null,
+      foot: sense.summary.unhealthy ? '需要检查数据文件' : '全部健康',
     }),
   ));
 
@@ -88,9 +87,9 @@ export function renderSensePage(ctx) {
 
   function drawList() {
     fill(listHost);
-    const totalPages = Math.max(1, Math.ceil(LIVE_SENSE.sources.length / MODULES_PER_PAGE));
+    const totalPages = Math.max(1, Math.ceil(sense.sources.length / MODULES_PER_PAGE));
     page = clamp(page, 1, totalPages);
-    const visible = LIVE_SENSE.sources.slice((page - 1) * MODULES_PER_PAGE, page * MODULES_PER_PAGE);
+    const visible = sense.sources.slice((page - 1) * MODULES_PER_PAGE, page * MODULES_PER_PAGE);
     if (!visible.some(s => s.name === selectedName)) {
       selectedName = visible[0]?.name;
       detailTab = 'data';
@@ -99,7 +98,7 @@ export function renderSensePage(ctx) {
     listHost.appendChild(h('div.toolbar',
       h('div.section-label', { style: { padding: '0', marginBottom: '0' } }, h('span', { html: icon('sense', 'icon-sm') }), '感知模块'),
       h('div.spacer'),
-      h('span', { style: { fontSize: 'var(--t-2xs)', color: 'var(--text-faint)' } }, `${LIVE_SENSE.sources.length} 个模块`),
+      h('span', { style: { fontSize: 'var(--t-2xs)', color: 'var(--text-faint)' } }, `${sense.sources.length} 个模块`),
     ));
 
     const list = h('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--s-3)' } });
@@ -137,7 +136,7 @@ export function renderSensePage(ctx) {
 
   function drawDetail() {
     fill(detailHost);
-    const s = LIVE_SENSE.sources.find((x) => x.name === selectedName);
+    const s = sense.sources.find((x) => x.name === selectedName);
     if (!s) previewMode = 'overview';
     detailHost.appendChild(h('div.sense-preview-tabs',
       h('div.segments',
@@ -154,23 +153,23 @@ export function renderSensePage(ctx) {
     if (previewMode === 'overview' || !s) {
       panel.appendChild(h('div.editor-head',
         h('div.editor-title', '全局感知注入预览'),
-        h('span.badge' + (LIVE_SENSE.injection.enabled ? '.badge-success' : ''), LIVE_SENSE.injection.enabled ? '当前默认总览' : '当前无注入'),
+        h('span.badge' + (sense.injection.enabled ? '.badge-success' : ''), sense.injection.enabled ? '当前默认总览' : '当前无注入'),
       ));
       panel.appendChild(h('div.editor-body',
         h('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--s-4)' } },
           h('div', { style: { display: 'flex', gap: 'var(--s-4)', flexWrap: 'wrap', fontSize: 'var(--t-xs)', color: 'var(--text-tertiary)' } },
-            h('span', `注入位置：${LIVE_SENSE.injection.prompt_position}`),
-            h('span', `章节：${LIVE_SENSE.injection.prompt_section}`),
-            h('span', `${LIVE_SENSE.injection.injected_items} / ${LIVE_SENSE.injection.registered_items} 项`),
-            h('span', `约 ${fmtNum(LIVE_SENSE.injection.estimated_tokens)} tokens`),
+            h('span', `注入位置：${sense.injection.prompt_position}`),
+            h('span', `章节：${sense.injection.prompt_section}`),
+            h('span', `${sense.injection.injected_items} / ${sense.injection.registered_items} 项`),
+            h('span', `约 ${fmtNum(sense.injection.estimated_tokens)} tokens`),
           ),
           h('div.doc-label', '实际注入 Markdown'),
           h('div.doc-content.sense-global-preview', {
             role: 'region', 'aria-label': '全局感知注入预览', tabindex: '0',
-          }, renderMarkdownWithWidgets(LIVE_SENSE.injection.content || '（当前没有注入内容）')),
-          LIVE_SENSE.decisions.length ? h('div',
+          }, renderMarkdownWithWidgets(sense.injection.content || '（当前没有注入内容）')),
+          sense.decisions.length ? h('div',
             h('div.doc-label', { style: { marginBottom: '6px' } }, '注入决策'),
-            h('div', LIVE_SENSE.decisions.map((d) => h('div', {
+            h('div', sense.decisions.map((d) => h('div', {
               style: { display: 'flex', alignItems: 'center', gap: 'var(--s-3)', padding: '7px 0', borderBottom: '1px solid var(--border-subtle)', fontSize: 'var(--t-xs)' },
             },
               h('span.mono', { style: { width: '100px', flex: 'none' } }, d.name),
@@ -212,7 +211,7 @@ export function renderSensePage(ctx) {
 
     if (detailTab === 'data') {
       body.appendChild(h('div.sense-injection-meta',
-        `${s.registered_items} 项采集 · ${s.injected_items} 项注入 · ${LIVE_SENSE.injection.prompt_position}`,
+        `${s.registered_items} 项采集 · ${s.injected_items} 项注入 · ${sense.injection.prompt_position}`,
       ));
       body.appendChild(h('div.sense-document-grid',
         moduleDocumentCard('模块采集信息', s.collected_markdown, '（当前没有采集数据）'),
@@ -249,7 +248,7 @@ export function renderSensePage(ctx) {
   drawList();
   drawDetail();
   inner.appendChild(h('div.sense-layout', listHost, detailHost));
-  return pageEl;
+  return inner;
 }
 
 /* ============================================================================
@@ -258,21 +257,20 @@ export function renderSensePage(ctx) {
 
 export const EXPAND_SCOPE_LABEL = { global: '全局拓展', shared: '共享拓展', user: '用户拓展' };
 
-export function renderExpandPage(ctx) {
+export function renderExpandContent(ctx, { expand }) {
   const view = ctx.viewState.expand || (ctx.viewState.expand = {});
   let activeScope = ['global', 'shared', 'user'].includes(view.activeScope) ? view.activeScope : 'global';
   let selectedId = view.selectedId;
   let previewMode = view.previewMode || 'overview';
   let detailTab = view.detailTab || 'data';
   let page = view.page || 1;
-  const dataContent = expandDataContent(LIVE_EXPANDS);
+  const dataContent = expandDataContent(expand);
 
   function saveView() {
     Object.assign(view, { activeScope, selectedId, previewMode, detailTab, page });
   }
 
-  const pageEl = h('div.page', h('div.page-inner.wide'));
-  const inner = pageEl.firstElementChild;
+  const inner = document.createDocumentFragment();
 
   inner.appendChild(pageHead({
     title: tr('拓展'),
@@ -287,15 +285,15 @@ export function renderExpandPage(ctx) {
   }));
 
   inner.appendChild(h('div.stat-row',
-    statTile('拓展模块', LIVE_EXPANDS.summary.total, { icon: 'expand', foot: '三层合计' }),
-    statTile(tr('已启用'), LIVE_EXPANDS.status_summary.enabled, { icon: 'checkCircle', color: 'var(--success)' }),
-    statTile('注入 Tokens', LIVE_EXPANDS.injection.estimated_tokens, {
+    statTile('拓展模块', expand.summary.total, { icon: 'expand', foot: '三层合计' }),
+    statTile(tr('已启用'), expand.status_summary.enabled, { icon: 'checkCircle', color: 'var(--success)' }),
+    statTile('注入 Tokens', expand.injection.estimated_tokens, {
       icon: 'activity', unit: 'tok',
-      foot: `${LIVE_EXPANDS.injection.injected_items}/${LIVE_EXPANDS.injection.original_items} 项 · ${LIVE_EXPANDS.injection.truncated ? '已截断' : '未截断'}`,
+      foot: `${expand.injection.injected_items}/${expand.injection.original_items} 项 · ${expand.injection.truncated ? '已截断' : '未截断'}`,
     }),
-    statTile('无效模块', LIVE_EXPANDS.status_summary.invalid, {
-      icon: 'alertTriangle', color: LIVE_EXPANDS.status_summary.invalid ? 'var(--warning)' : null,
-      foot: LIVE_EXPANDS.status_summary.invalid ? '注册文件解析失败' : '全部有效',
+    statTile('无效模块', expand.status_summary.invalid, {
+      icon: 'alertTriangle', color: expand.status_summary.invalid ? 'var(--warning)' : null,
+      foot: expand.status_summary.invalid ? '注册文件解析失败' : '全部有效',
     }),
   ));
 
@@ -311,7 +309,7 @@ export function renderExpandPage(ctx) {
         drawList(); drawDetail();
       },
     }, EXPAND_SCOPE_LABEL[sc],
-      h('span.tab-count', String(LIVE_EXPANDS.summary[sc]))),
+      h('span.tab-count', String(expand.summary[sc]))),
   ));
   inner.appendChild(tabBar);
 
@@ -319,7 +317,7 @@ export function renderExpandPage(ctx) {
   const detailHost = h('div');
 
   function itemsOf(scope) {
-    const grp = LIVE_EXPANDS.expands.find((g) => g.scope === scope);
+    const grp = expand.expands.find((g) => g.scope === scope);
     return grp ? grp.items : [];
   }
 
@@ -410,7 +408,7 @@ export function renderExpandPage(ctx) {
       ));
       panel.appendChild(h('div.editor-body',
         h('div.sense-injection-meta',
-          `${fmtNum(dataContent.length)} 字符 · ${LIVE_EXPANDS.injection.prompt_position}`,
+          `${fmtNum(dataContent.length)} 字符 · ${expand.injection.prompt_position}`,
         ),
         h('div.doc-content.sense-global-preview', {
           role: 'region', 'aria-label': '拓展注入预览', tabindex: '0',
@@ -451,7 +449,7 @@ export function renderExpandPage(ctx) {
     ));
 
     if (detailTab === 'data') {
-      body.appendChild(h('div.sense-injection-meta', `${EXPAND_SCOPE_LABEL[m.scope]} · ${LIVE_EXPANDS.injection.prompt_position}`));
+      body.appendChild(h('div.sense-injection-meta', `${EXPAND_SCOPE_LABEL[m.scope]} · ${expand.injection.prompt_position}`));
       body.appendChild(h('div.sense-document-grid',
         moduleDocumentCard('模块采集信息', m.collected_markdown, '（当前没有采集数据）', { readOnly: true }),
         moduleDocumentCard('系统提示词注入片段', expandDataFragment(m), '（该模块当前没有数据注入）', { readOnly: true }),
@@ -496,7 +494,7 @@ export function renderExpandPage(ctx) {
   drawList();
   drawDetail();
   inner.appendChild(h('div.sense-layout.expand-layout', listHost, detailHost));
-  return pageEl;
+  return inner;
 }
 
 

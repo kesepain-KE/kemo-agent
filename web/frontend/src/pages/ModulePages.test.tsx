@@ -301,9 +301,10 @@ describe('current settings and profile pages', () => {
     expect(screen.getAllByText('核心引擎').length).toBeGreaterThan(0)
     expect(screen.getByText('只读')).toBeInTheDocument()
     expect(screen.getByText('配置 Schema 版本')).toBeInTheDocument()
-    expect(screen.getByLabelText('配置结构 Schema 版本')).toHaveTextContent('1')
-    expect(screen.getByLabelText('卡片结构 Schema 版本')).toHaveTextContent('1')
-    expect(screen.getByLabelText('记忆存储 Schema 版本')).toHaveTextContent('1')
+    expect(await screen.findByLabelText('配置结构 Schema 版本')).toHaveTextContent('1')
+    expect(screen.getByLabelText('卡片目标 Schema')).toHaveTextContent('1')
+    expect(screen.getByLabelText('记忆目标 Schema')).toHaveTextContent('5')
+    expect(screen.getByLabelText('记忆实际 Schema')).toHaveTextContent('4')
     expect(await screen.findByText('发现新版本 v0.3.0')).toBeInTheDocument()
     expect(screen.getByText('python update.py --module all')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '复制更新命令' })).toBeInTheDocument()
@@ -323,6 +324,48 @@ describe('current settings and profile pages', () => {
     expect(screen.getByText(/智能体在执行任务时重启可能会出现故障/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '确认重启' }))
     expect(await screen.findByText(/重启请求已提交/)).toBeInTheDocument()
+  })
+
+  it.each([
+    [true, '请通过原安装渠道更新。'],
+    [false, '部分本地版本较新，请先检查版本差异。'],
+  ] as const)('版本页不推荐不可执行的整包更新，部署安装：%s', async (managed, message) => {
+    server.use(http.get('/api/version/check', () => HttpResponse.json({
+      status: 'update_available', local_version: '1.5.0', remote_version: '1.5.0', managed_install: managed,
+      root_update_available: false,
+      components: [
+        { id: 'web', description: 'Web', local_version: '1.5.0', remote_version: '1.6.0', status: 'update_available' },
+        { id: 'core', description: 'Core', local_version: '1.5.0', remote_version: '1.4.0', status: 'local_newer' },
+      ],
+      commands: managed ? undefined : { check: 'python update.py --check', recommended: 'python update.py --check' },
+    })))
+    renderPage('settings', 'version')
+    expect(await screen.findByText(message)).toBeVisible()
+    expect(screen.getByText('发现组件更新')).toBeVisible()
+    expect(screen.queryByText('推荐：完整更新')).not.toBeInTheDocument()
+    if (managed) expect(screen.queryByRole('button', { name: '复制更新命令' })).not.toBeInTheDocument()
+    else expect(screen.getByText('python update.py --check')).toBeVisible()
+  })
+
+  it.each([
+    ['uninitialized', '未初始化'], ['unavailable', '不可读取'],
+  ] as const)('记忆库 %s 时，只有进入版本页才读取实况且不显示旧配置值', async (state, label) => {
+    const probes: string[] = []
+    server.use(http.get('/api/users/kesepain/settings', ({ request }) => {
+      const probe = new URL(request.url).searchParams.get('include_storage_status')
+      if (probe) probes.push(probe)
+      return HttpResponse.json({ user: 'kesepain', users: ['kesepain'],
+        schema_versions: { config_schema: 1, card_schema: 1, memory_storage_schema: 3 },
+        ...(probe ? { memory_storage: { target_schema: 5, current_schema: null, state } } : {}),
+      })
+    }))
+    renderPage('settings', 'users')
+    expect(await screen.findByText('当前没有其他可切换用户。')).toBeVisible()
+    expect(probes).toEqual([])
+    fireEvent.click(screen.getByRole('button', { name: '版本查看' }))
+    await waitFor(() => expect(screen.getByLabelText('记忆实际 Schema')).toHaveTextContent(label))
+    expect(screen.getByLabelText('记忆目标 Schema')).toHaveTextContent('5')
+    expect(probes).toEqual(['true'])
   })
 
   it.each([

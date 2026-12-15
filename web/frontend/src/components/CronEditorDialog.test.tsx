@@ -1,73 +1,89 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
-import { beijingDateTimeInput, CronEditorDialog } from './CronEditorDialog'
-import type { CronTaskSummary } from '../types/api'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { createMemoryRouter, Outlet, RouterProvider, useSearchParams } from 'react-router-dom'
+import { http, HttpResponse } from 'msw'
+import { expect, it } from 'vitest'
+import type { ShellOutletContext } from './appShellTypes'
+import { ReferencePage } from '../reference/ReferencePage'
+import { server } from '../test/server'
 
-describe('cron editor scheduling parity', () => {
-  it('converts UTC timestamps and leaves an unchanged schedule out of the update', async () => {
-    expect(beijingDateTimeInput('2026-10-25T01:30:00Z')).toBe('2026-10-25T09:30')
-    const save = vi.fn().mockResolvedValue(undefined)
-    render(<CronEditorDialog task={{ title: 'single', type: 'once', next_run_at: '2026-10-25T01:30:40Z' } as CronTaskSummary} pending={false} error="" onSave={save} onClose={() => {}} />)
-    const time = screen.getByLabelText('执行时间（北京时间）')
-    expect(time).toHaveValue('2026-10-25T09:30')
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(save).toHaveBeenCalledWith({ title: 'single', type: 'once' }))
-    fireEvent.change(time, { target: { value: '2030-10-25T09:31' } })
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(save).toHaveBeenLastCalledWith({ title: 'single', type: 'once', next_run_at: '2030-10-25T09:31:00+08:00' }))
-  })
-  it('rejects invalid weekly dates before sending a write', () => {
-    const save = vi.fn()
-    render(<CronEditorDialog pending={false} error="" onSave={save} onClose={() => {}} />)
-    fireEvent.change(screen.getByLabelText('任务标题'), { target: { value: 'weekly' } })
-    fireEvent.change(screen.getByLabelText('执行内容'), { target: { value: 'test only' } })
-    fireEvent.change(screen.getByLabelText('任务类型'), { target: { value: 'weekly' } })
-    fireEvent.change(screen.getByLabelText('星期（1=周一，7=周日）'), { target: { value: '0,8' } })
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    expect(screen.getByText('星期必须为 1–7 的整数')).toBeInTheDocument()
-    expect(save).not.toHaveBeenCalled()
-  })
+function ScopedOutlet() {
+  const [params] = useSearchParams()
+  return <Outlet context={{ user: params.get('user')!, sessionId: 's1', chatRunning: false } satisfies Partial<ShellOutletContext>} />
+}
 
-  it('clears a task override only when the user switches back to inheritance', async () => {
-    const save = vi.fn().mockResolvedValue(undefined)
-    render(<CronEditorDialog task={{ title: 'daily', type: 'daily', timeout: 120 } as CronTaskSummary}
-      pending={false} error="" onSave={save} onClose={() => {}} />)
-    expect(screen.getByLabelText('单次执行时限')).toHaveValue('custom')
-    expect(screen.getByRole('spinbutton', { name: '时限秒数' })).toHaveValue(120)
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    expect(save.mock.calls[0][0]).not.toHaveProperty('timeout')
-    expect(save.mock.calls[0][0]).not.toHaveProperty('clear_timeout')
-    fireEvent.change(screen.getByLabelText('单次执行时限'), { target: { value: 'inherit' } })
-    expect(screen.queryByRole('spinbutton', { name: '时限秒数' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ clear_timeout: true })))
-  })
+it('切换用户时清除定时任务草稿，丢弃旧用户迟到的详情和保存响应', async () => {
+  const task = { task_id: 'cron_shared_id', type: 'daily', time: '09:00', status: 'enabled', user_defined: true }
+  const path = '/api/users/:user/tasks/crons/cron_shared_id'
+  let oldReadAbort = false
+  let oldReads = 0
+  let finishRead!: () => void
+  let releaseRead!: () => void
+  let finishSave!: () => void
+  let releaseSave!: () => void
+  const heldRead = new Promise<void>(resolve => { releaseRead = resolve })
+  const readFinished = new Promise<void>(resolve => { finishRead = resolve })
+  const heldSave = new Promise<void>(resolve => { releaseSave = resolve })
+  const saveFinished = new Promise<void>(resolve => { finishSave = resolve })
+  const writes: Array<{ user: string; body: unknown }> = []
+  server.use(
+    http.get('/api/users/:user/tasks', ({ params }) => HttpResponse.json({
+      user: params.user, plans: [], executions: [], cron_tasks: [{ ...task, title: params.user === 'alice' ? 'Alice 的任务' : 'Bob 的任务' }],
+      summary: { active_plans: 0, waiting_plans: 0, enabled_crons: 1, completed_plans: 0 },
+    })),
+    http.get(path, async ({ params, request }) => {
+      if (params.user === 'alice' && ++oldReads === 2) {
+        request.signal.addEventListener('abort', () => { oldReadAbort = true }, { once: true })
+        await heldRead
+        finishRead()
+      }
+      return HttpResponse.json({ cron_task: { ...task,
+        title: params.user === 'alice' ? 'Alice 的任务' : 'Bob 的任务', prompt: '执行内容' } })
+    }),
+    http.put(path, async ({ params, request }) => {
+      writes.push({ user: String(params.user), body: await request.json() })
+      await heldSave
+      finishSave()
+      return HttpResponse.json({ updated: true })
+    }),
+  )
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const router = createMemoryRouter([{ element: <ScopedOutlet />, children: [{ path: '/tasks', element: <ReferencePage /> }] }],
+    { initialEntries: ['/tasks?tab=cron&user=alice'] })
+  const view = render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>)
+  try {
+    await screen.findByText('Alice 的任务', { selector: '.entry-title' })
+    await waitFor(() => expect(oldReads).toBe(1))
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+    await waitFor(() => expect(oldReads).toBe(2))
+    await act(() => router.navigate('/tasks?tab=cron&user=bob'))
+    await waitFor(() => expect(oldReadAbort).toBe(true))
+    await act(async () => { releaseRead(); await readFinished })
+    expect(screen.queryByRole('dialog', { name: '编辑定时任务' })).not.toBeInTheDocument()
 
-  it('hides inactive retry options and validates delays before updating policy', async () => {
-    const save = vi.fn().mockResolvedValue(undefined)
-    render(<CronEditorDialog task={{ title: 'daily', type: 'daily', time: '09:00' } as CronTaskSummary}
-      pending={false} error="" onSave={save} onClose={() => {}} />)
-    const count = screen.getByRole('spinbutton', { name: '最大重试次数' })
-    expect(count).toHaveValue(0)
-    expect(screen.queryByLabelText('首次重试间隔（秒）')).not.toBeInTheDocument()
-    const submit = screen.getByRole('button', { name: '保存' })
-    fireEvent.change(count, { target: { value: '11' } })
-    fireEvent.click(submit)
-    expect(screen.getByText('重试次数或间隔超出有效范围。')).toBeVisible()
-    fireEvent.change(count, { target: { value: '2' } })
-    fireEvent.change(screen.getByLabelText('首次重试间隔（秒）'), { target: { value: '300' } })
-    const max = screen.getByLabelText('最大重试间隔（秒）')
-    fireEvent.change(max, { target: { value: '299' } })
-    fireEvent.click(submit)
-    expect(screen.getByText('最大重试间隔不能小于首次重试间隔。')).toBeVisible()
-    expect(save).not.toHaveBeenCalled()
-    expect(screen.getByText('重试会重新执行任务，可能重复产生副作用。')).toBeVisible()
-    fireEvent.change(max, { target: { value: '1200' } })
-    fireEvent.click(screen.getByLabelText('超时后重试'))
-    fireEvent.click(submit)
-    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({
-      retry_max_retries: 2, retry_initial_seconds: 300, retry_max_seconds: 1200, retry_on_timeout: true,
-    })))
-  })
+    await act(() => router.navigate('/tasks?tab=cron&user=alice'))
+    await screen.findByText('Alice 的任务', { selector: '.entry-title' })
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+    const oldDialog = await screen.findByRole('dialog', { name: '编辑定时任务' })
+    fireEvent.input(within(oldDialog).getByRole('textbox', { name: '任务名称' }), { target: { value: 'Alice 的提交' } })
+    fireEvent.click(within(oldDialog).getByRole('button', { name: '保存修改' }))
+    await waitFor(() => expect(writes).toEqual([{ user: 'alice', body: {
+      title: 'Alice 的提交', prompt: '执行内容', type: 'daily', time: '09:00', start_date: null, end_date: null, max_runs: null,
+    } }]))
+    await act(() => router.navigate('/tasks?tab=cron&user=bob'))
+    await screen.findByText('Bob 的任务', { selector: '.entry-title' })
+    expect(oldDialog).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+    const newDialog = await screen.findByRole('dialog', { name: '编辑定时任务' })
+    const title = within(newDialog).getByRole('textbox', { name: '任务名称' })
+    expect(title).toHaveValue('Bob 的任务')
+    fireEvent.input(title, { target: { value: 'Bob 的草稿' } })
+    await act(async () => { releaseSave(); await saveFinished })
+    expect(screen.getByRole('dialog', { name: '编辑定时任务' })).toBe(newDialog)
+    expect(title).toHaveValue('Bob 的草稿')
+    expect(screen.queryByText('定时任务已更新')).not.toBeInTheDocument()
+    expect(writes).toHaveLength(1)
+  } finally {
+    releaseRead(); releaseSave(); view.unmount(); router.dispose(); client.clear()
+  }
 })

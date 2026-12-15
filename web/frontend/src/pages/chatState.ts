@@ -587,13 +587,6 @@ export function reduceRunEvent(items: ChatItem[], event: RunEvent): ChatItem[] {
   }
   return items
 }
-export function compactPlanAssistantText(content: string, hasPlanBubble: boolean) {
-  if (!hasPlanBubble) return content
-  const markers = ['以下是计划详情', '以下是计划的详细信息', '新计划已生成', '任务计划已生成', '计划已生成', '计划包含', '计划 ID', '## 任务计划', '📋']
-  const cut = markers.map((marker) => content.indexOf(marker)).filter((index) => index >= 0).sort((left, right) => left - right)[0]
-  return cut === undefined ? content : '任务计划已创建，请在左侧计划卡片中查看并确认。'
-}
-
 export function dropLastLiveRound(items: ChatItem[]) {
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index]

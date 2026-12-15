@@ -52,7 +52,6 @@ import {
   archiveTerminalPlansInConversation,
   buildHistoryItems,
   buildUserMessageMarkers,
-  compactPlanAssistantText,
   createDeltaEventBatcher,
   dropLastLiveRound,
   executeStopRequest,
@@ -74,7 +73,6 @@ export {
   archiveTerminalPlansInConversation,
   buildHistoryItems,
   buildUserMessageMarkers,
-  compactPlanAssistantText,
   createDeltaEventBatcher,
   dropLastLiveRound,
   executeStopRequest,
@@ -145,7 +143,7 @@ function captureHistoryScroll(element: HTMLDivElement) {
 
 export function ChatPage() {
   useLanguage()
-  const { reasoningControl, sessionReady, sessionReadable, persistedRunStatus, runStatusChecking } = useOutletContext<ShellOutletContext>()
+  const { isMember, reasoningControl, sessionReady, sessionReadable, persistedRunStatus, runStatusChecking } = useOutletContext<ShellOutletContext>()
   const { user, userAvatarUrl, sessionId, clientId, chatRunning: chatRunningForSession, chatStopping: stopping, setChatRunning: setRunning, setChatStopping: setStopping, chatRunId: activeRunId, chatRunSessionId, chatRunToken, setChatRunId: setActiveRunId, setChatAbortController, abortChatRun, chatRuns, beginChatRun, updateChatRunItems, queueNextTurnMessage, setNextTurnMessageStatus, removeNextTurnMessage, finishChatRun, clearChatRun, restoreChatRun, setSessionId, detachSession, notifySessionDeleted, sessions, refreshSessions, createNewSession, overview, refreshOverview } = useOutletContext<ShellOutletContext>()
   // AppShell resolves controls for the displayed conversation.  Keep the
   // session check as a defensive guard for an in-flight route transition.
@@ -314,7 +312,7 @@ export function ChatPage() {
   const runtimeTokensQuery = useQuery({
     queryKey: ['runtime-welcome-tokens', user, new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' })],
     queryFn: ({ signal }) => getRuntimeStatus(user, '', ['tokens'], signal),
-    enabled: Boolean(user && sessionId),
+    enabled: Boolean(!isMember && user && sessionId),
     staleTime: 30_000,
   })
   useEffect(() => {

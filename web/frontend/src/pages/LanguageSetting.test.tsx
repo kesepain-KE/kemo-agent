@@ -71,7 +71,7 @@ describe('language selector and persistence', () => {
     act(() => useUiStore.getState().setLanguage('ja', 'bob'))
     await act(async () => { finish(); await gate })
     await waitFor(() => expect(client.isMutating()).toBe(0))
-    expect(useUiStore.getState().language).toBe('ja')
+    await waitFor(() => expect(useUiStore.getState().language).toBe('ja'))
     expect(useUiStore.getState().languageUser).toBe('bob')
     expect(document.documentElement.lang).toBe('ja')
     expect(localStorage.getItem('kemo-language:bob')).toBe('ja')

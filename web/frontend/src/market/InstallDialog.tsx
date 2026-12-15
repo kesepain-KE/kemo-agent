@@ -1,7 +1,7 @@
 import { useId, useRef, useState, type FormEvent } from 'react'
 import { t } from '../i18n'
 import { randomUUID } from '../randomId'
-import { KemoIcon } from '../reference/ReferenceIcon'
+import { KemoIcon } from '../components/KemoIcon'
 import { confirmTask, type ConfirmTask, type Preview, type Question } from './api'
 import { actionLabels, MarketDialog, MarketProblem, scopeLabels } from './shared'
 import styles from './market.module.css'

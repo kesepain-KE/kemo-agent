@@ -1,6 +1,6 @@
 import { t as tr } from '../i18n'
 import { useEffect, useId, useState, type ReactNode } from 'react'
-import { KemoIcon } from '../reference/ReferenceIcon'
+import { KemoIcon } from './KemoIcon'
 import styles from './ComposerMessagePanel.module.css'
 
 export function ComposerMessagePanel({

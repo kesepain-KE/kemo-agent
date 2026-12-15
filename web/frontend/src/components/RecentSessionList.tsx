@@ -1,6 +1,6 @@
 import type { SessionSummary } from '../types/api'
 import { t, useLanguage } from '../i18n'
-import { KemoIcon, ReferenceIcon } from '../reference/ReferenceIcon'
+import { KemoIcon, ReferenceIcon } from './KemoIcon'
 import { SessionActions, type SessionActionCallbacks } from './SessionActions'
 import styles from './SessionActions.module.css'
 import { sessionDisplayName } from '../utils/sessionDisplayName'

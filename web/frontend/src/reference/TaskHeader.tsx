@@ -1,0 +1,35 @@
+import { t as tr } from '../i18n'
+import type { TasksResponse } from '../types/api'
+import { ReferenceIcon } from '../components/KemoIcon'
+
+export function TaskHeader({ tasks, tab, select, create, refresh }: {
+  tasks: TasksResponse; tab: string; select: (tab: string) => void; create: () => void; refresh: () => void
+}) {
+  const { summary } = tasks
+  const tabs = [
+    { key: 'plans', label: '任务计划', count: summary.active_plans + summary.waiting_plans },
+    { key: 'cron', label: '定时任务', count: tasks.cron_tasks.length },
+    { key: 'exec', label: '执行记录', count: tasks.executions.length },
+  ]
+  const stats = [
+    { label: '执行中计划', value: summary.active_plans, icon: 'play', color: 'var(--accent-text)', foot: '正在推进步骤' },
+    { label: '等待计划', value: summary.waiting_plans, icon: 'clock', foot: '待确认或待开始' },
+    { label: '启用调度', value: summary.enabled_crons, icon: 'tasks', foot: '定时任务' },
+    { label: '已完成计划', value: summary.completed_plans, icon: 'checkCircle', color: 'var(--success)', foot: '历史累计' },
+  ]
+  return <>
+    <div className="page-head"><div><h1 className="page-title">{tr('任务中枢')}</h1>
+      <div className="page-desc">{tr('任务计划、定时调度与执行记录是三个独立视图。计划由对话生成后等待确认，执行中约 1.2 秒轮询一次状态。')}</div></div>
+      <div className="page-head-actions">
+        <button className="btn btn-outline" onClick={refresh}><ReferenceIcon name="refresh" small />{tr('刷新')}</button>
+        <button className="btn btn-primary" onClick={create}><ReferenceIcon name="plus" small />{tr('创建定时任务')}</button>
+      </div></div>
+    <div className="stat-row">{stats.map(item => <div className="stat" key={item.icon}>
+      <div className="stat-label"><ReferenceIcon name={item.icon} small />{tr(item.label)}</div>
+      <div className="stat-value" style={{ color: item.color }}>{item.value}</div><div className="stat-foot">{tr(item.foot)}</div>
+    </div>)}</div>
+    <div className="tabs">{tabs.map(item => <button key={item.key} aria-pressed={tab === item.key}
+      className={tab === item.key ? 'tab is-active' : 'tab'} onClick={() => select(item.key)}>
+      {tr(item.label)}<span className="tab-count">{item.count}</span></button>)}</div>
+  </>
+}

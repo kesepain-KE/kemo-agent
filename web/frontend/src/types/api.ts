@@ -223,6 +223,10 @@ export interface UsersResponse {
 }
 
 export interface AuthStatusResponse {
+  mode?: 'personal' | 'members'
+  actor?: string | null
+  role?: 'owner' | 'member' | null
+  profile?: string | null
   enabled: boolean
   authenticated: boolean
   stage: 'none' | 'token' | 'password' | 'authenticated'
@@ -240,6 +244,7 @@ export interface AuthenticationSummary {
   password_enabled: boolean
   session_cookie_configured: boolean
   ip_rate_limit_enabled: boolean
+  unrestricted_host?: boolean
 }
 
 export interface SessionsResponse {
@@ -719,6 +724,11 @@ export interface SettingsResponse {
     card_schema: number
     memory_storage_schema: number
   }
+  memory_storage?: {
+    target_schema: number
+    current_schema: number | null
+    state: 'ready' | 'uninitialized' | 'unavailable'
+  }
   provider: ProviderSummary
   features: {
     tools: boolean
@@ -767,6 +777,8 @@ export type VersionCheckStatus = 'up_to_date' | 'update_available' | 'local_newe
 
 export interface VersionCheckResponse {
   status: VersionCheckStatus
+  managed_install?: boolean
+  root_update_available?: boolean
   checked_at: string
   local_version?: string
   remote_version?: string

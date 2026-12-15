@@ -7,7 +7,7 @@ import { SystemRestartConfirmation } from '../components/SystemRestartConfirmati
 import type { ShellOutletContext } from '../components/appShellTypes'
 import { t } from '../i18n'
 import { scheduleRestartReturn } from '../pages/restartReturn'
-import { KemoIcon } from '../reference/ReferenceIcon'
+import { KemoIcon } from '../components/KemoIcon'
 import { openWorkspaceAgentTask, openWorkspaceStoreTasks } from '../store/workspace'
 import * as api from './api'
 import { kindMeta, MarketDate, MarketEmpty, MarketProblem, marketPath, referenceStatusLabels, scopeLabels, sourceStateLabel } from './shared'

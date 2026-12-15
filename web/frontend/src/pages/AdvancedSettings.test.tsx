@@ -3,6 +3,18 @@ import { describe, expect, it, vi } from 'vitest'
 import { AdvancedSettings } from './AdvancedSettings'
 
 describe('AdvancedSettings', () => {
+  it.each([{ extraction_mode: 'on_commit' }, { auto_extract_on_commit: true }])('shows legacy extraction as background without saving the alias: %o', memory => {
+    const onSave = vi.fn()
+    render(<AdvancedSettings config={{ memory }} pending={false} saved={false} onSave={onSave} />)
+    const mode = screen.getByRole('combobox', { name: '记忆提取模式' })
+    expect(mode).toHaveValue('background')
+    expect(screen.queryByRole('spinbutton', { name: '状态记忆晋升阈值' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '保存高级配置' }))
+    expect(onSave).not.toHaveBeenCalled()
+    fireEvent.change(mode, { target: { value: 'disabled' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存高级配置' }))
+    expect(onSave).toHaveBeenCalledWith({ label: '保存高级配置', globalChanges: { memory: { extraction_mode: 'disabled' } } })
+  })
   it('saves only changed global fields with nested paths, explicit null and ordered retry delays', () => {
     const onSave = vi.fn()
     render(<AdvancedSettings config={{ memory: { profile: 'companion' }, message: { max_workers: 8 } }} pending={false} saved={false} onSave={onSave} />)

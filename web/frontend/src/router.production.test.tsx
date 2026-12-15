@@ -18,7 +18,6 @@ describe('current UI production routes', () => {
   it.each([
     ['status', '运行诊断'], ['tasks', '任务中枢'], ['knowledge', '知识库'],
     ['memory', '记忆'], ['agents', '子智能体'], ['skills', '工具与技能'],
-    ['runtime', '运行模块'],
   ])('%s loads the current ReferencePage UI, never the obsolete duplicate', async (path, heading) => {
     const children = productionRouter.routes[0].children!
     const route = children.find(item => item.path === path)
@@ -36,6 +35,11 @@ describe('current UI production routes', () => {
       router.dispose()
       client.clear()
     }
+  })
+  it('旧运行模块路由只重定向，不加载聚合页', async () => {
+    const route = productionRouter.routes[0].children!.find(item => item.path === 'runtime')!
+    const loaded = await (route.lazy as () => Promise<{ Component: unknown }>)()
+    expect(loaded.Component).toBe((await import('./reference/runtimeModules')).RuntimeRedirect)
   })
   it('冷启动直进 Token 不读取提示词、日志或模型能力，顶栏打开模型菜单后才查能力', async () => {
     const statusReads: string[] = []

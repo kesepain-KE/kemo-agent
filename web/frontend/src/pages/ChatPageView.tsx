@@ -1,7 +1,7 @@
 import { t as tr, useLanguage } from '../i18n'
 import { Fragment, Suspense, lazy, memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronUp, ListChecks, X } from 'lucide-react'
-import { KemoIcon, ReferenceIcon } from '../reference/ReferenceIcon'
+import { KemoIcon, ReferenceIcon } from '../components/KemoIcon'
 import { AgentComposer } from '../components/AgentComposer'
 import { ComposerContextUsage } from '../components/ComposerContextUsage'
 import { KemoLogo } from '../components/KemoLogo'
@@ -25,7 +25,6 @@ import type { ChatItem, PlanSummary } from '../types/api'
 import type { TodoBoard } from '../api/todo'
 import type { PendingUploadedFile } from '../store/chatDrafts'
 import {
-  compactPlanAssistantText,
   partitionAssistantTurnItems,
   terminalPlanStatuses,
   type ConversationBlock,
@@ -43,7 +42,7 @@ import {
 } from './chatPresentation'
 import { HISTORY_PAGE_SIZE } from './chatRunSupport'
 import { FollowUpQueue } from './FollowUpQueue'
-import { groupAssistantOutput, stripBackendJudgmentAsides, type OutputItem } from './assistantOutput'
+import { groupAssistantOutput, type OutputItem } from './assistantOutput'
 import { CONVERSATION_COMMAND_EVENT, type ConversationCommandAction } from '../components/appShellConfig'
 
 const MarkdownMessage = lazy(async () => ({
@@ -123,7 +122,6 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
   sessionId,
   handoffs,
   handoffRunId,
-  hasPlanBubble,
   reveal,
   toolBoundary,
   followReveal,
@@ -134,7 +132,6 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
   sessionId: string
   handoffs?: HandoffItem[]
   handoffRunId?: string
-  hasPlanBubble: boolean
   reveal: boolean
   toolBoundary?: string
   followReveal?: () => void
@@ -166,7 +163,6 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
   return (
     <AssistantResponse
       item={item}
-      hasPlanBubble={hasPlanBubble}
       reveal={reveal}
       followReveal={followReveal}
       handleWidgetAction={handleWidgetAction}
@@ -176,20 +172,16 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
 
 const AssistantResponse = memo(function AssistantResponse({
   item,
-  hasPlanBubble,
   reveal,
   followReveal,
   handleWidgetAction,
 }: {
   item: AssistantMessageItem
-  hasPlanBubble: boolean
   reveal: boolean
   followReveal?: () => void
   handleWidgetAction: (action: InlineWidgetAction) => void
 }) {
-  const rawContent = item.content || (item.streaming ? '…' : '')
-  const visibleContent = item.level === 'final' ? stripBackendJudgmentAsides(rawContent) : rawContent
-  const content = compactPlanAssistantText(visibleContent, hasPlanBubble)
+  const content = item.content || (item.streaming ? '…' : '')
   return (
     <div className="assistant-response">
       <div className="bubble">
@@ -288,10 +280,6 @@ export const AssistantTurn = memo(function AssistantTurn({
   if (hasExtras) processSections.push(extrasId)
   const processLabel = processOpen ? tr('折叠处理过程') : tr('展开处理过程')
   const replyCopied = finalAssistantMessage?.id === copiedItem
-  const hasPlanBubble = useMemo(
-    () => block.items.some((item) => item.kind === 'task_plan'),
-    [block.items],
-  )
   const footer = (footerUsage.length > 0 || showRetry) && (
     <div className="assistant-turn-footer">
       {footerUsage.length > 0 && <div className="assistant-turn-usage">{footerUsage.map((item) => <UsageCard key={item.id} item={item} />)}</div>}
@@ -310,7 +298,7 @@ export const AssistantTurn = memo(function AssistantTurn({
           {finalAssistantMessage && (
             <button type="button" className={`assistant-turn-copy ${replyCopied ? 'copy-feedback' : ''}`}
               aria-label="复制智能体回复" onClick={() => {
-                const text = copyableAssistantText(stripBackendJudgmentAsides(finalAssistantMessage.content))
+                const text = copyableAssistantText(finalAssistantMessage.content)
                 if (text) void copyMessage(finalAssistantMessage.id, text)
               }}>
               <KemoIcon name={replyCopied ? 'check' : 'copy'} size={13} />{replyCopied ? tr('已复制') : tr('复制')}
@@ -336,7 +324,6 @@ export const AssistantTurn = memo(function AssistantTurn({
         sessionId={sessionId}
         handoffs={item.kind === 'tool' && item.executionId ? handoffs.get(item.executionId) : undefined}
         handoffRunId={handoffRunId}
-        hasPlanBubble={hasPlanBubble}
         reveal={reveal}
         toolBoundary={toolBoundary}
         followReveal={reveal ? followReveal : undefined}

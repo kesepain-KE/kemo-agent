@@ -1,48 +1,11 @@
-# V16 Layered Observer UI 迁移状态
+# Web 界面迁移边界
 
-标准参考：`E:\下载\kemo-agent-ui-v16-layered-view.html`。
+生产入口为 `src/main.tsx`、`src/router.tsx` 和 `src/reference/styles/index.css`。不引入原型演示数据。页面只呈现接口返回的用户数据、空态或错误。
 
-## 页面
+- `/chat` 使用真实历史、运行事件、上下文用量与手动压缩。文件预览、PDF 和图表引擎按需加载。中文直接使用源文案；其他语言首次使用时加载译文，切换档案时旧请求不得覆盖新档案。
+- `/runtime` 转向 `/agents`，保留查询参数与浏览器片段，不再并行加载旧入口的三组清单。
+- `/status` 由 `StatusView` 管理统计、分区查询、刷新和日志生命周期。`/tasks` 使用 `TaskHeader` 和独立的定时任务编辑器，列表轮询不重置草稿。
+- 知识、记忆、子智能体、技能和任务列表尚有局部 DOM 渲染。`ReferencePage` 持有路由、Query 快照和挂载槽；编辑器与预览使用 portal，不在 body 上观察节点来回收独立 React root。
+- 感知与拓展使用 `ModuleWorkbench`，外部消息使用 `MessageWorkbench`，能力市场使用 `StorePage`。
 
-- `/chat`：真实用户、会话、历史、POST SSE、RunEvent、上下文用量、活动计划与最近活动
-- `/tasks`：独立任务中枢，读取 PlanStore / CronStore 安全摘要和真实空态
-- `/knowledge`：独立文件知识页，读取用户层与全局层索引元数据
-- `/skills`：独立技能中心，读取实际工具注册表和来源层级
-- `/sense`：独立全局感知观察页；未实现注册运行时时不生成演示来源
-- `/settings`：独立配置概览，提供外观设置与脱敏运行配置镜像
-
-## AppShell
-
-- V16 分层侧栏、最近会话、用户切换菜单和折叠态
-- 真实健康状态、上下文 Token 用量与占用比例
-- 当前 Provider / 模型只读菜单
-- 字号与高级白/高级黑主题
-- 运行状态抽屉：上下文、Provider、知识、工具、子代理和最近活动
-- 可搜索命令面板，支持 `Ctrl+K` 与页面导航
-
-## ChatPage
-
-- 欢迎卡、真实运行指标、活动计划、快捷入口和最近活动
-- 文本、思考与工具调用流式卡片
-- 可用的知识、感知和技能页面入口；未接入的文件/图片按钮明确禁用
-- 新会话可用；保存状态说明为自动提交；手动压缩明确标记未接入
-
-## 数据原则
-
-- 标准稿中的演示数字、传感器、外接项目状态和任务不进入正式页面。
-- Observer API 只返回页面所需的安全摘要，不返回 API Key、环境变量值、知识正文、Cron prompt、工具参数/结果或绝对路径。
-- 全局感知说明目录不等同于已注册来源；没有注册表时显示真实空态。
-- Observer API 本身不启动 RuntimeHost；前端开发使用 `start_web.py --no-host`，避免第二个 CronScheduler。
-
-## 样式组织
-
-- `src/styles/prototype.css`：设计 token、Shell、聊天、分层模块、表格、卡片、设置和响应式布局。
-- `src/styles/app.css`：React 专用模型菜单、活动任务、最近活动、命令面板和抽屉增强。
-- 关键断点：`1250px` 顶栏收缩、`1100px` 模块重排、`780px` 窄屏侧栏、`520px` 单列卡片。
-
-## 自动化覆盖
-
-- 后端 Observer API 的真实数据读取与脱敏测试
-- 前端 5 个模块页面的结构/真实空态测试
-- AppShell 命令面板、Provider、上下文和主题控件测试
-- Playwright 桌面、780px 窄屏与暗色主题视觉回归
+在本目录执行 `npm ci`、`npm test`、`npm run build`。构建会检查当前路由、旧入口残留、脚本体积和五个产物目录。安装 Chrome 和 Playwright 后执行 `node scripts/check-chat-rendering.mjs` 复验生产产物；浏览器用隔离 API 样例，不连接用户实例。

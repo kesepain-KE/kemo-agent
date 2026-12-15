@@ -1,6 +1,6 @@
 import { createPortal } from 'react-dom'
 import { t } from '../i18n'
-import { KemoIcon } from '../reference/ReferenceIcon'
+import { KemoIcon } from './KemoIcon'
 
 export function SystemRestartConfirmation({ force = false, onClose, onConfirm }: {
   force?: boolean; onClose: () => void; onConfirm: () => void

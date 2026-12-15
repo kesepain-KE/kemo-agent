@@ -144,19 +144,19 @@ export function CapabilityReferenceDrawer({
       inert={!open}
       role="dialog"
       aria-modal="true"
-      aria-label="能力引用"
+      aria-label={tr('能力引用')}
       aria-hidden={!open}
     >
       <div className="drawer-head">
         <div className={styles.headerLead}>
           <span className={styles.headerIcon}><KindIcon size={18} /></span>
-          <span className="context-drawer-heading"><strong>引用能力</strong><span>{items.length + packages.length} 项能力</span></span>
+          <span className="context-drawer-heading"><strong>{tr('引用能力')}</strong><span>{tr('{count} 项能力', { count: items.length + packages.length })}</span></span>
         </div>
-        <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭能力引用"><X size={17} /></button>
+        <button type="button" className="icon-btn" onClick={onClose} aria-label={tr('关闭能力引用')}><X size={17} /></button>
       </div>
 
       <div className={`drawer-body ${styles.body}`}>
-        <nav className={styles.kindTabs} aria-label="能力类型" role="tablist">
+        <nav className={styles.kindTabs} aria-label={tr('能力类型')} role="tablist">
           {(Object.keys(kindLabels) as ReferenceTab[]).map((value) => {
             const Icon = kindIcons[value]
             return <button
@@ -166,7 +166,7 @@ export function CapabilityReferenceDrawer({
               aria-selected={kind === value}
               className={kind === value ? styles.activeKindTab : ''}
               onClick={() => selectKind(value)}
-            ><Icon size={15} /><span>{kindLabels[value]}</span></button>
+            ><Icon size={15} /><span>{tr(kindLabels[value])}</span></button>
           })}
         </nav>
 
@@ -176,13 +176,13 @@ export function CapabilityReferenceDrawer({
             ref={searchRef}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder={`搜索${kindLabels[kind]}名称、说明或路径…`}
-            aria-label={`搜索${kindLabels[kind]}`}
+            placeholder={tr('搜索{kind}名称、说明或路径…', { kind: tr(kindLabels[kind]) })}
+            aria-label={tr('搜索{kind}', { kind: tr(kindLabels[kind]) })}
           />
-          {query && <button type="button" onClick={() => setQuery('')} aria-label={`清空${kindLabels[kind]}搜索`}><X size={15} /></button>}
+          {query && <button type="button" onClick={() => setQuery('')} aria-label={tr('清空{kind}搜索', { kind: tr(kindLabels[kind]) })}><X size={15} /></button>}
         </label>
 
-        {scopeOptions.length > 0 && <nav className={styles.scopeTabs} aria-label={`${kindLabels[kind]}层级`}>
+        {scopeOptions.length > 0 && <nav className={styles.scopeTabs} aria-label={tr('{kind}层级', { kind: tr(kindLabels[kind]) })}>
           {scopeOptions.map((value) => <button
             key={value}
             type="button"
@@ -193,8 +193,8 @@ export function CapabilityReferenceDrawer({
         </nav>}
 
         <div className={styles.results}>
-          {busy && <div className={styles.empty}><LoaderCircle className={styles.spinning} size={22} /><strong>正在加载{kindLabels[kind]}</strong></div>}
-          {failed && !busy && <div className={styles.empty}><KindIcon size={22} /><strong>{kindLabels[kind]}加载失败</strong><span>{tr("关闭后重新打开即可再次加载。")}</span></div>}
+          {busy && <div className={styles.empty}><LoaderCircle className={styles.spinning} size={22} /><strong>{tr('正在加载{kind}', { kind: tr(kindLabels[kind]) })}</strong></div>}
+          {failed && !busy && <div className={styles.empty}><KindIcon size={22} /><strong>{tr('{kind}加载失败', { kind: tr(kindLabels[kind]) })}</strong><span>{tr("关闭后重新打开即可再次加载。")}</span></div>}
           {!busy && !failed && packageItems.map(item => {
             const key = `${item.source_id}:${item.package_id}`
             const bindingId = selected[key] ?? item.default_binding_id ?? item.candidates[0].binding_id
@@ -208,7 +208,7 @@ export function CapabilityReferenceDrawer({
                 {candidate && <small>v{candidate.version} · {tr(scopeLabels[candidate.binding_scope])} · {candidate.component_count} {tr('个组件')}</small>}
                 <small title={item.source_id}>{item.source_id} · {tr(referenceStatusLabels[status] ?? status)}</small>
                 {candidate?.unavailable_reason && <small>{candidate.unavailable_reason}</small>}
-                {(item.candidates.length > 1 || !candidate) && <select aria-label={`${item.name} 的安装绑定`} value={candidate ? bindingId : ''}
+                {(item.candidates.length > 1 || !candidate) && <select aria-label={tr('{name} 的安装绑定', { name: item.name })} value={candidate ? bindingId : ''}
                   onChange={event => setSelected(current => ({ ...current, [key]: event.target.value }))}>
                   {!candidate && <option value="">{tr('请选择')}</option>}
                   {item.candidates.map(value => <option key={value.binding_id} value={value.binding_id}>
@@ -218,7 +218,7 @@ export function CapabilityReferenceDrawer({
               </div>
               {awaiting && onMaterialize
                 ? <button type="button" className={styles.initialize} onClick={() => onMaterialize(bindingId)}>{tr('初始化后引用')}</button>
-                : <button type="button" className={styles.referenceButton} aria-label={`引用 ${item.name}`}
+                : <button type="button" className={styles.referenceButton} aria-label={tr('引用 {title}', { title: item.name })}
                   disabled={!candidate?.referenceable} onClick={() => candidate && onPackageReference?.(item, candidate)}>
                   <Quote size={14} /><span>{tr('引用')}</span>
                 </button>}
@@ -234,19 +234,19 @@ export function CapabilityReferenceDrawer({
                 <small>{item.name} · {item.status}</small>
               </span>
               <span className={`${styles.scopeBadge} ${styles[item.scope]}`}>{scopeLabels[item.scope]}</span>
-              <button type="button" className={styles.referenceButton} onClick={() => onReference(item)} aria-label={`引用 ${item.title || item.name}`}>
+              <button type="button" className={styles.referenceButton} onClick={() => onReference(item)} aria-label={tr('引用 {title}', { title: item.title || item.name })}>
                 <Quote size={14} /><span>{tr("引用")}</span>
               </button>
             </article>
           })}
           {!busy && !failed && filteredItems.length === 0 && packageItems.length === 0 && <div className={styles.empty}>
             <KindIcon size={22} />
-            <strong>{(kind === 'package' ? packages : kindItems).length ? `没有匹配的${kindLabels[kind]}` : `暂无${kindLabels[kind]}`}</strong>
-            <span>{(kind === 'package' ? packages : kindItems).length ? '请调整搜索词。' : emptyHelp[kind]}</span>
+            <strong>{(kind === 'package' ? packages : kindItems).length ? tr('没有匹配的{kind}', { kind: tr(kindLabels[kind]) }) : tr('暂无{kind}', { kind: tr(kindLabels[kind]) })}</strong>
+            <span>{(kind === 'package' ? packages : kindItems).length ? tr('请调整搜索词。') : emptyHelp[kind]}</span>
           </div>}
         </div>
       </div>
     </aside>
-    {open && <button type="button" className="drawer-backdrop" aria-label="关闭能力引用" onClick={onClose} />}
+    {open && <button type="button" className="drawer-backdrop" aria-label={tr('关闭能力引用')} onClick={onClose} />}
   </>, document.body)
 }

@@ -47,7 +47,7 @@ import {
   reopenSession,
   AVATAR_UPDATED_EVENT,
 } from '../api/client'
-import { KemoIcon, ReferenceIcon } from '../reference/ReferenceIcon'
+import { KemoIcon, ReferenceIcon } from './KemoIcon'
 import { useIconReplay } from '../hooks/useIconReplay'
 import { HistorySearchDrawer } from './HistorySearchDrawer'
 import { RecentSessionList } from './RecentSessionList'
@@ -89,7 +89,7 @@ import {
   fontSizeLabels,
   formatTokens,
   injectionPolicyPresentation,
-  navGroups,
+  memberPages, navGroups,
   pageTitles,
   persistLastActiveUser,
   readLastActiveUser,
@@ -144,11 +144,12 @@ export function AppShell() {
   const creatingSessionRef = useRef<{ user: string; session: string; promise: Promise<string | undefined> } | null>(null)
   const createdLeaseRef = useRef<{ user: string; session: string; until: number } | null>(null)
   const authStatus = queryClient.getQueryData<AuthStatusResponse>(['auth-status'])
+  const isMember = authStatus?.role === 'member'
   const usersQuery = useQuery({ queryKey: ['users'], queryFn: ({ signal }) => getUsers(signal) })
   const healthQuery = useQuery({ queryKey: ['health'], queryFn: ({ signal }) => getHealth(signal), refetchInterval: 30_000 })
   const versionQuery = useQuery({ queryKey: ['version'], queryFn: ({ signal }) => getVersion(signal), staleTime: 60_000 })
   const [rememberedUser, setRememberedUser] = useState(readLastActiveUser)
-  const user = resolveCurrentUser(params.get('user') || '', rememberedUser, usersQuery.data?.users)
+  const user = isMember ? authStatus.profile || '' : resolveCurrentUser(params.get('user') || '', rememberedUser || authStatus?.profile || '', usersQuery.data?.users)
   const sessionId = params.get('session') || ''
   const compressionStatus = useCompressionStatus((state) => state.entries[chatRunKey(user, sessionId)])
   const newUserTab = params.get('new_session') === '1' && !sessionId
@@ -748,7 +749,7 @@ export function AppShell() {
     || `${command.label} ${command.detail} ${command.keywords}`.toLocaleLowerCase().includes(normalizedCommandQuery)
   )
   const filteredConversationCommands = conversationCommands.filter(matchesCommand)
-  const filteredNavigationCommands = navigationCommands.filter(matchesCommand)
+  const filteredNavigationCommands = navigationCommands.filter(command => (!isMember || memberPages.has('/' + command.id)) && matchesCommand(command))
   const showSlashCommand = !normalizedCommandQuery || `查看斜杠指令 cli 外部消息 slash / 命令 参考`.toLocaleLowerCase().includes(normalizedCommandQuery)
   const filteredSlashCommands = slashCommands.filter((item) => !normalizedCommandQuery || `${item.command} ${item.description}`.toLocaleLowerCase().includes(normalizedCommandQuery))
 
@@ -769,10 +770,10 @@ export function AppShell() {
     ? runtimeThreshold * 100 / runtimeInputLimit : undefined
   const runtimeCompressionPercent = !contextAvailable || contextTokens?.compression_ratio === undefined
     ? undefined : contextTokens.compression_ratio * 100
-  const runtimeLimitSource = !contextAvailable ? '暂不可用' : contextTokens?.input_limit_source === 'max_input_tokens'
+  const runtimeLimitSource = !contextAvailable ? tr('暂不可用') : contextTokens?.input_limit_source === 'max_input_tokens'
     ? '模型最大输入' : contextTokens?.input_limit_source === 'context_window'
       ? '模型上下文窗口' : contextTokens?.input_limit_source === 'configuration'
-        ? contextTokens.capability_unknown ? '模型容量未知 · 配置兜底' : '配置兜底' : '暂不可用'
+        ? contextTokens.capability_unknown ? '模型容量未知 · 配置兜底' : '配置兜底' : tr('暂不可用')
   const formatRuntimeTokens = (value: number | null | undefined) => (
     contextAvailable && value != null ? value.toLocaleString(ui.language) : '—'
   )
@@ -817,7 +818,7 @@ export function AppShell() {
   const reasoningControl = {
     value: displayedReasoningEffort,
     options: provider?.type === 'kemo' ? kemoReasoningOptions : provider?.type === 'chat' ? reasoningEffortOptions : [],
-    disabled: providerConfigSaving,
+    disabled: isMember || providerConfigSaving,
     emptyLabel: provider?.type === 'kemo' && providerCapabilitiesQuery.isFetching ? tr('读取能力中…') : tr('模型未声明推理档位'),
     notice: reasoningCapabilityNotice,
     error: reasoningEffortMutation.isError && reasoningEffortMutation.variables?.targetUser === user
@@ -845,9 +846,9 @@ export function AppShell() {
           <button className="icon-btn mobile-only" onClick={() => setMobileSidebarOpen(false)} aria-label={tr("关闭侧栏")}><X size={18} /></button>
         </div>
         <div className="sidebar-scroll">
-          {navGroups.map(group => <div className="sidebar-group" key={group.label}>
+          {navGroups.filter(group => !isMember || group.items.some(item => memberPages.has(item.path))).map(group => <div className="sidebar-group" key={group.label}>
             <div className="section-label nav-section-divider" role="separator" aria-label={group.label} />
-            {group.items.map(({ path, label }) => <SidebarNavLink key={path} to={withContext(path)}
+            {group.items.filter(item => !isMember || memberPages.has(item.path)).map(({ path, label }) => <SidebarNavLink key={path} to={withContext(path)}
               icon={path.slice(1)} label={tr(label)} collapsed={ui.sidebarCollapsed}
               count={path === '/tasks' ? overview?.counts.active_tasks : undefined} />)}
           </div>)}
@@ -868,14 +869,14 @@ export function AppShell() {
           </div>}
         </div>
         <div className="sidebar-foot">
-          <UserProfileCard username={user || tr('未选择用户')} userPath={user ? `users/${user}` : 'users/—'}
+          <UserProfileCard username={user || tr('未选择用户')} userPath={authStatus?.actor ? [authStatus.actor, tr(isMember ? '会员' : '主人')].join(' · ') : user ? `users/${user}` : 'users/—'}
             avatarUrl={user ? getUserAvatarUrl(user, avatarRevision) : undefined}
             users={usersQuery.data?.users.map(item => ({ username: item.name, userPath: `users/${item.name}`, avatarUrl: getUserAvatarUrl(item.name, avatarRevision) }))}
             compact={ui.sidebarCollapsed} logoutPending={logoutPending} switchingDisabled={chatRunning}
             switchingDisabledReason="当前对话正在运行，结束或停止后才能切换用户" onSelectUser={setUser}
             newUserTabHref={user ? `/chat?${new URLSearchParams({ user, new_session: '1' })}` : undefined}
-            onOpenProfile={() => navigate(withContext('/profile'))} onOpenUserSwitch={() => navigate(settingsPath('users'))}
-            onOpenSettings={() => navigate(settingsPath('provider'))} onLogout={authStatus?.enabled ? () => { void logout() } : undefined} />
+            onOpenProfile={isMember ? undefined : () => navigate(withContext('/profile'))} onOpenUserSwitch={isMember ? undefined : () => navigate(settingsPath('users'))}
+            onOpenSettings={isMember ? undefined : () => navigate(settingsPath('provider'))} onLogout={authStatus?.enabled ? () => { void logout() } : undefined} />
         </div>
       </aside>
       <div className="app-main">
@@ -883,68 +884,68 @@ export function AppShell() {
           <button className="icon-btn mobile-only" onClick={() => setMobileSidebarOpen(value => !value)} aria-label={tr('切换导航')} aria-expanded={mobileSidebarOpen}><Menu size={18} /></button>
           {ui.sidebarCollapsed && <button className="icon-btn desktop-only" onClick={ui.toggleSidebar} aria-label={tr("展开侧边栏")}><ReferenceIcon name="panelLeft" /></button>}
           <div className="topbar-title">{tr(pageTitles[location.pathname.startsWith('/store/') ? '/store' : location.pathname] || '对话')}
-            {location.pathname === '/chat' && <span className="topbar-sub">{webSessions.find(item => item.session_id === sessionId)?.title || '新对话'}</span>}
+            {location.pathname === '/chat' && <span className="topbar-sub">{webSessions.find(item => item.session_id === sessionId)?.title || tr('新对话')}</span>}
           </div>
           <div className="topbar-actions">
             {location.pathname === '/chat' && compressionStatus
               ? <CompressionStatusIndicator className="topbar-compression-status" status={compressionStatus} />
               : null}
-            <button className="status-pill" title="查看上下文与运行状态" onClick={openContextDrawer}>
+            <button className="status-pill" title={tr('查看上下文与运行状态')} onClick={openContextDrawer}>
               <ReferenceIcon name="gauge" small /><span className="sp-val">{contextAvailable && contextLimit ? `${contextPercent.toFixed(1)}%` : '—'}</span>
               <span className="faint">{contextAvailable && contextLimit ? `${formatTokens(contextTotal)} / ${formatTokens(contextLimit)}` : tr('暂不可用')}</span>
             </button>
             <div className="reference-menu-anchor" ref={modelMenuRef}>
               <button className={`status-pill ${modelStyles.trigger}`} onClick={() => setModelMenuOpen(value => !value)}
-                aria-expanded={modelMenuOpen} aria-haspopup="dialog" aria-controls={modelMenuOpen ? 'model-runtime-popover' : undefined} title="模型与思考档位">
-                <span className={`dot ${provider?.configured ? 'dot-success' : 'dot-warning'}`} /><span className="mono">{provider?.model || '未配置模型'}</span>
+                aria-expanded={modelMenuOpen} aria-haspopup="dialog" aria-controls={modelMenuOpen ? 'model-runtime-popover' : undefined} title={tr('模型与思考档位')}>
+                <span className={`dot ${provider?.configured ? 'dot-success' : 'dot-warning'}`} /><span className="mono">{provider?.model || tr('未配置模型')}</span>
               </button>
               {modelMenuOpen && <div className={modelStyles.popover} role="dialog" aria-labelledby="model-runtime-title" id="model-runtime-popover">
                 <div className={modelStyles.header}>
-                  <span id="model-runtime-title"><Bot size={16} />模型与上下文</span>
-                  <button className="icon-btn" aria-label="关闭模型与上下文" onClick={() => setModelMenuOpen(false)}><X size={15} /></button>
+                  <span id="model-runtime-title"><Bot size={16} />{tr('模型与上下文')}</span>
+                  <button className="icon-btn" aria-label={tr('关闭模型与上下文')} onClick={() => setModelMenuOpen(false)}><X size={15} /></button>
                 </div>
                 <div className={modelStyles.route}>
-                  <div className={modelStyles.routeLabel}><span>当前模型</span><span className={modelStyles.protocol}>{provider?.type || '未配置'}</span></div>
-                  <strong>{provider?.model || '未读取模型'}</strong>
-                  <small title={provider?.base_url}>{provider?.base_url || '未配置兼容端点'}</small>
+                  <div className={modelStyles.routeLabel}><span>{tr('当前模型')}</span><span className={modelStyles.protocol}>{provider?.type || tr('未配置')}</span></div>
+                  <strong>{provider?.model || tr('未读取模型')}</strong>
+                  <small title={provider?.base_url}>{provider?.base_url || tr('未配置兼容端点')}</small>
                 </div>
                 <div className={modelStyles.reasoning}>
-                  <span><BrainCircuit size={15} />思考强度</span>
+                  <span><BrainCircuit size={15} />{tr('思考强度')}</span>
                   {provider?.type === 'chat' || (provider?.type === 'kemo' && kemoReasoningAvailable)
-                    ? <ReasoningEffortSelect ariaLabel="顶部模型思考强度" variant="compact" value={displayedReasoningEffort}
-                        options={provider?.type === 'kemo' ? kemoReasoningOptions : undefined} disabled={providerConfigSaving}
+                    ? <ReasoningEffortSelect ariaLabel={tr('顶部模型思考强度')} variant="compact" value={displayedReasoningEffort}
+                        options={provider?.type === 'kemo' ? kemoReasoningOptions : undefined} disabled={isMember || providerConfigSaving}
                         onChange={reasoningEffort => reasoningEffortMutation.mutate({ targetUser: user, reasoningEffort })} />
                     : <small>{providerCapabilitiesQuery.isPending ? tr('读取能力中…') : tr('模型未声明推理档位')}</small>}
                 </div>
                 {reasoningCapabilityNotice && <p className={modelStyles.notice}>{reasoningCapabilityNotice}</p>}
                 {providerCapabilitiesQuery.isError && <div className="banner banner-warning">{tr("模型能力读取失败")}</div>}
                 {reasoningEffortMutation.isError && <div className="banner banner-danger" role="alert">{tr("思考强度保存失败，请重试。")}</div>}
-                <section className={modelStyles.context} aria-label="当前上下文参数">
-                  <div className={modelStyles.sectionHeading}><span><CircleGauge size={15} />上下文运行参数</span><small>Token · 本地估算</small></div>
+                <section className={modelStyles.context} aria-label={tr('当前上下文参数')}>
+                  <div className={modelStyles.sectionHeading}><span><CircleGauge size={15} />{tr('上下文运行参数')}</span><small>{tr('Token · 本地估算')}</small></div>
                   <dl className={modelStyles.metrics}>
-                    <div className={modelStyles.metric}><dt>上下文窗口</dt><dd>{formatRuntimeTokens(contextTokens?.capacity_tokens)}</dd><small>全局配置窗口</small></div>
-                    <div className={modelStyles.metric}><dt>有效输入上限</dt><dd>{formatRuntimeTokens(runtimeInputLimit)}</dd><small>{runtimeLimitSource}</small></div>
-                    <div className={`${modelStyles.metric} ${modelStyles.threshold}`}><dt>自动压缩阈值</dt><dd>{formatRuntimeTokens(runtimeThreshold)}</dd><small>{runtimeTriggerPercent === undefined ? '暂不可用' : `输入容量的 ${Number(runtimeTriggerPercent.toFixed(2))}%`}</small></div>
-                    <div className={modelStyles.metric}><dt>历史压缩目标</dt><dd>{formatRuntimeTokens(contextTokens?.compression_target_tokens)}</dd><small>{runtimeCompressionPercent === undefined ? '暂不可用' : `历史保留比例 ${Number(runtimeCompressionPercent.toFixed(2))}%`}</small></div>
+                    <div className={modelStyles.metric}><dt>{tr('上下文窗口')}</dt><dd>{formatRuntimeTokens(contextTokens?.capacity_tokens)}</dd><small>{tr('全局配置窗口')}</small></div>
+                    <div className={modelStyles.metric}><dt>{tr('有效输入上限')}</dt><dd>{formatRuntimeTokens(runtimeInputLimit)}</dd><small>{runtimeLimitSource}</small></div>
+                    <div className={`${modelStyles.metric} ${modelStyles.threshold}`}><dt>{tr('自动压缩阈值')}</dt><dd>{formatRuntimeTokens(runtimeThreshold)}</dd><small>{runtimeTriggerPercent === undefined ? tr('暂不可用') : tr('输入容量的 {value}%', { value: Number(runtimeTriggerPercent.toFixed(2)) })}</small></div>
+                    <div className={modelStyles.metric}><dt>{tr('历史压缩目标')}</dt><dd>{formatRuntimeTokens(contextTokens?.compression_target_tokens)}</dd><small>{runtimeCompressionPercent === undefined ? tr('暂不可用') : tr('历史保留比例 {value}%', { value: Number(runtimeCompressionPercent.toFixed(2)) })}</small></div>
                   </dl>
                   {contextAvailable && runtimeInputLimit ? <div className={modelStyles.usage}>
-                    <div className={modelStyles.usageLabel}><span>当前输入占用</span><strong>{formatRuntimeTokens(contextTotal)} <span>/ {formatRuntimeTokens(runtimeInputLimit)}</span></strong></div>
-                    <div className={modelStyles.track} role="progressbar" aria-label="有效输入容量占用" aria-valuemin={0} aria-valuemax={100}
+                    <div className={modelStyles.usageLabel}><span>{tr('当前输入占用')}</span><strong>{formatRuntimeTokens(contextTotal)} <span>/ {formatRuntimeTokens(runtimeInputLimit)}</span></strong></div>
+                    <div className={modelStyles.track} role="progressbar" aria-label={tr('有效输入容量占用')} aria-valuemin={0} aria-valuemax={100}
                       aria-valuenow={Math.min(100, Math.round(runtimeInputPercent))} aria-valuetext={`${formatRuntimeTokens(contextTotal)} / ${formatRuntimeTokens(runtimeInputLimit)} Token`}
                       data-warning={runtimeTriggerPercent !== undefined && runtimeInputPercent >= runtimeTriggerPercent || undefined}>
                       <span style={{ width: `${Math.min(100, runtimeInputPercent)}%` }} />
                       {runtimeTriggerPercent !== undefined && <i style={{ left: `${Math.min(100, runtimeTriggerPercent)}%` }} aria-hidden="true" />}
                     </div>
-                    <div className={modelStyles.usageHint}><span>{runtimeInputPercent.toFixed(1)}% · 按有效输入计算</span><span>{runtimeThreshold === null ? tr('软压缩暂缓') : runtimeThreshold === undefined ? '—' : contextTotal >= runtimeThreshold ? '已到压缩阈值' : `距阈值 ${formatRuntimeTokens(runtimeThreshold - contextTotal)}`}</span></div>
-                  </div> : <p className={modelStyles.notice}>上下文参数暂不可用</p>}
+                    <div className={modelStyles.usageHint}><span>{tr('{value}% · 按有效输入计算', { value: runtimeInputPercent.toFixed(1) })}</span><span>{runtimeThreshold === null ? tr('软压缩暂缓') : runtimeThreshold === undefined ? '—' : contextTotal >= runtimeThreshold ? tr('已到压缩阈值') : tr('距阈值 {value}', { value: formatRuntimeTokens(runtimeThreshold - contextTotal) })}</span></div>
+                  </div> : <p className={modelStyles.notice}>{tr('上下文参数暂不可用')}</p>}
                   <dl className={modelStyles.details}>
-                    <div><dt>模型声明窗口</dt><dd>{contextAvailable && contextTokens?.context_window_source === 'model' ? formatRuntimeTokens(contextTokens.context_window_tokens) : '未声明'}</dd></div>
-                    <div><dt>最低输出预留</dt><dd>{formatRuntimeTokens(contextTokens?.output_reserve_tokens)}</dd></div>
-                    <div title="已知生成上限按完整输入占用和模型总窗口动态收紧；未声明输出上限时交由上游决定。"><dt>可用输出上限</dt><dd>{formatRuntimeTokens(contextTokens?.request_output_limit_tokens)}</dd></div>
+                    <div><dt>{tr('模型声明窗口')}</dt><dd>{contextAvailable && contextTokens?.context_window_source === 'model' ? formatRuntimeTokens(contextTokens.context_window_tokens) : tr('未声明')}</dd></div>
+                    <div><dt>{tr('最低输出预留')}</dt><dd>{formatRuntimeTokens(contextTokens?.output_reserve_tokens)}</dd></div>
+                    <div title={tr('已知生成上限按完整输入占用和模型总窗口动态收紧；未声明输出上限时交由上游决定。')}><dt>{tr('可用输出上限')}</dt><dd>{formatRuntimeTokens(contextTokens?.request_output_limit_tokens)}</dd></div>
                   </dl>
-                  <p className={modelStyles.note}>仅压缩历史，固定提示词、工具定义和动态状态另计。目标随当前历史变化，实际摘要可能略高于目标。</p>
+                  <p className={modelStyles.note}>{tr('仅压缩历史，固定提示词、工具定义和动态状态另计。目标随当前历史变化，实际摘要可能略高于目标。')}</p>
                 </section>
-                <div className={modelStyles.footer}><button onClick={() => { setModelMenuOpen(false); navigate(settingsPath('provider')) }}><Settings size={14} />编辑 Provider 配置</button></div>
+            {!isMember && <div className={modelStyles.footer}><button onClick={() => { setModelMenuOpen(false); navigate(settingsPath('provider')) }}><Settings size={14} />{tr('编辑 Provider 配置')}</button></div>}
               </div>}
             </div>
             <div className="reference-top-divider" />
@@ -959,12 +960,12 @@ export function AppShell() {
             </div>
             <button className="icon-btn" onClick={() => { const theme = ui.theme === 'dark' ? 'light' : 'dark'; ui.setTheme(theme); if(user) void patchPreferences(user, { theme }) }}
               aria-label={ui.theme === 'dark' ? tr('切换为高级白主题') : tr('切换为高级黑主题')} title={tr("切换主题")}><ReferenceIcon name={ui.theme === 'dark' ? 'sun' : 'moon'} /></button>
-            <button className="icon-btn" onClick={() => navigate(withContext('/status'))} aria-label={tr("运行状态")} title={tr("运行诊断")}><ReferenceIcon name="activity" /></button>
+            {!isMember && <button className="icon-btn" onClick={() => navigate(withContext('/status'))} aria-label={tr("运行状态")} title={tr("运行诊断")}><ReferenceIcon name="activity" /></button>}
             <WorkspaceLauncher user={user} />
           </div>
         </header>
-        <WorkspaceLayout user={user} sessionId={sessionId}><main className="reference-outlet">
-          {healthQuery.isError && <div className="banner banner-warning" role="status">Web 后端连接异常，请检查服务。</div>}
+        <WorkspaceLayout user={user} sessionId={sessionId} isMember={isMember}><main className="reference-outlet">
+          {healthQuery.isError && <div className="banner banner-warning" role="status">{tr('Web 后端连接异常，请检查服务。')}</div>}
           {missingSession && <div className={lifecycleStyles.notice}>
             <span role="status">{tr('此对话已被清理或删除。')}</span>
             <button type="button" onClick={openHistoryDrawer}>{tr('查看历史')}</button>
@@ -980,96 +981,97 @@ export function AppShell() {
             <span role="status">{tr('暂未确认对话可写，已保留原对话。')}</span>
             <button type="button" onClick={() => { void presenceRef.current?.recheck() }}>{tr('重新检查')}</button>
           </div>}
+          {ui.languageError && <div className="banner banner-warning" role="alert">{tr('界面语言加载失败，暂时使用简体中文。请刷新页面重试。')}</div>}
           {historySwitchError && <div className="banner banner-danger" role="alert">{historySwitchError}</div>}
           {newUserTab || (location.pathname === '/chat' && !sessionId && !sessionTransitioning
             && (activeSessionQuery.isPending || activeSessionQuery.isFetching || activeSessionQuery.isError
               || Boolean(activeSessionQuery.data?.session?.session_id))) ? <div className={lifecycleStyles.pending} role={activeSessionQuery.isError ? 'alert' : 'status'}>
-            {activeSessionQuery.isError ? <>{newUserTab ? '创建独立对话失败，请重试。' : '恢复对话失败，请重试。'}<button onClick={() => { void activeSessionQuery.refetch() }}>{newUserTab ? '重试创建对话' : '重试恢复对话'}</button></> : newUserTab ? '正在为此用户创建独立对话…' : '正在恢复最近的对话…'}
-          </div> : <Outlet context={{ user, userAvatarUrl: user ? getUserAvatarUrl(user, avatarRevision) : undefined, sessionId, sessionReady, sessionReadable, persistedRunStatus, runStatusChecking, clientId, chatRunning, chatStopping, setChatRunning, setChatStopping, chatRunId, chatRunSessionId, chatRunToken, setChatRunId, setChatAbortController, abortChatRun, chatRuns, beginChatRun, updateChatRunItems, queueNextTurnMessage, setNextTurnMessageStatus, removeNextTurnMessage, reorderNextTurnMessages, finishChatRun, clearChatRun, restoreChatRun, setSessionId, detachSession, notifySessionDeleted, sessions: webSessions, refreshSessions, createNewSession, overview, reasoningControl, refreshOverview } satisfies ShellOutletContext} />}
+            {activeSessionQuery.isError ? <>{newUserTab ? tr('创建独立对话失败，请重试。') : tr('恢复对话失败，请重试。')}<button onClick={() => { void activeSessionQuery.refetch() }}>{newUserTab ? tr('重试创建对话') : tr('重试恢复对话')}</button></> : newUserTab ? tr('正在为此用户创建独立对话…') : tr('正在恢复最近的对话…')}
+          </div> : <Outlet context={{ isMember, user, userAvatarUrl: user ? getUserAvatarUrl(user, avatarRevision) : undefined, sessionId, sessionReady, sessionReadable, persistedRunStatus, runStatusChecking, clientId, chatRunning, chatStopping, setChatRunning, setChatStopping, chatRunId, chatRunSessionId, chatRunToken, setChatRunId, setChatAbortController, abortChatRun, chatRuns, beginChatRun, updateChatRunItems, queueNextTurnMessage, setNextTurnMessageStatus, removeNextTurnMessage, reorderNextTurnMessages, finishChatRun, clearChatRun, restoreChatRun, setSessionId, detachSession, notifySessionDeleted, sessions: webSessions, refreshSessions, createNewSession, overview, reasoningControl, refreshOverview } satisfies ShellOutletContext} />}
         </main></WorkspaceLayout>
       </div>
 
       <aside className={`drawer ${ui.drawerOpen ? 'show' : ''}`} inert={!ui.drawerOpen} role="dialog" aria-label={tr("上下文窗口")} aria-modal="true" aria-hidden={!ui.drawerOpen}>
-        <div className="drawer-head"><div className="context-drawer-heading"><strong>{tr("上下文窗口")}</strong><span>{sessionId ? sessionLabel(sessionId) : '新会话 · 系统提示词已就绪'}</span></div><button className="icon-btn" onClick={() => ui.setDrawerOpen(false)} aria-label={tr("关闭")}><X size={17} /></button></div>
+        <div className="drawer-head"><div className="context-drawer-heading"><strong>{tr("上下文窗口")}</strong><span>{sessionId ? sessionLabel(sessionId) : tr('新会话 · 系统提示词已就绪')}</span></div><button className="icon-btn" onClick={() => ui.setDrawerOpen(false)} aria-label={tr("关闭")}><X size={17} /></button></div>
         <div className="drawer-body context-drawer-body">
-          <section className="context-injection-panel" aria-label="系统提示词数据注入策略">
-            <div className="context-injection-panel-head"><strong>数据注入策略</strong><small>当前用户配置 · 只读</small></div>
+          <section className="context-injection-panel" aria-label={tr('系统提示词数据注入策略')}>
+            <div className="context-injection-panel-head"><strong>{tr('数据注入策略')}</strong><small>{tr('当前用户配置 · 只读')}</small></div>
             <div className="context-injection-grid">
-              <article className={`context-injection-bubble ${perceptionInjection.mode}`} aria-label={`感知数据注入情况：${perceptionInjection.label}`}>
+              <article className={`context-injection-bubble ${perceptionInjection.mode}`} aria-label={`${tr('感知数据注入情况')}：${perceptionInjection.label}`}>
                 <span className="context-injection-icon"><BrainCircuit size={17} /></span>
-                <span><small>感知数据注入情况</small><strong>{perceptionInjection.label}</strong><em>{perceptionInjection.detail}</em></span>
+                <span><small>{tr('感知数据注入情况')}</small><strong>{perceptionInjection.label}</strong><em>{perceptionInjection.detail}</em></span>
               </article>
-              <article className={`context-injection-bubble ${expandInjection.mode}`} aria-label={`拓展数据注入情况：${expandInjection.label}`}>
+              <article className={`context-injection-bubble ${expandInjection.mode}`} aria-label={`${tr('拓展数据注入情况')}：${expandInjection.label}`}>
                 <span className="context-injection-icon"><Shapes size={17} /></span>
-                <span><small>拓展数据注入情况</small><strong>{expandInjection.label}</strong><em>{expandInjection.detail}</em></span>
+                <span><small>{tr('拓展数据注入情况')}</small><strong>{expandInjection.label}</strong><em>{expandInjection.detail}</em></span>
               </article>
             </div>
           </section>
           <section className="context-drawer-card context-token-card">
-            <div className="context-card-head"><span><CircleGauge size={17} /><strong>Token 占用概览</strong></span><small>{!contextAvailable ? tr('暂不可用') : ['estimated', 'local_estimate'].includes(contextTokens?.measurement || '') ? '运行时估算' : contextTokens?.measurement === 'provider_reference' ? 'Provider 参考' : '当前输入窗口'}</small></div>
+            <div className="context-card-head"><span><CircleGauge size={17} /><strong>{tr('Token 占用概览')}</strong></span><small>{!contextAvailable ? tr('暂不可用') : ['estimated', 'local_estimate'].includes(contextTokens?.measurement || '') ? tr('运行时估算') : contextTokens?.measurement === 'provider_reference' ? tr('Provider 参考') : tr('当前输入窗口')}</small></div>
             <div className="context-metric-grid two-columns">
               <div className="context-metric"><span>{tr("系统提示词")}</span><strong>{contextAvailable ? formatTokens(contextTokens?.system_prompt_tokens ?? 0) : '—'}</strong><small>Token</small></div>
               <div className="context-metric"><span>{tr("工具定义")}</span><strong>{contextAvailable ? formatTokens(contextTokens?.tool_schema_tokens ?? 0) : '—'}</strong><small>Token</small></div>
-              <div className="context-metric"><span>对话与摘要</span><strong>{contextAvailable ? formatTokens(Number(contextTokens?.conversation_tokens ?? contextWindow?.tokens.context_tokens ?? 0) + Number(contextTokens?.summary_tokens ?? 0)) : '—'}</strong><small>Token</small></div>
-              <div className="context-metric emphasized"><span>当前总占用</span><strong>{contextAvailable ? formatTokens(contextTokens?.total_tokens ?? 0) : '—'}</strong><small>Token</small></div>
-              <div className="context-metric"><span>容量上限</span><strong>{contextLimit ? formatTokens(contextLimit) : '—'}</strong><small>配置窗口 · Token</small></div>
-              <div className="context-metric"><span>有效输入上限</span><strong>{contextTokens?.input_limit_tokens ? formatTokens(contextTokens.input_limit_tokens) : '—'}</strong><small>{contextTokens?.input_limit_source === 'max_input_tokens' ? '模型输入上限 · Token' : contextTokens?.input_limit_source === 'context_window' ? '模型窗口 · Token' : '配置兜底 · Token'}</small></div>
+              <div className="context-metric"><span>{tr('对话与摘要')}</span><strong>{contextAvailable ? formatTokens(Number(contextTokens?.conversation_tokens ?? contextWindow?.tokens.context_tokens ?? 0) + Number(contextTokens?.summary_tokens ?? 0)) : '—'}</strong><small>Token</small></div>
+              <div className="context-metric emphasized"><span>{tr('当前总占用')}</span><strong>{contextAvailable ? formatTokens(contextTokens?.total_tokens ?? 0) : '—'}</strong><small>Token</small></div>
+              <div className="context-metric"><span>{tr('容量上限')}</span><strong>{contextLimit ? formatTokens(contextLimit) : '—'}</strong><small>{tr('配置窗口 · Token')}</small></div>
+              <div className="context-metric"><span>{tr('有效输入上限')}</span><strong>{contextTokens?.input_limit_tokens ? formatTokens(contextTokens.input_limit_tokens) : '—'}</strong><small>{contextTokens?.input_limit_source === 'max_input_tokens' ? tr('模型输入上限 · Token') : contextTokens?.input_limit_source === 'context_window' ? tr('模型窗口 · Token') : tr('配置兜底 · Token')}</small></div>
               <div className="context-metric"><span>{tr('压缩阈值')}</span><strong>{runtimeThreshold == null ? '—' : formatTokens(runtimeThreshold)}</strong><small>{runtimeThreshold === null ? tr('软压缩暂缓') : 'Token'}</small></div>
               <div className="context-metric"><span>{tr('Token 总命中率')}</span><strong>{sessionId && overview?.session_id === sessionId ? cacheHitRate : '—'}</strong><small>{tr('当前对话空间累计')}</small></div>
             </div>
-            <div className="context-capacity"><div><span>上下文容量</span><strong>{contextAvailable ? `${Number(contextTokens?.percent ?? 0).toFixed(2)}%` : '—'}</strong></div><span className="context-capacity-track"><i style={{ width: `${contextAvailable ? contextTokens?.percent ?? 0 : 0}%` }} /></span></div>
+            <div className="context-capacity"><div><span>{tr('上下文容量')}</span><strong>{contextAvailable ? `${Number(contextTokens?.percent ?? 0).toFixed(2)}%` : '—'}</strong></div><span className="context-capacity-track"><i style={{ width: `${contextAvailable ? contextTokens?.percent ?? 0 : 0}%` }} /></span></div>
           </section>
 
           <section className="context-drawer-card">
-            <div className="context-card-head"><span><MessageSquarePlus size={17} /><strong>对话统计</strong></span><small>上下文与完整历史</small></div>
+            <div className="context-card-head"><span><MessageSquarePlus size={17} /><strong>{tr('对话统计')}</strong></span><small>{tr('上下文与完整历史')}</small></div>
             <div className="context-metric-grid three-columns">
-              <div className="context-metric"><span>有效上下文</span><strong>{contextWindow?.conversation.cards_active ?? '—'}</strong><small>卡片</small></div>
-              <div className="context-metric"><span>完整历史</span><strong>{contextWindow?.conversation.last_seq ?? '—'}</strong><small>卡片</small></div>
-              <div className="context-metric"><span>整合次数</span><strong>{contextWindow?.conversation.integration_count ?? '—'}</strong><small>次</small></div>
-              <div className="context-metric"><span>工具调用</span><strong>{contextWindow?.conversation.session_tool_calls ?? contextWindow?.conversation.total_tool_calls ?? '—'}</strong><small>次</small></div>
+              <div className="context-metric"><span>{tr('有效上下文')}</span><strong>{contextWindow?.conversation.cards_active ?? '—'}</strong><small>{tr('卡片')}</small></div>
+              <div className="context-metric"><span>{tr('完整历史')}</span><strong>{contextWindow?.conversation.last_seq ?? '—'}</strong><small>{tr('卡片')}</small></div>
+              <div className="context-metric"><span>{tr('整合次数')}</span><strong>{contextWindow?.conversation.integration_count ?? '—'}</strong><small>{tr('次')}</small></div>
+              <div className="context-metric"><span>{tr('工具调用')}</span><strong>{contextWindow?.conversation.session_tool_calls ?? contextWindow?.conversation.total_tool_calls ?? '—'}</strong><small>{tr('次')}</small></div>
             </div>
           </section>
 
           <section className="context-drawer-card">
-            <div className="context-card-head"><span><ListChecks size={17} /><strong>任务与定时</strong></span><small>当前调度</small></div>
+            <div className="context-card-head"><span><ListChecks size={17} /><strong>{tr('任务与定时')}</strong></span><small>{tr('当前调度')}</small></div>
             <div className="context-metric-grid two-columns">
-              <div className="context-metric"><span>活跃任务计划</span><strong>{contextWindow?.tasks.active_plans ?? '—'}</strong><small>项</small></div>
-              <div className="context-metric"><span>等待定时任务</span><strong>{contextWindow?.tasks.waiting_crons ?? '—'}</strong><small>项</small></div>
+              <div className="context-metric"><span>{tr('活跃任务计划')}</span><strong>{contextWindow?.tasks.active_plans ?? '—'}</strong><small>{tr('项')}</small></div>
+              <div className="context-metric"><span>{tr('等待定时任务')}</span><strong>{contextWindow?.tasks.waiting_crons ?? '—'}</strong><small>{tr('项')}</small></div>
             </div>
           </section>
 
           <section className="context-drawer-card">
-            <div className="context-card-head"><span><Wrench size={17} /><strong>工具与子智能体</strong></span><small>能力启用状态</small></div>
+            <div className="context-card-head"><span><Wrench size={17} /><strong>{tr('工具与子智能体')}</strong></span><small>{tr('能力启用状态')}</small></div>
             <div className="context-metric-grid three-columns">
-              <div className="context-metric"><span>启用工具</span><strong>{contextWindow?.capabilities.tools_enabled ?? '—'}</strong><small>个</small></div>
-              <div className="context-metric"><span>禁用工具</span><strong>{contextWindow?.capabilities.tools_disabled ?? '—'}</strong><small>个</small></div>
-              <div className="context-metric"><span>{tr("子智能体")}</span><strong>{contextWindow?.capabilities.agents_enabled ?? '—'}</strong><small>个</small></div>
+              <div className="context-metric"><span>{tr('启用工具')}</span><strong>{contextWindow?.capabilities.tools_enabled ?? '—'}</strong><small>{tr('个')}</small></div>
+              <div className="context-metric"><span>{tr('禁用工具')}</span><strong>{contextWindow?.capabilities.tools_disabled ?? '—'}</strong><small>{tr('个')}</small></div>
+              <div className="context-metric"><span>{tr("子智能体")}</span><strong>{contextWindow?.capabilities.agents_enabled ?? '—'}</strong><small>{tr('个')}</small></div>
             </div>
           </section>
 
           <section className="context-drawer-card">
-            <div className="context-card-head"><span><BookOpen size={17} /><strong>知识库状态</strong></span><small>当前注入范围</small></div>
+            <div className="context-card-head"><span><BookOpen size={17} /><strong>{tr('知识库状态')}</strong></span><small>{tr('当前注入范围')}</small></div>
             <div className="context-metric-grid two-columns">
-              <div className="context-metric"><span>启用知识</span><strong>{contextWindow?.knowledge.enabled ?? '—'}</strong><small>项</small></div>
-              <div className="context-metric"><span>禁用知识</span><strong>{contextWindow?.knowledge.disabled ?? '—'}</strong><small>项</small></div>
+              <div className="context-metric"><span>{tr('启用知识')}</span><strong>{contextWindow?.knowledge.enabled ?? '—'}</strong><small>{tr('项')}</small></div>
+              <div className="context-metric"><span>{tr('禁用知识')}</span><strong>{contextWindow?.knowledge.disabled ?? '—'}</strong><small>{tr('项')}</small></div>
             </div>
           </section>
 
           <section className="context-drawer-card compact-card">
-            <div className="context-card-head"><span><RadioTower size={17} /><strong>{tr("外部消息")}</strong></span><small>连接状态</small></div>
-            <div className="context-single-stat"><span>已连接的外部消息模块</span><strong>{contextWindow?.messages.connected ?? '—'}<small> 个</small></strong></div>
+            <div className="context-card-head"><span><RadioTower size={17} /><strong>{tr("外部消息")}</strong></span><small>{tr('连接状态')}</small></div>
+            <div className="context-single-stat"><span>{tr('已连接的外部消息模块')}</span><strong>{contextWindow?.messages.connected ?? '—'}<small> {tr('个')}</small></strong></div>
           </section>
 
           <section className="context-drawer-card compact-card">
-            <div className="context-card-head"><span><Shapes size={17} /><strong>拓展与感知</strong></span><small>模块接入数量</small></div>
+            <div className="context-card-head"><span><Shapes size={17} /><strong>{tr('拓展与感知')}</strong></span><small>{tr('模块接入数量')}</small></div>
             <div className="context-metric-grid two-columns">
-              <div className="context-metric"><span>已接入拓展</span><strong>{contextWindow?.integrations.expands ?? '—'}</strong><small>个</small></div>
-              <div className="context-metric"><span>已接入感知</span><strong>{contextWindow?.integrations.senses ?? '—'}</strong><small>个</small></div>
+              <div className="context-metric"><span>{tr('已接入拓展')}</span><strong>{contextWindow?.integrations.expands ?? '—'}</strong><small>{tr('个')}</small></div>
+              <div className="context-metric"><span>{tr('已接入感知')}</span><strong>{contextWindow?.integrations.senses ?? '—'}</strong><small>{tr('个')}</small></div>
             </div>
           </section>
         </div>
       </aside>
-      {ui.drawerOpen && <button className="drawer-backdrop" aria-label="关闭运行状态" onClick={() => ui.setDrawerOpen(false)} />}
+      {ui.drawerOpen && <button className="drawer-backdrop" aria-label={tr('关闭运行状态')} onClick={() => ui.setDrawerOpen(false)} />}
 
       <HistorySearchDrawer
         user={user}
@@ -1102,46 +1104,46 @@ export function AppShell() {
       />
 
       {commandOpen && <div className="command-layer show" onMouseDown={(event) => { if (event.target === event.currentTarget) setCommandOpen(false) }}>
-        <div className="command-box" role="dialog" aria-label="全局搜索与命令" aria-modal="true">
+        <div className="command-box" role="dialog" aria-label={tr('全局搜索与命令')} aria-modal="true">
           <div className="command-search-row">
             {commandMode === 'slash'
-              ? <button type="button" className="command-back" onClick={() => { setCommandMode('main'); setCommandQuery('') }} aria-label="返回快捷指令"><ArrowLeft size={18} /></button>
+              ? <button type="button" className="command-back" onClick={() => { setCommandMode('main'); setCommandQuery('') }} aria-label={tr('返回快捷指令')}><ArrowLeft size={18} /></button>
               : <KemoIcon name="search" size={19} /> }
             <input
               ref={commandInputRef}
               className="command-input"
               value={commandQuery}
               onChange={(event) => setCommandQuery(event.target.value)}
-              placeholder={commandMode === 'slash' ? '搜索斜杠指令…' : '搜索对话操作、指令或页面…'}
-              aria-label={commandMode === 'slash' ? '搜索斜杠指令' : '搜索快捷指令'}
+              placeholder={commandMode === 'slash' ? tr('搜索斜杠指令…') : tr('搜索对话操作、指令或页面…')}
+              aria-label={commandMode === 'slash' ? tr('搜索斜杠指令') : tr('搜索快捷指令')}
             />
           </div>
           {commandMode === 'slash' ? <div className="command-list command-slash-list">
-            <div className="command-reference-head"><span className="command-reference-icon"><Slash size={20} /></span><span><strong>斜杠指令参考</strong><small>CLI 与外部消息链路使用的“/”指令</small></span></div>
+            <div className="command-reference-head"><span className="command-reference-icon"><Slash size={20} /></span><span><strong>{tr('斜杠指令参考')}</strong><small>{tr('CLI 与外部消息链路使用的“/”指令')}</small></span></div>
             <div className="command-card-grid command-reference-grid">
               {filteredSlashCommands.map((item) => <article className="command-slash-card" key={item.command}><code>{item.command}</code><span>{item.description}</span></article>)}
             </div>
-            {!filteredSlashCommands.length && <div className="command-empty">没有匹配的斜杠指令</div>}
+            {!filteredSlashCommands.length && <div className="command-empty">{tr('没有匹配的斜杠指令')}</div>}
           </div> : <div className="command-list">
             {filteredConversationCommands.length > 0 && <section className="command-section" aria-labelledby="conversation-command-title">
               <h3 id="conversation-command-title">{tr("对话操作")}</h3>
               <div className="command-card-grid">{filteredConversationCommands.map((command) => {
                 return <button className={`command-item ${command.tone || ''}`} type="button" key={command.id}
                   disabled={chatRunning || location.pathname !== '/chat' || Boolean(sessionId && !sessionReady && command.id !== 'new')}
-                  onClick={() => runCommand(command.action)}><span className="command-item-icon"><KemoIcon name={command.icon} size={18} /></span><span><strong>{tr(command.label)}</strong><small>{location.pathname !== '/chat' ? '请先进入对话页面' : tr(command.detail)}</small></span></button>
+                  onClick={() => runCommand(command.action)}><span className="command-item-icon"><KemoIcon name={command.icon} size={18} /></span><span><strong>{tr(command.label)}</strong><small>{location.pathname !== '/chat' ? tr('请先进入对话页面') : tr(command.detail)}</small></span></button>
               })}</div>
             </section>}
             {showSlashCommand && <section className="command-section" aria-labelledby="slash-command-title">
-              <h3 id="slash-command-title">查看指令</h3>
-              <div className="command-card-grid"><button className="command-item command-reference-entry" type="button" onClick={() => { setCommandMode('slash'); setCommandQuery(''); requestAnimationFrame(() => commandInputRef.current?.focus()) }}><span className="command-item-icon"><Slash size={18} /></span><span><strong>查看斜杠指令</strong><small>浏览 CLI 与外部消息链路使用的“/”指令</small></span></button></div>
+              <h3 id="slash-command-title">{tr('查看指令')}</h3>
+              <div className="command-card-grid"><button className="command-item command-reference-entry" type="button" onClick={() => { setCommandMode('slash'); setCommandQuery(''); requestAnimationFrame(() => commandInputRef.current?.focus()) }}><span className="command-item-icon"><Slash size={18} /></span><span><strong>{tr('查看斜杠指令')}</strong><small>{tr('浏览 CLI 与外部消息链路使用的“/”指令')}</small></span></button></div>
             </section>}
             {filteredNavigationCommands.length > 0 && <section className="command-section" aria-labelledby="navigation-command-title">
-              <h3 id="navigation-command-title">侧边栏功能</h3>
+              <h3 id="navigation-command-title">{tr('侧边栏功能')}</h3>
               <div className="command-card-grid">{filteredNavigationCommands.map((command) => {
                 return <button className="command-item" type="button" key={command.id} onClick={() => runCommand(command.action)}><span className="command-item-icon"><KemoIcon name={command.id} size={18} /></span><span><strong>{command.label}</strong><small>{command.detail}</small></span></button>
               })}</div>
             </section>}
-            {!filteredConversationCommands.length && !showSlashCommand && !filteredNavigationCommands.length && <div className="command-empty">没有匹配的快捷指令</div>}
+            {!filteredConversationCommands.length && !showSlashCommand && !filteredNavigationCommands.length && <div className="command-empty">{tr('没有匹配的快捷指令')}</div>}
           </div>}
         </div>
       </div>}

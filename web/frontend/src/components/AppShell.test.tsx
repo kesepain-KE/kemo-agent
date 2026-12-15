@@ -3429,7 +3429,7 @@ describe('AppShell navigation', () => {
         user: 'kesepain', source: 'web', session_id: 's1',
         messages: [
           { role: 'user', content: '创建任务计划' },
-          { role: 'assistant', content: '新计划已生成：完整步骤', level: 'interim' },
+          { role: 'assistant', content: '计划已生成。请先备份配置；这一步不能跳过。', level: 'interim' },
           { role: 'user', content: '【任务计划连续执行】\n计划 ID：plan_12345678\n起始步骤：step_1' },
           { role: 'assistant', content: '任务计划执行完成。' },
         ],
@@ -3476,8 +3476,7 @@ describe('AppShell navigation', () => {
     expect(cards[3]).toContainElement(usage)
     fireEvent.click(within(executionTurn as HTMLElement).getByRole('button', { name: '展开处理过程' }))
     expect(guidance).toBeVisible()
-    expect(screen.getByText('任务计划已创建，请在左侧计划卡片中查看并确认。')).toBeInTheDocument()
-    expect(screen.queryByText('新计划已生成：完整步骤')).not.toBeInTheDocument()
+    expect(screen.getByText('计划已生成。请先备份配置；这一步不能跳过。')).toBeVisible()
   })
 
   it('本轮引导入口关闭后保留消息并自动作为下一轮发送', async () => {
@@ -4288,6 +4287,7 @@ describe('AppShell navigation', () => {
   })
 
   it('输入框能力按钮按类型追加简短引用并避免重复', async () => {
+    server.use(http.get('/api/users/kesepain/store/package-references', () => HttpResponse.json({ packages: [] })))
     const references = vi.spyOn(globalThis, 'fetch')
     renderApp('/chat?user=kesepain&session=s1')
     const composer = await screen.findByRole('textbox', { name: '消息内容' }) as HTMLTextAreaElement

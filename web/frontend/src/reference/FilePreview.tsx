@@ -7,7 +7,7 @@ import { DocumentMarkdown } from '../components/DocumentMarkdown'
 import { formatBytes, formatDateTime } from '../components/ModuleUi'
 import { copyText } from '../utils/clipboard'
 import { workspaceFilePath } from '../utils/filePath'
-import { ReferenceIcon } from './ReferenceIcon'
+import { ReferenceIcon } from '../components/KemoIcon'
 import { toast } from './runtime.js'
 
 export type FileArea = 'file_upload' | 'download' | 'tmp'
@@ -16,10 +16,10 @@ const OFFICE = new Set(['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods
 const TEXT = new Set(['txt', 'md', 'markdown', 'json', 'jsonl', 'ndjson', 'csv', 'tsv', 'log',
   'py', 'js', 'jsx', 'ts', 'tsx', 'css', 'html', 'yaml', 'yml', 'toml', 'xml', 'ini', 'cfg',
   'sh', 'ps1', 'bat', 'sql', 'c', 'cpp', 'h', 'java', 'rs', 'go'])
-export const fileExtension = (file: FileListEntry) =>
+export const fileExtension = (file: Pick<FileListEntry, 'name' | 'extension'>) =>
   (file.extension || file.name.split('.').pop() || '').toLowerCase().replace(/^\./, '')
 
-export function fileKind(file: FileListEntry) {
+export function fileKind(file: Pick<FileListEntry, 'name' | 'extension'>) {
   const ext = fileExtension(file)
   if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'bmp', 'ico', 'svg'].includes(ext)) return 'image'
   if (['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'opus', 'weba'].includes(ext)) return 'audio'
@@ -60,6 +60,7 @@ export function FilePreview({ file, user, area = 'file_upload', source, toolbar,
   const [error, setError] = useState('')
   const [expanded, setExpanded] = useState(false)
   const [retry, setRetry] = useState(0)
+  const closeRef = useRef<HTMLButtonElement>(null)
   const enlargeRef = useRef<HTMLButtonElement>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
   const max = media === 'text' ? 4 * 1024 * 1024 : media === 'image' ? 10 * 1024 * 1024
@@ -114,8 +115,7 @@ export function FilePreview({ file, user, area = 'file_upload', source, toolbar,
   useEffect(() => {
     if (!expanded) return
     const previous = document.activeElement as HTMLElement | null
-    const closeButton = dialogRef.current?.querySelector<HTMLButtonElement>('[aria-label="关闭放大预览"]')
-    closeButton?.focus()
+    closeRef.current?.focus()
     const key = (event: KeyboardEvent) => {
       if (event.key === 'Escape') { event.stopPropagation(); setExpanded(false) }
       if (event.key !== 'Tab') return
@@ -129,39 +129,39 @@ export function FilePreview({ file, user, area = 'file_upload', source, toolbar,
   }, [expanded])
 
   const content = () => error ? <div className="empty" role="alert"><ReferenceIcon name="alertTriangle" />
-    <div className="empty-title">无法预览</div><div className="empty-desc">{error}</div>
-    <button className="btn btn-outline btn-sm" onClick={() => setRetry(retry + 1)}>重试预览</button></div>
+    <div className="empty-title">{tr('无法预览')}</div><div className="empty-desc">{error}</div>
+    <button className="btn btn-outline btn-sm" onClick={() => setRetry(retry + 1)}>{tr('重试预览')}</button></div>
     : media === 'image' ? <img key={retry} src={url} alt={file.name} onError={() => setError('图片加载失败或格式不受浏览器支持，请下载查看')} />
       : media === 'audio' ? <div className="file-audio-preview"><ReferenceIcon name="audio" /><audio key={retry} controls preload="metadata" src={url} onError={() => setError('音频加载失败或编码不受浏览器支持，请下载查看')} /></div>
         : media === 'video' ? <video key={retry} controls preload="metadata" src={url} onError={() => setError('视频加载失败或编码不受浏览器支持，请下载查看')} />
           : media === 'document' ? pdf
-            ? <Suspense fallback={<div className="reference-loading" role="status"><span className="spinner" />正在渲染文档…</div>}>
+            ? <Suspense fallback={<div className="reference-loading" role="status"><span className="spinner" />{tr('正在渲染文档…')}</div>}>
               <PdfDocumentPreview url={pdf} name={file.name} /></Suspense>
-            : <div className="reference-loading" role="status"><span className="spinner" />{OFFICE.has(ext) ? '正在生成文档预览…' : '正在读取 PDF…'}</div>
+            : <div className="reference-loading" role="status"><span className="spinner" />{OFFICE.has(ext) ? tr('正在生成文档预览…') : tr('正在读取 PDF…')}</div>
             : media === 'text' ? text !== undefined
               ? <DocumentMarkdown content={textDocument(text, ext)} />
-              : <div className="reference-loading" role="status"><span className="spinner" />正在读取文件…</div>
-              : <div className="empty"><ReferenceIcon name="file" /><div className="empty-title">此格式暂不支持预览</div><div className="empty-desc">下载后使用本地应用查看。</div></div>
+              : <div className="reference-loading" role="status"><span className="spinner" />{tr('正在读取文件…')}</div>
+              : <div className="empty"><ReferenceIcon name="file" /><div className="empty-title">{tr('此格式暂不支持预览')}</div><div className="empty-desc">{tr('下载后使用本地应用查看。')}</div></div>
   const footer = <><button className="btn btn-ghost btn-sm" onClick={() => void copyText(source?.workspacePath ?? workspaceFilePath(user, area, file.relative_path))
     .then(() => toast('已复制相对路径', { kind: 'success' })).catch(() => toast(tr('复制失败'), { kind: 'error' }))}>
-    <ReferenceIcon name="copy" small />复制路径</button><div className="spacer" />
+    <ReferenceIcon name="copy" small />{tr('复制路径')}</button><div className="spacer" />
     <a className="btn btn-outline btn-sm" href={download} download={file.name}><ReferenceIcon name="download" small />{tr("下载")}</a></>
 
   return <section className="editor-panel file-detail-panel" aria-label={tr("文件详情")}>
     <div className="editor-head"><div className="reference-entry-copy"><div className="editor-title">{file.name}</div>
       <div className="file-path">{file.relative_path}</div></div>
       <button ref={enlargeRef} className="icon-btn" aria-label={tr("放大预览")} onClick={() => setExpanded(true)}><ReferenceIcon name="maximize" /></button>
-      <button className="icon-btn" aria-label="关闭文件详情" onClick={onClose}><ReferenceIcon name="close" /></button></div>
+      <button className="icon-btn" aria-label={tr('关闭文件详情')} onClick={onClose}><ReferenceIcon name="close" /></button></div>
     <div className="file-detail-meta"><span>{ext.toUpperCase() || 'FILE'} · {formatBytes(file.size)}</span><span>{formatDateTime(file.updated_at)}</span></div>
     {toolbar}
     <div className="file-detail-body reference-file-preview">{expanded
-      ? <div className="empty"><ReferenceIcon name="maximize" /><div className="empty-desc">正在放大预览</div></div> : content()}</div>
+      ? <div className="empty"><ReferenceIcon name="maximize" /><div className="empty-desc">{tr('正在放大预览')}</div></div> : content()}</div>
     <div className="editor-foot">{footer}</div>
     {expanded && createPortal(<div className="overlay overlay-center file-preview-overlay" role="dialog" aria-modal="true"
-      aria-label={`预览 ${file.name}`} ref={dialogRef} onMouseDown={event => { if (event.target === event.currentTarget) setExpanded(false) }}>
+      aria-label={tr('预览 {name}', { name: file.name })} ref={dialogRef} onMouseDown={event => { if (event.target === event.currentTarget) setExpanded(false) }}>
       <div className="modal modal-xl"><div className="modal-head"><div className="reference-entry-copy"><div className="modal-title">{file.name}</div>
         <div className="modal-sub">{file.relative_path} · {formatBytes(file.size)}</div></div>
-        <button className="icon-btn" aria-label="关闭放大预览" onClick={() => setExpanded(false)}><ReferenceIcon name="close" /></button></div>
+        <button ref={closeRef} className="icon-btn" aria-label={tr('关闭放大预览')} onClick={() => setExpanded(false)}><ReferenceIcon name="close" /></button></div>
         <div className="modal-body reference-file-preview">{content()}</div><div className="modal-foot">{footer}</div></div>
     </div>, document.body)}
   </section>

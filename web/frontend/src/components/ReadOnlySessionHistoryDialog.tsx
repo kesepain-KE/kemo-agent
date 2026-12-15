@@ -127,25 +127,25 @@ function ReadOnlySessionHistoryDialogContent({
 
   return createPortal(
     <div className={`${styles.layer} ${closing ? styles.closing : ''}`} onMouseDown={(event) => { if (event.target === event.currentTarget && !closing) onClose() }}>
-      <section className={styles.dialog} role="dialog" aria-modal="true" aria-hidden={closing || undefined} aria-label="只读历史归档">
+      <section className={styles.dialog} role="dialog" aria-modal="true" aria-hidden={closing || undefined} aria-label={tr('只读历史归档')}>
         <header className={styles.header}>
           <span className={styles.icon}><Archive size={19} /></span>
           <span className={styles.heading}>
             <strong>{sessionDisplayName(session)}</strong>
-            <small>{sourceLabel(session)} · {session.integration_count || 0} 次整合 · {session.last_seq || 0} 张卡片 · {formatDateTime(session.updated_at)}</small>
+            <small>{sourceLabel(session)} · {tr('{rounds} 次整合 · {cards} 张卡片', { rounds: session.integration_count || 0, cards: session.last_seq || 0 })} · {formatDateTime(session.updated_at)}</small>
           </span>
-          <button type="button" onClick={onClose} aria-label="关闭历史归档"><X size={18} /></button>
+          <button type="button" onClick={onClose} aria-label={tr('关闭历史归档')}><X size={18} /></button>
         </header>
         <div className={styles.statusGrid}>
           <span><small>{tr("来源")}</small><strong>{sourceLabel(session)}</strong></span>
-          <span><small>会话状态</small><strong>{session.state === 'closed' ? '已归档' : session.run_state === 'running' ? '渠道使用中' : tr('已保存')}</strong></span>
-          <span><small>记忆状态</small><strong>{memoryStatus}</strong></span>
-          <span><small>记忆进度</small><strong>{processed}/{target}</strong></span>
+          <span><small>{tr('会话状态')}</small><strong>{session.state === 'closed' ? tr('已归档') : session.run_state === 'running' ? tr('渠道使用中') : tr('已保存')}</strong></span>
+          <span><small>{tr('记忆状态')}</small><strong>{memoryStatus}</strong></span>
+          <span><small>{tr('记忆进度')}</small><strong>{processed}/{target}</strong></span>
         </div>
         {session.summary?.trim() && <div className={styles.summary}><small>{tr("历史摘要")}</small><p>{session.summary}</p></div>}
-        {hasCurrentMemoryFailure && session.memory_last_error?.message && <div className={styles.error}>记忆整理失败：{session.memory_last_error.message}</div>}
+        {hasCurrentMemoryFailure && session.memory_last_error?.message && <div className={styles.error}>{tr('记忆整理失败：')}{session.memory_last_error.message}</div>}
         <div className={styles.messages}>
-          {history.isLoading && <div className={styles.empty}><LoaderCircle className={styles.spinning} size={20} />正在读取归档…</div>}
+          {history.isLoading && <div className={styles.empty}><LoaderCircle className={styles.spinning} size={20} />{tr('正在读取归档…')}</div>}
           {history.isError && <div className={`${styles.empty} ${styles.error}`}>{historyErrorMessage}</div>}
           {!history.isLoading && !history.isError && history.hasNextPage && <button
             type="button"
@@ -154,7 +154,7 @@ function ReadOnlySessionHistoryDialogContent({
             onClick={() => { void history.fetchNextPage() }}
           >
             {history.isFetchingNextPage && <LoaderCircle className={styles.spinning} size={14} />}
-            {history.isFetchingNextPage ? tr('读取中…') : '读取更早记录'}
+            {history.isFetchingNextPage ? tr('读取中…') : tr('读取更早记录')}
           </button>}
           {!history.isLoading && !history.isError && messages.map((message, index) => <article
             key={messageKey(message, index)}
@@ -164,9 +164,9 @@ function ReadOnlySessionHistoryDialogContent({
             <pre>{message.content}</pre>
             {message.attachments?.length ? <div className={styles.attachments}>{message.attachments.map((attachment) => <span key={attachment.asset_id || attachment.relative_path}>{attachment.name}</span>)}</div> : null}
           </article>)}
-          {!history.isLoading && !history.isError && messages.length === 0 && <div className={styles.empty}>这条归档没有可显示的消息正文。</div>}
+          {!history.isLoading && !history.isError && messages.length === 0 && <div className={styles.empty}>{tr('这条归档没有可显示的消息正文。')}</div>}
         </div>
-        <footer>只读查看：网页不会接管、续写或修改来自 APP、CLI、定时任务与外部消息渠道的会话。</footer>
+        <footer>{tr('只读查看：网页不会接管、续写或修改来自 APP、CLI、定时任务与外部消息渠道的会话。')}</footer>
       </section>
     </div>,
     document.body,

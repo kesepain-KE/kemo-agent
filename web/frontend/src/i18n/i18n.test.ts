@@ -1,5 +1,8 @@
+import '../test/loadLanguages'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { catalogs, languages, messages, normalizeLanguage, translate } from './index'
+import { describeError } from './errors'
+import { catalogs, messages } from './catalogs'
+import { languages, normalizeLanguage, translate } from './index'
 import { useUiStore } from '../store/ui'
 import { h } from '../reference/shared.js'
 
@@ -9,6 +12,12 @@ afterEach(() => {
 })
 
 describe('explicit UI localization', () => {
+  it('translates known error codes without replacing unknown server messages', () => {
+    useUiStore.getState().setLanguage('en', '')
+    expect(describeError('credential_in_chat', '消息被拒收')).toMatch(/credentials/)
+    expect(describeError('other_code', '服务端详情')).toBe('服务端详情')
+  })
+
   it('uses i18next with only the configured locale set', () => {
     expect(messages.size).toBeGreaterThan(700)
     for (const { code } of languages) {

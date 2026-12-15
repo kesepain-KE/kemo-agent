@@ -1,6 +1,6 @@
 import { t as tr, useLanguage } from '../../i18n'
 import { createContext, type HTMLAttributes, type ReactNode, memo, useContext, useEffect, useId, useRef, useState } from 'react'
-import { KemoIcon } from '../../reference/ReferenceIcon'
+import { KemoIcon } from '../KemoIcon'
 import ReactMarkdown, { type Components, type UrlTransform } from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
 import remarkMath from '@ziloen/remark-math'

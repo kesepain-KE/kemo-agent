@@ -4,7 +4,7 @@ import { BrainCircuit, Download, File as FileIcon, FileX2, Image as ImageIcon, L
 import { getUserArtifactUrl, getUserAttachmentThumbnailUrl, getUserFileDownloadUrl, getUserFilePreviewUrl } from '../api/client'
 import { formatBytes, formatDateTime, statusLabel } from '../components/ModuleUi'
 import type { ScheduledTaskItem, SenseDataItem } from '../components/RecentActivityCard'
-import { KemoIcon } from '../reference/ReferenceIcon'
+import { KemoIcon } from '../components/KemoIcon'
 import type { ChatItem, CronTaskSummary, InputAttachment, MediaArtifact, PlanSummary, SenseSourceSummary } from '../types/api'
 import type { PendingUploadedFile } from '../store/chatDrafts'
 import { openWorkspacePath } from '../store/workspace'

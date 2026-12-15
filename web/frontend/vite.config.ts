@@ -41,18 +41,17 @@ export default defineConfig(({ mode }) => {
         },
         '/api': {
           target: env.VITE_DEV_API_TARGET || 'http://127.0.0.1:1357',
-          changeOrigin: true,
+          changeOrigin: false,
         },
       },
     },
     build: {
       rollupOptions: {
         output: {
+          onlyExplicitManualChunks: true,
           manualChunks(id) {
             if (!id.includes('node_modules')) return
             if (id.includes('pdfjs-dist')) return 'vendor-pdf'
-            if (/mermaid|cytoscape|dagre|elkjs/.test(id)) return 'vendor-diagram'
-            if (/react-markdown|remark-|rehype-|micromark|mdast|hast|katex/.test(id)) return 'vendor-markdown'
           },
         },
       },

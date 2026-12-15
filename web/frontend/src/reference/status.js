@@ -1,7 +1,7 @@
 import { t as tr } from '../i18n'
-import { icon, h, pageHead, refreshPage, fmtNum, fmtRelative, fill, fmtThousands, copyText, buildTokenChart, statusBadge, Api, emptyState, clamp, fmtDateTime, fmtDuration, makePager } from './shared.js'
+import { icon, h, fmtRelative, fill, fmtThousands, copyText, buildTokenChart, statusBadge, Api, emptyState, clamp, fmtDateTime, fmtDuration, makePager } from './shared.js'
 /* ============================================================================
-   pages/status-profile · 运行诊断 / 身份与人格 / 运行模块兼容入口
+   运行诊断 · 分区详情与日志
    ========================================================================= */
 
 export const RUNTIME_TABS = [
@@ -17,103 +17,11 @@ const runtimeBadge = state => statusBadge(state, {
   injected: '已注入', truncated: '已截断', loaded: '已加载', offline: tr('未连接'),
 }[state]);
 
-export function renderStatusPage(ctx) {
-  const pageEl = h('div.page', h('div.page-inner.wide'));
-  const inner = pageEl.firstElementChild;
-  const notice = h('div');
-  inner.appendChild(notice);
-
-  inner.appendChild(pageHead({
-    title: tr('运行诊断'),
-    desc: '查看提示词上下文、Token 用量、模型配置、外部组件与运行日志。',
-    actions: [
-      h('button.btn.btn-outline', {
-        onclick: () => { void refreshPage(); },
-      }, h('span', { html: icon('refresh', 'icon-sm') }), tr('刷新')),
-    ],
-  }));
-
-  const summaryCards = h('div.stat-row');
-  const cardDefs = [
-    { label: tr('API 配置'), icon: 'cpu', tab: 'api', smallValue: true },
-    { label: tr('上下文占用'), icon: 'gauge', tab: 'tokens' },
-    { label: tr('上下文卡片'), icon: 'chat', tab: 'prompt' },
-    { label: tr('消息路由'), icon: 'route', tab: 'external' },
-  ];
-  const cards = cardDefs.map(c => {
-    const value = h('div.stat-value', { style: c.smallValue ? { fontSize: 'var(--t-md)', letterSpacing: '-0.01em', marginTop: '8px' } : {} });
-    const foot = h('div.stat-foot');
-    const card = h('button.stat.ki-trigger', {
-      style: { textAlign: 'left', cursor: 'pointer' },
-      onclick: () => ctx.selectStatusTab(c.tab),
-    }, h('div.stat-label', h('span', { html: icon(c.icon, 'icon-sm') }), c.label), value, foot);
-    summaryCards.appendChild(card);
-    return { card, value, foot };
-  });
-  inner.appendChild(summaryCards);
-
-  const tabs = RUNTIME_TABS.map(t => h('button.tab.ki-trigger', { onclick: () => ctx.selectStatusTab(t.key) },
-    h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
-      h('span', { html: icon(t.icon, 'icon-sm') }), t.label)));
-  const congestion = h('div', { hidden: true, style: { marginBottom: 'var(--s-5)' } });
-  const body = h('div');
-  inner.append(h('div.tabs', tabs), congestion, body);
-  let panelKey;
+export function renderStatusPanel(ctx, view) {
   let closeLogs;
-  ctx.registerCleanup(() => closeLogs?.());
-
-  ctx.updateStatus = view => {
-    const { provider, context, routes, maintenance, runtime } = view;
-    const tab = RUNTIME_TABS.some(t => t.key === view.tab) ? view.tab : '';
-    tabs.forEach((button, i) => {
-      const active = RUNTIME_TABS[i].key === tab;
-      button.classList.toggle('is-active', active);
-      button.setAttribute('aria-pressed', String(active));
-    });
-
-    const summaries = [
-      provider && [provider.model, `${provider.type} · ${provider.configured ? tr('已配置') : tr('待配置')}`],
-      context && (context.available ? [`${Number(context.percent).toFixed(1)}%`, `${fmtNum(context.used_tokens)} / ${fmtNum(context.max_tokens)} tokens`] : ['—', tr('暂不可用')]),
-      context && [`${context.cards_active} / ${context.last_seq}`, context.available && context.compression_threshold != null
-        ? `压缩阈值 ${fmtNum(context.compression_threshold)} tokens` : '压缩阈值暂不可用'],
-      routes && [`${routes.connected_transports} / ${routes.total_transports}`, routes.error_transports ? tr('部分异常') : tr('无错误通道')],
-    ];
-    cards.forEach(({ card, value, foot }, i) => {
-      card.style.borderColor = tab === cardDefs[i].tab ? 'var(--accent)' : '';
-      value.textContent = summaries[i]?.[0] || '—';
-      foot.textContent = summaries[i]?.[1] || tr('未读取');
-    });
-
-    const count = maintenance?.pending_confirmation_count;
-    fill(notice,
-      Number.isSafeInteger(count) && count > 0 ? h('div.banner.banner-warning', { role: 'status', 'aria-label': tr('系统维护任务待确认') },
-        tr('有 {count} 个系统维护任务因中断暂停，等待确认后恢复。', { count }) + ' ' + tr('请先核对已执行操作，再显式恢复任务。')) : null,
-      view.maintenanceError ? h('div.banner.banner-warning', { role: 'alert' }, `${tr('系统维护任务状态读取失败')}: ${view.maintenanceError}`)
-        : count == null ? h('div.runtime-muted', { role: 'status' }, view.maintenancePending
-          ? tr('正在读取系统维护任务状态…') : tr('系统维护任务状态未提供')) : null,
-    );
-
-    const key = [tab, runtime, view.detailPending, view.detailError,
-      ...(tab === 'api' ? [context?.max_tokens, view.capability, view.capabilityPending, view.capabilityError] : [])];
-    if (panelKey?.every((value, i) => value === key[i])) return;
-    if (panelKey?.[0] !== tab) {
-      congestion.hidden = tab !== 'maintenance';
-      fill(congestion, tab === 'maintenance' ? ctx.mountCongestion() : null);
-    }
-    panelKey = key;
-    closeLogs?.();
-    closeLogs = undefined;
-    if (tab === 'logs') fill(body, drawLogsTab());
-    else if (!tab) fill(body, h('div.runtime-muted', tr('选择标签查看详情')));
-    else if (!runtime) fill(body, view.detailError
-      ? h('div.banner.banner-danger', { role: 'alert' }, view.detailError)
-      : h('div.runtime-muted', { role: 'status' }, view.detailPending ? tr('正在读取真实数据…') : tr('服务端未返回此分区')));
-    else {
-      const panels = { prompt: drawPromptTab, tokens: drawTokensTab, api: drawApiTab, external: drawExternalTab, maintenance: drawMaintenanceTab };
-      fill(body, view.detailError ? h('div.banner.banner-warning', { role: 'alert' }, tr('刷新失败，当前显示上次成功读取的数据。')) : null,
-        panels[tab](runtime, view));
-    }
-  };
+  const panels = { prompt: drawPromptTab, tokens: drawTokensTab, api: drawApiTab, external: drawExternalTab, maintenance: drawMaintenanceTab };
+  const element = view.tab === 'logs' ? drawLogsTab() : panels[view.tab](view.runtime, view);
+  return { element, dispose: () => closeLogs?.() };
 
   /* ---- 系统提示词 ---- */
   function drawPromptTab(R) {
@@ -436,6 +344,12 @@ export function renderStatusPage(ctx) {
       void load();
     }
 
+    function terminalMetrics() {
+      const info = logs.terminal || {};
+      return [['载入窗口', `${info.loaded_items ?? logs.entries.length} / ${info.window_size ?? 300}`], ['标准输出', info.stdout_items ?? 0],
+        ['标准错误', info.stderr_items ?? 0], ['快照时间', fmtDateTime(logs.generated_at, { timeOnly: true })]];
+    }
+
     function updateTerminal(view) {
       const entries = logs.entries;
       const info = logs.terminal || {};
@@ -460,9 +374,8 @@ export function renderStatusPage(ctx) {
           view.term.insertBefore(node, view.term.children[index] || null);
         }
       });
-      const values = ['实时接收', `${info.loaded_items ?? entries.length} / ${info.window_size ?? 300}`,
-        info.stdout_items ?? 0, info.stderr_items ?? 0];
-      view.metrics.forEach((node, index) => { node.textContent = String(values[index]); });
+      view.empty.hidden = entries.length > 0;
+      terminalMetrics().forEach(([, value], index) => { view.metrics[index].textContent = String(value); });
       view.followButton.textContent = follow ? tr('跟随最新输出') : '回到最新输出';
       view.retention.textContent = `保留 ${info.retention_seconds ?? 3600} 秒 · 仅当前进程`;
       fill(view.errors, (logs.source_errors || []).map(error =>
@@ -508,7 +421,7 @@ export function renderStatusPage(ctx) {
         all: '所有分类的合并视图。',
         backend: '后端业务日志，来自持久化记录。',
         threads: '后端线程活动，来自本进程内存，重启即消失。',
-        terminal: '进程标准输出与错误输出，实时快照。',
+        terminal: '进程标准输出与错误输出的最近快照。',
         message: '外部消息收发记录。',
       };
       host.appendChild(h('div', { style: { fontSize: 'var(--t-xs)', color: 'var(--text-tertiary)', display: 'flex', alignItems: 'center', gap: 'var(--s-2)' } },
@@ -519,8 +432,10 @@ export function renderStatusPage(ctx) {
       host.appendChild(loadState);
       if (!logs) return;
       const entries = logs.entries;
-      for (const error of logs.source_errors || []) {
-        host.appendChild(h('div.banner.banner-warning', { role: 'status' }, error));
+      if (category !== 'terminal') {
+        for (const error of logs.source_errors || []) {
+          host.appendChild(h('div.banner.banner-warning', { role: 'status' }, error));
+        }
       }
       if (!entries.length && category !== 'terminal') {
         host.appendChild(emptyState({ icon: 'terminal', title: '当前分类暂无记录', desc: '部分日志源可能不可用，或该分类真的为空。' }));
@@ -533,11 +448,9 @@ export function renderStatusPage(ctx) {
 
       /* 终端输出合并视图 */
       if (category === 'terminal') {
-        const info = logs.terminal || {};
         const follow = ctx.viewState.terminalFollow !== false;
         const summary = h('div.runtime-terminal-summary',
-          [['采集状态', '实时接收'], ['载入窗口', `${info.loaded_items ?? slice.length} / ${info.window_size ?? 300}`],
-            ['标准输出', info.stdout_items ?? 0], ['标准错误', info.stderr_items ?? 0]]
+          terminalMetrics()
             .map(([label, value]) => h('div.card.card-pad',
               h('div.runtime-muted', label), h('strong', String(value)))),
         );
@@ -556,14 +469,16 @@ export function renderStatusPage(ctx) {
         });
         const retention = h('span.runtime-muted');
         const errors = h('div.runtime-terminal-errors');
+        const empty = h('div.runtime-muted', { role: 'status' }, tr('暂无终端日志'));
         const panel = h('div.card.runtime-terminal-panel',
           h('div.card-head', h('div.section-title', 'kemo-agent 启动终端'), h('span.badge', tr('只读'))),
           errors,
+          empty,
           term,
           h('div.card-head', followButton, retention),
         );
         host.appendChild(panel);
-        terminalView = { panel, term, followButton, retention, errors, rows: new Map(), metrics: [...summary.querySelectorAll('strong')] };
+        terminalView = { panel, term, followButton, retention, errors, empty, rows: new Map(), metrics: [...summary.querySelectorAll('strong')] };
         updateTerminal(terminalView);
       } else {
         const list = h('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--s-2)' } });
@@ -621,7 +536,6 @@ export function renderStatusPage(ctx) {
     return host;
   }
 
-  return pageEl;
 }
 
 function messageParts(entry, direction) {

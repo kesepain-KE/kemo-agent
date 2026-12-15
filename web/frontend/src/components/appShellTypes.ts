@@ -14,6 +14,7 @@ export interface ProviderReasoningControl {
 }
 
 export interface ShellOutletContext {
+  isMember?: boolean
   user: string
   userAvatarUrl?: string
   sessionId: string

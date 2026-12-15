@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { MoreHorizontal, PinOff } from 'lucide-react'
-import { KemoIcon } from '../reference/ReferenceIcon'
+import { KemoIcon } from './KemoIcon'
 import type { SessionSummary } from '../types/api'
 import { t, useLanguage } from '../i18n'
 import { sessionDisplayName } from '../utils/sessionDisplayName'

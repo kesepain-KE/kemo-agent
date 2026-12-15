@@ -583,8 +583,9 @@ export async function deleteSenseModule(user: string, moduleName: string): Promi
   )
 }
 
-export async function getSettings(user: string, signal?: AbortSignal): Promise<SettingsResponse> {
-  return requestJson(`/api/users/${encodeURIComponent(user)}/settings`, { signal })
+export async function getSettings(user: string, signal?: AbortSignal, includeStorageStatus = false): Promise<SettingsResponse> {
+  const query = includeStorageStatus ? '?include_storage_status=true' : ''
+  return requestJson(`/api/users/${encodeURIComponent(user)}/settings${query}`, { signal })
 }
 
 export async function getVersion(signal?: AbortSignal): Promise<VersionResponse> {

@@ -19,6 +19,14 @@ beforeEach(() => {
 })
 afterEach(() => vi.restoreAllMocks())
 
+it('keeps the member workspace free of instance administration controls', () => {
+  openWorkspaceBlank('alice')
+  render(<WorkspaceLayout user="alice" sessionId="s1" isMember><span>Chat</span></WorkspaceLayout>)
+  expect(screen.getByRole('button', { name: '智能体任务' })).toBeVisible()
+  expect(screen.queryByRole('button', { name: '能力安装任务' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '模块操控台' })).toBeNull()
+})
+
 it('opens on an editable scratchpad by default; job lists require an explicit entry and instance console is absent', () => {
   render(<><WorkspaceLauncher user="alice" /><WorkspaceLayout user="alice" sessionId="s1"><span>Chat</span></WorkspaceLayout></>)
   fireEvent.click(screen.getByRole('button', { name: '工作面板' }))
@@ -92,14 +100,14 @@ it('refreshes the active summary and ignores another session’s late response',
   expect(requests).toEqual(['s1', 's1', 's1', 's2'])
 })
 
-it('keeps file state across tab switching and collapse; closing does not send requests', () => {
+it('keeps file state across tab switching and collapse; closing does not send requests', async () => {
   const fetchSpy = vi.spyOn(globalThis, 'fetch')
   openWorkspacePath('alice', 'download', 'a.md', 'a.md')
   openWorkspaceJobs('alice')
   const app = render(<WorkspaceLayout user="alice" sessionId="s1"><textarea aria-label="chat draft" /></WorkspaceLayout>)
   fireEvent.change(screen.getByLabelText('chat draft'), { target: { value: 'keep draft' } })
   fireEvent.click(screen.getByRole('tab', { name: 'a.md' }))
-  fireEvent.change(screen.getByLabelText('Preview a.md'), { target: { value: 'keep preview state' } })
+  fireEvent.change(await screen.findByLabelText('Preview a.md'), { target: { value: 'keep preview state' } })
   fireEvent.click(screen.getByRole('tab', { name: 'Shell 后台任务' }))
   fireEvent.click(screen.getByRole('tab', { name: 'a.md' }))
   expect(screen.getByLabelText('Preview a.md')).toHaveValue('keep preview state')

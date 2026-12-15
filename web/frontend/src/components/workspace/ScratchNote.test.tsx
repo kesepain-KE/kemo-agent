@@ -1,3 +1,4 @@
+import '../../test/loadLanguages'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { ScratchNote } from './ScratchNote'

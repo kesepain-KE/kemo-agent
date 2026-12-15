@@ -7,9 +7,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { server } from '../test/server'
 import { getKemoModelCapabilities, getRuntimeStatus } from '../api/client'
 import { ReferencePage, loadReferenceData } from './ReferencePage'
-import { FilesPage } from './FilesPage'
-import { openCronDialog } from './tasks.js'
+import { RuntimeRedirect } from './runtimeModules'
+import { FilesPage } from '../pages/FilesPage'
 import type { ShellOutletContext } from '../components/appShellTypes'
+import type { CronTaskSummary } from '../types/api'
+
+function tasksSnapshot(task: Partial<CronTaskSummary>, user = 'kesepain', activePlans = 0) {
+  return { user, plans: [], executions: [], cron_tasks: [task],
+    summary: { active_plans: activePlans, waiting_plans: 0, enabled_crons: 0, completed_plans: 0 } }
+}
 
 function renderPage(path: string, files = false) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
@@ -209,6 +215,7 @@ describe('样例替换后的生产路由', () => {
 
   it('终端显示实际输出，消息日志保留完整输入输出正文', async () => {
     let terminalReads = 0
+    let terminalState: 'ready' | 'empty' | 'error' = 'ready'
     const writeText = vi.fn().mockResolvedValue(undefined)
     const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
@@ -218,10 +225,13 @@ describe('样例替换后的生产路由', () => {
     }
     server.use(http.get('/api/users/kesepain/runtime/logs', ({ request }) => {
       const category = new URL(request.url).searchParams.get('category') || 'all'
-      if (category === 'terminal') terminalReads += 1
+      if (category === 'terminal') {
+        terminalReads += 1
+        if (terminalState === 'error') return HttpResponse.json({ error: { message: '终端快照读取失败' } }, { status: 503 })
+      }
       return HttpResponse.json({
-        user: 'kesepain', category,
-        entries: category === 'terminal' ? [
+        user: 'kesepain', category, generated_at: '2026-12-14T08:00:00Z',
+        entries: category === 'terminal' && terminalState === 'ready' ? [
           { id: 'console:1', category, title: '实际标准输出', detail: '启动终端 · 标准输出', stream: 'stdout', occurred_at: '', source: 'memory' },
           { id: 'console:2', category, title: '实际错误输出', detail: '启动终端 · 标准错误', stream: 'stderr', occurred_at: '', source: 'memory' },
           ...(terminalReads > 1 ? [{ id: 'console:3', category, title: '新增终端输出', stream: 'stdout', occurred_at: '', source: 'memory' }] : []),
@@ -231,7 +241,9 @@ describe('样例替换后的生产路由', () => {
             outputs: [{ id: 'message:2', content: '完整回复正文', kind: 'text', status: 'success' }],
             occurred_at: '', source: 'sqlite' },
         ] : [],
-        terminal: { loaded_items: 2, window_size: 300, stdout_items: 1, stderr_items: 1, retention_seconds: 3600 },
+        terminal: { loaded_items: terminalState === 'empty' ? 0 : terminalReads > 1 ? 3 : 2, window_size: 300,
+          stdout_items: terminalState === 'empty' ? 0 : terminalReads > 1 ? 2 : 1,
+          stderr_items: terminalState === 'empty' ? 0 : 1, retention_seconds: 3600 },
         pagination: { page: 1, total_pages: 1 }, source_errors: [],
       })
     }))
@@ -243,12 +255,26 @@ describe('样例替换后的生产路由', () => {
     expect(screen.queryByText('启动终端 · 标准输出')).not.toBeInTheDocument()
     expect(screen.getByText('OUT')).toBeInTheDocument()
     expect(screen.getByText('ERR')).toBeInTheDocument()
+    expect(screen.getByText('快照时间')).toBeInTheDocument()
+    expect(screen.queryByText('实时接收')).not.toBeInTheDocument()
     const terminal = document.querySelector('.runtime-terminal')
     const firstRow = terminal?.firstElementChild
     fireEvent.click(screen.getAllByRole('button', { name: '刷新' }).at(-1)!)
     await screen.findByText('新增终端输出')
     expect(document.querySelector('.runtime-terminal')).toBe(terminal)
     expect(terminal?.firstElementChild).toBe(firstRow)
+    expect(screen.getByText('3 / 300')).toBeVisible()
+    expect(screen.queryByText('实时接收')).not.toBeInTheDocument()
+    terminalState = 'error'
+    fireEvent.click(screen.getAllByRole('button', { name: '刷新' }).at(-1)!)
+    expect(await screen.findByText('终端快照读取失败')).toBeVisible()
+    expect(screen.getByText('新增终端输出')).toBeVisible()
+    expect(screen.queryByText('实时接收')).not.toBeInTheDocument()
+    terminalState = 'empty'
+    fireEvent.click(screen.getAllByRole('button', { name: '刷新' }).at(-1)!)
+    await waitFor(() => expect(screen.getByText('暂无终端日志')).toBeVisible())
+    expect(screen.getByText('0 / 300')).toBeVisible()
+    expect(screen.queryByText('新增终端输出')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '消息日志' }))
     expect(await screen.findByText('完整回复正文')).toBeInTheDocument()
     expect(screen.getByText('正文输入')).toBeInTheDocument()
@@ -316,12 +342,22 @@ describe('样例替换后的生产路由', () => {
   it.each([
     ['/tasks', '任务中枢'], ['/knowledge', '知识库'], ['/memory', '记忆'],
     ['/agents', '子智能体'], ['/skills', '工具与技能'], ['/sense', '感知'],
-    ['/expand', '拓展'], ['/status', '运行诊断'], ['/runtime', '运行模块'],
+    ['/expand', '拓展'], ['/status', '运行诊断'],
   ])('%s 使用真实响应渲染样例页面', async (path, title) => {
     renderPage(path)
     expect(await screen.findByRole('heading', { name: title })).toBeInTheDocument()
     expect(screen.queryByText(/页面渲染失败/)).not.toBeInTheDocument()
     expect(screen.queryByText(/\[object Object\]/)).not.toBeInTheDocument()
+  })
+
+  it('旧运行模块链接转到子智能体并保留会话与锚点', async () => {
+    const router = createMemoryRouter([
+      { path: '/runtime', element: <RuntimeRedirect /> }, { path: '/agents', element: <div>已跳转</div> },
+    ], { initialEntries: ['/runtime?user=alice&session=current#detail'] })
+    render(<RouterProvider router={router} />)
+    await screen.findByText('已跳转')
+    expect(router.state.location).toMatchObject({ pathname: '/agents', search: '?user=alice&session=current', hash: '#detail' })
+    expect(router.state.historyAction).toBe('REPLACE')
   })
 
   it('子智能体六条分页，筛选回到首页，详情渲染 Markdown 并移除文件清单', async () => {
@@ -629,21 +665,24 @@ describe('样例替换后的生产路由', () => {
     fireEvent.input(dialog.querySelector('input[type="datetime-local"]')!, { target: { value: '2030-01-01T09:15' } })
     fireEvent.click(within(dialog).getByRole('button', { name: '创建任务' }))
     await waitFor(() => expect(captured?.next_run_at).toBe('2030-01-01T09:15:00+08:00'))
+    expect(captured).toMatchObject({ title: '单次', prompt: '测试', type: 'once', status: 'enabled' })
   })
 
   it('编辑多时刻任务保存实际修改的时刻并保留现有状态', async () => {
     let captured: Record<string, unknown> | undefined
-    server.use(http.put('/api/users/kesepain/tasks/crons/cron_edit', async ({ request }) => {
-      captured = await request.json() as Record<string, unknown>
-      return HttpResponse.json({ updated: true })
-    }))
-    renderPage('/tasks')
-    await screen.findByRole('heading', { name: '任务中枢' })
-    openCronDialog({
-      task_id: 'cron_edit', title: '多时刻', prompt: '测试',
-      type: 'daily', status: 'completed', times: ['09:00', '20:00'],
-    }, {})
-    const dialog = screen.getByRole('dialog', { name: '编辑定时任务' })
+    const task = { task_id: 'cron_edit', title: '多时刻', prompt: '测试', user_defined: true,
+      type: 'daily', status: 'completed', times: ['09:00', '20:00'] } satisfies Partial<CronTaskSummary>
+    server.use(
+      http.get('/api/users/kesepain/tasks', () => HttpResponse.json(tasksSnapshot(task))),
+      http.get('/api/users/kesepain/tasks/crons/cron_edit', () => HttpResponse.json({ cron_task: task })),
+      http.put('/api/users/kesepain/tasks/crons/cron_edit', async ({ request }) => {
+        captured = await request.json() as Record<string, unknown>
+        return HttpResponse.json({ updated: true })
+      }),
+    )
+    renderPage('/tasks?tab=cron')
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }))
+    const dialog = await screen.findByRole('dialog', { name: '编辑定时任务' })
     const clocks = dialog.querySelectorAll('input[type="time"]')
     expect(clocks).toHaveLength(2)
     fireEvent.input(clocks[0], { target: { value: '21:30' } })
@@ -653,31 +692,79 @@ describe('样例替换后的生产路由', () => {
     expect(captured).not.toHaveProperty('time')
   })
 
-  it('按北京时间显示旧时刻，仅改重试时不重写排期', async () => {
-    let captured: Record<string, unknown> | undefined
-    server.use(http.put('/api/users/kesepain/tasks/crons/cron_edit', async ({ request }) => {
-      captured = await request.json() as Record<string, unknown>
-      return HttpResponse.json({ updated: true })
-    }))
-    renderPage('/tasks')
-    await screen.findByRole('heading', { name: '任务中枢' })
-    openCronDialog({
-      task_id: 'cron_edit', title: '一次性', prompt: '测试',
-      type: 'once', status: 'paused', next_run_at: '2030-01-01T01:15:30Z',
-    }, {})
-    const dialog = screen.getByRole('dialog', { name: '编辑定时任务' })
-    expect(dialog.querySelector<HTMLInputElement>('input[type="datetime-local"]')!.value).toMatch(/^2030-01-01T09:15:30/)
-    fireEvent.input(within(dialog).getByRole('spinbutton', { name: '最大重试次数' }), { target: { value: '2' } })
-    const cap = within(dialog).getByRole('spinbutton', { name: '最大重试间隔（秒）' })
-    fireEvent.input(cap, { target: { value: '10' } })
-    const save = within(dialog).getByRole('button', { name: '保存修改' })
-    expect(save).toBeDisabled()
-    fireEvent.input(cap, { target: { value: '900' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: '保存修改' }))
-    await waitFor(() => expect(captured?.retry_max_retries).toBe(2))
-    expect(captured).not.toHaveProperty('next_run_at')
-    expect(captured).not.toHaveProperty('status')
-  })
+  it('定时任务编辑期间列表连续轮询，保存失败留稿，重新保存不会重复提交或改写排期', async () => {
+    const task = { task_id: 'cron_edit', title: '一次性原标题', prompt: '原执行内容', user_defined: true,
+      type: 'once', status: 'paused', next_run_at: '2030-01-01T01:15:30Z', timeout: 120 } satisfies Partial<CronTaskSummary>
+    let title = task.title
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    const writes: Array<Record<string, unknown>> = []
+    server.use(
+      http.get('/api/users/kesepain/tasks', () => HttpResponse.json(tasksSnapshot({ ...task, title }, 'kesepain', 1))),
+      http.get('/api/users/kesepain/tasks/crons/cron_edit', () => HttpResponse.json({ cron_task: task })),
+      http.put('/api/users/kesepain/tasks/crons/cron_edit', async ({ request }) => {
+        writes.push(await request.json() as Record<string, unknown>)
+        if (writes.length === 1) {
+          await held
+          return HttpResponse.json({ error: { message: '任务正在执行，请稍后再保存' } }, { status: 409 })
+        }
+        title = String(writes.at(-1)?.title)
+        return HttpResponse.json({ updated: true })
+      }),
+    )
+    renderPage('/tasks?tab=cron')
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }))
+    const dialog = await screen.findByRole('dialog', { name: '编辑定时任务' })
+    const heading = screen.getByRole('heading', { name: '任务中枢' })
+    const form = within(dialog)
+    const name = form.getByRole('textbox', { name: '任务名称' })
+    const prompt = form.getByRole('textbox', { name: '执行内容' })
+    const save = form.getByRole('button', { name: '保存修改' })
+    try {
+      expect(form.getByLabelText<HTMLInputElement>('执行时刻').value).toMatch(/^2030-01-01T09:15:30(?:\.000)?$/)
+      expect(prompt).toHaveValue('原执行内容')
+      name.focus()
+      fireEvent.input(name, { target: { value: '未保存标题' } })
+      fireEvent.input(prompt, { target: { value: '未保存执行内容' } })
+      await waitFor(() => expect(name).toHaveFocus())
+      for (const snapshot of ['同步快照一', '同步快照二']) {
+        title = snapshot
+        await waitFor(() => expect(document.querySelector('.entry-title')).toHaveTextContent(snapshot), { timeout: 2600 })
+        expect(screen.getByRole('dialog', { name: '编辑定时任务' })).toBe(dialog)
+        expect(screen.getByRole('heading', { name: '任务中枢' })).toBe(heading)
+        expect(name).toHaveValue('未保存标题')
+        expect(prompt).toHaveValue('未保存执行内容')
+        expect(name).toHaveFocus()
+      }
+
+      fireEvent.input(form.getByRole('spinbutton', { name: '最大重试次数' }), { target: { value: '2' } })
+      const cap = form.getByRole('spinbutton', { name: '最大重试间隔（秒）' })
+      fireEvent.input(cap, { target: { value: '10' } })
+      expect(save).toBeDisabled()
+      fireEvent.input(cap, { target: { value: '900' } })
+      fireEvent.input(form.getByRole('spinbutton', { name: '时限秒数' }), { target: { value: '0' } })
+      expect(save).toBeDisabled()
+      fireEvent.input(form.getByRole('spinbutton', { name: '时限秒数' }), { target: { value: '120' } })
+      fireEvent.change(form.getByRole('combobox', { name: '单次执行时限' }), { target: { value: 'inherit' } })
+      fireEvent.click(save)
+      fireEvent.click(save)
+      fireEvent.keyDown(dialog, { key: 'Escape' })
+      expect(dialog).toBeInTheDocument()
+      expect(save).toBeDisabled()
+      await waitFor(() => expect(writes).toHaveLength(1))
+      const expected = { title: '未保存标题', prompt: '未保存执行内容', type: 'once',
+        retry_max_retries: 2, clear_timeout: true }
+      expect(writes[0]).toEqual(expected)
+      release()
+      expect(await form.findByRole('alert')).toHaveTextContent('任务正在执行，请稍后再保存')
+      expect(name).toHaveValue('未保存标题')
+      expect(prompt).toHaveValue('未保存执行内容')
+      fireEvent.click(save)
+      await waitFor(() => expect(dialog).not.toBeInTheDocument())
+      await waitFor(() => expect(document.querySelector('.entry-title')).toHaveTextContent('未保存标题'))
+      expect(writes).toEqual([expected, expected])
+    } finally { release() }
+  }, 10_000)
 
   it('展示等待重试、按触发分组的尝试，并能取消等待', async () => {
     let captured: unknown
@@ -753,6 +840,9 @@ describe('样例替换后的生产路由', () => {
     const seconds = dialog.getByRole('spinbutton', { name: '时限秒数' })
     expect(save).toBeDisabled()
     expect(seconds).toHaveValue(100)
+    fireEvent.input(dialog.getByLabelText('执行时刻'), { target: { value: '2000-01-01T09:15' } })
+    expect(dialog.getByText('重新启用单次任务需要未来的执行时刻')).toBeVisible()
+    expect(save).toBeDisabled()
     fireEvent.input(dialog.getByLabelText('执行时刻'), { target: { value: '2035-01-01T09:15' } })
     fireEvent.input(seconds, { target: { value: '86401' } })
     expect(dialog.getByText('执行时限必须是 1–86400 秒的整数')).toBeVisible()

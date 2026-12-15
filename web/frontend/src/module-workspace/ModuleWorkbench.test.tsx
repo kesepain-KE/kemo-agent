@@ -64,7 +64,7 @@ describe('module workbench', () => {
           controls: [{ type: 'copy', label: '复制访问密钥', command: 'copy_access_key' }],
         }] },
       })),
-      http.post('/api/users/alice/expand/global/sample/panel/action', async ({ request }) => {
+      http.post('/api/users/alice/module-workspaces/expand/global/sample/panel/action', async ({ request }) => {
         requests.push(await request.json())
         return HttpResponse.json({ result: { clipboard_text: 'test-workspace-access-key' } })
       }),

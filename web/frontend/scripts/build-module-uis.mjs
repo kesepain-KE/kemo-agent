@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
 // The Bridge host workspace uses unbundled assets with a host-injected SDK.
 const bridge = resolve(root, 'expand/global/kemo_bridge/ui')
-const dist = resolve(bridge, 'dist')
+const output = process.env.KEMO_BUILD_STAGE || root
+const dist = resolve(output, 'expand/global/kemo_bridge/ui/dist')
 const readHtml = async path => (await readFile(resolve(bridge, path), 'utf8')).replace(/\r\n?/g, '\n')
 const index = await readHtml('index.html')
 const admin = await readHtml('admin/index.html')
@@ -23,7 +24,7 @@ for (const relative of ['expand/global/kemo_gateway_status/ui', 'expand/global/k
   await build({
     configFile: false, root: resolve(root, relative), base: './',
     build: {
-      target: 'es2022', emptyOutDir: true,
+      target: 'es2022', outDir: resolve(output, relative, 'dist'), emptyOutDir: true,
       rollupOptions: {
         external: ['/__kemo_bridge__'],
         output: { paths: { '/__kemo_bridge__': '../__kemo__/bridge.js' } },
