@@ -1,5 +1,5 @@
 Component: PyYAML
-Version: 6.0.4
+Version: 6.0.5
 License: MIT
 Source: https://github.com/yaml/pyyaml
 

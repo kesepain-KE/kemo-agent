@@ -6647,7 +6647,7 @@
     },
     {
       "name": "PyYAML",
-      "version": "6.0.4",
+      "version": "6.0.5",
       "license": "MIT",
       "license_expression_raw": "MIT",
       "license_choice": null,
@@ -6665,7 +6665,7 @@
       "review_reason": null,
       "id": "python-pyyaml",
       "license_text_file": "texts/python-pyyaml.txt",
-      "license_text_sha256": "sha256:f00a409c8d303a6fa51d46a03d461c9091430bbd3ce433aa18bc9e084d8f0ed8",
+      "license_text_sha256": "sha256:fbe47d6834c2e8ff5aa43405ec8cce47bb2b53041da98c390e3aad3c578db3ef",
       "notice_text_file": null,
       "notice_text_sha256": null
     },
