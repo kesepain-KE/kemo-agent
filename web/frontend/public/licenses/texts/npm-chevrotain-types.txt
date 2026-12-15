@@ -1,5 +1,5 @@
 Component: @chevrotain/types
-Version: 11.1.2
+Version: 13.2.0
 License: Apache-2.0
 Source: https://github.com/Chevrotain/chevrotain
 

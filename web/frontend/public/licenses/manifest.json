@@ -1,21 +1,21 @@
 {
   "schema_version": 1,
   "project": "kemo-agent",
-  "project_version": "2.2.0",
+  "project_version": "2.3.0",
   "project_license": "Apache-2.0",
-  "generated_at": "2026-12-12T23:11:56+08:00",
-  "source_head": "9f05ace0e9a9a042db1ddd4d054eecdf18f4f3e9",
+  "generated_at": "2026-12-15T11:47:01+08:00",
+  "source_head": "da68a37484e6cacbfdf49076692c8401e6fc000b",
   "generator": "deploy/generate_license_assets.py",
   "inputs": {
-    "web/frontend/package.json": "sha256:bed0701cfcbf2bda33089daade2c8236588f323bd16115e2c7107bc04e3e994f",
-    "web/frontend/package-lock.json": "sha256:e908a657cf64f701054a4d77a55949395bd4e9278ebfdd354ce7db482372d7d3",
+    "web/frontend/package.json": "sha256:c2663ad0676ea0e11c6c361c5a6a0d1281dc2b9f80c4e98b86ca6db00eb972c1",
+    "web/frontend/package-lock.json": "sha256:f3d09f2d8b4a3428a018b263bef60cf6942c732020bbcb911c31df3a3661b25a",
     "requirements.txt": "sha256:a6f32e4e1b84677db6eba88c77ac60c1e6c58ccb56c566fcf79b94c68eeb50c8"
   },
   "npm_inventory": {
-    "lock_records": 614,
+    "lock_records": 610,
     "direct": 20,
     "direct_dev": 18,
-    "production_paths": 252
+    "production_paths": 256
   },
   "python_environment": {
     "resolution": "range-resolved",
@@ -23,15 +23,15 @@
     "platform": "Windows AMD64"
   },
   "counts": {
-    "npm": 252,
+    "npm": 256,
     "python": 44,
     "vendored": 12,
-    "total": 308,
+    "total": 312,
     "pending_review": 0
   },
   "pending_review": [],
   "files": {
-    "components.json": "sha256:14a40ac283ae21c434928750d47dd2532ceda98bbf2891198a872009ce04a941",
+    "components.json": "sha256:751a0eeb277eaf9f079d149ef6e01b0f0dcec5266403963606f510d42f041cd8",
     "project-license.txt": "sha256:c4a3c6469dd44b8b8eb94624c3a0e90d87269c6eb639a842c16e443b19316f6e",
     "third-party-notices.txt": "sha256:7717f11bf84fa805deffbacfd78b4af2e0fa633b8eeaba8a3688694abba4b8d9"
   },

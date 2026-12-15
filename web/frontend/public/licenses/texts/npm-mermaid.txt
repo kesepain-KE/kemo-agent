@@ -1,5 +1,5 @@
 Component: mermaid
-Version: 11.17.0
+Version: 12.4.1
 License: MIT
 Source: https://github.com/mermaid-js/mermaid
 

@@ -1,5 +1,5 @@
 Component: set-cookie-parser
-Version: 2.7.2
+Version: 2.7.3
 License: MIT
 Source: https://github.com/nfriedly/set-cookie-parser
 

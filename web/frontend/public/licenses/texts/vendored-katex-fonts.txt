@@ -1,7 +1,7 @@
 Component: KaTeX fonts
-Version: 0.16.47
+Version: 0.19.1
 License: OFL-1.1
-Source: https://github.com/KaTeX/KaTeX/tree/v0.16.47/fonts
+Source: https://github.com/KaTeX/KaTeX/tree/v0.19.1/fonts
 
 ================================================================
 COPYRIGHT AND LICENSE TEXT

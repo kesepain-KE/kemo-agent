@@ -1,5 +1,5 @@
 Component: katex
-Version: 0.16.47
+Version: 0.19.1
 License: MIT
 Source: https://github.com/KaTeX/KaTeX
 

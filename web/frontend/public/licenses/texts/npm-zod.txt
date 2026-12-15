@@ -1,5 +1,5 @@
 Component: zod
-Version: 3.25.76
+Version: 4.6.7
 License: MIT
 Source: https://github.com/colinhacks/zod
 
