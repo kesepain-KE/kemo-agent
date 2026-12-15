@@ -1154,13 +1154,36 @@ class SubAgentRuntimeTests(unittest.TestCase):
                     {"previous_summary": None, "rounds": [], "trigger": "manual"},
                 )
             timeout_events = []
-            with self.assertRaises(AgentTimeoutError) as raised:
-                self.runner(MockProvider(delay=0.2)).run(
-                    "schema_worker",
-                    {"previous_summary": None, "rounds": [], "trigger": "manual"},
-                    timeout=0.02,
-                    event_callback=timeout_events.append,
-                )
+            entered = threading.Event()
+            release = threading.Event()
+
+            def blocked_execute(*_args, **_kwargs):
+                entered.set()
+                release.wait(5)
+                return AgentRunResult("schema_worker", SUMMARY, "{}", {}, "mock")
+
+            def release_after_budget():
+                if entered.wait(1):
+                    # Let the runner's execution budget expire before cleanup.
+                    time.sleep(0.05)
+                release.set()
+
+            releaser = threading.Thread(target=release_after_budget)
+            releaser.start()
+            try:
+                with patch("run.agents.runner._execute_agent", side_effect=blocked_execute):
+                    with self.assertRaises(AgentTimeoutError) as raised:
+                        self.runner(MockProvider()).run(
+                            "schema_worker",
+                            {"previous_summary": None, "rounds": [], "trigger": "manual"},
+                            timeout=0.02,
+                            event_callback=timeout_events.append,
+                        )
+            finally:
+                release.set()
+                releaser.join(5)
+            self.assertTrue(entered.is_set())
+            self.assertFalse(releaser.is_alive())
             self.assertTrue(raised.exception.process_terminated)
             self.assertEqual(timeout_events[-1].metadata["status"], "timed_out")
             self.assertTrue(timeout_events[-1].metadata["cancel_requested"])
