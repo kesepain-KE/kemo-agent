@@ -274,7 +274,9 @@ Chat 请求在 HTTP 序列化前按 adapter 内的策略净化；DeepSeek 保留
 - 普通 Chat Bridge 的自动档案默认把已指定的思考控制映射为 `reasoning_effort`；内部
   `reasoning_enabled` 不直接透传，框架 metadata 默认不发送。直接使用底层传输且没有档案时不自动添加控制。
 - 思考开关保留三态：未指定不添加控制，True 显式启用，False 显式关闭；
-  DeepSeek 使用 `thinking.type` 和 `reasoning_effort`，缺失历史思考仅补空字段。
+  DeepSeek 使用 `thinking.type` 和 `reasoning_effort`。仅同整合、同模型、同路由且声明工具续接的历史轮次复用原始思考正文；不拿摘要、普通消息或诊断文本冒充原文。
+- 普通工具续接通过能力扩展 `tool_reasoning_replay` 声明。网关仅为唯一启用的兼容 Chat 部署发布带版本的声明；版本变化拒绝旧标记，需重新读取能力。原生保真使用独立握手，不以普通续接替代。
+- 子代理只在可用的安全点保留同任务工具批次，私有状态不进入主代理回执。换作用域、无可用批次或私有保存超限时依据公开阶段结论、用户约束与工具事实继续。成功结束清理私有批次；请求诊断的数量和字节只描述框架映射前输入，不代表真实上游计费。
 - 不注入 `stream_options.include_usage`：usage 依赖上游自愿返回，缺失字段使用统一 DeepSeek tokenizer 补偿，输出包含正文、真实思考和工具参数；
 - 工具终态携带的 `finish_reason` 附着在工具事件上，截断调用在发布前即可被拦截。
 
@@ -486,7 +488,7 @@ Kemo 网关已经提供类型化 `ToolCallItem`、明确响应状态和有序 SS
 
 ### Kemo 2.0 当前线协议硬边界
 
-当前 Agent 与 `kemo-adapter-api 2.1.0` 使用精确 `Kemo 2.0`，服务端只接受并输出
+当前 Agent 与 `kemo-adapter-api 2.3.0` 使用精确 `Kemo 2.0`，服务端只接受并输出
 `protocol_version="2.0"`；不提供 Kemo 1.x shim，也不按 `2.x` 前缀放行未来版本。所有公开端点
 通过 `X-Kemo-Protocol-Version: 2.0` 协商；有 JSON body 时 header 与 body 必须一致。
 

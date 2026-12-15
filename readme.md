@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kesepain-KE/kemo-agent"><img src="https://img.shields.io/badge/version-2.2.0-blue" alt="version"></a>
+  <a href="https://github.com/kesepain-KE/kemo-agent"><img src="https://img.shields.io/badge/version-2.3.0-blue" alt="version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-green.svg" alt="license"></a>
   <a href="https://kesepain-ke.github.io/kemo-agent-doc/"><img src="https://img.shields.io/badge/docs-online-5966d9?logo=readthedocs&logoColor=white" alt="在线文档"></a>
 </p>
@@ -177,7 +177,9 @@ kemo-agent 并不试图成为一个无所不能、替用户做出所有决定的
 
 ## 当前状态
 
-当前版本 `2.2.0`，兼容 Kemo 网关 `2.1.0`。
+只有 `main` 及其对应的版本标签用于正式发布。开发分支可以同版本，判断来源请核对构建清单中的渠道、分支及提交 SHA。
+
+当前版本 `2.3.0`，兼容 Kemo 网关 `2.3.0`。
 
 2.0.0 是破坏性更新：CardStream、YAML 配置与模块热加载、真实路径知识库。
 完整变更与功能清单见 [Releases](https://github.com/kesepain-KE/kemo-agent/releases)
@@ -190,7 +192,7 @@ kemo-agent 并不试图成为一个无所不能、替用户做出所有决定的
 kemo-agent 不是一座孤岛。围绕它，还有几个独立维护、通过稳定协议协作的项目，共同构成 Kemo 生态：
 
 - [kemo-adapter-api](https://github.com/kesepain-KE/kemo-adapter-api)
-  Kemo Provider Gateway：当前兼容基线为 `2.1.0`，使用已确认的 Kemo 2.0 线路协议。它统一多厂商模型的发现、流式响应、工具调用、能力声明、多模态 Asset 与 Token 计量，为 kemo-agent 提供一致的模型服务边界。
+  Kemo Provider Gateway：当前兼容基线为 `2.3.0`，使用已确认的 Kemo 2.0 线路协议。它统一多厂商模型的发现、流式响应、工具调用、能力声明、多模态 Asset 与 Token 计量，为 kemo-agent 提供一致的模型服务边界。
 
 - [kemo-graph](https://github.com/kesepain-KE/kemo-graph)
   知识图谱与 RAG 检索项目，可外挂为 kemo-agent 的超级文档站：注册文档库后，通过 `expand_call` 按需查询、同步与维护，不替换框架内置的知识库与记忆。

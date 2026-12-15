@@ -13,6 +13,8 @@ import urllib.request
 from typing import Any
 from urllib.parse import urlsplit
 
+from provider.http_identity import user_agent
+
 
 _DEFAULT_MAX_BYTES = 2_000_000
 _MIN_BYTES_LIMIT = 1_000
@@ -44,7 +46,7 @@ def _validate_url(url: str) -> str:
 
 
 def _request_headers(headers: dict[str, Any] | None) -> dict[str, str]:
-    result = {"User-Agent": "kemo-agent/0.1"}
+    result = {"User-Agent": user_agent()}
     for name, value in (headers or {}).items():
         if not isinstance(name, str) or not isinstance(value, str):
             raise ValueError("headers 的键和值必须是字符串")

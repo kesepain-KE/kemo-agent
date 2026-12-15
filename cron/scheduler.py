@@ -440,8 +440,8 @@ class CronScheduler:
 
         try:
             self._log_aggregator.flush()
-        except Exception:
-            pass
+        except Exception as error:
+            logging.getLogger(__name__).warning("Cron log flush failed (%s)", type(error).__name__)
         for state in pending_cron_runtime(self.root):
             try:
                 self._persist_runtime_state(state)
@@ -452,10 +452,10 @@ class CronScheduler:
     def _flush_due_success_logs(self) -> None:
         try:
             self._log_aggregator.flush_due()
-        except Exception:
+        except Exception as error:
             # A failed aggregate remains in memory and will be retried on the
             # next scheduler pass or during normal shutdown.
-            pass
+            logging.getLogger(__name__).warning("Cron log flush deferred (%s)", type(error).__name__)
 
     def _flush_runtime_states(self) -> None:
         for state in pending_cron_runtime(self.root):
@@ -729,6 +729,6 @@ def recover_all(root: Path) -> list[str]:
             logging.getLogger(__name__).warning("无法读取用户 %s 的定时任务目录（%s）", user, type(exc).__name__)
     try:
         recovered.extend(CronStore(root, "__system__", system=True).recover_interrupted())
-    except Exception:
-        pass
+    except Exception as error:
+        logging.getLogger(__name__).warning("System cron recovery failed (%s)", type(error).__name__)
     return recovered

@@ -11,6 +11,7 @@ import asyncio
 import importlib
 import inspect
 import json
+import logging
 import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -19,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 DEFAULT_SOURCE = "cli"
 DEFAULT_SESSION = "default"
 
@@ -44,8 +45,8 @@ def _close_cli_session(root: Path, user: str, source: str, session_id: str) -> N
             queue_memory_extraction(root, user, source, session_id)
         finally:
             close_session(root, user, source, session_id)
-    except Exception:
-        pass
+    except Exception as error:
+        logging.getLogger(__name__).warning("CLI session finalization failed (%s)", type(error).__name__)
 
 
 @dataclass(frozen=True, slots=True)

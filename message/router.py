@@ -5,6 +5,7 @@ from __future__ import annotations
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import logging
 from pathlib import Path
 import threading
 import secrets
@@ -572,8 +573,8 @@ class MessageRouter:
             result.error = error
             try:
                 store.complete_many(dedupe_keys, status="failed", error=error)
-            except Exception:
-                pass
+            except Exception as failure:
+                logging.getLogger(__name__).warning("Message failure receipt not persisted (%s)", type(failure).__name__)
             self._notify_error(envelope.platform, MessageRouteError(error["message"]) if send_unconfirmed else exc)
 
         self._notify_result(result)
@@ -619,5 +620,5 @@ class MessageRouter:
         if self.on_error is not None:
             try:
                 self.on_error(component, exc)
-            except Exception:
-                pass
+            except Exception as failure:
+                logging.getLogger(__name__).warning("Message error callback failed (%s)", type(failure).__name__)

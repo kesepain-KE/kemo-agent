@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 import threading
 import time
@@ -325,8 +326,8 @@ def _run_user_attempt(
                     background_session_id,
                     str(task.get("title") or task_id),
                 )
-            except Exception:
-                pass
+            except Exception as error:
+                logging.getLogger(__name__).warning("Cron session rename failed (%s)", type(error).__name__)
             try:
                 queue_memory_extraction(
                     root, task["user"], background_source, background_session_id,
@@ -334,8 +335,8 @@ def _run_user_attempt(
                 )
             finally:
                 close_session(root, task["user"], background_source, background_session_id)
-        except Exception:
-            pass
+        except Exception as error:
+            logging.getLogger(__name__).warning("Cron session finalization failed (%s)", type(error).__name__)
 
 
 def _is_link_or_junction(path: Path) -> bool:

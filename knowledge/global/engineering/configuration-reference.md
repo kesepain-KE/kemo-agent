@@ -164,13 +164,18 @@ Provider 可使用根目录代理配置。隔离运行的 Expand/Sense 模块如
 | `WEB_PORT` | `1357` | 1–65535；端口冲突时启动器可继续探测后续端口 |
 | `WEB_ACCESS_TOKEN` | 空 | 非空时启用 Token 登录；登录页通过 `POST /api/auth/token` 的请求体提交，不放入 URL |
 | `WEB_USERNAME` | 空 | Web 页面登录用户名，与内部 `users/<name>` 无关 |
+| `WEB_ACCOUNTS_FILE` | 空 | 可选[成员账号 YAML](../web/web-accounts.md)，与实例用户名密码互斥；绑定已有档案，显式指定主人，重启生效 |
 | `WEB_PASSWORD` | 空 | Web 页面登录密码，必须与 `WEB_USERNAME` 同时设置或同时留空 |
 | `WEB_SESSION_SECRET` | 启动时随机生成 | 签名会话密钥；多进程或需要重启后保持登录时应显式设置强随机值 |
 | `WEB_SESSION_COOKIE_NAME` | `kemo_agent_session` | Session Cookie 名称；同域多实例应使用不同名称 |
 | `WEB_SESSION_COOKIE_SECURE` | `false` | 公网 HTTPS 部署应设为 `true`，为 Session Cookie 添加 `Secure`；本机纯 HTTP 保持 `false` |
-| `WEB_AUTH_IP_MAX_FAILURES` | `0` | 单个 IP 在同一认证阶段允许的失败次数；留空或 `0` 表示不限次数 |
+| `WEB_AUTH_IP_MAX_FAILURES` | `0` | 单个 IP 在同一认证阶段允许的失败次数；个人模式留空或 `0` 表示不限次数，成员模式此时为 8 次 |
 | `WEB_AUTH_IP_WINDOW_SECONDS` | `600` | 失败次数统计窗口，单位秒，必须大于 `0` |
 | `WEB_AUTH_IP_LOCK_SECONDS` | `900` | 达到失败上限后的锁定时间，单位秒，必须大于 `0` |
+| `WEB_ALLOWED_HOSTS` | 空 | 额外允许的主机名或 IP，逗号分隔，不带端口。默认允许 localhost、回环地址；启用认证时也允许实际服务地址。单独的 `*` 仅关闭 Host 白名单，启动日志、健康状态和设置页均会提示 |
+| `WEB_ALLOWED_ORIGINS` | 空 | 额外允许的完整来源（协议、主机及可选端口），逗号分隔。默认写请求如带 Origin 必须同源；浏览器明确标为 cross-site 的写请求仍拒绝 |
+| `WEB_MAX_JSON_BODY_BYTES` | `2097152` | 普通请求体字节上限，按实际接收量检查；受支持的 multipart 上传按各业务限制另计 |
+| `WEB_AUTH_IP_MAX_KEYS` | `10000` | 认证限流启用时 IP 与认证阶段组合的容量。定期按需回收过期项，容量满时新键返回 429，不挤掉有效锁定 |
 | `WEB_AUTH_TRUSTED_PROXIES` | 空 | 可信反向代理 IP/CIDR，逗号分隔；认证限流及免认证本机访问校验共用，只有可信代理可提供来源 IP |
 | `KEMO_LOG_RETENTION_DAYS` | 未设置 | 优先覆盖实例 `cron.log_retention_days`（仓库为 30 天）；两者缺失/无效时兜底 90 天。Cron 与外部消息 SQLite 结构化日志共用；`0` 表示不自动清理 |
 
@@ -191,12 +196,17 @@ WEB_HOST: "127.0.0.1"
 WEB_PORT: "1357"
 WEB_USERNAME: ""
 WEB_PASSWORD: ""
+WEB_ACCOUNTS_FILE: ""
 WEB_SESSION_SECRET: ""
 WEB_SESSION_COOKIE_NAME: "kemo_agent_session"
 WEB_SESSION_COOKIE_SECURE: "false"
 WEB_AUTH_IP_MAX_FAILURES: ""
 WEB_AUTH_IP_WINDOW_SECONDS: "600"
 WEB_AUTH_IP_LOCK_SECONDS: "900"
+WEB_ALLOWED_HOSTS: ""
+WEB_ALLOWED_ORIGINS: ""
+WEB_MAX_JSON_BODY_BYTES: "2097152"
+WEB_AUTH_IP_MAX_KEYS: "10000"
 WEB_AUTH_TRUSTED_PROXIES: ""
 
 HTTP_PROXY: ""
@@ -349,11 +359,11 @@ Web 和本机 CLI 主会话的 `attach_media.paths` 与 `multimodal.paths` 可�
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `storage_schema_version` | int | `3` | `improve/memory.sqlite3` 表结构版本号；运行时以数据库 `memory_meta` 为准 |
+| `storage_schema_version` | int | `3` | 旧设置接口兼容值，不控制迁移。版本页按需只读 `memory_meta.schema_version`，单独显示实际值与代码迁移目标。 |
 | `prompt_injection` | bool | `true` | 仅全局配置的自动注入总开关；用户分类开关不能绕过它。关闭后只提示可通过工具检索，记忆存储、提取和工具授权保持原有规则 |
 | `profile` | string | `companion` | 个人智能默认模式，开放 fact/relation/state；用户明确选择 work 时仅保留 fact。按用户覆盖，非法值加载失败 |
 | `domain_rules` | object | 见下文 | companion 的关系晋升和状态续期规则；仅允许 relation/state，键或类型错误加载失败 |
-| `extraction_mode` | string | `compression_only` | 记忆提取模式：`disabled` 关闭自动提取；`compression_only` 在会话关闭或 CardStream 压缩成功后登记 RAW seq 范围；`background` 允许 Maintenance 领取 pending RAW；兼容值 `on_commit` 当前也只允许后台领取 pending RAW，不在请求线程同步提取 |
+| `extraction_mode` | string | `compression_only` | 记忆提取模式：`disabled` 关闭自动提取；`compression_only` 在会话关闭或 CardStream 压缩成功后登记 RAW seq 范围；`background` 允许 Maintenance 领取 pending RAW；旧 `on_commit` 或未指定模式时的 `auto_extract_on_commit: true` 读取时告警并映射为 `background`，不在请求线程同步提取；Web 不接受写入旧值 |
 | `extraction_input_tokens` | int | `12000` | 后台/手动共用的正文提取预算，512..64000；按同一整合组织用户、引导、最终正文，工具卡片不计入正文；超大正文再分页 |
 | `extraction_max_candidates_per_batch` | int | `30` | 每批实际处理的主题记忆候选，硬上限 40；其余持久待办续处理，满页继续提取未返回主题；不按每句话创建候选 |
 | `important_memory_max_chars` | int | `20000` | 临时重要热画像的 Prompt 注入字符预算。注入时由 `run/config/` 的 Prompt 门面按该值截断 |
@@ -390,7 +400,7 @@ fact 始终使用下表；companion 的非 fact 规则：
 | `memory.domain_rules` 字段 | 默认值 | 语义 |
 |---|---|---|
 | `relation.upgrade_threshold` | `1` | 到期后按不同自然日证实累计权重晋升；创建日为 0，第二个证据日为 1；null 表示不晋升 |
-| `state.upgrade_threshold` | `null` | state 固定 seven_days，不晋升；此保留配置项不能将 state 改成可晋升记忆 |
+| `state.upgrade_threshold` | `null` | 已停用。state 固定 seven_days，不晋升；旧非空值会告警并忽略，Web 不允许修改 |
 | `state.refresh_expiry_on_update` | `true` | companion 中 state 正文实际变化时，刷新进入时间及到期时间，保留创建时间；false 保持原期限 |
 
 阈值校验只接受 null 或非负整数（bool 不算整数），续期字段只接受 bool。
@@ -874,7 +884,7 @@ memory:
 | `important_prompt_injection` | bool | `true`（用户默认值） | 独立控制临时重要热画像注入，还需全局总开关开启且热画像有效 |
 | `profile` | string | `companion` | 默认个人模式开放 fact/relation/state；选择 work 时仅保留 fact |
 | `domain_rules` | object | relation 阈值1；state 不晋升、正文更新续期 | 字段校验和生命周期边界见全局 memory 节 |
-| `extraction_mode` | string | `compression_only` | `disabled` 关闭自动提取；`compression_only` 在会话关闭或 CardStream 压缩成功后登记 RAW seq；`background` 与兼容值 `on_commit` 允许 Maintenance 领取 pending RAW |
+| `extraction_mode` | string | `compression_only` | `disabled` 关闭自动提取；`compression_only` 在会话关闭或 CardStream 压缩成功后登记 RAW seq；`background` 允许 Maintenance 领取 pending RAW |
 | `extraction_input_tokens` | int | 12000 | 后台/手动共用正文 token 预算，512..64000；同一整合不按工具卡片数拆批，超大正文无损分页 |
 | `extraction_max_candidates_per_batch` | int | 30 | 每批实际入库主题候选上限，硬上限 40；超限排队不丢弃，全部完成才推进源游标 |
 | `temporary_injection_limits` | object | 100/200/300 | 三层临时记忆注入数量上限：`half_year`、`one_month`、`seven_days`。Kemo Graph 外挂不读取或改写这些上限，也不会减少本地记忆注入 |

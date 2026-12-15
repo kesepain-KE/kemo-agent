@@ -94,6 +94,16 @@ jobs:
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: "22"
+      - name: Repeat concurrent duplicate contract 100 times
+        run: |
+          python - <<'PY'
+          import unittest
+          from tests.core.test_runtime_features import RuntimeFeatureTests
+          case = 'test_same_batch_duplicate_does_not_start_another_execution'
+          suite = unittest.TestSuite(RuntimeFeatureTests(case) for _ in range(100))
+          result = unittest.TextTestRunner(failfast=True).run(suite)
+          raise SystemExit(not result.wasSuccessful() or result.testsRun != 100 or bool(result.skipped))
+          PY
       - name: Check Python types
         run: npx --yes pyright@1.1.414 --pythonpath "$(command -v python)"
       - name: Compile runtime packages
@@ -109,27 +119,38 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
       - name: Set up Node.js
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: web/frontend/package-lock.json
-      - name: Install frontend dependencies
-        run: npm ci
-      - name: Run frontend tests
-        run: npm test
-      - name: Build production frontend
-        run: npm run build
       - name: Set up Python for release packaging
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.13"
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Check new JSX labels for localization
+        if: github.event_name == 'pull_request'
+        env:
+          I18N_BASE: ${{ github.event.pull_request.base.sha }}
+        run: npm run check:i18n -- --diff --details
+      - name: Run frontend tests
+        run: npm test
+      - name: Build production frontend
+        run: npm run build
       - name: Validate the release tree with current frontend
         working-directory: .
         run: |
           python -m pip install "PyYAML>=6.0.0,<7.0.0"
           python -B deploy/pack.py --check-release
+      - name: Verify official release eligibility without packaging
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        working-directory: .
+        run: python -B deploy/pack.py --check-release --official
 
   license-assets:
     name: Rebuild third-party license inventory
@@ -140,6 +161,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
       - name: Set up reference Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
@@ -166,6 +189,7 @@ jobs:
           ./tmp/license-ci-env/Scripts/python.exe -B deploy/generate_license_assets.py --npm-root web/frontend --pip-report tmp/license-ci-python.json --out tmp/license-ci-snapshot --npm-report tmp/license-ci-npm.json
           python -B deploy/license_assets.py web/frontend/public/licenses --compare tmp/license-ci-snapshot
       - name: Pack an eligible release
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         run: |
           $manifest = Get-Content -Raw web/frontend/public/licenses/manifest.json | ConvertFrom-Json
           if ($manifest.pending_review.Count -eq 0) {

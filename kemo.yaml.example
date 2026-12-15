@@ -49,6 +49,10 @@ WEB_ACCESS_TOKEN: ""
 # Web 登录用户名（该智能体使用者的用户名，与智能体内部的多用户设计无关）
 WEB_USERNAME: ""
 
+# 可选：按账号授权的 Web 模式。启用时留空 WEB_USERNAME / WEB_PASSWORD。
+# 推荐使用实例外的受保护 YAML，配置格式见 knowledge/global/web/web-accounts.md。
+WEB_ACCOUNTS_FILE: ""
+
 # Web 登录密码（该智能体使用者的用户密码，与智能体内部的多用户设计无关）
 WEB_PASSWORD: ""
 
@@ -70,5 +74,10 @@ WEB_AUTH_IP_LOCK_SECONDS: "900"
 
 # 可信反向代理 IP/CIDR，多个值用逗号分隔；留空时不信任 X-Forwarded-For
 WEB_AUTH_TRUSTED_PROXIES: ""
+# 默认允许本机与实际监听地址。代理部署填写额外主机名（不带端口）和完整外部来源。
+WEB_ALLOWED_HOSTS: ""
+WEB_ALLOWED_ORIGINS: ""
+WEB_MAX_JSON_BODY_BYTES: "2097152"
+WEB_AUTH_IP_MAX_KEYS: "10000"
 
 # 同时配置 Token 与用户名密码时，登录页会强制先验证 Token，再验证用户名密码。

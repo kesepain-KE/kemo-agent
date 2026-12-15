@@ -2,10 +2,11 @@ name: Context fidelity (offline)
 
 on:
   push:
-    branches: [dots]
+    branches: [main, kemo-preview, dots]
     paths:
       - 'provider/**'
       - 'run/cards/**'
+      - 'run/agents/**'
       - 'run/conversation/**'
       - 'tests/**'
       - '.github/scripts/check_context_fidelity_contract.py'

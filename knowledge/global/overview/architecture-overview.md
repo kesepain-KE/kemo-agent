@@ -616,6 +616,4 @@ JSON，前端只渲染受限原语；保存使用原子写，然后由页面复�
   next/close，保证 RLock 线程归属。取消时先完成同线程生成器清理。
 - terminal commit / run registration 清理失败写诊断日志与独立 run_failures 标记，不再 except pass；
   标记不包含原提示词或敏感异常正文。存活查询无权限/缺 psutil/身份不完整是 unknown，不是死亡证明。
-- Web 当前是实例管理员认证，不是每个 users/<name> 各有独立登录。WEB_USERNAME 是管理员凭据名，
-  不能直接映射目录名或伪造多租户 ACL。非本机监听要求配置认证；直接 ASGI 入口也拒绝
-  非本机无认证 API（健康/认证公开入口除外），localhost 无认证体验保留。
+- Web 默认按实例管理员管理多档案，回环地址可免认证。显式配置 WEB_ACCOUNTS_FILE 后，主人管理实例，成员只能操作本人档案的授权页面和接口。身份由签名会话确定，不从 URL 推断。非本机监听要求认证。详见[Web 登录与档案授权](../web/web-accounts.md)。

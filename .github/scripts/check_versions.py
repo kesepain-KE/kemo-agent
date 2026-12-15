@@ -13,6 +13,13 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[2]
+if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT))
+
+from update._utils import UpdateError
+from update.manifest import load_local_version_document
+
+
 SEMVER = re.compile(
     r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
     r"(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$"
@@ -29,19 +36,19 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     errors: list[str] = []
-    version_document = read_json(ROOT / "version.json")
+    try:
+        version_document = load_local_version_document(root=ROOT)
+    except UpdateError as exc:
+        print(f"版本一致性检查失败：{exc}", file=sys.stderr)
+        return 1
     version = str(version_document.get("version") or "")
     if not SEMVER.fullmatch(version):
         errors.append(f"version.json 的根版本不是合法 SemVer：{version!r}")
 
-    components = version_document.get("components")
-    if not isinstance(components, dict) or not components:
-        errors.append("version.json 缺少 components")
-    else:
-        for name, payload in components.items():
-            component_version = str(payload.get("version") or "") if isinstance(payload, dict) else ""
-            if not SEMVER.fullmatch(component_version):
-                errors.append(f"组件 {name} 的版本不是合法 SemVer：{component_version!r}")
+    for name, payload in version_document["components"].items():
+        component_version = payload.get("version") if isinstance(payload, dict) else None
+        if not isinstance(component_version, str) or not SEMVER.fullmatch(component_version):
+            errors.append(f"组件 {name} 的版本不是合法 SemVer：{component_version!r}")
 
     compatibility = version_document.get("compatibility")
     gateway_version = ""

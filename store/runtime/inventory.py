@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from pathlib import Path
 
 from agents._runtime.schema import _load_manifest
@@ -36,7 +38,9 @@ def external_rows(root: Path, user: str, managed: set[str]):
                     _, enabled = component_static(root, directory, item, user)
                     version = (_load_manifest(directory / anchor, source="user", root=root).version if kind == "agent"
                                else parse_plugin_manifest(directory / "SKILL.md", root=root).tool["version"] if kind == "tool" else "")
-                except (StoreError, OSError, PluginManifestError):
+                except (StoreError, OSError, PluginManifestError) as error:
+                    logging.getLogger(__name__).warning("inventory_read_failed kind=%s target_id=%s error_type=%s",
+                                                        kind, digest(target.encode())[:16], type(error).__name__)
                     continue
                 row = {"id": "external-" + digest(target.encode())[:32], "source_id": "local",
                        "package_id": name, "name": name, "version": version, "install_scope": scope,

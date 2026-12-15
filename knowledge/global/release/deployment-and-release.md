@@ -3,12 +3,12 @@
 ## 范围与发布状态
 
 本文是 `deploy/` 独立部署系统的知识合同；源码业务更新器另见 `knowledge/global/release/version-and-update-modules.md`。
-当前源码定档版本为 **2.2.0**，配套 `kemo-adapter-api 2.1.0`，并与 `kemo-graph 1.6.0` 使用已核对的 Kemo 2.0 协议。
+当前源码定档版本为 **2.3.0**，配套 `kemo-adapter-api 2.3.0`，并与 `kemo-graph 1.6.0` 使用已核对的 Kemo 2.0 协议。
 版本唯一真值是根目录 `version.json.version`。Windows、Linux、npm、Docker 不另设部署版本。
 
 **安装入口实现不等于线上已发布。** 原生远程安装须先推送安装脚本，并上传对应 Release 资产；
 npm 与 Docker 须分别发布分发包和镜像。Git push 不会自动完成这些发布。
-旧版的本地验收包不能重命名为 2.2.0；必须按新版本重新构建和打包。
+旧版的本地验收包不能重命名为 2.3.0；必须按新版本重新构建和打包。
 已完成的验收范围与未完成的远程/容器验收见 `deploy/VALIDATION.md`，不要声称全部渠道已经上线。
 
 ## 选择渠道与安装根
@@ -169,7 +169,7 @@ docker compose up -d
 修改版本前先执行 `.github/scripts/check_versions.py`，再核对全部版本面；没有升级授权时保持原版本。
 
 用户显式采用 `user_create/push-workflow` 工作流时，按其最新正文和既有指定顺序执行：
-版本号提交 → 完整 release_check 通过 → 更新本地 obsidian 知识图谱（开发临时目录，不推送）
+版本号提交 → 完成源码、构建、打包预检与隔离安装验收 → 更新本地 obsidian 知识图谱（开发临时目录，不推送）
 → 推送 main → 打 tag 并等待 CI/Security 全绿 → 创建 Release → 最后更新 kemo-agent-doc。
 这是一条特定用户工作流，不是源码修复默认获得的外部操作授权；用户已修改顺序时遵循其新指令。
 各项更新采用独特中文叙事说明，不含表情包，不复制一次说明充当全部变更。
@@ -228,44 +228,28 @@ python -m pytest tests/deploy -q
 python -B -m unittest discover -s deploy/tests -v
 ```
 
-需要真实工作树打包、产物装配及隔离安装的开发期系统验收位于被 Git 忽略的
-`开发临时目录/test_kemo/deployment_distribution/`：
+### 当前发布检查入口
+
+仅 `main` 或可在 `origin/main` 历史中核实的当前版本标签可正式打包。`kemo-preview`、`dots` 等分支可以与正式版本同号；区分产物时核对 `build-manifest.json` 中的 `release_channel`、`git_branch`、`git_commit` 和 `base_commit`。不要根据版本号推断发布状态。
+
+在仓库根目录运行以下检查。任何一步失败都要停下，不能沿用旧构建。
 
 ```powershell
-python -m pytest "开发临时目录/test_kemo/deployment_distribution" -v
+python -B .github/scripts/check_versions.py
+python -B .github/scripts/check_repository_hygiene.py
+python -B .github/scripts/check_agents_manual.py
+python -m pytest -q tests --ignore=tests/template_tests --ignore=tests/contracts/kemo_v1 --ignore=tests/contracts/kemo_v2
+python -m pytest -q tests/contracts/kemo_v2
+python -m pytest -q tests/template_tests
+npx --yes pyright@1.1.414
+python -m compileall -q run provider plugins
+git diff --check
+npm --prefix web/frontend ci
+npm --prefix web/frontend test
+npm --prefix web/frontend run build
+python -B deploy/pack.py --check-release
 ```
 
-正式测试负责稳定协议、事务失败路径和文档合同；开发期套件实际调用 `pack.py`，生成
-Release/npm/Docker 产物并执行隔离安装，不复制正式套件的单元断言。远程 Release、npm
-Registry、GHCR 和 Docker 引擎实机验收仍须在产物发布后单独完成，本地绿灯不能代替。
+CI 另将用户停止与进程树清理、同批重复调用稳定性分别检查。打包预检核对主站及四个模块的构建指纹，不写发布包。开发工作树包含未跟踪文件时只做本地 `--check-release --include-untracked`。正式渠道在干净检出上另执行 `python -B deploy/pack.py --check-release --official`。完整流程以 `.github/workflows/ci.yml` 和 `deploy/README.md` 为准。
 
-本机完整发布前检查入口为：
-
-```powershell
-python "开发临时目录/release_check.py" --timeout 3600 --report "tmp/release-check-2.2.0.json"
-```
-
-流程先校验版本、仓库卫生与常驻手册契约，再执行分层系统验收、正式后端与模板合同、Python 编译与类型、
-补丁格式、前端测试和生产构建，最后才用本次构建执行分发产物隔离安装。共享协议阶段
-直接运行 `tests/contracts/kemo_v2`，普通后端不重复收集该目录与模板，归档的 `kemo_v1`
-不参与门禁。安装树内实测用户骨架、CardStream、中文全文检索、YAML 插件与模块、
-通用子代理授权及知识库复制，核对插件清单、方法与入口未漏包；共享知识层只携带空占位文件，
-不再验收已退役的分类表。正式测试、开发期系统测试和部署目录都不另设独立版本。
-聊天长文滚动的正式回归位于前端 Vitest 套件；开发期分发验收从 Release 前端入口追踪
-可达 CSS，核对引导、任务计划及辅助区约束实际随包交付。浏览器视口和滚动验收单独留证，
-不能用源码断言或旧截图代替；同版本补充修复不自动改变版本号，也不表示旧发布检查已覆盖新工作树。
-Pyright 固定为 1.1.414，经 npx 运行，需要 Node.js/npm 和网络或已缓存的包。
-各阶段不继承外部 `PYTHONPATH`；同名拓展入口按 `pyrightconfig.json` 中各自
-`executionEnvironments` 独立解析，避免因模块搜索路径串台产生伪报错。
-
-远程 CI 使用同一 Kemo 2.0 协议入口、正式后端矩阵和模板合同；Stability contracts
-执行固定版本 Pyright 与编译检查，不再重复执行后端矩阵已覆盖的子集。
-前端生产构建通过后用 `deploy/pack.py` 检查真实打包，构建失败时不打包旧 dist。
-完整安装后的离线冒烟仍由本机系统验收承担，不把远程打包通过等同于部署实例验收。
-README 合同只验证快速开始及文档入口，完整部署命令和安全边界在本专题与 `deploy/README.md` 检查。
-
-`--quick` 与 `--skip-frontend` 只代表所选检查通过，报告 `release_ready` 始终为 false；
-只有完整模式所有阶段成功才为 true，含义是本地发布前检查完整通过。
-前提失败、执行失败和超时均不得标记发布就绪；指定报告路径时前提失败也保存结果。
-即使使用 `--continue-on-failure`，前端构建失败也会跳过分发验收，避免使用旧 dist。
-该入口不创建 tag、不推送、不上传 Release，也不替代真实厂商与远程渠道联调。
+浏览器交互、隔离安装、更新后的数据保留、Docker 旧卷、远端下载与真实厂商联调分别验收。本地预检通过不表示已经部署、推送或发布。

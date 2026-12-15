@@ -22,6 +22,8 @@
 - `support/`：跨多个测试领域复用的夹具和测试辅助代码，不承载独立断言。
 - `tests/template_tests/`：插件、子代理、拓展、消息、感知和技能六类模板的独立合同。
 
+[异常处理策略登记](core/contracts/exception-policies.md) 按位置区分候选回退、等待、故障隔离和清理。修改异常分支时，同步核对登记与实际错误传播。
+
 现有领域可渐进采用上述子目录，不为目录形式重复迁移仍然清晰且稳定的测试。
 
 正式前端测试位于 `web/frontend/src/` 的 `*.test.ts` / `*.test.tsx`，通过 Vitest 运行。
@@ -77,9 +79,7 @@ CardStream 上下文与持久化专项（2026-11-03）：
 Shell 接管与跨 root 的 required 屏障继续在 `tests/core/test_shell_completion_notifications.py`
 维护；前端预算停止及九语言合同在现有工作面板和 i18n 测试维护，不复制旧 UI。
 
-`开发临时目录/test_kemo/` 是被 `.gitignore` 排除的本机系统/集成补强套件，不进入发布包，
-也不替代本目录。需要真实 LLM、外部服务、设备、部署实例或本地临时环境的验收只放在那里；
-可以由薄编排脚本统一运行，但不得复制维护 `tests/` 已经覆盖的同一断言。
+`开发临时目录/test_kemo/` 是可选的本机隔离套件，不随仓库分发。真实 LLM、外部服务、设备或部署实例的验收应单独留证。不要从仓库根目录无参数收集临时目录中的历史副本。
 
 ## 运行
 
@@ -92,15 +92,12 @@ python -m pytest tests/template_tests -q
 npm --prefix web/frontend test -- --maxWorkers=2
 ```
 
-发布前还应运行项目的完整 `开发临时目录/release_check.py`；该脚本只负责编排，不承载业务断言。
-本次定档的验收报告可用 `--timeout 3600 --report tmp/release-check-2.2.0.json` 生成；
-报告属于本机源码验收，不表示部署预览版、远程渠道或真实厂商模型已经升级。
-开发期分发验收会进一步检查 Release 内由前端入口引用的 CSS，确认滚动修复实际进入发布包。
+构建与预检按 [部署指南](../deploy/README.md) 执行。`python -B deploy/pack.py --check-release` 只校验打包输入；正式资格另加 `--official`。两者都不代替安装、浏览器和真实服务验收。
 
 CI 与本机编排分别执行普通后端、Kemo 2.0 协议和模板用例，避免重复收集；
 已归档的 `kemo_v1` 不进入这些门禁，也不将整组跳过报告为协议验证。
-CI 的 Stability contracts 执行固定 Pyright 1.1.414 与 Python 编译，业务回归由后端矩阵执行；
-前端测试与生产构建通过后实际运行 `deploy/pack.py`。真实工作树的隔离安装与安装后插件
+CI 的 Stability contracts 重复执行同批去重用例 100 次，并执行固定 Pyright 1.1.414 与 Python 编译，业务回归由后端矩阵执行；
+前端测试与生产构建通过后运行打包预检，只有符合正式资格的分支或标签才执行正式打包。真实工作树的隔离安装与安装后插件
 发现仍由本机分发验收负责；远程绿灯不等于完成这些本机及外部渠道验收。
 
 ## Kemo 2.0 固定协议制品
