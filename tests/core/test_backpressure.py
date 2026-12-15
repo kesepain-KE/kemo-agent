@@ -269,7 +269,7 @@ class WebBackpressureTests(unittest.TestCase):
                 )
                 async with httpx.AsyncClient(
                     transport=transport,
-                    base_url="http://test",
+                    base_url="http://localhost",
                 ) as client:
                     return await client.post(
                         "/api/chat",

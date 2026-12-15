@@ -33,6 +33,32 @@ def eventually(predicate, seconds=4):
     assert predicate()
 
 
+def test_replaying_a_scripted_turn_keeps_receipt_and_terminal_state_isolated(root):
+    executions = []
+
+    class Provider:
+        def __init__(self):
+            self.turn = 0
+
+        def create(self, request):
+            self.turn += 1
+            if self.turn == 1:
+                return response(request, text="", calls=[call(), call(call_id="callid_duplicate")])
+            assert self.turn == 2
+            return response(request, text="verified")
+
+    def replay(session):
+        tool = definition(root, lambda: executions.append(session) or {"ok": True})
+        events = list(run(root, Provider(), session_id=session, tools=[tool]))
+        terminal, = [event for event in events if event.type in {"done", "error"}]
+        cards = CardStore(root, "alice").raw_page("web", session, limit=50)
+        finals = [card.raw_payload["text"] for card in cards if card.raw_level == "final"]
+        return terminal.metadata["status"], terminal.metadata["tool_calls"], finals
+
+    assert replay("first") == replay("second") == ("completed", 1, ["verified"])
+    assert executions == ["first", "second"]
+
+
 def test_fast_tool_receipt_is_in_the_next_request_and_only_executes_once(root):
     executions, requests = [], []
 

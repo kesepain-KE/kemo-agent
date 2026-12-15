@@ -380,8 +380,9 @@ class PromptPipelineTests(unittest.TestCase):
             PROMPT_SECTION_ORDER,
         )
         self.assertTrue(
-            all(section.content == "（无）" for section in empty_bundle.sections)
+            all(not section.content and section.mode == "empty" for section in empty_bundle.sections)
         )
+        self.assertEqual(empty_bundle.text, "")
         self.populate_all_sections(root)
         bundle = build_prompt_bundle(root, "alice", config)
         self.assertEqual(
@@ -678,7 +679,7 @@ class PromptPipelineTests(unittest.TestCase):
             PROMPT_SECTION_ORDER,
         )
         nonempty = [
-            section.name for section in bundle.sections if section.content != "（无）"
+            section.name for section in bundle.sections if section.content
         ]
         self.assertEqual(
             nonempty,
@@ -725,7 +726,7 @@ class PromptPipelineTests(unittest.TestCase):
         self.assertIn("来源（plugins）：`plugins/clock/SKILL.md`", sections["plugins"].content)
         self.assertIn("来源（shared）：`skills/nested/method/SKILL.md`", sections["skills"].content)
         self.assertIn("来源（user）：`users/alice/user_skills/user_create/method/SKILL.md`", sections["skills"].content)
-        self.assertIn("先按来源路径读取完整说明", sections["skills"].content)
+        self.assertEqual(sections["skills"].content.count("先按来源路径读取完整说明"), 1)
         self.assertNotIn("UNREAD_BODY", bundle.text)
         self.assertNotIn("BOB_PRIVATE", bundle.text)
         self.assertNotIn(str(root), bundle.text)
@@ -735,7 +736,7 @@ class PromptPipelineTests(unittest.TestCase):
         self.assertEqual(limited["skills"].injected_chars, 90)
         self.assertEqual(len(limited["skills"].content), 90)
         self.assertTrue(limited["skills"].truncated)
-        self.assertEqual(limited["plugins"].content, "（无）")
+        self.assertEqual(limited["plugins"].content, "")
         self.assertEqual(limited["plugins"].source_files, ())
 
     def test_dynamic_data_labels_show_declared_paths_health_and_read_boundary(self) -> None:

@@ -56,3 +56,20 @@ def test_corrupt_json_is_not_retried_or_mislabeled_as_completion(tmp_path, monke
         jobs._read_record(tmp_path / "job.json")
     assert reader.call_count == 1
     sleep.assert_not_called()
+
+
+def test_corrupt_job_does_not_turn_into_an_empty_dependency_set(tmp_path):
+    from run.tools.background_jobs import web_shell_sessions
+
+    (tmp_path / "users" / "alice").mkdir(parents=True)
+    assert web_shell_sessions(tmp_path, "alice") == set()
+    job_id = "job_" + "a" * 32
+    jobs.job_paths(tmp_path, "alice", job_id)["record"].write_text("{", encoding="utf-8")
+    with pytest.raises(RuntimeError, match=job_id):
+        web_shell_sessions(tmp_path, "alice")
+
+
+def test_unreadable_job_directory_does_not_report_zero_usage(tmp_path, monkeypatch):
+    monkeypatch.setattr(type(tmp_path), "iterdir", Mock(side_effect=PermissionError()))
+    with pytest.raises(PermissionError):
+        jobs._storage_bytes(tmp_path)

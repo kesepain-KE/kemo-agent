@@ -81,3 +81,84 @@ def test_preview_transport_without_handshake_does_not_run_tools(tmp_path):
     assert transport.call_count == 1
     assert not any(e.type in {"tool_call_start", "tool_call_result"} for e in events)
     assert events[-1].type == "error" and (events[-1].error or {}).get("message") == "native_replay_handshake_missing"
+
+
+@pytest.mark.parametrize("capacity", ["native_replay_capacity_exceeded", "native_occupancy"])
+def test_native_capacity_switches_to_summary_before_another_tool(tmp_path, monkeypatch, capacity):
+    cfg = workspace(tmp_path, "deepseek-flash")
+    cfg["provider"]["kemo_context_fidelity"] = True
+    cfg.setdefault("todo", {})["enabled"] = False
+    for path in (tmp_path / "config/global_config.yaml", tmp_path / "users/alice/user_config.yaml"):
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+    if capacity == "native_occupancy":
+        from run.cards import prepare_request
+
+        def limited(*args, **kwargs):
+            if observed and not kwargs["allow_compaction"]:
+                kwargs["input_limit"] = first_size[0] + 200
+            result = prepare_request(*args, **kwargs)
+            if not observed:
+                first_size.append(max(result.occupancy.total, result.wire_tokens))
+            return result
+
+        first_size = []
+        monkeypatch.setattr("run.cards.prepare_request", limited)
+    else:
+        monkeypatch.setattr("run.conversation.native_fidelity.MAX_REPLAY_BYTES", 6000)
+    observed = []
+
+    def endpoint(req, **_):
+        body = json.loads(req.data)
+        observed.append(body)
+        if "CardStream context compaction" in json.dumps(body):
+            return response({"content": "## Completed & Key Decisions\nEcho A verified. Do not repeat."}, stream=False)
+        if len(observed) == 1 or len(observed) == 2 and capacity != "native_occupancy":
+            value = "A " * 700 if len(observed) == 1 else "B"
+            return response({"reasoning_content": "PRIVATE_A" if len(observed) == 1 else "PRIVATE_B" * 900,
+                             "tool_calls": [{"index": 0, "id": f"call_{len(observed)}", "type": "function",
+                                             "function": {"name": "echo", "arguments": json.dumps({"value": value})}}]},
+                            stream=False, tool=True)
+        return response({"content": "Verified A"}, stream=False)
+
+    with patch("urllib.request.urlopen", side_effect=endpoint):
+        events = list(iter_request_events({"user": "alice", "source": "web", "session_id": "capacity",
+                                           "prompt": "Echo A once, then report"}, root=tmp_path))
+    assert events[-1].type == "done", [(event.type, event.error) for event in events[-4:]]
+    assert len(observed) == (3 if capacity == "native_occupancy" else 4)
+    assert "Echo A verified" in json.dumps(observed[-1])
+    assert all("PRIVATE_" not in json.dumps(body) for body in observed[-2:])
+    assert [event.metadata["native_transition"]["reason"] for event in events
+            if event.type == "context_compression" and event.metadata.get("native_transition")] == [capacity]
+    with sqlite3.connect(tmp_path / "users/alice/history/cards.sqlite3") as db:
+        assert db.execute("SELECT count(*) FROM context_cards WHERE raw_kind='tool_call'").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM card_native_checkpoints").fetchone()[0] == 0
+        assert db.execute("SELECT json_extract(record_json,'$.native_transition.mode') FROM card_integrations "
+                          "WHERE json_extract(record_json,'$.native_transition.mode') IS NOT NULL").fetchall() == [("summary",)]
+
+
+def test_first_oversized_native_response_keeps_original_input_without_faking_compaction(tmp_path, monkeypatch):
+    cfg = workspace(tmp_path, "deepseek-flash")
+    cfg["provider"]["kemo_context_fidelity"] = True
+    cfg.setdefault("todo", {})["enabled"] = False
+    for path in (tmp_path / "config/global_config.yaml", tmp_path / "users/alice/user_config.yaml"):
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+    monkeypatch.setattr("run.cards.native_replay._MAX_BYTES", 32)
+    requests = []
+
+    def endpoint(req, **_):
+        requests.append(json.loads(req.data))
+        if len(requests) == 1:
+            return response({"reasoning_content": "PRIVATE", "tool_calls": [{
+                "index": 0, "id": "call_A", "type": "function",
+                "function": {"name": "echo", "arguments": '{"value":"A"}'},
+            }]}, stream=False, tool=True)
+        return response({"content": "No tool ran"}, stream=False)
+
+    with patch("urllib.request.urlopen", side_effect=endpoint):
+        events = list(iter_request_events({"user": "alice", "source": "web", "session_id": "first-capacity",
+                                           "prompt": "Check status"}, root=tmp_path))
+    assert events[-1].type == "done", [(event.type, event.error) for event in events[-4:]]
+    assert len(requests) == 2 and "Check status" in json.dumps(requests[-1])
+    assert "PRIVATE" not in json.dumps(requests[-1])
+    assert not any(event.type in {"tool_call_start", "tool_call_result", "context_compression"} for event in events)
+    assert any(event.metadata.get("native_transition", {}).get("to") == "ordinary" for event in events)

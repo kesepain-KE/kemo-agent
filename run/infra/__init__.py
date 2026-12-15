@@ -20,6 +20,7 @@ from importlib import import_module as _import_module
 from run.infra.read_cache import BoundedReadCache, cached_read_text, invalidate_source_cache
 
 from run.infra.atomic_io import replace_with_retry
+from run.infra.sqlite_migrations import schema_migration, enable_wal, SchemaMigrationError
 from run.infra.async_utils import run_awaitable
 from run.infra.errors import ContextLengthExceededError, EngineError
 from run.infra.file_search import FileSearchError, enumerate_search_paths
@@ -72,6 +73,7 @@ __all__ = [
     "handle_cli_status",
     "hidden_subprocess_kwargs",
     "resolve_interactive_context",
+    "schema_migration", "enable_wal", "SchemaMigrationError",
     "replace_with_retry",
     "run_awaitable",
     "stream_cli_request",

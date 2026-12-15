@@ -336,7 +336,7 @@ def test_strict_run_uses_real_shell_receipt_and_scope_bound_terminal_api(root):
     receipts = [event for event in events if event.tool_name == "shell" and event.type == "tool_call_result"
                 and not event.metadata["execution_live"]]
     assert len(receipts) == 1 and receipts[0].result["result"]["exit_code"] == 0
-    with TestClient(create_app(service=WebRunService(root)), client=("127.0.0.1", 50000)) as client:
+    with TestClient(create_app(service=WebRunService(root)), base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
         url = "/api/users/alice/sessions/s1/todo"
         result = client.get(url)
         assert result.status_code == 200 and result.headers["cache-control"] == "private, no-store"

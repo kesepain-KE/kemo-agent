@@ -62,6 +62,18 @@ class HiddenSubprocessKwargsTests(unittest.TestCase):
 
 
 class PersistedProcessTerminationTests(unittest.TestCase):
+    def test_denied_group_and_process_signals_do_not_claim_success(self) -> None:
+        with (
+            patch("run.infra.process_utils.sys.platform", "linux"),
+            patch("run.infra.process_identity.process_snapshot", return_value={"exists": True}),
+            patch("run.infra.process_identity.process_identity_matches", return_value=True),
+            patch("run.infra.process_utils.os.killpg", side_effect=PermissionError, create=True),
+            patch("run.infra.process_utils.signal.SIGKILL", 9, create=True),
+            patch("run.infra.process_utils.os.kill", side_effect=PermissionError) as kill,
+        ):
+            self.assertFalse(terminate_pid_tree(12345, force=True, expected_process_started_at="start"))
+            kill.assert_called_once_with(12345, 9)
+
     def test_missing_creation_identity_is_never_terminated(self) -> None:
         with patch("run.infra.process_utils.subprocess.run") as run_process:
             self.assertFalse(terminate_pid_tree(12345))

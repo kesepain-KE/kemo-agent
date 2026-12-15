@@ -39,7 +39,7 @@ def request_calibration_key(meter_key: str, calibration_scope: str, items) -> st
 
 @dataclass(frozen=True, slots=True)
 class CardMeter:
-    key: str = f"cardstream-{TOKENIZER_ID}-{TOOL_RESULT_VIEW_VERSION}-handoff-v2"
+    key: str = f"cardstream-{TOKENIZER_ID}-{TOOL_RESULT_VIEW_VERSION}-handoff-v3"
     counter: Callable[[Any], int] = estimate_tokens
     calibration_scope: str = "default"
 

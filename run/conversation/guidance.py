@@ -9,6 +9,8 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
+from .credentials import check_conversation_text
+
 
 GuidanceMode = Literal["interrupt", "background"]
 HandoffAction = Literal["background", "stop", "wait"]
@@ -42,6 +44,9 @@ class GuidanceInput:
     mode: GuidanceMode = "interrupt"
     _offered_at: float = field(default=0.0, compare=False, repr=False)
     _offer_order: int = field(default=0, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        check_conversation_text(self.text)
 
     @property
     def display_text(self) -> str:

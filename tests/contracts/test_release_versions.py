@@ -44,6 +44,48 @@ def test_current_source_versions_and_matching_tag_pass(version_guard):
     assert checker.main(["--tag", f"v{version}"]) == 0
 
 
+def test_version_guard_rejects_missing_component_but_allows_independent_versions(version_guard, capsys):
+    checker, root, _ = version_guard
+    path = root / "version.json"
+    document = json.loads(path.read_text("utf-8"))
+    document["components"]["web"]["version"] = "0.8.1"
+    path.write_text(json.dumps(document, ensure_ascii=False), "utf-8")
+    assert checker.main([]) == 0
+    del document["components"]["web"]
+    path.write_text(json.dumps(document, ensure_ascii=False), "utf-8")
+    assert checker.main([]) == 1
+    assert "components.web" in capsys.readouterr().err
+
+
+def test_http_clients_follow_release_manifest_without_changing_protocol(tmp_path, monkeypatch):
+    from unittest.mock import patch
+    from plugins.network.tool import _request_headers
+    from provider import http_identity
+    from provider.adapters.gateway import KemoGatewayAdapter
+    from provider.openai_chat import OpenAIChatTransport
+    from web.services.provider_models import discover_chat_models
+
+    config = {"base_url": "https://example.test/v1", "api_key": "unused", "model": "fixture"}
+    monkeypatch.setattr(http_identity, "__file__", str(tmp_path / "provider/http_identity.py"))
+    (tmp_path / "version.json").write_text('{"version":"7.8.9"}', "utf-8")
+    http_identity.user_agent.cache_clear()
+    try:
+        expected = "kemo-agent/7.8.9"
+        gateway = KemoGatewayAdapter(config)._headers(stream=True)
+        assert gateway["User-Agent"] == expected
+        assert gateway["X-Kemo-Protocol-Version"] == "2.0"
+        assert OpenAIChatTransport(config)._headers(stream=False)["User-Agent"] == expected
+        assert _request_headers(None)["User-Agent"] == expected
+        assert _request_headers({"User-Agent": "custom"})["User-Agent"] == "custom"
+        with patch("web.services.provider_models.urllib.request.build_opener") as factory:
+            opener = factory.return_value
+            opener.open.return_value.__enter__.return_value.read.return_value = b'{"data":[]}'
+            discover_chat_models(config)
+            assert opener.open.call_args.args[0].get_header("User-agent") == expected
+    finally:
+        http_identity.user_agent.cache_clear()
+
+
 def test_old_release_tag_cannot_validate_new_source(version_guard, capsys):
     checker, _, _ = version_guard
     assert checker.main(["--tag", "v0.0.0"]) == 1

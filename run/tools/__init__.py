@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -536,9 +538,9 @@ def _execute_tool_process(
                                 "messages_sent_today", state["messages_sent_today"] + 1,
                             )
                         )
-                    except Exception:
-                        # A lost diagnostic counter cannot undo a confirmed send.
-                        pass
+                    except Exception as error:
+                        # A lost counter cannot undo a confirmed send.
+                        logging.getLogger(__name__).warning("send_counter_failed error_type=%s", type(error).__name__)
                 return _enforce_tool_result_limit(
                     tool.name, arguments, value, context=context, preserve_result=preserve_result,
                 )
@@ -740,8 +742,8 @@ def execute_tool(
                     name=tool.name, status=status, error_type=error_type,
                     exit_code=exit_code, duration_ms=int((time.monotonic() - started) * 1000),
                 )
-        except Exception:
-            pass  # Diagnostics must not mask a tool result or its original exception.
+        except Exception as error:
+            logging.getLogger(__name__).warning("tool_diagnostic_failed error_type=%s", type(error).__name__)
 
 
 _DOMAIN_MODULES = (

@@ -106,14 +106,10 @@ def _remove_job_artifacts(directory: Path, job_id: str) -> None:
 
 def _storage_bytes(directory: Path) -> int:
     total = 0
-    try:
-        candidates = tuple(directory.iterdir())
-    except OSError:
-        return 0
-    for path in candidates:
+    for path in directory.iterdir():
         try:
             info = os.lstat(path)
-        except OSError:
+        except FileNotFoundError:
             continue
         if stat.S_ISREG(info.st_mode):
             total += max(0, int(info.st_size))
@@ -170,7 +166,7 @@ def _read_record(path: Path) -> dict[str, Any]:
                 raise RuntimeError("后台作业记录损坏或不可读") from exc
             time.sleep(_RECORD_READ_RETRY_DELAYS[attempt])
             attempt += 1
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise RuntimeError("后台作业记录损坏或不可读") from exc
     if not isinstance(value, dict) or value.get("schema_version") != JOB_SCHEMA_VERSION:
         raise RuntimeError("后台作业记录版本无效")
@@ -180,20 +176,25 @@ def _read_record(path: Path) -> dict[str, Any]:
 def _iter_job_records(directory: Path) -> list[tuple[Path, dict[str, Any]]]:
     records: list[tuple[Path, dict[str, Any]]] = []
     try:
-        candidates = tuple(directory.glob("job_*.json"))
-    except OSError:
+        candidates = tuple(directory.iterdir())
+    except FileNotFoundError:
         return records
     for path in candidates:
+        if path.suffix != ".json" or not _JOB_ID_RE.fullmatch(path.stem):
+            continue
         try:
             info = os.lstat(path)
-        except OSError:
+        except FileNotFoundError:
             continue
-        if not stat.S_ISREG(info.st_mode) or not _JOB_ID_RE.fullmatch(path.stem):
+        if not stat.S_ISREG(info.st_mode):
             continue
         try:
-            records.append((path, _read_record(path)))
-        except (KeyError, OSError, RuntimeError, ValueError):
+            record = _read_record(path)
+        except KeyError:  # A collected job disappeared between listing and opening.
             continue
+        except RuntimeError as exc:
+            raise RuntimeError(f"后台作业索引不可确认：{path.stem}") from exc
+        records.append((path, record))
     return records
 
 

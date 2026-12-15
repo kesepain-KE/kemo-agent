@@ -183,8 +183,8 @@ def test_compaction_retires_reasoning_with_its_tool_round(scenario):
         summary = f"private-reasoning-{i}"
         state = ProviderState(kind="opaque", provider="fixture", model=config["provider"]["model"],
                               data=f"opaque-step-{i}")
-        return [ReasoningItem(id="rs_reused", summary=summary, provider_state=state),
-                *round_output(i, 2350 if i == 4 else 85)]
+        return [ReasoningItem(id="rs_reused", content=f"tool-reason-{i}", summary=summary, provider_state=state),
+                *round_output(i, 300 if i <= 4 else 25)]
 
     provider = SmallProvider(store, [*(turn(i) for i in range(1, 9)), OUTPUT])
     assert run_child(scenario, provider).data == OUTPUT
@@ -193,7 +193,7 @@ def test_compaction_retires_reasoning_with_its_tool_round(scenario):
     after, raw_after = provider.after
     assert before.view_epoch == 0 and after.view_epoch == 1
     assert raw_before == raw_after
-    assert [card.view_kind for card in after.cards] == ["user_text", "summary", "tool_call", "tool_result"]
+    assert [card.view_kind for card in after.cards] == ["user_text", "summary", "agent_text", "tool_call", "tool_result"]
 
     counts = []
     for request in provider.business:
@@ -209,14 +209,15 @@ def test_compaction_retires_reasoning_with_its_tool_round(scenario):
         assert states == [f"opaque-step-{i}" for i in ids]
         messages = kemo_request_to_chat(request, deepseek=True).messages
         assert [msg["reasoning_content"] for msg in messages if msg.get("tool_calls")] == [
-            f"private-reasoning-{i}" for i in ids
+            f"tool-reason-{i}" for i in ids
         ]
         counts.append(len(reasoning))
     assert counts == [0, 1, 2, 3, 1, 2, 3, 4, 5]
     compacted = provider.business[4].input
     at = next(i for i, item in enumerate(compacted) if isinstance(item, ReasoningItem))
-    assert isinstance(compacted[at + 1], ToolCallItem)
-    assert compacted[at + 1].arguments == {"value": "effect-4"}
+    assert isinstance(compacted[at + 1], MessageItem)
+    assert isinstance(compacted[at + 2], ToolCallItem)
+    assert compacted[at + 2].arguments == {"value": "effect-4"}
     for marker in ("private-reasoning-", "opaque-step-"):
         assert all(marker not in request.model_dump_json() for request in provider.summaries)
         assert all(marker not in card[4] for card in raw_rows(store))
@@ -452,3 +453,14 @@ def test_compacted_child_resumes_in_the_same_store_with_new_model_calibration(sc
         assert (root / "effects.txt").read_text().splitlines() == ["effect-1"]
     finally:
         scheduler.close(wait=True, cancel_pending=True)
+
+
+def test_reasoning_without_public_answer_is_not_a_success_or_schema_error(scenario):
+    _, _, store = scenario
+    provider = SmallProvider(store, [[ReasoningItem(id="rs_only", content="PRIVATE_ONLY"),
+                                     MessageItem.text("assistant", "  ")]])
+    with pytest.raises(AgentProviderError) as exc:
+        run_child(scenario, provider)
+    assert exc.value.code == "missing_final_answer"
+    assert "PRIVATE_ONLY" not in str(exc.value)
+    assert len(provider.business) == 1

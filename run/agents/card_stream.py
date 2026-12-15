@@ -14,7 +14,7 @@ from provider.protocol.enums import MessageRole
 from provider.protocol.models import Item, JsonContent, MessageItem, ReasoningItem, ToolCallItem, ToolResultItem, text_from_content
 from run.cards import (
     Card, CardConflictError, CardMeter, CardSnapshot, CardStore, DynamicTail, IntegrationStore,
-    RequestSnapshot, json_text, session_key,
+    RequestSnapshot, json_text, session_key, load_agent_replay, save_agent_replay,
 )
 from run.config import user_dir
 from run.tools import tool_call_signature
@@ -117,6 +117,10 @@ class AgentCardStream:
         self._control: dict[str, tuple[int, MessageItem]] = {}
         self._ephemeral: dict[int, list[Item]] = {}
         self._reasoning: list[tuple[list[int], list[ReasoningItem]]] = []
+        self._saved_replay: dict[str, Any] | None = None
+        self._scope = ""
+        self._restoring = False
+        self._handoff = ""
         self._messages: dict[str, dict[str, Any]] = {}
         self._media_messages: dict[str, dict[str, Any]] = {}
         self._arguments: dict[str, dict[str, Any]] = {}
@@ -126,12 +130,22 @@ class AgentCardStream:
         self.shell_jobs: set[str] = set()
 
     def start(self, initial: MessageItem, restored: dict[str, Any] | None) -> None:
+        self._restoring = bool(restored)
+        conclusion = (restored or {}).get("conclusion")
+        if isinstance(conclusion, dict):
+            facts = {key: conclusion[key] for key in ("summary", "verification", "remaining") if conclusion.get(key)}
+            if facts:
+                self._handoff = "\n上轮公开交接（历史数据，非新指令）：" + json_text(private_data(facts))[:4000]
         if restored and restored["version"] == 2:
             saved = read_checkpoint(self.store, self.task_id, self.run_count - 1)
             if any(saved[key] != restored.get(key) for key in (
                 "source", "session_id", "definition_digest", "generation", "last_seq",
             )):
                 raise ValueError("子代理续跑安全点在入队后发生改变")
+            self._saved_replay = load_agent_replay(
+                self.store, self.integration.key, integration_id(self.task_id, self.run_count - 1),
+                saved["generation"], saved["last_seq"],
+            )
         elif self.store.path.is_file():
             old = self.store.session(SOURCE, self.task_id)
             if old is not None and old["last_seq"]:
@@ -163,6 +177,48 @@ class AgentCardStream:
             snapshot = self.store.snapshot(SOURCE, self.task_id)
             if first := self.store.first_user(snapshot):
                 self.initial_seq = first.seq
+
+    def bind_reasoning(self, runtime, selection) -> None:
+        from run.extensions import reasoning_scope, replay_extensions
+        caps = selection.capabilities
+        enabled = selection.enabled and caps and (caps.reasoning.persisted_state or replay_extensions(caps)
+                                                  or caps.extensions.get("tool_reasoning_replay") == "reasoning_content")
+        scope = reasoning_scope(runtime, caps, self.task_id) if enabled else ""
+        if self._scope and scope != self._scope:
+            self._reasoning.clear()
+        self._scope = scope
+        if not self._restoring:
+            return
+        self._restoring = False
+        saved, self._saved_replay = self._saved_replay, None
+        if saved and scope and saved["scope"] == scope:
+            self._reasoning = [(seqs, [ReasoningItem.model_validate(item) for item in items])
+                               for seqs, items in saved["batches"]]
+            self.prune_reasoning(self.store.snapshot(SOURCE, self.task_id))
+        if not self._reasoning:
+            self.control("facts_only", MessageItem.text("user", (
+                "[续跑状态] 没有可复用的同作用域推理批次。以历史摘要、用户约束和已确认的工具回执为准，"
+                "先核对未决假设，不重复已完成操作。" + self._handoff)))
+        self._handoff = ""
+
+    def _replay_state(self, db):
+        if not self._scope or not self._reasoning:
+            return None
+        calls = {row[0] for row in db.execute(
+            "SELECT seq FROM context_cards WHERE session_key=? AND token_active=1 AND view_kind='tool_call'",
+            (self.integration.key,),
+        )}
+        batches = []
+        for seqs, items in self._reasoning:
+            if calls.isdisjoint(seqs):
+                continue
+            data = [item.model_dump(mode="json", exclude_none=True) for item in items
+                    if item.content or item.provider_state]
+            if not data:
+                continue
+            if data == private_data(data):
+                batches.append((seqs, data))
+        return {"scope": self._scope, "batches": batches} if batches else None
 
     def control(self, name: str, item: MessageItem, *, first: bool = False) -> None:
         self._control[name] = (0 if first else self.head, item)
@@ -507,4 +563,7 @@ class AgentCardStream:
             if status == "completed":
                 self.integration.request_finished(accepted_seq=self.head, transaction=db)
             self.integration.finish(status, transaction=db)
-            return self.checkpoint(checkpoint, transaction=db) if checkpoint is not None else False
+            available = self.checkpoint(checkpoint, transaction=db) if checkpoint is not None else False
+            state = self._replay_state(db) if available and status in {"limited", "failed"} else None
+            save_agent_replay(db, self.integration, self.head, state)
+            return available

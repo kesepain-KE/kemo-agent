@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import sqlite3
@@ -105,6 +106,7 @@ class LogStore:
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
+        connection = None
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             database_existed = self.path.is_file()
@@ -217,18 +219,16 @@ class LogStore:
                     try:
                         self.path.parent.chmod(0o700)
                         self.path.chmod(0o600)
-                    except OSError:
-                        pass
+                    except OSError as error:
+                        logging.getLogger(__name__).warning("Log storage permissions unchanged (%s)", type(error).__name__)
                     _READY_PATHS.add(ready_key)
                 yield connection
                 connection.commit()
         except (OSError, sqlite3.Error) as exc:
             raise LogStoreError(f"日志数据库不可用：{exc}") from exc
         finally:
-            try:
-                connection.close()  # type: ignore[union-attr]
-            except (UnboundLocalError, AttributeError):
-                pass
+            if connection is not None:
+                connection.close()
 
     def _prune(self, connection: sqlite3.Connection) -> int:
         retention_days = self.retention_days

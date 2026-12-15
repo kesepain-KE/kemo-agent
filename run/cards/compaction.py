@@ -42,7 +42,7 @@ def select_batch(
     max_history_tokens: int | None = None, soft_history_tokens: int | None = None,
     target_tokens: int | None = None,
     meter: CardMeter | None = None, first_user: Card | None = None, retain_after_seq: int = 0,
-    advance_checkpoint: bool = False,
+    advance_checkpoint: bool = False, full_history: bool = False,
 ) -> CompactionBatch:
     if not 0 < ratio < 1:
         raise ValueError("token_compression_ratio must be strictly between zero and one")
@@ -93,7 +93,10 @@ def select_batch(
     ends = {(card.integration_id, card.tool_call_id): i for i, card in enumerate(cards)
             if card.view_kind == "tool_result"}
     paired_through = [-1]
-    for card in cards:
+    for index, card in enumerate(cards):
+        if index and card.view_kind == "tool_call" and cards[index - 1].view_kind == "agent_text" and (
+                cards[index - 1].integration_id == card.integration_id):
+            paired_through[-1] = max(paired_through[-1], index)
         end = ends.get((card.integration_id, card.tool_call_id), -1) if card.view_kind == "tool_call" else -1
         paired_through.append(max(paired_through[-1], end))
     while paired_through[desired] >= desired:
@@ -103,6 +106,8 @@ def select_batch(
          if cards[i].view_kind == "tool_call" and ends.get((cards[i].integration_id, cards[i].tool_call_id), -1) > i),
         -1,
     )
+    while last_pair > 0 and paired_through[last_pair] >= last_pair:
+        last_pair -= 1
     # Preserving two recent turns, including the current one, takes precedence
     # over hitting the exact ratio as long as the protected tail fits.
     turns = sorted((*closed, *starts.values()))
@@ -112,7 +117,8 @@ def select_batch(
     ]
 
     fallback = None
-    for cutoff in dict.fromkeys((*recent_cutoffs, desired, len(cards))):
+    cutoffs = (len(cards),) if full_history else (*recent_cutoffs, desired, len(cards))
+    for cutoff in dict.fromkeys(cutoffs):
         prefix = cards[:cutoff]
         # A deferred Auto recheck needs new history, not a rewrite of the existing summary.
         if advance_checkpoint and prefix[-1].view_kind == "summary":
@@ -217,6 +223,7 @@ def compact(
 def compact_batch(
     store: CardStore, batch: CompactionBatch, *, summarize: Callable[[CompactionBatch], Any],
     validate_snapshot: Callable[[CardSnapshot], None] | None = None,
+    retire_native: str = "",
 ) -> CompactionResult:
     minimum = store.meter.tokens("summary", batch.summary_payload({"checkpoint": "x"}))
     if batch.summary_limit < minimum:
@@ -227,7 +234,7 @@ def compact_batch(
     try:
         validate_summary(value)
         # Full-history target, including the untouched suffix, is checked in store.
-        after = store.replace_prefix(batch, value, validate_snapshot=validate_snapshot)
+        after = store.replace_prefix(batch, value, validate_snapshot=validate_snapshot, retire_native=retire_native)
     except ValueError as error:
         failure = CardCompactionError(str(error))
         failure.compression_usage = dict(getattr(candidate, "usage", {}) or {})

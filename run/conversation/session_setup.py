@@ -6,6 +6,23 @@ from types import SimpleNamespace
 from run.conversation.runtime_helpers import positive
 
 
+def restore_context_policy(settings, runtime, capabilities, input_limit, resumed_record):
+    from run.context import ContextPolicy
+
+    context_policy = ContextPolicy.from_settings(settings, input_limit)
+    context_model = [runtime["type"], runtime["model"],
+                     capabilities.provider_id if capabilities else "",
+                     capabilities.provider_model if capabilities else ""]
+    previous_window = (resumed_record or {}).get("context_window")
+    if previous_window and previous_window.get("context_policy"):
+        context_policy = ContextPolicy.resume(
+            previous_window, input_limit=input_limit,
+            model_changed=previous_window.get("runtime_model") != context_model,
+            recheck=(resumed_record or {}).get("context_recheck"),
+        )
+    return context_policy, context_model
+
+
 def prepare_session_runtime(request, *, root, user, source, session_id, integration_id,
                             resume_id, run_id, bind_owned_stop, provider_factory,
                             tool_registry_factory, cancel_event, usage_total, runtime_state):

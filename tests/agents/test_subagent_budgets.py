@@ -144,6 +144,7 @@ def test_execution_error_keeps_usage_but_does_not_gain_resume_authority(workspac
 
 
 @pytest.mark.parametrize("truncations", [1, 6])
+@pytest.mark.filterwarnings("error:Pydantic serializer warnings")
 @pytest.mark.parametrize("category", [None, "output_truncated"])
 def test_output_truncation_recovers_without_replaying_tools(
     workspace, monkeypatch, truncations, category,

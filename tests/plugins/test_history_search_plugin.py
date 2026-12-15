@@ -597,3 +597,26 @@ def test_anchored_tool_options_reject_invalid_types_and_limits(root, history_wit
     _, bodies = history_with_tools
     with pytest.raises(ValueError, match=field):
         search(root, action="read", anchor_card_id=bodies[0].card_id, **opts)
+
+
+def test_compacted_constraint_is_recoverable_without_disclosing_reasoning(root):
+    from run.cards import CompactionBatch, protocol_items
+
+    store = CardStore(root, "alice")
+    store.ensure_session("web", "s1")
+    original = "部署约束：只更新测试机，生产机保持不变。"
+    constraint = store.append("web", "s1", "run", "user_text", {"text": original}, level="guidance")
+    store.append("web", "s1", "run", "agent_text", {
+        "text": "核对记录 " * 1200, "reasoning": "PRIVATE_UNPUBLISHED",
+    }, level="interim")
+    before = store.snapshot("web", "s1")
+    batch = CompactionBatch(before, before.cards, before.history_tokens // 3)
+    after = store.replace_prefix(batch, {"checkpoint": "需核对部署约束。"})
+    wire = "".join(item.model_dump_json() for item in protocol_items(after.cards))
+    assert original not in wire and "history_search" in wire and "anchor_card_id" in wire
+    hit = search(root, "部署约束", match_mode="fulltext")["matches"][0]
+    assert hit["card_id"] == constraint.card_id
+    evidence = search(root, action="read", anchor_card_id=hit["card_id"])
+    assert evidence["messages"][0]["content"] == original
+    assert "PRIVATE_UNPUBLISHED" not in str(evidence)
+    assert store.snapshot("web", "s1") == after

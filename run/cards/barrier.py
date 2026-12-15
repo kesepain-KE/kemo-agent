@@ -56,7 +56,7 @@ def prepare_request(
     project: Callable[[RequestSnapshot], tuple[list[Item], int]] | None = None,
     check_cancel: Callable[[], None] | None = None,
     on_compaction_start: Callable[[dict[str, Any]], None] | None = None,
-    allow_compaction: bool = True,
+    allow_compaction: bool = True, retire_native: str = "",
 ) -> PreparedCardRequest:
     """Synchronous appends have already committed RAW and initial VIEW together.
 
@@ -143,7 +143,8 @@ def prepare_request(
                 while limit >= minimum:
                     batch = select_batch(history, ratio, max_history_tokens=limit, soft_history_tokens=soft,
                                          target_tokens=target, meter=store.meter, first_user=first,
-                                         retain_after_seq=retain_after_seq, advance_checkpoint=auto_rechecked)
+                                         retain_after_seq=retain_after_seq, advance_checkpoint=auto_rechecked,
+                                         full_history=bool(retire_native))
                     payload = batch.summary_payload(empty_summary)
                     floor = store.meter.tokens("summary", payload)
                     _, _, minimum_wire, _, _ = measure(replace(
@@ -165,7 +166,8 @@ def prepare_request(
                 if on_compaction_start is not None:
                     on_compaction_start({"history_tokens_before": history.history_tokens,
                                          "absorbed_cards": batch.absorbed_count})
-                result = compact_batch(store, batch, summarize=summarize, validate_snapshot=require_fit)
+                result = compact_batch(store, batch, summarize=summarize, validate_snapshot=require_fit,
+                                       retire_native=retire_native)
             except Exception as error:
                 from run.context import CompressionBudgetExhausted
                 from provider.retry import transient

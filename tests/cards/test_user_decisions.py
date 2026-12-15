@@ -120,7 +120,7 @@ def test_wait_releases_tool_worker_and_continues_with_the_actual_http_answer(roo
             assert len(requests) == 1 and not future.done()
             assert not any(thread.name.startswith("card-tool-") for thread in threading.enumerate())
             service = WebRunService(root)
-            client = TestClient(create_app(root=root, service=service), client=("127.0.0.1", 50000))
+            client = TestClient(create_app(root=root, service=service), base_url="http://localhost", client=("127.0.0.1", 50000))
             route = f"/api/users/alice/sessions/s1/decisions/{question['decision_id']}/answer"
             # Scope tampering and malformed answers never settle the question.
             assert client.post(route + "?source=app", json={"option_id": "pg"}).status_code == 404
@@ -317,7 +317,7 @@ def test_web_stop_closes_owned_questions_without_waiting_for_provider(root, mode
         )
 
     service = WebRunService(root, event_source=source)
-    client = TestClient(create_app(root=root, service=service), client=("127.0.0.1", 50000))
+    client = TestClient(create_app(root=root, service=service), base_url="http://localhost", client=("127.0.0.1", 50000))
     run_id = "run_decision_stop"
     stream = service.stream_chat("alice", "s1", "继续设计", cancel_event=cancel, run_id=run_id)
 

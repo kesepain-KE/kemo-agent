@@ -12,7 +12,7 @@ import pytest
 
 from plugins.subagent_dispatch.tool import run as dispatch
 from provider.protocol.enums import MessageRole, ResponseStatus
-from provider.protocol.models import Item, JsonContent, KemoResponse, MessageItem, ToolCallItem, ToolResultItem, Usage
+from provider.protocol.models import Item, JsonContent, KemoResponse, MessageItem, ReasoningItem, ToolCallItem, ToolResultItem, Usage
 from run.agents import (
     AgentQueueError, AgentRunError, AgentRunner, AgentScheduler, AgentTaskNotFoundError, AgentTimeoutError,
 )
@@ -172,7 +172,8 @@ def start(root, config, provider, *, timeout=.5, survival=1.5, legacy=True):
     return scheduler, coordinator, ownership, task_id
 
 
-def test_timeout_conclusions_then_same_task_resume_retimes_and_does_not_replay(workspace, monkeypatch):
+@pytest.mark.parametrize("change_route", [False, True])
+def test_timeout_conclusions_then_same_task_resume_retimes_and_does_not_replay(workspace, monkeypatch, change_route):
     from types import SimpleNamespace
     from run.agents import runner as runner_module
     from run.agents import model_loop
@@ -203,8 +204,18 @@ def test_timeout_conclusions_then_same_task_resume_retimes_and_does_not_replay(w
     monkeypatch.setattr("run.agents.budgets.time", clock_module)
     monkeypatch.setattr(model_loop, "execute_tool", execute_after_deadline_armed)
     partial = {**OUTPUT, "status": "partial", "summary": "已确认 first 完成", "remaining": ["second"]}
-    provider = Provider([[call(), call(value="second", index=2)], partial,
+    config["provider"]["base_url"] = "http://127.0.0.1:1/replay/" + root.name
+    marker = "private-continuation-reasoning"
+    provider = Provider([[ReasoningItem(id="rs_1", content=marker), call(), call(value="second", index=2)], partial,
                          [call(value="second", index=3)], OUTPUT])
+    provider.reasoning_supported = True
+    provider.reasoning_returns = ["none", "content", "auto"]
+    capabilities = provider.capabilities
+    def declared(model, **kwargs):
+        caps = capabilities(model, **kwargs)
+        caps.extensions["tool_reasoning_replay"] = "reasoning_content"
+        return caps
+    monkeypatch.setattr(provider, "capabilities", declared)
     scheduler, coordinator, ownership, task_id = start(root, config, provider)
     try:
         result = scheduler.wait(task_id, 5, source="web", session_id="scope")
@@ -220,6 +231,8 @@ def test_timeout_conclusions_then_same_task_resume_retimes_and_does_not_replay(w
         assert "超时收尾指令" in provider.requests[1].model_dump_json()
         assert not provider.requests[1].tools
         assert provider.requests[1].generation.max_output_tokens <= 4000
+        if change_route:
+            config["provider"]["base_url"] += "/other"
         assert scheduler.resume(task_id, source="web", session_id="scope", timeout=1,
                                 ownership=ownership, config=config) == task_id
         final = scheduler.wait(task_id, 5, source="web", session_id="scope")
@@ -238,6 +251,14 @@ def test_timeout_conclusions_then_same_task_resume_retimes_and_does_not_replay(w
             results = {i.call_id for i in request.input if isinstance(i, ToolResultItem)}
             assert calls == results
         ledger = coordinator.ledger.get(task_id, "web", "scope")
+        resumed = provider.requests[2].model_dump_json()
+        if change_route:
+            assert marker not in resumed and "上轮公开交接" in resumed and "已确认 first 完成" in resumed
+        else:
+            assert marker in resumed
+        assert marker not in str((message, snapshot, ledger, after))
+        with agent_store(root, "alice", task_id).db() as db:
+            assert not db.execute("SELECT 1 FROM card_native_checkpoints").fetchone()
         assert ledger["round_history"][0]["status"] == "timed_out"
         assert ledger["active_elapsed_ms"] >= 100
     finally:

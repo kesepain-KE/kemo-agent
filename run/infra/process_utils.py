@@ -253,6 +253,8 @@ def terminate_pid_tree(
             return False
         try:
             os.kill(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return False
     return True

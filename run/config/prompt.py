@@ -225,20 +225,19 @@ def _descriptor_section(
     pieces: list[str] = []
     files: list[str] = []
     offsets: list[int] = []
-    used = 0
+    notice = "以下为发现摘要；匹配当前任务时，先按来源路径读取完整说明，再使用已有获准工具执行。"
+    used = len(notice) + 2
     for descriptor in values:
-        piece = (
-            f"### {descriptor.title}\n"
-            f"来源（{descriptor.scope}）：`{descriptor.relative_path}`\n"
-            "以下为发现摘要；匹配当前任务时，先按来源路径读取完整说明，再使用已有获准工具执行。"
-        )
+        piece = f"### {descriptor.title}\n来源（{descriptor.scope}）：`{descriptor.relative_path}`"
         if descriptor.description:
             piece += f"\n{descriptor.description}"
-        offsets.append(used + (2 if pieces else 0))
+        offsets.append(used)
         pieces.append(piece)
         files.append(descriptor.relative_path)
-        used += len(piece) + (2 if len(pieces) > 1 else 0)
-    full_text = "\n\n".join(pieces)
+        used += len(piece) + 2
+    if not pieces:
+        return None
+    full_text = "\n\n".join([notice, *pieces])
     content, truncated = truncate_chars(full_text, max_chars)
     if not content:
         return None
@@ -320,10 +319,7 @@ def _global_subagent_registry_section(root: Path) -> PromptSection | None:
         root,
         name="global_subagent_registry",
         definitions=definitions,
-        introduction=(
-            "以下框架内置子代理可按注册条件调用。这里只提供注册摘要；"
-            "详细操作信息位于对应 trigger.md，调用前按需读取。"
-        ),
+        introduction="框架内置子代理注册摘要；按条件调用，详情按需查对应 trigger.md。",
     )
 
 
@@ -340,10 +336,7 @@ def _user_subagent_registry_section(root: Path, user: str) -> PromptSection | No
         root,
         name="user_subagent_registry",
         definitions=definitions,
-        introduction=(
-            "以下当前用户自建子代理可按注册条件调用。这里只提供注册摘要；"
-            "详细操作信息位于对应 trigger.md，调用前按需读取。"
-        ),
+        introduction="当前用户自建子代理注册摘要；按条件调用，详情按需查对应 trigger.md。",
     )
 
 
@@ -369,7 +362,7 @@ def _ordered_prompt_sections(
     padded = tuple(
         PromptSection(name=name, content="", mode="disabled")
         if name in disabled_names
-        else section_map.get(name, PromptSection(name=name, content="（无）"))
+        else section_map.get(name, PromptSection(name=name, content="", mode="empty"))
         for name in PROMPT_SECTION_ORDER
     )
     order = [section.name for section in padded]
@@ -383,7 +376,7 @@ def _render_prompt_sections(sections: Iterable[PromptSection]) -> str:
     return "\n\n".join(
         f"[{section.name}]\n{section.content}"
         for section in sections
-        if section.mode != "disabled"
+        if section.content and section.mode != "disabled"
     )
 
 

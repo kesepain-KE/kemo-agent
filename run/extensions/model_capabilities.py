@@ -189,6 +189,19 @@ def capability_cache_identity(runtime_provider: dict[str, Any]) -> tuple[str, st
     )
 
 
+def replay_extensions(capabilities: ModelCapabilities | None) -> dict[str, str]:
+    rule = capabilities.extensions.get("tool_reasoning_replay") if capabilities else None
+    return {"tool_reasoning_replay": rule} if isinstance(rule, str) and rule.startswith("reasoning_content:") else {}
+
+
+def reasoning_scope(runtime: dict[str, Any], capabilities: ModelCapabilities | None, owner: str) -> str:
+    identity = (*capability_cache_identity(runtime), runtime.get("model"), owner,
+                capabilities.provider_id if capabilities else None,
+                capabilities.provider_model if capabilities else None,
+                capabilities.extensions.get("tool_reasoning_replay") if capabilities else None)
+    return _secret_fingerprint(identity)
+
+
 def _cache_key(
     runtime_provider: dict[str, Any],
     model: str,

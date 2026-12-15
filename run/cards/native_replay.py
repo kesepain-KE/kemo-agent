@@ -110,3 +110,61 @@ def load_native_checkpoint(integration: IntegrationStore) -> NativeReplayCheckpo
                 raise CardConflictError("native_replay_checkpoint_integrity")
             result.append(payload)
         return NativeReplayCheckpoint(state, tuple(result))
+
+
+def save_agent_replay(db, integration: IntegrationStore, seq: int, state: dict[str, Any] | None) -> bool:
+    """Retire the previous segment only when its successor closes in the same transaction."""
+    row = integration._row(db)
+    db.execute("DELETE FROM card_native_checkpoints WHERE session_key=? AND generation=?",
+               (integration.key, row["generation"]))
+    if not state:
+        return False
+    text, digest, size = _encode({"agent_replay": state, "integration": integration.id,
+                                  "generation": row["generation"], "seq": seq})
+    if size > _MAX_BYTES:
+        return False
+    db.execute("INSERT INTO card_native_checkpoints VALUES(?,?,?,?,?,?)",
+               (integration.id, integration.key, row["generation"], seq, text, digest))
+    return True
+
+
+def load_agent_replay(store, key: str, integration_id: str, generation: str, seq: int) -> dict[str, Any] | None:
+    with store.db() as db:
+        row = db.execute("SELECT state_json,digest FROM card_native_checkpoints WHERE session_key=? "
+                         "AND integration_id=? AND generation=? AND accepted_seq=?",
+                         (key, integration_id, generation, seq)).fetchone()
+        if row is None:
+            return None
+        data = _decode(row[0], row[1])
+        if (data.get("integration"), data.get("generation"), data.get("seq")) != (integration_id, generation, seq):
+            raise CardConflictError("agent_replay_checkpoint_mismatch")
+        return data["agent_replay"]
+
+
+def switch_unstarted_native(integration: IntegrationStore) -> bool:
+    """An unacknowledged first response has no tool history to summarize."""
+    with integration.store.db(write=True) as db:
+        row = integration._row(db)
+        if row["acknowledged_seq"] or db.execute(
+            "SELECT 1 FROM card_native_checkpoints WHERE integration_id=? UNION ALL "
+            "SELECT 1 FROM context_cards WHERE session_key=? AND raw_kind!='user_text' LIMIT 1",
+            (integration.id, integration.key),
+        ).fetchone():
+            return False
+        retire_native_checkpoint(db, integration.key, row["generation"], integration.id, "")
+        return True
+
+
+def retire_native_checkpoint(db, key: str, generation: str, owner: str, summary_id: str) -> None:
+    transition = {"mode": "summary", "summary_card_id": summary_id} if summary_id else {"mode": "ordinary"}
+    changed = db.execute(
+        "UPDATE card_integrations SET record_json=json_set(record_json,'$.native_transition',json(?)) "
+        "WHERE integration_id=? AND session_key=? AND generation=? AND model_request_inflight=0 "
+        "AND response_closed=0 AND NOT EXISTS (SELECT 1 FROM card_tool_executions "
+        "WHERE integration_id=? AND execution_live=1)",
+        (json_text(transition), owner, key, generation, owner),
+    )
+    if changed.rowcount != 1:
+        raise CardConflictError("原生续接仍有未结束的执行或整合已变化")
+    db.execute("DELETE FROM card_native_checkpoints WHERE integration_id=? AND session_key=? AND generation=?",
+               (owner, key, generation))

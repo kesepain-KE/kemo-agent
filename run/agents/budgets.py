@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 
 from provider.protocol.enums import IncompleteReason, MessageRole, ResponseStatus
-from provider.protocol.models import KemoResponse, MessageItem
+from provider.protocol.models import KemoResponse, MessageItem, ReasoningItem
 from provider.retry import RetryCancelled, RetryManager
 from provider.token_usage import complete_usage
 from run.agents.contracts import AgentCancelledError, AgentProviderError, AgentRunError, AgentToolLimitError
@@ -31,9 +31,9 @@ def _summary_terminal_error(response):
 
 def validate_input_budget(context, system, tools, tail, *, provider, runtime, capabilities,
                           configured_limit, input_limit, usage, retry_state,
-                          force_compact=False, skip_preventative=False):
+                          force_compact=False, skip_preventative=False, reasoning=None):
     """Prepare the exact native request, with a read-only summary when needed."""
-    from run.cards import CardCapacityError, CardCompactionError, ProviderSummarizer, prepare_request
+    from run.cards import CardCapacityError, CardCompactionError, ProviderSummarizer, prepare_request, estimate_items_tokens
     from run.config import DEFAULT_COMPRESSION_TIMEOUT_SECONDS, DEFAULT_MAX_ACTIVE_CONTEXT_TOKENS
     from run.context import CompressionCancelledError
     from run.infra import merge_usage_dict
@@ -55,7 +55,8 @@ def validate_input_budget(context, system, tools, tail, *, provider, runtime, ca
         items = stream.request_items(replace(request, history=visible))
         items.extend(tail)
         limit_tool_result_items(items, tool_context)
-        return items, visible.history_tokens - stream.retry_input_tokens
+        extra = estimate_items_tokens([item for item in items if isinstance(item, ReasoningItem)])
+        return items, visible.history_tokens - stream.retry_input_tokens + extra
 
     def account(summary_usage):
         if not summary_usage or not summary_usage.get("provider_request_count"):
@@ -80,7 +81,7 @@ def validate_input_budget(context, system, tools, tail, *, provider, runtime, ca
             provider, config, model=runtime["model"], system_prompt=system,
             tools=tools, input_limit=input_limit, cancel_event=context.cancel_event,
             timeout=float(settings.get("compression_timeout_seconds", DEFAULT_COMPRESSION_TIMEOUT_SECONDS)),
-            meter=store.meter,
+            meter=store.meter, reasoning=reasoning,
             capabilities=capabilities, configured_token_limit=configured_limit,
             calibrate=store.calibrated_tokens, terminal_error=_summary_terminal_error,
             limit_results=lambda items: limit_tool_result_items(items, tool_context),

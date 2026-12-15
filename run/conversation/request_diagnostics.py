@@ -44,6 +44,9 @@ def provider_request_diagnostic(
     prefix = hashlib.sha256()
     prefix.update(_encoded({"system_prompt": request.system_prompt, "tools": wire.get("tools", [])}))
     inputs: list[dict[str, Any]] = []
+    missing_turns = 0
+    has_reasoning = False
+    previous = ""
     for index, item in enumerate(wire.get("input", [])):
         # These envelope fields are regenerated or enriched when history is
         # saved; they are not model text. Call IDs and actual content remain.
@@ -56,6 +59,16 @@ def provider_request_diagnostic(
         # flag failures. Providers derive their text from content, not this flag.
         if value.get("type") == "tool_result":
             value.pop("is_error", None)
+        kind = value.get("type")
+        if kind == "reasoning":
+            has_reasoning = True
+        elif kind == "tool_call":
+            if previous != "tool_call" and not has_reasoning:
+                missing_turns += 1
+            has_reasoning = False
+        elif kind != "message" or value.get("role") != "assistant" or previous == "message":
+            has_reasoning = False
+        previous = kind
         encoded = _encoded(value)
         prefix.update(len(encoded).to_bytes(8, "big"))
         prefix.update(encoded)
@@ -69,6 +82,10 @@ def provider_request_diagnostic(
     return {
         "schema_version": 1,
         "scope": "agent_before_provider_mapping",
+        "tool_turns_missing_reasoning": missing_turns,
+        "reasoning_items": sum(item["type"] == "reasoning" for item in inputs),
+        "reasoning_bytes": sum(item["bytes"] for item in inputs if item["type"] == "reasoning"),
+        "native_replay_used": "kemo_context_fidelity" in request.extensions,
         "request_id": request.request_id,
         "iteration": iteration,
         "attempt": attempt,
@@ -103,7 +120,9 @@ def build_conversation_request(*, runtime, system_prompt, items, tools, max_outp
                                capabilities: ModelCapabilities | None,
                                user, source, session_id, run_id, integration_id, snapshot_id,
                                iteration):
+    from run.extensions import replay_extensions
     return KemoRequest.create(
+        extensions=replay_extensions(capabilities) if reasoning_enabled else {},
         model=runtime["model"], system_prompt=system_prompt, input=items, tools=tools,
         stream=stream,
         parallel_tool_calls=capabilities is None or capabilities.tools.parallel_calls,

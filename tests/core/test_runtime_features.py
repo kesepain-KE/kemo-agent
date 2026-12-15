@@ -1333,7 +1333,7 @@ def run(*, context):
         committed = require_present(session_history(root, 'alice', 'cli', 'native-provider-state')).refresh()
         self.assertNotIn('provider_state', json.dumps(committed.integrations, ensure_ascii=False))
 
-    def test_stream_tool_continuation_preserves_reasoning_content(self) -> None:
+    def test_generic_stream_without_replay_contract_omits_reasoning_content(self) -> None:
         _, root = self.make_root(stream=True)
         self.write_tool(root / "plugins", "lookup", "plugin")
         provider = ScriptedProvider(
@@ -3226,8 +3226,8 @@ def run(*, context):
                 ChatResponse(
                     text="",
                     tool_calls=[
-                        ToolCall("1", "web_search", {"value": "x"}),
-                        ToolCall("2", "web_search", {"value": "x"}),
+                        ToolCall("callid_first", "web_search", {"value": "x"}),
+                        ToolCall("callid_duplicate", "web_search", {"value": "x"}),
                     ],
                     usage=Usage(),
                 ),
@@ -3244,10 +3244,15 @@ def run(*, context):
                 provider_factory=lambda _: provider,
             )
         window = require_present(session_history(root, 'alice', 'cli', 'dup')).refresh()
-        calls = window.tools
         self.assertEqual(mocked_execute.call_count, 1)
-        self.assertEqual(calls[1]["status"], "duplicate_blocked")
-        self.assertFalse(calls[1]["result"]["ok"])
+        terminal = [call for call in window.tools if call["status"] != "running"]
+        self.assertEqual(len(terminal), 2)
+        calls = {call["id"]: call for call in terminal}
+        self.assertEqual(set(calls), {"callid_first", "callid_duplicate"})
+        self.assertEqual(calls["callid_first"]["status"], "completed")
+        self.assertTrue(calls["callid_first"]["result"]["ok"])
+        self.assertEqual(calls["callid_duplicate"]["status"], "duplicate_blocked")
+        self.assertFalse(calls["callid_duplicate"]["result"]["ok"])
 
     def test_file_live_read_is_executed_again_in_the_same_run(self) -> None:
         _, root = self.make_root()

@@ -86,3 +86,31 @@ def test_delete_purges_private_checkpoint_without_removing_legacy_raw(tmp_path):
         assert db.execute("SELECT count(*) FROM card_reasoning_batches").fetchone()[0] == 0
         assert db.execute("SELECT count(*) FROM card_native_checkpoints").fetchone()[0] == 0
         assert db.execute("SELECT count(*) FROM context_cards").fetchone()[0] == 1
+
+
+def test_native_transition_commits_with_summary_or_rolls_back_together(tmp_path):
+    from run.cards.compaction import select_batch
+    from tests.cards.test_store import summary
+
+    store, integration = setup_native(tmp_path)
+    working = NativeFidelity(integration.id)
+    working.request_extensions(RequestSnapshot(store.snapshot("web", "native"), "fixed", DynamicTail(), "[]"))
+    integration.request_started()
+    working.accept_and_checkpoint(integration, response(), accepted_seq=1, continuation_required=True)
+    store.append("web", "native", integration.id, "agent_text", {"text": "evidence " * 2000}, level="interim")
+    before = store.snapshot("web", "native")
+    raw = [card.raw_payload for card in store.raw_page("web", "native")]
+    checkpoint = load_native_checkpoint(integration)
+    assert checkpoint is not None
+    batch = select_batch(before, full_history=True)
+
+    def cancel():
+        raise RuntimeError("cancelled")
+
+    with pytest.raises(RuntimeError, match="cancelled"):
+        store.replace_prefix(batch, summary(), retire_native=integration.id, before_commit=cancel)
+    assert store.snapshot("web", "native") == before
+    assert load_native_checkpoint(integration) == checkpoint
+    store.replace_prefix(batch, summary(), retire_native=integration.id)
+    assert load_native_checkpoint(integration) is None
+    assert [card.raw_payload for card in store.raw_page("web", "native")] == raw

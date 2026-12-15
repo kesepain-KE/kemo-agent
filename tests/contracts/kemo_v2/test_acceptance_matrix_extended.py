@@ -162,7 +162,7 @@ def test_r11_resume_cursor_uses_local_anchor_and_rejects_other_response() -> Non
     )
     assert guard.accept(event)
     with pytest.raises(ValidationError):
-        ProviderStreamEvent.model_validate(event.model_dump() | {"previous_sequence": 1})
+        ProviderStreamEvent.model_validate(event.model_dump(mode="json") | {"previous_sequence": 1})
     with pytest.raises(StreamProtocolError):
         guard.accept(event.model_copy(update={"event_id": "evt_other", "response_id": "resp_other"}))
 

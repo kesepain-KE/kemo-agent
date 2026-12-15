@@ -62,7 +62,7 @@ def test_auto_threshold_applies_in_the_same_run_and_refresh_uses_it(root, run_cl
     mailbox = GuidanceMailbox()
     observations, windows, order = [], [], []
     service = WebRunService(root)
-    client = TestClient(create_app(root=root, service=service), client=("127.0.0.1", 50000))
+    client = TestClient(create_app(root=root, service=service), base_url="http://localhost", client=("127.0.0.1", 50000))
 
     class Provider(AutoProvider):
         def create(self, request):
@@ -153,7 +153,7 @@ def test_auto_rechecks_before_hard_capacity_and_rearms_in_the_same_run(root, run
     windows, rechecks = [], []
     tail = {"state": " state" * 14_200}
     monkeypatch.setattr("run.conversation.main_orchestration.read_dynamic_tail", lambda *args, **kwargs: dict(tail))
-    client = TestClient(create_app(root=root), client=("127.0.0.1", 50000))
+    client = TestClient(create_app(root=root), base_url="http://localhost", client=("127.0.0.1", 50000))
 
     class Provider(AutoProvider):
         input_limit = 16_000

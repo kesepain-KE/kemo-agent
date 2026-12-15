@@ -18,7 +18,6 @@ IGNORED_PARTS = {
 COHESIVE_LONG_MODULES = {
     "expand/global/kemo_bridge/start_expand.py": "single Kemo Bridge control dispatcher and panel entry",
     "expand/global/kemo_gateway_status/gateway_status.py": "single gateway status collection and rendering domain",
-    "provider/adapters/compat.py": "single provider compatibility conversion layer",
     "provider/protocol/models.py": "provider protocol data declarations without orchestration",
     "web/frontend/src/components/AppShell.tsx": "application-shell composition root; run registry is extracted to a dedicated hook",
     "web/frontend/src/types/api.ts": "API declaration surface; executable implementations live elsewhere",

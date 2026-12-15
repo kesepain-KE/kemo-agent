@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import sqlite3
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from types import SimpleNamespace
@@ -353,3 +354,40 @@ def test_parallel_storage_does_not_relax_hardlink_guards(tmp_path, suffix):
     with pytest.raises(ValueError, match="不能是链接"):
         with ledger.db():
             pass
+
+
+def test_legacy_ledger_migrates_once_and_refuses_newer_versions(tmp_path):
+    from contextlib import closing
+    from run.infra import SchemaMigrationError
+
+    (tmp_path / "users/alice/runtime").mkdir(parents=True)
+    ledger = TaskLedger(tmp_path, "alice")
+    with closing(sqlite3.connect(ledger.path)) as db, db:
+        db.execute("CREATE TABLE agent_tasks(id TEXT PRIMARY KEY, parent TEXT, source TEXT, session TEXT, updated TEXT, record TEXT)")
+        ledger.put(db, {"id": "existing", "updated_at": "now", "source": "web", "session_id": "s", "status": "completed"})
+    existing = ledger.peek("existing", "web", "s")
+    assert existing is not None and existing["status"] == "completed"
+    for _ in range(2):
+        with ledger.db() as db:
+            assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+    backup, = list(ledger.path.parent.glob("*.bak.v0.*"))
+    with closing(sqlite3.connect(backup)) as db:
+        assert db.execute("SELECT id FROM agent_tasks").fetchone()[0] == "existing"
+    with closing(sqlite3.connect(ledger.path)) as db:
+        db.execute("PRAGMA user_version=2")
+    with pytest.raises(SchemaMigrationError):
+        ledger.records()
+
+
+def test_damaged_ledger_is_not_marked_migrated(tmp_path):
+    from contextlib import closing
+    from run.infra import SchemaMigrationError
+
+    (tmp_path / "users/alice/runtime").mkdir(parents=True)
+    ledger = TaskLedger(tmp_path, "alice")
+    with closing(sqlite3.connect(ledger.path)) as db, db:
+        db.execute("CREATE TABLE agent_tasks(id TEXT PRIMARY KEY, parent TEXT, source TEXT, session TEXT, updated TEXT)")
+    with pytest.raises(SchemaMigrationError, match="缺少必要字段"), ledger.db():
+        pass
+    with closing(sqlite3.connect(ledger.path)) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 0

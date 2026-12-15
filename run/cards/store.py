@@ -176,6 +176,7 @@ class CardStore:
         self, batch: CompactionBatch, summary: dict[str, Any], *,
         before_commit: Callable[[], None] | None = None,
         validate_snapshot: Callable[[CardSnapshot], None] | None = None,
+        retire_native: str = "",
     ) -> CardSnapshot:
         """CAS only the selected prefix; newly appended suffix events remain valid."""
         validate_summary(summary)
@@ -245,6 +246,11 @@ class CardStore:
             )
             if validate_snapshot is not None:
                 validate_snapshot(after)
+            if retire_native:
+                from run.cards.native_replay import retire_native_checkpoint
+                if batch.host.seq != state["last_seq"]:
+                    raise CardConflictError("切换摘要模式期间历史已更新")
+                retire_native_checkpoint(db, key, state["generation"], retire_native, host.card_id)
             if before_commit is not None:
                 before_commit()  # Also lets tests prove multi-row rollback.
         return after

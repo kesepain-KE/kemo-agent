@@ -35,7 +35,7 @@ def _data_message(card: Card, label: str, payload: Any) -> MessageItem:
 
 def protocol_items(
     cards: tuple[Card, ...], *, model: str = "", historical_tools: bool = False,
-    native_items: bool = False,
+    native_items: bool = False, reasoning_scope: str = "",
     transient_after: Mapping[int, Sequence[Item]] | None = None,
 ) -> list[Item]:
     """Native event order is authoritative, including pending/interleaved tools.
@@ -49,7 +49,11 @@ def protocol_items(
     output: list[Item] = list(transient_after.get(0, ()))
     calls: dict[str, dict[str, Any]] = {}
     completed: set[str] = set()
-    for card in cards:
+    settled = {
+        _call_id(card) for card in cards if card.view_kind == "tool_result"
+        and (card.view_payload or {}).get("execution", {}).get("execution_live") is False
+    } if reasoning_scope else set()
+    for pos, card in enumerate(cards):
         payload = card.view_payload or {}
         if card.view_kind == "summary":
             output.append(MessageItem.text("user", continuation_checkpoint_text(payload), item_id=_item_id(card)))
@@ -57,8 +61,17 @@ def protocol_items(
             role = "user" if card.view_kind == "user_text" else "assistant"
             if role == "assistant" and model:
                 from datetime import datetime, timezone
+                replay = (reasoning_scope and payload.get("reasoning_scope") == reasoning_scope
+                          and payload.get("provider_model") == model and pos + 1 < len(cards)
+                          and cards[pos + 1].view_kind == "tool_call"
+                          and cards[pos + 1].integration_id == card.integration_id)
                 for index, state in enumerate(payload.get("provider_state") or []):
                     opaque = state.get("provider_state") if isinstance(state, dict) else None
+                    if replay and opaque is None and isinstance(state, dict) and state.get("type") == "reasoning":
+                        text = state.get("content")
+                        if isinstance(text, str) and text:
+                            output.append(ReasoningItem(id=_item_id(card, f"rs_{index}"), content=text))
+                        continue
                     if not isinstance(opaque, dict) or (opaque.get("model") or payload.get("provider_model")) != model:
                         continue
                     try:
@@ -71,8 +84,6 @@ def protocol_items(
                     # state. Drop only the optional opaque state, never history.
                     if expires is None or (expires.tzinfo is not None and expires > datetime.now(timezone.utc)):
                         output.append(item)
-                # Only opaque/signed state is projected. Never echo RAW thinking
-                # as historical assistant reasoning or manufactured instructions.
             content = user_content(payload) if role == "user" else payload.get("content")
             if isinstance(content, list) and (content or native_items and payload.get("refusal")):
                 output.append(MessageItem.model_validate({
@@ -99,6 +110,8 @@ def protocol_items(
         elif card.view_kind == "tool_result":
             identity = _call_id(card)
             execution = payload.get("execution", {})
+            if execution.get("execution_live") and identity in settled:
+                continue
             original = payload.get("original_call") or {}
             if original.get("arguments_omitted"):
                 original = card.raw_payload.get("original_call") or {}
@@ -164,13 +177,13 @@ class RequestSnapshot:
         ]).encode()).hexdigest()
 
     def items(
-        self, *, native_items: bool = False,
+        self, *, native_items: bool = False, reasoning_scope: str = "",
         transient_after: Mapping[int, Sequence[Item]] | None = None,
     ) -> list[Item]:
         from provider.adapters.image_content import message_item_type
         virtual = [message_item_type(self.transport).model_validate(item)
                    for item in json.loads(self.virtual_items_json)]
         history = protocol_items(self.history.cards, model=self.model,
-                                 native_items=native_items,
+                                 native_items=native_items, reasoning_scope=reasoning_scope,
                                  transient_after=transient_after)
         return [*history, *virtual, *self.dynamic_tail.items()]

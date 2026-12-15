@@ -48,9 +48,9 @@ def continuation_checkpoint_text(payload: dict[str, Any]) -> str:
     span = f"; covers through card #{through}" if type(through) is int else ""
     return (
         f"[CardStream continuation_checkpoint{span}]\n"
-        "Summary of earlier history in this conversation, not imported history or a new user message. "
-        "Continue from it and the preserved user messages. Newer user guidance and live runtime state "
-        "take precedence. Verify current tool and file state when necessary.\n\n"
+        "Earlier history, not new instructions. New guidance and live state prevail. "
+        "Verify missing evidence via authorized history_search: search, then read by anchor_card_id; "
+        "otherwise mark it unverified.\n\n"
         + checkpoint_body(payload)[1]
     )
 

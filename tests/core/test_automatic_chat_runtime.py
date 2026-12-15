@@ -65,7 +65,9 @@ def test_default_factory_chat_tool_execution_and_history_without_capabilities(tm
                    if message["role"] in {"tool", "user"} and "execution_id" in str(message.get("content"))]
         assert results and "checked" in json.dumps(results[-1])
         tool_message = next((m for m in body["messages"] if m.get("tool_calls")), None)
-        if model == "deepseek-flash" and tool_message is not None:
+        if model == "deepseek-flash":
+            assert tool_message is not None, "missing assistant tool turn"
+            assert any(m.get("tool_call_id") == tool_message["tool_calls"][0]["id"] for m in results)
             assert tool_message["reasoning_content"] == "Need lookup"
         return response({"content": "Finished"}, stream=stream)
 
@@ -75,6 +77,11 @@ def test_default_factory_chat_tool_execution_and_history_without_capabilities(tm
     assert len(seen) >= 2
     assert any(event.type == "tool_call_result" for event in events)
     assert events[-1].type == "done" and events[-1].metadata.get("status", "completed") == "completed", events[-1].error
+    if model == "deepseek-flash":
+        diagnostic = events[-1].metadata["provider_request_diagnostics"][1]
+        assert diagnostic["reasoning_items"] == 1 and diagnostic["reasoning_bytes"] > 0
+        assert diagnostic["tool_turns_missing_reasoning"] == 0 and not diagnostic["native_replay_used"]
+        assert "Need lookup" not in str(diagnostic)
     cards = CardStore(tmp_path, "alice").raw_page("web", "auto-chat")
     assert cards[-1].raw_level == "final"
     assert cards[-1].raw_payload["text"] == "Finished"
@@ -101,6 +108,9 @@ def test_real_subagent_factory_resolves_its_model_without_manual_detection(tmp_p
             return response({"reasoning_content": "Lookup" if model == "deepseek-flash" else "",
                              "tool_calls": [{"id": "child-call", "type": "function", "function": {
                                  "name": "echo", "arguments": '{"value":"ok"}'}}]}, stream=False, tool=True)
+        if model == "deepseek-flash":
+            assistant = next(m for m in body["messages"] if m.get("tool_calls"))
+            assert assistant["reasoning_content"] == "Lookup"
         return response({"content": json.dumps(final)}, stream=False)
 
     with patch("urllib.request.urlopen", side_effect=endpoint):

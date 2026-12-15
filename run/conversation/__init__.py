@@ -2,6 +2,7 @@
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
+    from .credentials import CredentialInputError as CredentialInputError, check_conversation_text as check_conversation_text
     from run.infra import EngineError as EngineError
     from run.conversation.guidance import HandoffAction as HandoffAction
     from run.conversation.provider_events import (
@@ -28,6 +29,7 @@ def __getattr__(name: str) -> Any:
     if name in {"TodoError", "session_todo"}:
         return getattr(import_module(".todo", __name__), name)
     for module_name in (
+        "credentials",
         "request_input",
         "guidance",
         "guidance_runtime",

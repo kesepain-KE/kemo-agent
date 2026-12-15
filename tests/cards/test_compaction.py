@@ -432,3 +432,43 @@ def test_summary_tool_output_is_never_executed_or_committed(store):
     with pytest.raises(CardCompactionError, match="只读"):
         compact(store, "web", "s1", summarize=summarize)
     assert store.snapshot("web", "s1") == before
+
+
+def test_summary_uses_only_scoped_tool_reasoning_and_keeps_fragments_private(store):
+    from provider.protocol.models import ReasoningItem
+
+    marker = "PRIVATE_TOOL_TRACE"
+    store.append("web", "s1", "i", "agent_text", {
+        "text": "verified " * 2200, "provider_model": "same", "reasoning_scope": "scope-a",
+        "provider_state": [{"type": "reasoning", "content": marker},
+                           {"type": "reasoning", "summary": "NOT_ORIGINAL"}],
+    }, level="interim")
+    original = {"name": "echo", "arguments": {"value": "A"}}
+    store.append("web", "s1", "i", "tool_call", original, tool_call_id="callid_a")
+    store.append("web", "s1", "i", "tool_result", {
+        "original_call": original, "execution": {"status": "completed", "execution_live": False},
+        "execution_id": "exec_a", "result": {"value": "A"},
+    }, tool_call_id="callid_a")
+    batch = select_batch(store.snapshot("web", "s1"), full_history=True)
+    for model, scope in (("same", "scope-b"), ("other", "scope-a"), ("same", "")):
+        assert not any(isinstance(item, ReasoningItem) for item in protocol_items(
+            batch.cards, model=model, reasoning_scope=scope))
+    requests = []
+
+    class Provider:
+        def create(self, request):
+            requests.append(request)
+            return KemoResponse(request_id=request.request_id, model=request.model, status=ResponseStatus.COMPLETED,
+                                output=[MessageItem.text("assistant", "## Completed & Key Decisions\nA verified")])
+
+    for limit in (12000, 1200):
+        requests.clear()
+        ProviderSummarizer(Provider(), {}, model="same", system_prompt="", input_limit=limit,
+                           replay_scope="scope-a", reasoning={"enabled": True, "effort": "high"})(batch)
+        assert all(req.reasoning.enabled and req.tool_choice.mode == "none" for req in requests)
+        if limit == 12000:
+            assert len(requests) == 1
+            assert [item.content for item in requests[0].input if isinstance(item, ReasoningItem)] == [marker]
+        else:
+            assert len(requests) > 1
+            assert all(marker not in req.model_dump_json() for req in requests)

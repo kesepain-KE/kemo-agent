@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from provider.protocol.diagnostics import redact_diagnostic_text
+from run.infra import SchemaMigrationError, enable_wal, schema_migration
 from run.config import user_dir, _contains_reparse_point
 from run.agents.public_trace import public_tool_data
 
@@ -206,13 +207,22 @@ class TaskLedger:
         db = sqlite3.connect(path, uri=read_only, timeout=5)
         db.row_factory = sqlite3.Row
         try:
-            if not read_only:
-                db.execute("PRAGMA journal_mode=WAL")
-                db.execute("""CREATE TABLE IF NOT EXISTS agent_tasks(
-                    id TEXT PRIMARY KEY, parent TEXT NOT NULL, source TEXT NOT NULL,
-                    session TEXT NOT NULL, updated TEXT NOT NULL, record TEXT NOT NULL)""")
-                db.execute("CREATE INDEX IF NOT EXISTS agent_tasks_scope ON agent_tasks(source,session,updated)")
-                db.execute("CREATE INDEX IF NOT EXISTS agent_tasks_parent ON agent_tasks(parent)")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version not in (0, 1):
+                raise SchemaMigrationError(f"不支持的任务账本版本：{version}")
+            if not read_only and version == 0:
+                columns = ("id", "parent", "source", "session", "updated", "record")
+                with schema_migration(db, target=1, meta_table=None, required={"agent_tasks": columns}):
+                    db.execute("""CREATE TABLE IF NOT EXISTS agent_tasks(
+                        id TEXT PRIMARY KEY, parent TEXT NOT NULL, source TEXT NOT NULL,
+                        session TEXT NOT NULL, updated TEXT NOT NULL, record TEXT NOT NULL)""")
+                    actual = {row[1] for row in db.execute("PRAGMA table_info(agent_tasks)")}
+                    if not actual.issuperset(columns):
+                        raise SchemaMigrationError("任务账本缺少必要字段，无法升级")
+                    db.execute("CREATE INDEX IF NOT EXISTS agent_tasks_scope ON agent_tasks(source,session,updated)")
+                    db.execute("CREATE INDEX IF NOT EXISTS agent_tasks_parent ON agent_tasks(parent)")
+            if not read_only and db.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+                enable_wal(db)
             if write:
                 db.execute("BEGIN IMMEDIATE")
             yield db
