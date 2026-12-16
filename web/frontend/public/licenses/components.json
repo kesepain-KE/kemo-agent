@@ -6853,7 +6853,7 @@
     },
     {
       "name": "tqdm",
-      "version": "4.70.1",
+      "version": "4.70.2",
       "license": "MPL-2.0 AND MIT",
       "license_expression_raw": "MPL-2.0 AND MIT",
       "license_choice": null,
@@ -6869,7 +6869,7 @@
       "review_reason": null,
       "id": "python-tqdm",
       "license_text_file": "texts/python-tqdm.txt",
-      "license_text_sha256": "sha256:de128b287e1b717b82d521831a5f1fb495f8c4b3c51b1e85cb44844ab5b2c920",
+      "license_text_sha256": "sha256:3dd2fbca88658ea8e942752e68a6fa3107ac78a0d4e4f1900a5c9bc0e46dd2b6",
       "notice_text_file": null,
       "notice_text_sha256": null
     },
