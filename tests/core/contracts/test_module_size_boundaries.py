@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests.support.source_tree import source_files
+
 
 ROOT = Path(__file__).resolve().parents[3]
 MAX_IMPLEMENTATION_LINES = 800
@@ -29,10 +31,8 @@ COHESIVE_LONG_MODULES = {
 
 
 def _production_sources():
-    for path in ROOT.rglob("*"):
+    for path in source_files(ROOT, IGNORED_PARTS):
         relative = path.relative_to(ROOT)
-        if any(part in IGNORED_PARTS for part in relative.parts):
-            continue
         if path.suffix.lower() not in SOURCE_SUFFIXES or ".bak" in path.name or ".test." in path.name:
             continue
         if path.is_file():

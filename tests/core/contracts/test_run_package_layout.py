@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 import run.engine as engine
+from tests.support.source_tree import source_files
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -82,7 +83,9 @@ class RunPackageLayoutTests(unittest.TestCase):
     def test_domains_do_not_import_another_domain_private_module(self) -> None:
         violations: list[str] = []
         for owner in sorted(DOMAINS):
-            for path in (RUN_ROOT / owner).rglob("*.py"):
+            for path in source_files(RUN_ROOT / owner, {".git", "node_modules", "__pycache__"}):
+                if path.suffix.lower() != ".py":
+                    continue
                 for line, module in imported_modules(path):
                     parts = module.split(".")
                     if (

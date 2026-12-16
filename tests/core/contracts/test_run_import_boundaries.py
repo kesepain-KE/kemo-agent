@@ -4,6 +4,8 @@ import ast
 import unittest
 from pathlib import Path
 
+from tests.support.source_tree import source_files
+
 
 ROOT = Path(__file__).resolve().parents[3]
 RUN_ROOT = ROOT / "run"
@@ -94,17 +96,11 @@ NESTED_PRODUCTION_EXCLUDES = {".test-work", "__pycache__", "tests"}
 
 
 def production_python_files() -> list[Path]:
-    result: list[Path] = []
-    for path in ROOT.rglob("*.py"):
-        relative = path.relative_to(ROOT)
-        if relative.parts and relative.parts[0] in PRODUCTION_EXCLUDES:
-            continue
-        if "node_modules" in relative.parts or any(
-            part in NESTED_PRODUCTION_EXCLUDES for part in relative.parts
-        ):
-            continue
-        result.append(path)
-    return result
+    return [
+        path for path in source_files(
+            ROOT, NESTED_PRODUCTION_EXCLUDES | {"node_modules", ".git"}, at_root=PRODUCTION_EXCLUDES
+        ) if path.suffix.lower() == ".py"
+    ]
 
 
 def imported_modules(tree: ast.AST) -> list[tuple[int, str]]:
@@ -126,7 +122,7 @@ def imported_modules(tree: ast.AST) -> list[tuple[int, str]]:
 
 
 def is_legacy_reference(value: str) -> bool:
-    return any(value == module or value.startswith(module + ".") for module in LEGACY_MODULES)
+    return value.startswith("run.") and ".".join(value.split(".", 2)[:2]) in LEGACY_MODULES
 
 
 class RunImportBoundaryTests(unittest.TestCase):
@@ -139,8 +135,10 @@ class RunImportBoundaryTests(unittest.TestCase):
             {"__init__.py", "engine.py"},
         )
 
-    def test_production_code_uses_domain_entries(self) -> None:
-        violations: list[str] = []
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.domain_violations: list[str] = []
+        cls.private_imports: list[str] = []
         for path in production_python_files():
             tree = ast.parse(path.read_text("utf-8"), filename=str(path))
             for line, module in imported_modules(tree):
@@ -151,7 +149,7 @@ class RunImportBoundaryTests(unittest.TestCase):
                     and parts[1] in DOMAINS
                 )
                 if is_legacy_reference(module) or is_private_domain_import:
-                    violations.append(
+                    cls.domain_violations.append(
                         f"{path.relative_to(ROOT)}:{line} imports {module}"
                     )
             for node in ast.walk(tree):
@@ -160,15 +158,9 @@ class RunImportBoundaryTests(unittest.TestCase):
                     and isinstance(node.value, str)
                     and is_legacy_reference(node.value)
                 ):
-                    violations.append(
+                    cls.domain_violations.append(
                         f"{path.relative_to(ROOT)}:{node.lineno} references {node.value}"
                     )
-        self.assertEqual(violations, [])
-
-    def test_production_callers_do_not_import_engine_private_names(self) -> None:
-        violations: list[str] = []
-        for path in production_python_files():
-            tree = ast.parse(path.read_text("utf-8"), filename=str(path))
             for node in ast.walk(tree):
                 if not isinstance(node, ast.ImportFrom) or node.module != "run.engine":
                     continue
@@ -176,10 +168,15 @@ class RunImportBoundaryTests(unittest.TestCase):
                     alias.name for alias in node.names if alias.name.startswith("_")
                 ]
                 if private_names:
-                    violations.append(
+                    cls.private_imports.append(
                         f"{path.relative_to(ROOT)}:{node.lineno}: {', '.join(private_names)}"
                     )
-        self.assertEqual(violations, [])
+
+    def test_production_code_uses_domain_entries(self) -> None:
+        self.assertEqual(self.domain_violations, [])
+
+    def test_production_callers_do_not_import_engine_private_names(self) -> None:
+        self.assertEqual(self.private_imports, [])
 
 
 if __name__ == "__main__":
