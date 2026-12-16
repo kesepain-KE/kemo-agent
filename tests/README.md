@@ -3,7 +3,7 @@
 `tests/` 随源代码上传，是每次发布必须通过的发布红线。测试按业务领域组织，新增断言应放入
 对应领域，避免把无关系统行为堆入单一“上帝测试文件”。
 
-当前源码稳定版本为 **2.2.0**，所有主框架版本仍以根目录 `version.json` 为准。
+当前源码稳定版本以根目录 `version.json` 为准，不在测试入口另写版本号。
 本次重点回归包括空间公平调度/共享 API 池、子代理完成屏障与超时续跑、Chat 自动兼容、
 原生媒体装载、历史归档与标记、迁移备份及网页工作面板；测试中的旧版升级输入不是待替换的当前版本。
 `contracts/test_release_versions.py` 用隔离副本验证版本门禁能拒绝遗漏的版本入口；
@@ -83,6 +83,47 @@ Shell 接管与跨 root 的 required 屏障继续在 `tests/core/test_shell_comp
 
 ## 运行
 
+在仓库根目录使用安装了 `requirements-dev.txt` 的 Python。类型检查需要 npx；包含前端的本机验收先在
+`web/frontend` 执行 `npm ci`。首次使用或共享工作树中有多项改动时先看计划：
+
+```powershell
+python -m tests.validation quick --dry-run
+python -m tests.validation quick
+python -m tests.validation standard --base origin/main
+python -m tests.validation full
+```
+
+| 入口 | 执行范围 |
+|---|---|
+| `quick` | 固定冒烟、改动关联用例、定向 Pyright。已知前端改动保留前端测试、生产构建与打包树检查。 |
+| `standard` | 扩展核心与关联回归、停止及进程树、协议、模板、全局 Pyright；存在本机跨系统验收时一并运行。 |
+| `full` | 全部正式后端、前端测试与生产构建、打包预检；本机分发验收存在时使用本次构建作隔离安装验证。 |
+| `core` | 不分析 Git，仅快速验证核心行为，适合有其他在途任务的共享工作树。不证明改动已完整覆盖。 |
+| `context`、`shell`、`memory`、`cron`、`expansions`、`frontend`、`docs` | 显式领域专项，不代表整仓通过。 |
+
+所有默认计划先校验 Python 语法、版本、仓库卫生、手册与差异格式。冒烟包含真实摘要决策后在新解释器中读取
+同一空间的 512K、其他空间保持 384K、后续运行继承及换模型后的隔离。PTY 静默超时、真实进程退出和防重不以模拟时钟替代。
+
+`quick` 和 `standard` 合并未暂存、暂存和未忽略的新文件；`--base REV` 额外纳入 REV 到 HEAD 的提交。
+重命名按删除和新增两端匹配。规则见 [suites.yaml](validation/suites.yaml)。变更跨域取并集、目录包含的文件不重复运行。
+未知范围、失效基线、调度器自身、共享基础设施、存储和权限等高风险改动保守升级 Full，**不是零测试通过**。
+干净工作树不等于 Git 失败。选择领域专项不会修改自动规则。
+
+```powershell
+python -m tests.validation core
+python -m tests.validation context --report tmp/context-result.json
+python -m tests.validation full --only shared_wire_contract --only template_contracts
+python -m tests.validation full --only distribution_acceptance
+```
+
+每次执行在 `tmp/validation/` 下创建独立目录，默认保存 `report.json`、分阶段日志与测试 XML。
+JSON 记录实际模式、计划、用例计数、最慢用例、失败位置和耗时，不内嵌完整输出。命令失败、超时、无测试结果或整阶段跳过均中止；
+`--timeout` 是单阶段正有限秒数。修复后用可重复的 `--only` 指定阶段重跑，分发复验会先重建前端并检查发布树。
+不复用旧报告放行。只有显式 Full 不分段、所有阶段通过且包含本机隔离分发验收，才标记本机 `release_ready`。
+自动扩为 Full、专项、分段复验和无本机验收的检出都不能获得该标记。它不代表远端四组合、正式发布资格、浏览器或真实服务已验收。
+
+根目录默认 pytest 只收集 `tests/`，避免临时副本和部署兼容入口被重复收集。需要手动复验时：
+
 ```powershell
 python -m pytest tests -q --ignore=tests/contracts/kemo_v1
 python -m pytest tests/deploy -q
@@ -92,13 +133,20 @@ python -m pytest tests/template_tests -q
 npm --prefix web/frontend test -- --maxWorkers=2
 ```
 
-构建与预检按 [部署指南](../deploy/README.md) 执行。`python -B deploy/pack.py --check-release` 只校验打包输入；正式资格另加 `--official`。两者都不代替安装、浏览器和真实服务验收。
+### CI 与发布边界
 
-CI 与本机编排分别执行普通后端、Kemo 2.0 协议和模板用例，避免重复收集；
-已归档的 `kemo_v1` 不进入这些门禁，也不将整组跳过报告为协议验证。
-CI 的 Stability contracts 重复执行同批去重用例 100 次，并执行固定 Pyright 1.1.414 与 Python 编译，业务回归由后端矩阵执行；
-前端测试与生产构建通过后运行打包预检，只有符合正式资格的分支或标签才执行正式打包。真实工作树的隔离安装与安装后插件
-发现仍由本机分发验收负责；远程绿灯不等于完成这些本机及外部渠道验收。
+主工作流用相同规则计算测试范围。PR 取目标分支与检出提交的合并基线；push 使用事件 before，首推缺失基线时走 Full。
+普通改动跑 Ubuntu 3.13 的 Standard，按平台、Python 兼容风险增补 Windows 3.13 或 Ubuntu 3.10。
+main 保留 Windows、前端、许可证、正式资格和稳定性检查；标签、手动执行、高风险或无法确定的范围走四组合 Full。
+生产前端改动必须跑前端测试与构建；正式许可证比对仍使用 Windows 独立构建。安全与离线保真工作流独立运行。
+
+每个平台单独执行停止、普通后端、Kemo 2.0 协议与模板，避免重复收集。归档的 `kemo_v1` 不进入门禁。
+全局 Pyright 固定为 1.1.414；main、Full 和 Shell 相关改动保留同批防重 100 次。
+`Validation result` 汇总计划及各任务状态，拒绝失败、取消和非计划跳过；Standard 绿灯不是 Full。
+调整分支保护时应该以稳定汇总检查为准，而非要求每次都创建所有动态矩阵任务。
+
+构建与预检按 [部署指南](../deploy/README.md) 执行。`python -B deploy/pack.py --check-release` 只校验打包输入；
+正式资格另加 `--official`。两者都不代替安装、浏览器和真实服务验收。
 
 ## Kemo 2.0 固定协议制品
 

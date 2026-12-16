@@ -17,9 +17,18 @@ jobs:
     name: Repository checks
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      mode: ${{ steps.plan.outputs.mode }}
+      targets: ${{ steps.plan.outputs.targets }}
+      frontend: ${{ steps.plan.outputs.frontend }}
+      licenses: ${{ steps.plan.outputs.licenses }}
+      stress: ${{ steps.plan.outputs.stress }}
     steps:
       - name: Check out source
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
@@ -30,10 +39,18 @@ jobs:
         run: python .github/scripts/check_repository_hygiene.py
       - name: Install configuration parser for manual checks
         run: python -m pip install "PyYAML>=6.0.0,<7.0.0"
+      - name: Check syntax before launching the matrix
+        run: python -m tests.validation.syntax
+      - name: Select validation scope
+        id: plan
+        env:
+          KEMO_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python -m tests.validation.ci plan
       - name: Check injected manual contract
         run: python .github/scripts/check_agents_manual.py
 
   backend-tests:
+    needs: repository-checks
     name: Backend (${{ matrix.os }}, Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
@@ -41,9 +58,7 @@ jobs:
       PYTHONUTF8: "1"
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-        python-version: ["3.10", "3.13"]
+      matrix: ${{ fromJSON(needs.repository-checks.outputs.matrix) }}
     steps:
       - name: Check out source
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -58,20 +73,21 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install -r requirements-dev.txt
       - name: Verify user stop and process-tree cleanup
-        run: python -m pytest -q tests/core/test_run_stop.py
-      - name: Run backend tests
-        run: >-
-          python -m pytest -q tests
-          --ignore=tests/template_tests
-          --ignore=tests/contracts/kemo_v1
-          --ignore=tests/contracts/kemo_v2
-          --ignore=tests/core/test_run_stop.py
+        run: python -m pytest -q tests/core/test_run_stop.py --junitxml=tmp/ci-stop.xml
+      - name: Run selected backend tests
+        env:
+          KEMO_MODE: ${{ needs.repository-checks.outputs.mode }}
+          KEMO_TARGETS: ${{ needs.repository-checks.outputs.targets }}
+        run: python -m tests.validation.ci backend
       - name: Validate the Kemo 2.0 shared wire contract
-        run: python -m pytest -q tests/contracts/kemo_v2
+        run: python -m pytest -q tests/contracts/kemo_v2 --junitxml=tmp/ci-protocol.xml
       - name: Run template contract tests
-        run: python -m pytest -q tests/template_tests
+        run: python -m pytest -q tests/template_tests --junitxml=tmp/ci-templates.xml
+      - name: Require non-empty evidence for each backend gate
+        run: python -m tests.validation.ci evidence
 
   stability-contracts:
+    needs: repository-checks
     name: Stability contracts
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -95,6 +111,7 @@ jobs:
         with:
           node-version: "22"
       - name: Repeat concurrent duplicate contract 100 times
+        if: needs.repository-checks.outputs.stress == 'true'
         run: |
           python - <<'PY'
           import unittest
@@ -106,10 +123,10 @@ jobs:
           PY
       - name: Check Python types
         run: npx --yes pyright@1.1.414 --pythonpath "$(command -v python)"
-      - name: Compile runtime packages
-        run: python -m compileall -q run provider plugins
 
   frontend-tests:
+    needs: repository-checks
+    if: needs.repository-checks.outputs.frontend == 'true'
     name: Frontend tests and build
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -153,6 +170,8 @@ jobs:
         run: python -B deploy/pack.py --check-release --official
 
   license-assets:
+    needs: repository-checks
+    if: needs.repository-checks.outputs.licenses == 'true'
     name: Rebuild third-party license inventory
     runs-on: windows-latest
     timeout-minutes: 15
@@ -197,3 +216,33 @@ jobs:
           } else {
             Write-Output "No release bundle: pending license review for $($manifest.pending_review -join ', ')"
           }
+
+  validation-result:
+    name: Validation result
+    if: always()
+    needs: [repository-checks, backend-tests, stability-contracts, frontend-tests, license-assets]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Reject failed, cancelled or unexpectedly skipped gates
+        env:
+          PLAN: ${{ needs.repository-checks.result }}
+          MODE: ${{ needs.repository-checks.outputs.mode }}
+          BACKEND: ${{ needs.backend-tests.result }}
+          STABILITY: ${{ needs.stability-contracts.result }}
+          WANT_WEB: ${{ needs.repository-checks.outputs.frontend }}
+          WANT_LICENSES: ${{ needs.repository-checks.outputs.licenses }}
+          WEB: ${{ needs.frontend-tests.result }}
+          LICENSES: ${{ needs.license-assets.result }}
+        run: |
+          test "$PLAN:$BACKEND:$STABILITY" = success:success:success
+          check_gate() {
+            case "$1:$2" in true:success|false:skipped) return 0;; *) return 1;; esac
+          }
+          check_gate "$WANT_WEB" "$WEB"
+          check_gate "$WANT_LICENSES" "$LICENSES"
+          case "$MODE" in
+            full) test "$WEB:$LICENSES" = success:success ;;
+            standard) echo "Scoped checks only; not a full release run." ;;
+            *) exit 1 ;;
+          esac
