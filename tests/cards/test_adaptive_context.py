@@ -1,7 +1,10 @@
-"""Run-local Auto thresholds exercise the real request, storage and status paths."""
+"""Auto thresholds exercise the real request, session storage and status paths."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
+import subprocess
+import sys
 from http.client import IncompleteRead
 import threading
 from typing import Any
@@ -43,6 +46,111 @@ class AutoProvider:
             "provider_model": model, "input_modalities": ["text"],
             "limits": {"max_input_tokens": self.input_limit},
         })
+
+
+def test_idle_and_new_run_inherit_only_this_sessions_auto_decision(root, monkeypatch):
+    enable_auto(root)
+    cards = CardStore(root, "alice")
+    cards.ensure_session("web", "s1")
+    add(cards, text="old context " * 1600)
+    decisions = []
+
+    class Provider(AutoProvider):
+        def create(self, request):
+            if request.metadata.get("purpose") == "context_window_decision":
+                decisions.append(request)
+                return response(request, '{"threshold_tokens":512000,"reason":"保留证据"}' if len(decisions) == 1 else "bad")
+            if request.metadata.get("capability") != "conversation":
+                return checkpoint(request)
+            return response(request, "verified result")
+
+    def send(**options):
+        events = list(run(root, Provider(), **options))
+        assert events[-1].metadata["status"] == "completed", events[-1].error
+        return next(e.metadata["context_snapshot"] for e in events if e.type == "context_window")
+
+    first = send(compress=True)
+    assert first["compression_threshold"] == 512_000
+    # A fresh interpreter cannot reuse live policy objects or capability caches.
+    cold = subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", """
+import json, sys
+from pathlib import Path
+from run.context.service import context_status
+info = {"user": "alice", "source": "web", "session_id": "s1"}
+window = context_status(info, root=Path(sys.argv[1]))["context"]
+print(json.dumps([window["compression_threshold"], window["context_policy"]["scope"]]))
+""", str(root)],
+        cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, encoding="utf-8", timeout=30,
+    )
+    assert cold.returncode == 0, cold.stderr
+    assert json.loads(cold.stdout) == [512_000, "session"]
+    old = cards.snapshot("web", "s1")
+    monkeypatch.setattr("run.extensions.model_capabilities._capability_cache", {})
+    with TestClient(create_app(root=root), base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+        for endpoint in ("overview", "runtime/status"):
+            reply = client.get(f"/api/users/alice/{endpoint}", params={"session_id": "s1", "sections": "summary"})
+            assert reply.status_code == 200, reply.text
+            data = reply.json()
+            window = data["context_snapshot"] if endpoint == "overview" else data["context"]["context_snapshot"]
+            assert window["compression_threshold"] == 512_000
+            assert window["context_policy"] == {"mode": "auto", "scope": "session",
+                                                "decision_status": "applied", "decision_reason": "保留证据"}
+    assert cards.snapshot("web", "s1").fingerprint == old.fingerprint
+    assert send(session_id="s2")["compression_threshold"] == 384_000
+    from run.history.registry_store import mutate_registry_record
+    renamed = mutate_registry_record(root, "alice", "web", "s1", lambda row: {**row, "title": "新标题"})
+    assert renamed and "auto_context" not in renamed
+    second = send()
+    assert second["compression_threshold"] == 512_000
+    assert second["context_policy"]["run_id"] != first["context_policy"]["run_id"]
+    assert second["view_epoch"] == old.view_epoch and len(decisions) == 1
+    assert not cards.save_auto_context(old, {"threshold": 222_000})
+    assert send(compress=True)["context_policy"]["decision_status"] == "fallback"
+    assert send()["context_policy"]["decision_status"] == "applied"
+    monkeypatch.setattr("run.extensions.model_capabilities._capability_cache", {})
+    monkeypatch.setattr(Provider, "input_limit", 450_000)
+    assert send()["compression_threshold"] == 434_000
+    user_file = root / "users/alice/user_config.yaml"
+    config = json.loads(user_file.read_text("utf-8"))
+    config["provider"]["model"] = "other"
+    user_file.write_text(json.dumps(config), "utf-8")
+    assert send()["compression_threshold"] == 384_000
+
+
+def test_auto_deferral_survives_idle_and_rearms_after_space_returns(root, monkeypatch):
+    enable_auto(root)
+    cards = CardStore(root, "alice")
+    cards.ensure_session("web", "s1")
+    for _ in range(8):
+        add(cards, text=" history" * 300)
+    tail = {"state": " state" * 14_200}
+    monkeypatch.setattr("run.conversation.main_orchestration.read_dynamic_tail", lambda *args, **kwargs: dict(tail))
+
+    class Provider(AutoProvider):
+        input_limit = 16_000
+
+        def create(self, request):
+            assert request.metadata.get("purpose") != "context_window_decision"
+            return response(request) if request.metadata.get("capability") == "conversation" else checkpoint(request)
+
+    def send(**options):
+        events = list(run(root, Provider(), **options))
+        assert events[-1].metadata["status"] == "completed", events[-1].error
+        with cards.db() as db:
+            records = [json.loads(row[0]) for row in db.execute("SELECT record_json FROM card_integrations ORDER BY rowid")]
+        return records[-1]
+
+    first = send(compress=True)
+    assert first["context_window"]["compression_threshold"] is None
+    info = {"user": "alice", "source": "web", "session_id": "s1"}
+    idle = context_status(info, root=root)["context"]
+    assert idle["context_policy"]["scope"] == "session" and idle["compression_threshold"] is None
+    second = send()
+    assert second["context_recheck"] == first["context_recheck"]
+    tail.clear()
+    assert send()["context_window"]["compression_threshold"] == 15_000
+    assert context_status(info, root=root)["context"]["context_policy"]["decision_status"] == "rearmed"
 
 
 def test_auto_threshold_applies_in_the_same_run_and_refresh_uses_it(root, run_clock):

@@ -392,9 +392,26 @@ def test_summary_budget_reserves_its_native_message_envelope(store, character):
     def summarize(batch):
         batches.append(batch)
         value = summary()
-        value["current_work"]["goal"] = ""
-        while store.meter.tokens("summary", value) + 2 <= batch.summary_budget:
-            value["current_work"]["goal"] += character
+        # Find adjacent lengths straddling the same real tokenizer boundary.
+        # Re-encoding every prefix made this fixture quadratic for escaped text.
+        def tokens(length):
+            value["current_work"]["goal"] = character * length
+            return store.meter.tokens("summary", value)
+
+        low, high = 0, batch.summary_budget
+        assert tokens(low) + 2 <= batch.summary_budget
+        while tokens(high) + 2 <= batch.summary_budget:
+            low, high = high, high * 2
+            assert high <= 64 * batch.summary_budget
+        while high - low > 1:
+            middle = (high + low) // 2
+            if tokens(middle) + 2 <= batch.summary_budget:
+                low = middle
+            else:
+                high = middle
+        assert tokens(low) + 2 <= batch.summary_budget
+        used = tokens(high)
+        assert batch.summary_budget - 2 < used <= batch.summary_budget
         return value
 
     prepared = prepare_request(
