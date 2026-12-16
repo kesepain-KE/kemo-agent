@@ -259,9 +259,31 @@ def parse_tool_arguments(value: Any = MISSING) -> ParsedToolArguments:
     return ParsedToolArguments(parsed, raw, None)
 
 
+def normalize_shell_timeout(call: Any, schema: Mapping[str, Any]) -> None:
+    """Accept canonical decimal seconds only for the declared Shell integer field."""
+    if call.name != "shell" or getattr(call, "parse_error", None) is not None:
+        return
+    properties = schema.get("properties")
+    rule = properties.get("timeout") if isinstance(properties, dict) else None
+    if not isinstance(rule, dict) or rule.get("type") != "integer" or not isinstance(call.arguments, dict):
+        return
+    value = call.arguments.get("timeout")
+    if not (isinstance(value, str) and 1 <= len(value) <= 5 and value.isascii()
+            and value.isdecimal() and not value.startswith("0") and int(value) <= 86400):
+        return
+    # Never repair malformed or inconsistent JSON, nor change switches or command text.
+    raw = getattr(call, "arguments_raw", None)
+    if raw is not None:
+        parsed = parse_tool_arguments(raw)
+        if parsed.parse_error or parsed.arguments != call.arguments:
+            return
+    call.arguments = {**call.arguments, "timeout": int(value)}
+
+
 __all__ = [
     "MISSING",
     "ParsedToolArguments",
     "bounded_json_length",
     "parse_tool_arguments",
+    "normalize_shell_timeout",
 ]

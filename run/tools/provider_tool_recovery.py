@@ -14,7 +14,7 @@ from provider.protocol.diagnostics import (
     safe_provider_message,
 )
 from provider.protocol.models import KemoResponse, ToolCallItem
-from provider.tool_arguments import bounded_json_length
+from provider.tool_arguments import bounded_json_length, normalize_shell_timeout
 
 
 INVALID_TOOL_ARGUMENTS_STOP_REASON = "invalid_tool_arguments"
@@ -30,6 +30,7 @@ def _safe_identifier(value: Any) -> str:
 def validate_tool_call_batch(
     calls: list[Any],
     tool_schemas: dict[str, dict[str, Any]],
+    *, native_replay: bool = False,
 ) -> dict[str, Any] | None:
     """Validate a complete Provider tool-call batch before any execution.
 
@@ -98,12 +99,17 @@ def validate_tool_call_batch(
         elif not isinstance(arguments, dict):
             diagnostic["validation_error"] = {"kind": "arguments_not_object"}
         else:
+            if not native_replay:
+                normalize_shell_timeout(call, schema)
+            arguments = call.arguments
             try:
                 validate_arguments(schema, arguments)
-            except ToolValidationError:
+            except ToolValidationError as exc:
                 properties = schema.get("properties") or {}
                 required = schema.get("required") or []
                 details: dict[str, Any] = {"kind": "schema"}
+                if exc.field and exc.kind:
+                    details["errors"] = [{"kind": exc.kind, "path": f"arguments.{exc.field}"}]
                 if isinstance(required, list):
                     missing = [
                         str(field)
@@ -111,6 +117,7 @@ def validate_tool_call_batch(
                         if isinstance(field, str) and field not in arguments
                     ]
                     if missing:
+                        details["kind"] = "missing_required"
                         details["missing"] = missing[:64]
                 if schema.get("additionalProperties") is False and isinstance(
                     properties, dict
@@ -119,6 +126,7 @@ def validate_tool_call_batch(
                         str(field) for field in arguments if field not in properties
                     ]
                     if extras:
+                        details["kind"] = "additional_properties"
                         details["extra"] = extras[:64]
                 diagnostic["validation_error"] = details
         if "parse_error" in diagnostic or "validation_error" in diagnostic:
@@ -282,6 +290,10 @@ def tool_argument_repair_hint(error: dict[str, Any], schemas: dict[str, dict[str
         "string": "JSON 字符串", "array": "JSON 数组", "object": "JSON 对象",
     }
     for call in details.get("invalid_tool_calls", []):
+        name = call.get("name")
+        validation = call.get("validation_error", {})
+        if name and (name not in schemas or validation.get("kind") in ("unknown_tool", "temporarily_unavailable")):
+            return f"当前请求未提供工具 {name}，请勿再次调用。改用当前可用工具，无法继续时说明阻碍。"
         if parse := call.get("parse_error"):
             location = f"（第 {parse['line']} 行，第 {parse['column']} 列）" if "line" in parse and "column" in parse else ""
             hint = f"{parse['message']}{location}。"
@@ -296,10 +308,16 @@ def tool_argument_repair_hint(error: dict[str, Any], schemas: dict[str, dict[str
                     r"例如 Shell 需要的 \( 和 \) 在 JSON 字符串里要写成 \\( 和 \\)。"
                 )
             return hint
-        name = call.get("name")
         if name not in schemas:
             continue
-        for item in call.get("validation_error", {}).get("errors", []):
+        if validation.get("kind") == "missing_required":
+            fields = "、".join(schemas[name].get("required") or [])
+            return f"工具 {name} 缺少必填参数，请补齐：{fields}。" if fields else f"请补齐工具 {name} 的必填参数。"
+        if validation.get("kind") == "additional_properties":
+            return f"工具 {name} 存在未声明的参数，请移除多余字段。"
+        if validation.get("kind") == "schema":
+            return f"工具 {name} 的参数不符合声明，请核对必填字段、字段类型和取值范围。"
+        for item in validation.get("errors", []):
             path, kind = item["path"], item["kind"]
             rule = schemas[name]
             for field, index in re.findall(r"\.([A-Za-z_][A-Za-z0-9_-]*)|\[([0-9]+)\]", path):
@@ -310,6 +328,8 @@ def tool_argument_repair_hint(error: dict[str, Any], schemas: dict[str, dict[str
                 continue
             if kind != "type":
                 hint = f"{name}.{path} 未满足 Schema 的 {kind} 约束。"
+                if kind in ("minimum", "maximum") and kind in rule:
+                    hint += f"边界值为 {rule[kind]}。"
                 if kind == "enum" and "enum" in rule:
                     hint += safe_provider_message(rule.get("description"), "")
                 return hint

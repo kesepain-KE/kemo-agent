@@ -428,6 +428,9 @@ def safe_parse_error(value: Any, *, raw_arguments: Any = None) -> dict[str, Any]
         "non_object": "工具参数 JSON 根节点必须是对象",
         "arguments_too_large": "工具参数超过安全大小或复杂度上限",
         "invalid_json": "工具参数 JSON 解析失败",
+        "duplicate_key": "工具参数 JSON 含重复键",
+        "non_finite_number": "工具参数含非有限数值",
+        "arguments_too_complex": "工具参数超过复杂度上限",
     }
     result: dict[str, Any] = {
         "kind": "invalid_json",
@@ -525,6 +528,8 @@ def safe_invalid_tool_details(value: Any) -> dict[str, Any]:
     if _SAFE_FINISH_REASON_RE.fullmatch(finish_reason):
         result["finish_reason"] = finish_reason
     invalid_calls = source.get("invalid_tool_calls")
+    if invalid_calls is None and isinstance(source.get("details"), dict):
+        invalid_calls = source["details"].get("invalid_tool_calls")
     safe_calls: list[dict[str, Any]] = []
     if isinstance(invalid_calls, list):
         for item in invalid_calls[:_MAX_INVALID_TOOL_CALLS]:
@@ -550,10 +555,22 @@ def safe_invalid_tool_details(value: Any) -> dict[str, Any]:
                             and _SAFE_ARGUMENT_PATH_RE.fullmatch(path)
                             and redact_diagnostic_text(path) == path):
                         fields.append({"kind": kind, "path": path})
+                # A second sanitization must not turn a schema rejection into a parse failure.
+                kind = validation.get("kind")
                 if fields:
                     call["validation_error"] = {"errors": fields}
-                if item.get("parse_error") is None:
-                    call.pop("parse_error")
+                elif kind in ("unknown_tool", "temporarily_unavailable", "arguments_not_object",
+                              "missing_required", "additional_properties"):
+                    call["validation_error"] = {"kind": kind}
+                elif isinstance(errors, list) and errors and isinstance(errors[0], dict) and (
+                    errors[0].get("kind") in ("missing_required", "additional_properties")
+                ):
+                    call["validation_error"] = {"kind": errors[0]["kind"]}
+                else:
+                    call["validation_error"] = {"kind": "schema"}
+            if item.get("parse_error") is None:
+                call.pop("parse_error", None)
+                call.setdefault("validation_error", {"kind": "schema"})
             safe_calls.append(call)
     if safe_calls:
         result["invalid_tool_calls"] = safe_calls
