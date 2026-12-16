@@ -3,12 +3,12 @@
 ## 范围与发布状态
 
 本文是 `deploy/` 独立部署系统的知识合同；源码业务更新器另见 `knowledge/global/release/version-and-update-modules.md`。
-当前源码定档版本为 **2.3.0**，配套 `kemo-adapter-api 2.3.0`，并与 `kemo-graph 1.6.0` 使用已核对的 Kemo 2.0 协议。
+当前源码定档版本为 **2.3.1**，配套 `kemo-adapter-api 2.3.0`，并与 `kemo-graph 1.6.0` 使用已核对的 Kemo 2.0 协议。
 版本唯一真值是根目录 `version.json.version`。Windows、Linux、npm、Docker 不另设部署版本。
 
 **安装入口实现不等于线上已发布。** 原生远程安装须先推送安装脚本，并上传对应 Release 资产；
 npm 与 Docker 须分别发布分发包和镜像。Git push 不会自动完成这些发布。
-旧版的本地验收包不能重命名为 2.3.0；必须按新版本重新构建和打包。
+旧版的本地验收包不能重命名为 2.3.1；必须按新版本重新构建和打包。
 已完成的验收范围与未完成的远程/容器验收见 `deploy/VALIDATION.md`，不要声称全部渠道已经上线。
 
 ## 选择渠道与安装根
