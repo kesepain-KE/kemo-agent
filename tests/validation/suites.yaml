@@ -1,0 +1,50 @@
+# Only known, bounded changes may narrow a run. Unmatched paths require Full.
+# Each area's extra targets are additive; parent directories subsume individual files.
+quick:
+  - tests/validation
+  - tests/core/contracts/test_test_suite_boundaries.py
+  - tests/cards/test_adaptive_context.py::test_idle_and_new_run_inherit_only_this_sessions_auto_decision
+  - tests/memory/test_important_memory_executor.py
+  - tests/core/test_source_policy.py
+standard:
+  - tests/core/contracts
+  - tests/cards/test_adaptive_context.py
+  - tests/cards/test_control_plane.py
+  - tests/core/test_tool_dedup_policy.py
+  - tests/web/test_request_security.py
+  - tests/persistence/test_sqlite_migration_safety.py
+  - tests/memory/test_memory_sources.py
+  - tests/core/test_runtime_features.py::RuntimeFeatureTests::test_same_batch_duplicate_does_not_start_another_execution
+areas:
+  context:
+    paths: [run/context/, run/cards/barrier.py, run/cards/compaction.py, web/services/prompt_diagnostics.py, knowledge/global/runtime/context-window-policy.md]
+    quick: [tests/cards/test_adaptive_context.py, tests/cards/test_compaction.py]
+    standard: [tests/cards/test_compression_budget_chain.py, tests/cards/test_compaction_recovery.py, tests/web/test_prompt_accounting.py, tests/agents/test_subagent_input_capacity.py, tests/web/test_run_recovery.py]
+  shell:
+    paths: [plugins/shell/, run/tools/terminal_*.py, run/tools/background*.py, run/tools/foreground_handoff.py, run/tools/independent_shell.py, run/tools/shell_policy.py]
+    quick: [tests/plugins/test_shell_terminal.py, tests/cards/test_shell_recovery.py, tests/cards/test_shell_terminal_loop.py]
+    standard: [tests/plugins/test_shell_execution_shutdown.py, tests/plugins/test_shell_foreground_handoff.py, tests/plugins/test_shell_group_ownership.py, tests/plugins/test_shell_long_jobs.py, tests/plugins/test_shell_start_notice.py, tests/core/test_shell_completion_notifications.py, tests/core/test_shell_model_handoff.py, tests/core/test_background_log_capture.py, tests/core/test_background_record_reads.py, tests/core/test_guidance_shell_handoff.py, tests/plugins/test_extended_plugins.py]
+    windows: true
+    stress: true
+  memory:
+    paths: [run/memory/, agents/memory_*/, agents/self_improve/, plugins/memory_manage/, web/services/memory.py]
+    quick: [tests/memory/test_memory_domains.py, tests/memory/test_important_memory_executor.py, tests/plugins/test_memory_manage.py]
+    standard: [tests/memory, tests/web/test_memory_api_contract.py, tests/persistence]
+  cron:
+    paths: [cron/, plugins/task_time/, agents/time_plan/, web/services/cron_validation.py, web/services/tasks.py]
+    quick: [tests/cron/test_cron_retry.py, tests/plugins/test_task_time_plugin.py]
+    standard: [tests/cron, tests/web/test_cron_creation.py, tests/web/test_cron_history_settings.py, tests/persistence/test_cron_write_optimization.py]
+    windows: true
+  expansions:
+    paths: [expand/global/, plugins/expand_call/, plugins/expand_creater/, plugins/sense_creater/, sense/]
+    quick: [tests/plugins/test_expand_call_plugin.py, tests/plugins/test_sense_creater_plugin.py, tests/modules]
+    standard: [tests/expand, tests/plugins/test_expand_creater_plugin.py, tests/web/test_module_workspaces.py, tests/web/test_module_panels.py, tests/web/test_kemo_bridge_ui.py]
+    windows: true
+  frontend:
+    paths: [web/frontend/src/, web/frontend/index.html]
+    quick: [tests/web/test_operation_response_contracts.py]
+    standard: [tests/web/test_audit_api_contracts.py, tests/web/test_web_language.py]
+  docs:
+    paths: [readme.md, README_EN.md, knowledge/global/*.md, agents.md, tests/README.md]
+    quick: [tests/contracts/test_agents_manual.py, tests/deploy/test_documentation.py]
+    standard: [tests/core/test_prompt_knowledge.py, tests/contracts/test_release_versions.py]
