@@ -34,7 +34,7 @@ from run.infra import (
     visible_subprocess_kwargs,
 )
 from run.infra import process_snapshot
-from plugins.shell.job_operations import run_job_operation
+from plugins.shell.job_operations import run_job_operation, terminal_options
 from plugins.shell.process_runtime import ProcessRuntimeDependencies, run_process, start_background
 from plugins.shell.shell_detection import (
     _WINDOWS_HEAD_PIPE_RE,
@@ -660,10 +660,17 @@ def run(
     no_timeout: bool = False,
     *,
     wait: bool = False,
+    pty: bool = False,
+    cursor: int | None = None,
+    sequence: int | None = None,
+    cols: int | None = None,
+    rows: int | None = None,
     context: dict[str, Any],
 ) -> dict[str, Any]:
-    if action not in {"run", "status", "cancel"}:
-        raise ValueError("action 必须是 run/status/cancel")
+    if action not in {"run", "status", "cancel", "read", "write", "resize"}:
+        raise ValueError("action 必须是 run/status/cancel/read/write/resize")
+    terminal = terminal_options(pty, action, background, lifetime, completion_mode,
+                                show_terminal, cols, rows, context)
     if completion_mode is not None and completion_mode not in {"required", "detached"}:
         raise ValueError("completion_mode 必须是 required/detached")
     if lifetime not in {"managed", "independent"}:
@@ -682,21 +689,22 @@ def run(
         raise ValueError(f"不支持的 chain_timeout_mode: {chain_timeout_mode}")
     root = Path(context.get("root") or Path.cwd()).resolve()
     user = str(context.get("user") or "").strip()
-    if action in {"status", "cancel"}:
+    if action != "run":
         if no_timeout or lifetime != "managed":
             raise ValueError("no_timeout 和 lifetime 仅用于启动后台作业")
         if not user:
             raise ValueError("后台作业操作需要工具上下文 user")
-        if action == "status" and not isinstance(wait, bool):
+        if not isinstance(wait, bool):
             raise ValueError("wait 必须是布尔值")
         return run_job_operation(
             action, root=root, user=user, job_id=job_id, context=context, wait=wait, timeout=timeout,
+            cursor=cursor, sequence=sequence, stdin=stdin, cols=cols, rows=rows,
             operate=cancel_background_job if action == "cancel" else reconcile_background_job,
         )
     if not isinstance(command, str) or not command.strip():
         raise ValueError("action=run 时 command 不能为空")
     if background and stdin:
-        raise ValueError("后台模式不支持 stdin；请改用文件或命令参数传入")
+        raise ValueError("后台模式不支持 stdin；交互请先启动 PTY，再用 write")
     if lifetime == "independent" and (not background or completion_mode == "required"):
         raise ValueError("独立作业必须用 background=true，且不能等待完成")
     context_timeout = context.get("_shell_default_timeout", context.get("tool_timeout"))
@@ -708,6 +716,7 @@ def run(
     if lifetime == "managed" and long_shell_job(effective_timeout) and completion_mode == "detached":
         raise ValueError("托管长作业必须用 completion_mode=required 等待结果")
     context = {**context, "_shell_completion_mode": completion_mode or "required", "_shell_label": label}
+    context["_shell_terminal"] = terminal
     cancel_event = context.get("cancel_event")
     key = _session_key(context, root, session_id) if session_id else None
     if reset_session:

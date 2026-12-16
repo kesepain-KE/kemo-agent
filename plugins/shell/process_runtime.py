@@ -335,7 +335,11 @@ def start_background(
         label=str(context.get("_shell_label") or ""),
         heartbeat=long_shell_job(timeout),
     )
+    terminal = context.get("_shell_terminal")
+    if terminal and resolved_shell_type in {"powershell", "pwsh"} and isinstance(process_command, list):
+        process_command.remove("-NonInteractive")
     request = {
+        "terminal": terminal,
         "schema_version": 1,
         "root": str(root),
         "user": user,
@@ -374,6 +378,8 @@ def start_background(
                 raise RuntimeError("后台 Worker 进程身份无法确认")
 
             def mark_worker(current: dict[str, Any]) -> dict[str, Any]:
+                if terminal:
+                    current.update(terminal, pty=True, output_cursor=0)
                 current["worker_pid"] = running_worker.pid
                 current["worker_started_at"] = str(worker_snapshot.get("process_started_at") or "")
                 current["worker_name"] = str(worker_snapshot.get("process_name") or "")

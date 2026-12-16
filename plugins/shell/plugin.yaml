@@ -1,5 +1,5 @@
 name: shell
-description: 执行本地系统命令。支持同步执行、托管后台和独立后台；托管作业可按 job_id 查询、续等或取消。
+description: 执行本地系统命令。支持同步执行、托管后台和独立后台；托管作业可按 job_id 查询、续等或取消。需要多轮输入时用 background=true、pty=true，再 read/write。
 input_schema:
   type: object
   properties:
@@ -9,8 +9,32 @@ input_schema:
       - run
       - status
       - cancel
+      - read
+      - write
+      - resize
       default: run
-      description: run=执行命令，status=查询后台作业，cancel=取消后台作业
+      description: run=执行，status=查作业，cancel=取消，read=增量读终端，write=发按键文本，resize=调整终端尺寸
+    pty:
+      type: boolean
+      description: run 时申请交互终端，必须 background=true、managed、required，不另开窗口。启动后先 read，不要直接等退出。
+    cursor:
+      type: integer
+      minimum: 0
+      description: read 从此位置读，初始 0，随后用上次 next_cursor
+    sequence:
+      type: integer
+      minimum: 1
+      description: write/resize 必传最近回执的 next_sequence，防止重复输入
+    cols:
+      type: integer
+      minimum: 10
+      maximum: 400
+      description: PTY 列数，默认 100
+    rows:
+      type: integer
+      minimum: 2
+      maximum: 150
+      description: PTY 行数，默认 30
     command:
       type: string
       description: 要执行的命令，支持 &&、||、; 命令链
@@ -42,11 +66,11 @@ input_schema:
       description: 仅本次 Windows 命令是否创建可见终端；默认 false，其他平台忽略
     job_id:
       type: string
-      description: action=status/cancel 使用的后台作业 ID
+      description: action=status/cancel/read/write/resize 使用的后台作业 ID
     wait:
       type: boolean
       default: false
-      description: action=status 时是否等待作业进入终态；false 立即返回当前快照
+      description: status 等终态，read 等新输出或终态；默认不等
     working_dir:
       type: string
       description: 工作目录，默认继承会话 cwd 或项目根
@@ -54,14 +78,14 @@ input_schema:
       type: integer
       minimum: 1
       maximum: 86400
-      description: run 省略时仍用 tools.timeout，最多 3600 秒；显式后台可申请到 86400 秒，超过一小时的托管作业必须等结果并发心跳。status 且 wait=true 时只控制本次查询等待（1..60 秒，默认 30）
+      description: run 省略时仍用 tools.timeout，最多 3600 秒；显式后台可申请到 86400 秒，超过一小时的托管作业必须等结果并发心跳。status/read 且 wait=true 时只控制本次查询等待（1..60 秒，默认 30）
     no_timeout:
       type: boolean
       default: false
       description: 仅后台 run，显式取消作业截止时间，与 timeout 互斥。托管作业须等结果并发心跳；独立后台不发心跳。
     stdin:
       type: string
-      description: 标准输入文本
+      description: 前台标准输入，或 write 原样输入（不自动回车，提交一行请以 \r 结尾）。可能回显和留痕，禁止传入凭据。
     env:
       type: object
       description: 附加环境变量
@@ -96,7 +120,7 @@ input_schema:
       description: 框架内置命令链超时策略：total=全链共享 timeout，per_command=每段独立使用 timeout；外部脚本始终整体计时
   required: []
   additionalProperties: false
-version: 1.5.0
+version: 1.6.0
 enabled: true
 entrypoint: tool.py:run
 permission: write
