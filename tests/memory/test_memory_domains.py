@@ -63,8 +63,8 @@ def run_executor(store, candidates, user="这周正在准备考试。", assistan
 
 
 @pytest.mark.parametrize("domain,memory_type,limit", [
-    ("fact", "A", 2000), ("relation", "A", 2000),
-    ("fact", "B", 300), ("state", "B", 300),
+    ("fact", "A", 4000), ("relation", "A", 4000),
+    ("fact", "B", 600), ("state", "B", 600),
 ])
 def test_candidate_writes_accept_doubled_limits_and_reject_overflow(personal, domain, memory_type, limit):
     name = f"{domain}-{memory_type}"
@@ -248,15 +248,17 @@ def test_state_same_body_reinforcement_and_disabled_refresh_do_not_extend(person
 def test_state_remains_short_and_temporary_even_when_explicit(personal):
     result = personal.upsert_candidates([
         candidate("短近况", "state", explicit=True),
-        candidate("长近况", "state", content="字" * 301, memory_type="A"),
+        candidate("长近况", "state", content="字" * 601, memory_type="A"),
     ], now=NOW)
     assert result["created"] == ["短近况.md"]
     assert result["rejected"] == 1
     assert personal.locate("短近况").tier == "seven_days"
     with pytest.raises(MemoryError):
         personal.create_fragment("permanent", "错层", "近况", domain="state")
+    personal.edit_fragment("seven_days", "短近况", "字" * 600)
     with pytest.raises(MemoryError):
-        personal.edit_fragment("seven_days", "短近况", "字" * 301)
+        personal.edit_fragment("seven_days", "短近况", "字" * 601)
+    assert personal.get_entry("seven_days", "短近况")["content"] == "字" * 600
 
 
 def test_relation_promotes_after_second_evidence_day_state_always_archives(personal):

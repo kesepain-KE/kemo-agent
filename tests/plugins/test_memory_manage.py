@@ -311,7 +311,7 @@ class MemoryManageTests(unittest.TestCase):
 
     def test_manual_writes_enforce_fragment_granularity_and_important_is_read_only(self) -> None:
         context = {"root": str(self.root), "user": "alice", "caller": "main_agent"}
-        oversized_fact = "独立事实" * 80
+        oversized_fact = "字" * 601
         with self.assertRaisesRegex(RuntimeMemoryError, "memory_type=A"):
             run_memory_manage(
                 "add",
@@ -320,7 +320,7 @@ class MemoryManageTests(unittest.TestCase):
                 content=oversized_fact,
                 context=context,
             )
-        with self.assertRaisesRegex(RuntimeMemoryError, "B 类内容超过 300 字"):
+        with self.assertRaisesRegex(RuntimeMemoryError, "B 类内容超过 600 字"):
             run_memory_manage(
                 "add",
                 "seven_days",
@@ -362,7 +362,7 @@ class MemoryManageTests(unittest.TestCase):
 
     def test_manual_writes_accept_doubled_limits_and_preserve_content_on_overflow(self) -> None:
         context = {"root": str(self.root), "user": "alice", "caller": "main_agent"}
-        for memory_type, limit in (("A", 2000), ("B", 300)):
+        for memory_type, limit in (("A", 4000), ("B", 600)):
             with self.subTest(memory_type=memory_type):
                 created = run_memory_manage(
                     "add", "seven_days", filename=f"boundary-{memory_type}",
@@ -757,6 +757,19 @@ class MemoryManageTests(unittest.TestCase):
                 page_char_limit=True,
             )
 
+    def test_single_and_batch_search_share_snippet_budget(self) -> None:
+        args = (self.root, "alice", self.config, "seven_days")
+        body = "前" * 3200 + "needle" + "后" * 3200
+        add_fragment(*args, "long-document", body)
+        for size, expected in ((240, 240), (6000, 6000), (6001, 6000)):
+            with self.subTest(size=size):
+                single = search_by_content(*args, "needle", context_chars=size)
+                batch = search_many(*args, [{"content": "needle"}], context_chars=size)
+                snippet = single["matches"][0]["snippet"]
+                self.assertEqual(snippet, batch["results"][0]["matches"][0]["snippet"])
+                self.assertEqual(len(snippet), expected)
+                self.assertIn("needle", snippet)
+
     def test_search_is_bounded_case_aware_and_never_returns_full_content(self) -> None:
         long_body = "prefix " * 80 + "RaspberryPi" + " suffix" * 80
         for index in range(5):
@@ -1127,7 +1140,7 @@ class MemoryManageTests(unittest.TestCase):
                 "tier": "half_year",
                 "query": "树莓派",
                 "limit": 3,
-                "context_chars": 500,
+                "context_chars": 6000,
                 "case_sensitive": False,
             },
         )

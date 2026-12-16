@@ -374,7 +374,7 @@ class SelfImproveRuntimeTests(unittest.TestCase):
         source = self._seed(
             "one_month",
             "oversized-profile",
-            content="甲" * 3000,
+            content="甲" * 5000,
             weight=10,
             expires_at=now,
         )
@@ -405,8 +405,8 @@ class SelfImproveRuntimeTests(unittest.TestCase):
                             "memory_type": "A",
                             "merged_with": "ignored-because-split.md",
                             "split_into": [
-                                {"filename": "用户身份与背景", "content": "甲" * 1600},
-                                {"filename": "用户审美与偏好", "content": "乙" * 1400},
+                                {"filename": "用户身份与背景", "content": "甲" * 2600},
+                                {"filename": "用户审美与偏好", "content": "乙" * 2400},
                             ],
                         }
                     ]
@@ -500,7 +500,7 @@ class SelfImproveRuntimeTests(unittest.TestCase):
         source = self._seed(
             "one_month",
             "oversized-unsplit",
-            content="甲" * 301,
+            content="甲" * 601,
             weight=10,
             expires_at=now,
         )
@@ -550,8 +550,8 @@ class SelfImproveRuntimeTests(unittest.TestCase):
         location = store.locate_in_tier("one_month", source)
 
         for memory_type, length, expected in (
-            ("B", 301, "B 类内容超过 300 字"),
-            ("A", 2001, "A 类内容超过 2000 字"),
+            ("B", 601, "B 类内容超过 600 字"),
+            ("A", 4001, "A 类内容超过 4000 字"),
         ):
             with self.subTest(memory_type=memory_type), self.assertRaisesRegex(
                 Exception, expected
@@ -572,7 +572,7 @@ class SelfImproveRuntimeTests(unittest.TestCase):
 
     def test_merged_promotion_enforces_declared_type_limit(self) -> None:
         now = datetime(2026, 9, 25, tzinfo=timezone.utc)
-        for memory_type, limit in (("A", 2000), ("B", 300)):
+        for memory_type, limit in (("A", 4000), ("B", 600)):
             with self.subTest(memory_type=memory_type):
                 source = self._seed(
                     "seven_days", f"merge-source-{memory_type}", content="source", weight=3, expires_at=now

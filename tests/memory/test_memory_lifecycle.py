@@ -119,6 +119,7 @@ class MemoryLifecycleTests(unittest.TestCase):
             memory_extraction_mode({"memory": {"extraction_mode": "invalid"}})
 
     def test_extraction_candidate_limit_uses_batch_cap_not_round_count(self) -> None:
+        self.assertEqual(memory_extraction_candidate_limit({}, 1), 60)
         self.assertEqual(
             memory_extraction_candidate_limit(
                 {"memory": {"extraction_max_candidates_per_batch": 30}},
@@ -138,7 +139,7 @@ class MemoryLifecycleTests(unittest.TestCase):
                 {"memory": {"extraction_max_candidates_per_batch": 100}},
                 1,
             ),
-            40,
+            80,
         )
 
     def test_database_starts_empty(self) -> None:
