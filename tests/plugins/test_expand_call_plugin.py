@@ -446,17 +446,29 @@ class ExpandCallPluginTests(unittest.TestCase):
     def test_emergency_cancel_terminates_the_expand_process(self) -> None:
         module = self._create(
             code=(
-                "import time\n"
+                "import os, time\n"
                 "from pathlib import Path\n"
                 "def execute(command, params=None):\n"
-                "    time.sleep(1)\n"
+                "    Path('starting').write_text(str(os.getpid()), 'ascii')\n"
+                "    Path('starting').replace('ready.pid')\n"
+                "    time.sleep(10)\n"
                 "    Path('late.txt').write_text('late', encoding='utf-8')\n"
                 "    return {'ok': True}\n"
             )
         )
         cancel_event = threading.Event()
-        timer = threading.Timer(0.15, cancel_event.set)
-        timer.start()
+        before = {}
+
+        def cancel_when_started() -> None:
+            ready = module / "ready.pid"
+            while not cancel_event.wait(0.01):
+                if ready.is_file():
+                    before.update(process_snapshot(int(ready.read_text("ascii"))))
+                    cancel_event.set()
+                    return
+
+        worker = threading.Thread(target=cancel_when_started)
+        worker.start()
         try:
             with self.assertRaises(ModuleRuntimeCancelled):
                 invoke_expand(
@@ -470,8 +482,13 @@ class ExpandCallPluginTests(unittest.TestCase):
                     cancel_event=cancel_event,
                 )
         finally:
-            timer.cancel()
-        time.sleep(1.0)
+            cancel_event.set()
+            worker.join(timeout=5)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(before.get("identity_available"), before)
+        self.assertIs(process_identity_matches(
+            process_snapshot(before["pid"]), process_started_at=before["process_started_at"],
+        ), False)
         self.assertFalse((module / "late.txt").exists())
         runtime = read_expand_runtime(module)
         self.assertEqual(runtime["control"]["error"]["type"], "ModuleRuntimeCancelled")

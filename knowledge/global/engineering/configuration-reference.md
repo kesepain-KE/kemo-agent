@@ -365,7 +365,7 @@ Web 和本机 CLI 主会话的 `attach_media.paths` 与 `multimodal.paths` 可�
 | `domain_rules` | object | 见下文 | companion 的关系晋升和状态续期规则；仅允许 relation/state，键或类型错误加载失败 |
 | `extraction_mode` | string | `compression_only` | 记忆提取模式：`disabled` 关闭自动提取；`compression_only` 在会话关闭或 CardStream 压缩成功后登记 RAW seq 范围；`background` 允许 Maintenance 领取 pending RAW；旧 `on_commit` 或未指定模式时的 `auto_extract_on_commit: true` 读取时告警并映射为 `background`，不在请求线程同步提取；Web 不接受写入旧值 |
 | `extraction_input_tokens` | int | `12000` | 后台/手动共用的正文提取预算，512..64000；按同一整合组织用户、引导、最终正文，工具卡片不计入正文；超大正文再分页 |
-| `extraction_max_candidates_per_batch` | int | `30` | 每批实际处理的主题记忆候选，硬上限 40；其余持久待办续处理，满页继续提取未返回主题；不按每句话创建候选 |
+| `extraction_max_candidates_per_batch` | int | `60` | 每批实际处理的主题记忆候选，硬上限 80；其余持久待办续处理，满页继续提取未返回主题；不按每句话创建候选 |
 | `important_memory_max_chars` | int | `20000` | 临时重要热画像的 Prompt 注入字符预算。注入时由 `run/config/` 的 Prompt 门面按该值截断 |
 | `important_memory_output_max_chars` | int | `20000` | 临时重要热画像模型输出的防失控硬上限；与注入预算语义独立，超过后拒绝本次更新且不覆盖旧热画像 |
 | `history_read_enabled` | bool | `true` | 是否允许智能体使用 `history_search` 工具读取历史对话 |
@@ -561,7 +561,7 @@ CardStream 将所有历史事件保存在 `users/<user>/history/cards.sqlite3`�
 还须满足 `min(max_input_tokens, context_window - 实际输出预留)`；仅声明最大输入时直接使用，
 不重复扣除预留，也不受仅用于显示和兜底的配置窗口裁剪。仅声明模型总窗口时采用
 `context_window - 实际输出预留`；两者均未知时使用有效配置 `token_limit - 实际输出预留`。
-固定比例模式取有效输入容量的 80%，手动软上限模式取手填值与该比例计算值的较小者；后者的历史软目标仍以有效历史和触发阈值的较小者乘 `token_compression_ratio`。Auto 以 384000 Token 起步（容量不足时下调），压缩成功后在同一 run 重新选择下一次软阈值；参考范围 128000–864000 Token，最终以模型有效输入容量与压后剩余空间为准，不再受手填值或 80% 限制。没有合适阈值时暂缓预防性压缩，由宿主在硬上限前复查。硬容量、显式压缩及 Provider 超限恢复保持有效。
+固定比例模式取有效输入容量的 80%，手动软上限模式取手填值与该比例计算值的较小者；后者的历史软目标仍以有效历史和触发阈值的较小者乘 `token_compression_ratio`。Auto 在对话空间没有适用记录时以 384000 Token 起步（容量不足时下调），压缩成功后的有效决策由同一空间后续运行继承，服务重启不重置；参考范围 128000–864000 Token，最终以模型有效输入容量与压后剩余空间为准，不再受手填值或 80% 限制。没有合适阈值时暂缓预防性压缩，由宿主在硬上限前复查。硬容量、显式压缩及 Provider 超限恢复保持有效。
 网页「设置 → 记忆与上下文」显示当前 run 的实际模式，保存修改只更新新 run 的全局默认。在工作面板的「摘要卡片」可查看最新检查点。
 对话输入坞用量浮层按模型声明总窗口、独立输入预算、配置窗口的顺序确定刻度，并标注来源。
 有效输入上限与压缩阈值取运行时数据。顶部模型菜单仍单列全局配置窗口，模型能力不回写全局配置。
@@ -886,7 +886,7 @@ memory:
 | `domain_rules` | object | relation 阈值1；state 不晋升、正文更新续期 | 字段校验和生命周期边界见全局 memory 节 |
 | `extraction_mode` | string | `compression_only` | `disabled` 关闭自动提取；`compression_only` 在会话关闭或 CardStream 压缩成功后登记 RAW seq；`background` 允许 Maintenance 领取 pending RAW |
 | `extraction_input_tokens` | int | 12000 | 后台/手动共用正文 token 预算，512..64000；同一整合不按工具卡片数拆批，超大正文无损分页 |
-| `extraction_max_candidates_per_batch` | int | 30 | 每批实际入库主题候选上限，硬上限 40；超限排队不丢弃，全部完成才推进源游标 |
+| `extraction_max_candidates_per_batch` | int | 60 | 每批实际入库主题候选上限，硬上限 80；超限排队不丢弃，全部完成才推进源游标 |
 | `temporary_injection_limits` | object | 100/200/300 | 三层临时记忆注入数量上限：`half_year`、`one_month`、`seven_days`。Kemo Graph 外挂不读取或改写这些上限，也不会减少本地记忆注入 |
 | `important_memory_max_chars` | int | 20000 | 临时重要热画像的 Prompt 注入字符预算；注入时按该值截断 |
 | `important_memory_output_max_chars` | int | 20000 | 临时重要热画像输出防失控硬上限；与注入预算语义独立，超过后拒绝且不覆盖旧热画像 |

@@ -156,6 +156,10 @@ POSIX 前台 Shell 在建立独立进程组并通知宿主后才执行命令。�
 服务就绪可等待端口等实际条件；外部进程才使用 `process_exit`，并尽量提供可靠的进程创建时间。条件满足会提前返回；到达上限
 返回正常的 `status=timeout`，并利用很短的清理宽限让业务结果先于框架外层看门狗落地。
 
+需要持续交互时用 `shell(background=true, pty=true)` 启动托管终端，按 job_id 交替 read 和 write。
+read 按 next_cursor 增量读取，wait 等新输出或终态；write/resize 按 next_sequence 顺序执行，不自动重放。
+静默仅为观测，不替用户作决定。终端输入可能回显和留痕，不传凭据。详见 Shell 技能。
+
 已有 Shell 作业用原 `job_id` 查询：`shell(action="status")` 默认立即返回快照；`wait=true` 时可续等
 1～60 秒，默认 30 秒，外层看门狗单独加 5 秒以接收快照。查询超时只返回 `wait_outcome=timeout`，
 不改作业状态或期限，也不取消作业。需要主动终止才调用 `cancel`，不要重复 `run`。
@@ -302,7 +306,7 @@ Provider 恢复时，再次请求会返回 `ok=false`、`error.code=duplicate_bl
 该规则适用于同一轮和 Provider 故障恢复后的重试。
 
 查询动作包括 web_search、history_search、get_current_time、expand_call、
-file 动态读取、network get/read、shell status、subagent_dispatch list/status，
+file 动态读取、network get/read、shell status/read、subagent_dispatch list/status，
 以及 memory_manage、task_time、task_plan、模块管理工具中明确声明的读取动作。
 `kemo_graph_write.operation_guide` 只生成操作参数，允许重复获取；实际操作仍由 `expand_call` 执行。
 副作用动作包括 file 写入、Shell run/cancel、external_message、network 写请求，

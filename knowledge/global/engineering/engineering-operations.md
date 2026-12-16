@@ -1,6 +1,6 @@
 # 工程操作与运行机制（按需查阅）
 
-> 当前稳定版本：`kemo-agent 2.3.0`（源码定档），配套 `kemo-adapter-api 2.3.0`，使用 Kemo 2.0。2.0.0 收敛插件权限与工具合同；版本与完整更新说明见 `knowledge/global/overview/project-introduction.md`，各项机制仍按下表进入专题文档。Release、npm 与 GHCR 产物须另行构建和发布。
+> 当前稳定版本：`kemo-agent 2.3.1`（源码定档），配套 `kemo-adapter-api 2.3.0`，使用 Kemo 2.0。2.0.0 收敛插件权限与工具合同；版本与完整更新说明见 `knowledge/global/overview/project-introduction.md`，各项机制仍按下表进入专题文档。Release、npm 与 GHCR 产物须另行构建和发布。
 
 ## 0. 本手册怎么用
 
@@ -155,8 +155,8 @@ continuation 标识，不把 reasoning 正文发给上游。
 <!-- /rule -->
 
 <!-- rule:memory-fragments -->
-[机制] 类型 A 正文硬上限 2000 字，类型 B 硬上限 300 字（`run/memory/__init__.py` 的 `MEMORY_FRAGMENT_TYPE_LIMITS`）。
-A 类按「同一主体、同一属性轴」合并，允许写到几百字；B 类保持最小独立事实，只承载单一可独立更新的事实，300 字内写完。归类看内容性质而非字数：写一个人的整体样子是 A，写一件具体的事是 B。200 字是写作目标，不是 B 类硬上限。超过 B 上限须显式类型 A，不能用合并绕过上限，晋升超限才拆分。
+[机制] 类型 A 正文硬上限 4000 字，类型 B 硬上限 600 字（`run/memory/__init__.py` 的 `MEMORY_FRAGMENT_TYPE_LIMITS`）。
+提示词仍要求 A 类不超过 2000 字、B 类不超过 300 字，运行时的额外余量只用于容纳估算偏差。A 类按「同一主体、同一属性轴」合并；B 类保持最小独立事实。归类看内容性质而非字数：写一个人的整体样子是 A，写一件具体的事是 B。200 字是写作目标，不是 B 类硬上限。超过 B 上限须显式类型 A，不能用合并绕过上限，晋升超限才拆分。
 <!-- /rule -->
 
 [纪律] 权重按有证据的上海自然日计，每片每日最多 +1，创建首日为 0；查看、注入不加权。助手只能 reinforce 已检索的既有事实，不能据助手复述创建/改写记忆。fact/relation 正文修改不重置固定时效；state 按配置更新期限。过期归档成功才移出活跃库；不擅改库绕过粒度、日锁或敏感信息检查。实现见 `run/memory/lifecycle.md`。
@@ -189,7 +189,7 @@ A 类按「同一主体、同一属性轴」合并，允许写到几百字；B �
 
 <!-- rule:agent-timeout -->
 [机制] `agent_runtime.default_timeout` 仓库配置为 1800 秒（`config/global_config.yaml`），用于有界子代理执行和继承默认的用户定时任务；托管本地模型循环不设任务总时限。等待查询使用独立看门狗，不修改原任务期限。
-调度提交仍使用 `tools.timeout` 看门狗；超过一小时或不限时的后台 Shell 提交改用固定 10 秒看门狗，只管提交，不延长作业期限。仅 `shell` / `subagent_dispatch` 的 `status` 和 `user_decision` 的 `get` 在 `wait=true` 时使用查询等待秒数（默认 30，整数 1..60）加 5 秒作为外层看门狗；这 5 秒用于启动与回传，不延长查询本身。显式 timeout 不会缩短托管模型循环。不保证到点实际退出；实际退出前保留完成屏障对应的执行保护、执行槽与会话写保护；主响应可按收尾期限以 partial 结束，不能写假执行终态。
+调度提交仍使用 `tools.timeout` 看门狗；超过一小时或不限时的后台 Shell 提交改用固定 10 秒看门狗，只管提交，不延长作业期限。仅 `shell` 的 `read`、`status`、`subagent_dispatch` 的 `status` 和 `user_decision` 的 `get` 在 `wait=true` 时使用查询等待秒数（默认 30，整数 1..60）加 5 秒作为外层看门狗；这 5 秒用于启动与回传，不延长查询本身。显式 timeout 不会缩短托管模型循环。不保证到点实际退出；实际退出前保留完成屏障对应的执行保护、执行槽与会话写保护；主响应可按收尾期限以 partial 结束，不能写假执行终态。
 <!-- /rule -->
 
 ### 模块、连接与外部消息
@@ -300,7 +300,7 @@ Cron 遗留 running 在重启后进入 paused 待确认，不默认立刻重跑�
 ### 工具去重、纠错与 Provider 重试
 
 <!-- rule:tool-dedup -->
-[机制] 查询工具对相同参数也重新执行，不复用旧结果；查询失败后的 Provider 恢复也重新查询。已知副作用成功后，或副作用失败后遇到 Provider 恢复，均按工具名和完整参数防重，重复调用返回 `duplicate_blocked` 且不带旧结果；同一推理轮次收到工具失败时允许模型按失败回执重试。未知工具默认按副作用保护。仅真实查询执行累计连续相同调用次数，默认上限 3；拦截不计执行。不能为绕过去重随意更改副作用参数。来源：`run/retry/tool_dedup.py` 与 `run/tools/runtime.py`。
+[机制] 查询工具对相同参数也重新执行，不复用旧结果；查询失败后的 Provider 恢复也重新查询。已知副作用成功后，或副作用失败后遇到 Provider 恢复，均按工具名和完整参数防重，重复调用返回 `duplicate_blocked` 且不带旧结果；同一推理轮次收到工具失败时允许模型按失败回执重试。未知工具默认按副作用保护。Shell 的 `read` 和 `status` 读取实时状态，`write` 和 `resize` 属于副作用。仅真实查询执行累计连续相同调用次数，默认上限 3；拦截不计执行。不能为绕过去重随意更改副作用参数。来源：`run/retry/tool_dedup.py` 与 `run/tools/runtime.py`。
 `user_decision.get` 属于实时查询，`ask` 与 `close` 按副作用去重，恢复时不重复创建问题或覆盖终态。
 `memory_manage.sources`、`store_manage.inspect` 和 `todo.get` 属于实时查询；`store_manage.apply`、`todo.apply` 和 `todo.end` 按副作用去重。`todo` 严格模式只在需要新回执且当前验收项允许时重跑已完成的可信 Shell 检查，不在 Provider 恢复时重放。
 <!-- /rule -->
