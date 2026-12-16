@@ -5,12 +5,18 @@ from collections import deque
 import codecs
 import locale
 import threading
+import time
 
 from run.infra import diagnostic_text
 
 
 class OutputTail:
-    def __init__(self):
+    def __init__(self, *, terminal=False):
+        self.terminal = terminal
+        self.window = ""
+        self.cursor = 0
+        self.last_output_at = None
+        self.escape = ""
         self.lock = threading.Lock()
         self.sequence = 0
         self.lines: deque[tuple[int, str, str]] = deque(maxlen=5)
@@ -23,6 +29,8 @@ class OutputTail:
         with self.lock:
             if not data:
                 self.finished.add(stream)
+            if data:
+                self.last_output_at = time.time()
             decoder = self.decoders[stream]
             buffered = decoder.getstate()[0]
             try:
@@ -32,6 +40,21 @@ class OutputTail:
                 decoder = codecs.getincrementaldecoder(encoding)(errors="replace")
                 self.decoders[stream] = decoder
                 text = decoder.decode(buffered + data, final=not data)
+            if self.terminal:
+                # ConPTY may split a VT sequence over multiple pipe reads.
+                text = self.escape + text
+                self.escape = ""
+                last = text.rfind("\x1b")
+                if data and last >= 0:
+                    suffix = text[last:]
+                    if (len(suffix) == 1 or
+                            suffix.startswith("\x1b[") and not any("@" <= ch <= "~" for ch in suffix[2:]) or
+                            suffix.startswith("\x1b]") and "\x07" not in suffix):
+                        self.escape = suffix[:1024]
+                        text = text[:last]
+                text = diagnostic_text(text)
+                self.cursor += len(text)
+                self.window = (self.window + text)[-8192:]
             text = self.partial.pop(stream, (0, ""))[1] + text
             for line in text.splitlines(keepends=True):
                 self.sequence += 1
@@ -40,6 +63,13 @@ class OutputTail:
                     self.lines.append((self.sequence, stream, bounded))
                 else:
                     self.partial[stream] = (self.sequence, bounded)
+
+    def activity(self) -> dict:
+        with self.lock:
+            state: dict = {"last_output_at": self.last_output_at}
+            if self.terminal:
+                state.update(terminal_window=self.window, output_cursor=self.cursor)
+            return state
 
     def snapshot(self) -> list[str]:
         with self.lock:

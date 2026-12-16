@@ -12,6 +12,7 @@ import threading
 import time
 from typing import Any
 from run.tools.background_output import OutputTail
+from run.tools.terminal_control import TerminalControl
 
 from run.infra import (
     cancellable_subprocess_kwargs,
@@ -121,6 +122,7 @@ def _finish(
     exception_type: str = "",
     output_tail: list[str] | None = None,
     output_tail_complete: bool = False,
+    activity: dict | None = None,
 ) -> None:
     def mutate(record: dict[str, Any]) -> dict[str, Any]:
         if record.get("status") in JOB_TERMINAL_STATUSES:
@@ -137,6 +139,7 @@ def _finish(
             if exit_code == 0 and not failure and not timeout_requested
             else "failed"
         )
+        record.update(activity or {})
         record["finished_at"] = datetime.now(timezone.utc).isoformat()
         record["exit_code"] = exit_code
         record["output_tail"] = output_tail or []
@@ -208,21 +211,53 @@ def run(request_path: Path, *, target_env: dict[str, str] | None = None) -> int:
         _finish(root, user, job_id, exit_code=None, error_code="background_timeout")
         return 0
 
-    process: subprocess.Popen[Any] | None = None
+    terminal = request.get("terminal")
+    control = None
+    process: Any = None
     capture_threads: list[threading.Thread] = []
-    tail = OutputTail()
+    tail = OutputTail(terminal=bool(terminal))
+    last_published = None
+    next_activity = 0.0
+
+    def commit(changes):
+        def apply(record):
+            if record.get("status") != "running":
+                raise ValueError("后台作业已停止")
+            return {**record, **changes}
+        update_background_job(root, user, job_id, apply)
+
     heartbeat_interval = current.get("heartbeat_interval_seconds") or 0
     try:
-        process = subprocess.Popen(
-            command,
-            shell=bool(request.get("use_shell")),
-            cwd=str(cwd),
-            env=target_env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            **cancellable_subprocess_kwargs(show_terminal=show_terminal),
-        )
+        if terminal:
+            if sys.platform == "win32":
+                from run.tools.terminal_windows import WindowsTerminal
+                process = WindowsTerminal(command, cwd, target_env, **terminal)
+            else:
+                from run.tools.terminal_posix import PosixTerminal
+                process = PosixTerminal(command, cwd, target_env, **terminal)
+            tail.feed("stderr", b"")
+        else:
+            process = subprocess.Popen(
+                command,
+                shell=bool(request.get("use_shell")),
+                cwd=str(cwd),
+                env=target_env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                **cancellable_subprocess_kwargs(show_terminal=show_terminal),
+            )
+        # Drain immediately, including on identity or startup failures: closing a
+        # pseudoconsole with a full output pipe can otherwise block the worker.
+        for name, path in (("stdout", stdout_path), ("stderr", stderr_path)):
+            stream = getattr(process, name)
+            if stream is not None:
+                reader = threading.Thread(target=_capture_stream, args=(stream, path),
+                                          kwargs={"tail": tail, "stream_name": name}, daemon=True)
+                capture_threads.append(reader)
+                reader.start()
+        if terminal:
+            control = TerminalControl(process, lambda: read_background_job(root, user, job_id), commit)
         if deadline_at is not None and time.time() >= deadline_at:
             terminate_process_tree(process)
             _finish(
@@ -251,6 +286,10 @@ def run(request_path: Path, *, target_env: dict[str, str] | None = None) -> int:
             return 0
 
         def mark_running(record: dict[str, Any]) -> dict[str, Any]:
+            if control and terminal:
+                record.update(terminal, pty=True, next_sequence=1, output_cursor=0,
+                              _terminal_control=control.endpoint)
+                record.pop("stderr_path", None)
             record["pid"] = process.pid
             record["process_started_at"] = str(
                 snapshot.get("process_started_at") or ""
@@ -266,26 +305,10 @@ def run(request_path: Path, *, target_env: dict[str, str] | None = None) -> int:
 
         current = update_background_job(root, user, job_id, mark_running)
         next_heartbeat = time.monotonic() + heartbeat_interval if heartbeat_interval else None
-        if process.stdout is not None:
-            stdout_thread = threading.Thread(
-                target=_capture_stream,
-                args=(process.stdout, stdout_path),
-                kwargs={"tail": tail, "stream_name": "stdout"},
-                daemon=True,
-            )
-            capture_threads.append(stdout_thread)
-            stdout_thread.start()
-        if process.stderr is not None:
-            stderr_thread = threading.Thread(
-                target=_capture_stream,
-                args=(process.stderr, stderr_path),
-                kwargs={"tail": tail, "stream_name": "stderr"},
-                daemon=True,
-            )
-            capture_threads.append(stderr_thread)
-            stderr_thread.start()
         if current.get("cancel_requested"):
             terminate_process_tree(process)
+        if control:
+            control.start()
         timed_out = False
         while process.poll() is None:
             current = read_background_job(root, user, job_id)
@@ -304,8 +327,16 @@ def run(request_path: Path, *, target_env: dict[str, str] | None = None) -> int:
                 update_background_job(root, user, job_id, beat)
                 next_heartbeat = time.monotonic() + heartbeat_interval
             try:
-                process.wait(timeout=0.25)
+                process.wait(timeout=0.1 if terminal else 0.25)
             except subprocess.TimeoutExpired:
+                if current.get("status") == "running" and time.monotonic() >= next_activity:
+                    activity = tail.activity()
+                    if activity["last_output_at"] != last_published:
+                        update_background_job(root, user, job_id, lambda item: (
+                            {**item, **activity} if item.get("status") == "running" else item
+                        ))
+                        last_published = activity["last_output_at"]
+                    next_activity = time.monotonic() + (0.1 if terminal else 2.0)
                 continue
         # The process can exit in the small window between the last poll and
         # the deadline check.  Treat a late observation as a timeout as well;
@@ -314,6 +345,8 @@ def run(request_path: Path, *, target_env: dict[str, str] | None = None) -> int:
         if deadline_at is not None and time.time() >= deadline_at:
             timed_out = True
         exit_code = process.returncode
+        if terminal:
+            process.finish_output()
         for capture_thread in capture_threads:
             capture_thread.join(timeout=2.0)
         for stream in (process.stdout, process.stderr):
@@ -329,6 +362,7 @@ def run(request_path: Path, *, target_env: dict[str, str] | None = None) -> int:
             exit_code=exit_code,
             error_code="background_timeout" if timed_out else "",
             output_tail=tail.snapshot(),
+            activity=tail.activity(),
             output_tail_complete=tail.complete() and all(not thread.is_alive() for thread in capture_threads),
         )
         return 0
@@ -345,6 +379,11 @@ def run(request_path: Path, *, target_env: dict[str, str] | None = None) -> int:
             output_tail=tail.snapshot(),
         )
         return 1
+    finally:
+        if control:
+            control.close()
+        if terminal and process is not None:
+            process.close()
 
 
 def main(argv: list[str] | None = None) -> int:

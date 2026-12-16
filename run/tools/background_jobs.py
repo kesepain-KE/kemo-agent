@@ -290,6 +290,8 @@ def update_background_job(
             raise TypeError("后台作业 mutator 必须返回对象")
         if current.get("status") not in JOB_ACTIVE_STATUSES and rendered.get("status") != current.get("status"):
             raise ValueError("后台作业终态不可变，拒绝状态复活")
+        if rendered.get("status") in JOB_TERMINAL_STATUSES:
+            rendered.pop("_terminal_control", None)
         rendered["schema_version"] = JOB_SCHEMA_VERSION
         rendered["job_id"] = job_id
         rendered["user"] = user
@@ -702,6 +704,17 @@ def public_background_job(
         "observation",
     )
     result = {key: record.get(key) for key in allowed if key in record}
+    if record.get("pty"):
+        result.update({k: record.get(k) for k in ("pty", "cols", "rows", "next_sequence", "output_cursor")})
+    if record.get("status") == "running" and record.get("owner_kind") != FOREGROUND_HANDOFF:
+        if record.get("pty"):
+            last = str(record.get("terminal_window") or "").rstrip()[-100:]
+            result["possible_input_prompt"] = last.endswith((":", "：", "?", "？", ">", "[y/N]", "[Y/n]"))
+        stamp = record.get("last_output_at") or _parse_timestamp(record.get("started_at"))
+        if stamp:
+            seconds = max(0, int(time.time() - stamp))
+            result.update(silent_seconds=seconds, silent=seconds >= 10,
+                          last_output_at=record.get("last_output_at"))
     if record.get("owner_kind") == FOREGROUND_HANDOFF and record.get("status") in JOB_TERMINAL_STATUSES:
         result["output"] = record["output"]
         result["output_truncated"] = record["output_truncated"]
