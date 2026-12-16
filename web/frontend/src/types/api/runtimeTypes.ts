@@ -6,7 +6,7 @@ export type ContextCompressionMode = 'fixed_ratio' | 'soft_limit' | 'auto'
 
 export interface ContextCompressionPolicy {
   mode: ContextCompressionMode
-  scope: 'default' | 'run'
+  scope: 'default' | 'session' | 'run'
   run_id?: string
   manual_limit?: number
   decision_status?: 'initial' | 'applied' | 'adjusted' | 'fallback' | 'stale' | 'no_room' | 'rearmed'

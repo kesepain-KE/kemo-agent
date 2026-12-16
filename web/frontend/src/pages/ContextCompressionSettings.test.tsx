@@ -54,6 +54,10 @@ describe('context compression settings', () => {
     expect(screen.getByRole('status')).toHaveTextContent('软压缩暂缓')
     rerender(<ContextCompressionSettings {...props} runId="r2" snapshot={runningSnapshot} />)
     expect(screen.getByRole('status')).toHaveTextContent('—')
+    rerender(<ContextCompressionSettings {...props} runId="" running={false} snapshot={{
+      ...snapshot, compression_threshold: 512000, context_policy: { mode: 'auto', scope: 'session' },
+    }} />)
+    expect(screen.getByRole('status')).toHaveTextContent('自动阈值512,000 Token')
     rerender(<ContextCompressionSettings {...props} runId="" running={false} snapshot={snapshot} />)
     expect(screen.getByRole('status')).toHaveTextContent('固定比例480,000 Token')
   })

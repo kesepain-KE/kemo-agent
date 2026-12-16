@@ -15,7 +15,7 @@ const groups: Array<{ title: string; description: string; fields: Field[] }> = [
     { path: 'memory.profile', title: '默认记忆模式', description: '陪伴模式保存事实、关系和状态；工作模式仅保存事实。', kind: 'select', fallback: 'companion', options: [['companion', '陪伴模式'], ['work', '工作模式']] },
     { path: 'memory.extraction_mode', title: '记忆提取模式', description: '后台提取还会处理待提取的原始记录，不阻塞对话。', kind: 'select', fallback: 'compression_only', options: [['disabled', '关闭自动提取'], ['compression_only', '压缩与归档时提取'], ['background', '后台提取']] },
     { path: 'memory.extraction_input_tokens', title: '记忆提取输入预算', description: '每批记忆提取允许读取的 Token 数。', kind: 'number', fallback: 12000, min: 512, max: 64000 },
-    { path: 'memory.extraction_max_candidates_per_batch', title: '每批候选记忆上限', description: '每批提取最多返回的候选条数。', kind: 'number', fallback: 30, min: 1, max: 40 },
+    { path: 'memory.extraction_max_candidates_per_batch', title: '每批候选记忆上限', description: '每批提取最多返回的候选条数。', kind: 'number', fallback: 60, min: 1, max: 80 },
     { path: 'memory.history_read_enabled', title: '允许读取历史', description: '控制历史检索能力；不改变已有对话的存储。', kind: 'boolean', fallback: true },
     { path: 'memory.important_memory_max_chars', title: '临时重要记忆注入字符上限', description: '临时重要记忆进入系统提示词时的字符预算。', kind: 'number', fallback: 20000, min: 0 },
     { path: 'memory.important_memory_output_max_chars', title: '临时重要记忆输出字符上限', description: '后台整理生成临时重要记忆时的字符预算。', kind: 'number', fallback: 20000, min: 1 },

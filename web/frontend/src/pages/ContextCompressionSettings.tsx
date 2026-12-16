@@ -25,7 +25,7 @@ export function ContextCompressionSettings({ draft, saved, snapshot, runId, runn
   const policy = snapshot?.context_policy
   const t = (text: string) => translate(text, language)
   const live = running && policy?.scope === 'run' && (!runId || policy.run_id === runId)
-  const effective = live || (!running && policy?.scope === 'default')
+  const effective = live || (!running && (policy?.scope === 'default' || policy?.scope === 'session'))
   const actualMode = effective ? policy.mode : saved.context_compression_mode
   const threshold = effective ? snapshot?.compression_threshold : undefined
   const tokenLabel = typeof threshold === 'number' ? threshold.toLocaleString(language) + ' Token' : undefined
