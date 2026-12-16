@@ -432,3 +432,40 @@ def test_prior_query_result_does_not_bypass_tool_unavailability(workspace, monke
     assert len(executions) == 6
     assert records[-1]["status"] == "temporarily_unavailable"
     assert records[-1]["result"]["ok"] is False
+
+
+@pytest.mark.parametrize("agent", ["main", "child"])
+def test_shell_command_exits_do_not_disable_executor(workspace, monkeypatch, agent):
+    calls = [("shell", {"command": f"offline-{i}"}) for i in range(6)]
+    values = [{"ok": False, "exit_code": 1, "timed_out": False, "output": "not found"}] * 5
+    records, executions, provider = run_loop(
+        workspace, monkeypatch, agent, calls, values=[*values, {"ok": True, "exit_code": 0}],
+    )
+    assert len(executions) == 6
+    assert [r["status"] for r in records] == ["failed"] * 5 + ["completed"]
+    assert all(r["result"]["ok"] is False for r in records[:5])
+    assert all(r["result"]["error"]["category"] == "shell_command_exit" for r in records[:5])
+    assert "tool_availability" not in str(provider.requests[-1].messages)
+
+
+@pytest.mark.parametrize("agent", ["main", "child"])
+def test_shell_executor_outage_is_blocked_and_announced(workspace, monkeypatch, agent):
+    calls = [("shell", {"command": f"offline-{i}"}) for i in range(6)]
+    records, executions, provider = run_loop(
+        workspace, monkeypatch, agent, calls, values=[OSError("offline launch failed")] * 5,
+    )
+    assert len(executions) == 5
+    assert records[-1]["status"] == "temporarily_unavailable"
+    assert "tool_availability" in str(provider.requests[5].messages)
+    assert "shell" in str(provider.requests[5].messages)
+
+
+@pytest.mark.parametrize("agent", ["main", "child"])
+def test_terminal_refreshes_reads_without_replaying_input_or_resize(workspace, monkeypatch, agent):
+    read = ("shell", {"action": "read", "job_id": "job_demo", "cursor": 0})
+    write = ("shell", {"action": "write", "job_id": "job_demo", "sequence": 1, "stdin": "yes"})
+    resize = ("shell", {"action": "resize", "job_id": "job_demo", "sequence": 2, "cols": 80, "rows": 24})
+    records, executed, _ = run_loop(workspace, monkeypatch, agent, [read, read, write, write, resize, resize])
+    assert executed == [read, read, write, resize]
+    assert records[1]["result"]["result"]["sequence"] == 2
+    assert [r["status"] for r in records[2:]] == ["completed", "duplicate_blocked"] * 2
