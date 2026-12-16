@@ -47,6 +47,11 @@ from typing import Any, Callable, Protocol
 from plugins.manifest import TOOL_TIMEOUT_POLICIES, PluginManifest, PluginManifestError, discover_plugin_manifests
 from provider.request_scope import provider_request_scope
 from run.tools.background_output import OutputTail as OutputTail
+from run.tools.terminal_control import (
+    send_terminal_control as send_terminal_control,
+    terminal_request as terminal_request,
+    terminal_size as terminal_size,
+)
 from run.tools.call_tracking import (
     ConsecutiveIdenticalToolCallTracker as ConsecutiveIdenticalToolCallTracker,
     ConsecutiveToolFailureTracker as ConsecutiveToolFailureTracker,
@@ -310,12 +315,12 @@ def validate_arguments(schema: dict[str, Any], arguments: dict[str, Any]) -> Non
             "null": value is None,
         }.get(str(expected), True)
         if not matches:
-            raise ToolValidationError(f"参数 {name} 类型应为 {expected}")
+            raise ToolValidationError(f"参数 {name} 类型应为 {expected}", field=name, kind="type")
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             if "minimum" in rule and value < rule["minimum"]:
-                raise ToolValidationError(f"参数 {name} 小于最小值 {rule['minimum']}")
+                raise ToolValidationError(f"参数 {name} 小于最小值 {rule['minimum']}", field=name, kind="minimum")
             if "maximum" in rule and value > rule["maximum"]:
-                raise ToolValidationError(f"参数 {name} 大于最大值 {rule['maximum']}")
+                raise ToolValidationError(f"参数 {name} 大于最大值 {rule['maximum']}", field=name, kind="maximum")
 
 
 def _positive_timeout(value: Any, *, field: str) -> float:
@@ -360,6 +365,7 @@ def resolve_tool_timeout(
     action = arguments.get("action")
     if arguments.get("wait") is True and (
         (tool.name in {"shell", "subagent_dispatch"} and action == "status")
+        or (tool.name == "shell" and action == "read")
         or (tool.name == "user_decision" and action == "get")
     ):
         try:
