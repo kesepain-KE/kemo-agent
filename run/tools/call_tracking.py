@@ -82,6 +82,19 @@ class ConsecutiveToolFailureTracker:
             self.unavailable.add(name)
         return self.count
 
+    def record_result(self, name: str, payload: dict[str, Any], *, oversized: bool) -> int:
+        error = payload.get("error")
+        command_exit = (name == "shell" and isinstance(error, dict)
+                        and error.get("category") == "shell_command_exit")
+        return self.record(name, succeeded=payload.get("ok") is True or oversized or command_exit)
+
+    def notice(self) -> str:
+        if not self.unavailable:
+            return ""
+        names = "、".join(sorted(self.unavailable))
+        return (f"本轮暂不可用的工具：{names}。不要再调用这些工具。请以当前工具列表为准，"
+                "改用可用的替代方案；无法继续时说明阻碍。")
+
     def record_capacity_limited(self, name: str) -> int:
         """Leave the business-failure streak unchanged for an unstarted call."""
         return self.count if name == self.tool_name else 0

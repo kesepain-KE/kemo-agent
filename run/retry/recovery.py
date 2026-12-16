@@ -12,6 +12,6 @@ _FILE_LIVE_READ_ACTIONS = frozenset(
 )
 _LIVE_READ_ACTIONS = {
     "subagent_dispatch": frozenset({"list", "status"}),
-    "shell": frozenset({"status"}),
+    "shell": frozenset({"status", "read"}),
     "network": frozenset({"get", "read"}),
 }

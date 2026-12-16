@@ -28,7 +28,10 @@ class ToolError(RuntimeError):
 
 
 class ToolValidationError(ToolError):
-    pass
+    def __init__(self, message: str, *, field: str = "", kind: str = "") -> None:
+        super().__init__(message)
+        self.field = field
+        self.kind = kind
 
 
 class ToolTimeoutError(ToolError):

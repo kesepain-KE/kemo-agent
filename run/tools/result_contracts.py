@@ -28,6 +28,13 @@ def tool_result_payload(
             if isinstance(detail, dict) and isinstance(detail.get("category"), str)
             else "tool_result_error"
         )
+        # A finished process with a nonzero exit is a failed command, not a broken executor.
+        if (name == "shell" and isinstance(result, dict) and result.get("ok") is False
+                and type(result.get("exit_code")) is int and result["exit_code"] not in (0, -1)
+                and result.get("timed_out") is False and not result.get("cancelled")
+                and category == "tool_result_error"):
+            category = "shell_command_exit"
+            detail = f"命令退出码 {result['exit_code']}。请检查输出并调整命令，不要原样重复执行。"
         payload["error"] = {
             "message": diagnostic_text(str(detail or "工具未明确返回 ok:true，不能确认执行成功")),
             "category": category,

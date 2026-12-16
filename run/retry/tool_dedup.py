@@ -29,7 +29,7 @@ REEXECUTE_TOOLS = frozenset({
 BLOCK_TOOLS = frozenset({"external_message"})
 BLOCK_ACTIONS = {
     "file": frozenset({"write", "append", "edit", "copy", "move", "delete", "make_dir"}),
-    "shell": frozenset({"run", "cancel"}),
+    "shell": frozenset({"run", "cancel", "write", "resize"}),
     "network": frozenset({"post", "put", "patch", "delete"}),
     "memory_manage": frozenset({"add", "edit", "delete"}),
     "task_time": frozenset({"create", "update", "delete"}),

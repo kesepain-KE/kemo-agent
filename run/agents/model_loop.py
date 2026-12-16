@@ -286,6 +286,8 @@ class _ModelAttempt:
                 raise AgentCancelledError(f"子代理 {self.definition.name} 已取消")
         self.take_shell_notice()
         tail = [MessageItem.text(MessageRole.USER, text) for _, text in self.shell_notices]
+        if notice := self.failures.notice():
+            tail.append(MessageItem.text(MessageRole.USER, f"[tool_availability]\n{notice}\n[/tool_availability]"))
         self.media_inputs.refresh_items(tail)
         tool_schemas = self.context.tool_registry.schemas(exclude=self.failures.unavailable)
         tool_definitions = self.agent_runner._tool_definitions(tool_schemas)
@@ -747,12 +749,7 @@ class _ModelAttempt:
         failure_count = (
             self.failures.record_capacity_limited(call.name)
             if capacity_limited
-            else self.failures.record(
-                call.name,
-                succeeded=(
-                    bool(payload.get("ok")) or status == "result_too_large"
-                ),
-            )
+            else self.failures.record_result(call.name, payload, oversized=status == "result_too_large")
         )
         if failure_count >= self.failure_limit:
             payload["error"].update(
