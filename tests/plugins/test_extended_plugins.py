@@ -1112,11 +1112,11 @@ class ShellPluginTests(unittest.TestCase):
     def test_shell_manifest_exposes_managed_background_actions(self) -> None:
         definition = discover_tools(PROJECT_ROOT, "alice").get("shell")
         schema = definition.input_schema
-        self.assertEqual(definition.version, "1.5.0")
+        self.assertEqual(definition.version, "1.6.0")
         self.assertEqual(schema["required"], [])
         self.assertEqual(
             schema["properties"]["action"]["enum"],
-            ["run", "status", "cancel"],
+            ["run", "status", "cancel", "read", "write", "resize"],
         )
         self.assertIn("background", schema["properties"])
         self.assertIn("show_terminal", schema["properties"])
@@ -1139,6 +1139,11 @@ class ShellPluginTests(unittest.TestCase):
                 "fish_login",
             ],
         )
+        self.assertEqual(schema["properties"]["pty"]["type"], "boolean")
+        self.assertEqual(schema["properties"]["cursor"]["minimum"], 0)
+        self.assertEqual(schema["properties"]["sequence"]["minimum"], 1)
+        validate_arguments(schema, {"action": "write", "job_id": "job_demo", "stdin": "yes", "sequence": 1})
+        validate_arguments(schema, {"action": "resize", "job_id": "job_demo", "cols": 80, "rows": 24, "sequence": 2})
         validate_arguments(schema, {})
         validate_arguments(schema, {"action": "status", "job_id": "job_example"})
         validate_arguments(schema, {"action": "status", "job_id": "job_example", "wait": True, "timeout": 2})
@@ -1281,7 +1286,21 @@ class ShellPluginTests(unittest.TestCase):
             try:
                 self.assertEqual(started["status"], "running", started)
                 snapshot = run_shell(**query, context=context)
-                self.assertEqual(run_shell(**query, wait=False, context=context), snapshot)
+                # No output before release: only the silence clock may advance across polls.
+                self.assertIsNone(snapshot["last_output_at"])
+                self.assertIs(snapshot["silent"], snapshot["silent_seconds"] >= 10)
+
+                def assert_live(current, previous, waited):
+                    seconds = current["silent_seconds"]
+                    self.assertIs(type(seconds), int)
+                    self.assertGreaterEqual(seconds, previous["silent_seconds"] + waited)
+                    expected = {**snapshot, "silent_seconds": seconds, "silent": seconds >= 10}
+                    if waited:
+                        expected["wait_outcome"] = "timeout"
+                    self.assertEqual(current, expected)
+
+                immediate = run_shell(**query, wait=False, context=context)
+                assert_live(immediate, snapshot, 0)
                 self.assertNotIn("wait_outcome", snapshot)
                 self.assertEqual(snapshot["status"], "running")
                 self.assertIs(snapshot["cancel_requested"], False)
@@ -1296,7 +1315,7 @@ class ShellPluginTests(unittest.TestCase):
                 before = time.monotonic()
                 without_event = run_shell(**query, wait=True, timeout=1, context=context)
                 self.assertGreaterEqual(time.monotonic() - before, 1)
-                self.assertEqual(without_event, {**snapshot, "wait_outcome": "timeout"})
+                assert_live(without_event, immediate, 1)
 
                 definition = discover_tools(PROJECT_ROOT, "alice").get("shell")
                 before = time.monotonic()
@@ -1304,7 +1323,7 @@ class ShellPluginTests(unittest.TestCase):
                     definition, {**query, "wait": True, "timeout": 2}, context=context, timeout=30,
                 )
                 self.assertGreaterEqual(time.monotonic() - before, 2)
-                self.assertEqual(timed_out, {**snapshot, "wait_outcome": "timeout"})
+                assert_live(timed_out, without_event, 2)
 
                 timer = threading.Timer(0.25, release.touch)
                 timer.start()
