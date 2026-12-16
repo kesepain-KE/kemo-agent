@@ -30,11 +30,12 @@ MEMORY_EXTRACTION_MODES = frozenset(
     {"disabled", "compression_only", "background"}
 )
 DEFAULT_EXTRACTION_INPUT_TOKENS = 12000
-DEFAULT_EXTRACTION_MAX_CANDIDATES_PER_BATCH = 30
-MAX_EXTRACTION_CANDIDATES_PER_BATCH = 40
+DEFAULT_EXTRACTION_MAX_CANDIDATES_PER_BATCH = 60
+MAX_EXTRACTION_CANDIDATES_PER_BATCH = 80
 MEMORY_OPERATION_HISTORY_LIMIT = 512
 FILENAME_MAX_CHARS = 100
-MEMORY_FRAGMENT_TYPE_LIMITS = {"A": 2000, "B": 300}
+# 运行时为模型字数估算偏差预留一倍余量；提示词仍按 A 类 2000 字、B 类 300 字约束写作。
+MEMORY_FRAGMENT_TYPE_LIMITS = {"A": 4000, "B": 600}
 DEFAULT_TIERS = {
     "seven_days": {"days": 7, "upgrade_threshold": 3, "next": "one_month"},
     "one_month": {"days": 30, "upgrade_threshold": 10, "next": "half_year"},
@@ -343,13 +344,7 @@ def validate_memory_fragment_size(
     operation: str = "记忆晋升",
     require_explicit_type: bool = False,
 ) -> tuple[str, str | None]:
-    """Fail closed when a promotion would preserve an oversized fragment.
-
-    B-class facts have a 300-character hard ceiling (200 is the normal target),
-    while A-class profile clusters have a 2000-character emergency ceiling.
-    Content over the B ceiling must explicitly declare itself as A so a missing
-    model classification cannot silently turn a large fact into a profile blob.
-    """
+    """Check the runtime ceiling; strict callers require an explicit A above the B limit."""
 
     normalized_content = _normalise_text(content)
     if not normalized_content:

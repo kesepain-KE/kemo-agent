@@ -80,8 +80,8 @@ memory:
   extraction_mode: compression_only
   # 每次记忆提取输入给模型的最大 Token 数（512..64000）。
   extraction_input_tokens: 12000
-  # 单批记忆提取最多产生的候选记忆数量。
-  extraction_max_candidates_per_batch: 30
+  # 单批处理的候选记忆数量，硬上限 80；超出部分保留待办。
+  extraction_max_candidates_per_batch: 60
   # 各临时记忆层注入提示词时的最大条目数；0 表示不注入该层。
   temporary_injection_limits:
     # 半年记忆层最多注入条数。

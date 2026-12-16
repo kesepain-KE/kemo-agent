@@ -95,7 +95,7 @@ input_schema:
     context_chars:
       type: integer
       minimum: 60
-      maximum: 2000
+      maximum: 6000
       default: 240
       description: search_by_content 的 snippet 最大字符数，包含省略号
     match_mode:

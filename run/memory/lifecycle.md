@@ -45,7 +45,7 @@ fact 的公开条目保留原字段集合；非 fact 条目和搜索回执增加
 更新不得改变既有行的域，融合限同域，拆分继承来源域。非法或未开放域按候选拒绝并计入 rejected，
 不妨碍同批合法候选。
 
-state 一个滚动主题一个文件名，同主题 revise，不同主题分开；保持 B 类 300 字硬上限。
+state 一个滚动主题一个文件名，同主题 revise，不同主题分开；始终按 B 类校验，即使声明为 A 类也不例外。
 state 的 revise 和直接正文编辑均按配置刷新 tier_entered_at/expires_at，保留 created_at；
 同正文命中、reinforce、查看、检索或改名不延长寿命。关闭刷新配置后仍保持原到期时间。
 state 即使 explicit=true 也留在 seven_days，切换回 work 也不会使既有 state 晋升。
@@ -62,8 +62,8 @@ companion 不以 durable=true 或长期稳定门槛拒绝 relation/state，fact 
 - `filename_key` 在全部层级全局唯一，数据库直接拒绝跨层同名。
 - 普通搜索可查询逻辑文件名或正文，不依赖向量或知识图谱。
 - 记忆按对用户有意义的主题组织，不按句子、属性标签或字段拆成微片；同一主题随证据逐步补充和修订。
-- A 类承载连贯的个人画像、关系背景或持续项目主题（上限 2000 字）；身份、表达、偏好及其明确原因不必按维度拆开。
-- B 类承载需要独立检索或修订的具体约定、参数与事件（上限 300 字）；只有主体、有效期或语义真正独立时才另建。
+- A 类承载连贯的个人画像、关系背景或持续项目主题（写作上限 2000 字，运行时硬上限 4000 字）；身份、表达、偏好及其明确原因不必按维度拆开。
+- B 类承载需要独立检索或修订的具体约定、参数与事件（写作上限 300 字，运行时硬上限 600 字）；只有主体、有效期或语义真正独立时才另建。
 - state 是短期情境快照，同一生活情境的计划、顾虑和进展合并更新；不同时间边界或相互冲突的状态分别保存。
 
 ## 权重规则
@@ -119,7 +119,7 @@ companion 不以 durable=true 或长期稳定门槛拒绝 relation/state，fact 
 - `memory.extraction_mode` 控制可认领的 RAW 范围；默认 `compression_only` 在会话关闭或 VIEW 压缩成功后排队，`background` 也允许 Maintenance 领取 pending RAW。旧 `on_commit` 和未设置模式时的 `auto_extract_on_commit: true` 在读取时告警并映射到 `background`，不在请求线程同步提取；新配置不要写入旧值。状态记忆只可配置更新时是否续期，不按权重晋升。
 - 后台向 `self_improve` 只传安全过滤的用户正文、引导正文与助手最终正文（排除临时/重试残片与已撤回整合）；create/revise/forget 只收用户原话，助手只可 reinforce 检索绑定的已有事实，且需宿主关联到同整合的明确用户背书；推理、工具结果和 important 不作来源。
 - 权重口径是“不同日期出现次数”，事件保存 user/assistant/manual/historical_migration 来源，用户/助手共用日锁，单纯复述注入记忆不得加权。
-- 输入按 `memory.extraction_input_tokens` 的 DeepSeek token 预算组织同一整合；超长正文无损分页保留 seq/card_id/偏移，后续答案页附带有界 context_only 用户背景；满页继续整理未返回主题；实际候选批次上限不变，超限进入共用 memory_work_items 待办。源提取和候选全部完成后才推进历史游标；饱和无进展时失败关闭。
+- 输入按 `memory.extraction_input_tokens` 的 DeepSeek token 预算组织同一整合；超长正文无损分页保留 seq/card_id/偏移，后续答案页附带有界 context_only 用户背景；满页继续整理未返回主题；候选默认每批 60 条、硬上限 80 条，超限进入共用 memory_work_items 待办。源提取和候选全部完成后才推进历史游标；饱和无进展时失败关闭。
 - 后台 `context_compression` / `memory_promotion` 禁止搜索 `important`；用户或主智能体主动查看记忆时保留只读权限，且查看不加权。
 - 临时重要热画像的 `important_memory_max_chars` 仅是 Prompt 注入预算；文件正文不在该值处截断。`important_memory_output_max_chars` 是独立输出硬上限，防止模型失控重复，超限时保留旧热画像。
 - 临时重要热画像巡检通过 `memory_manage list(limit=500, compact=true, include_content=true, page_char_limit=80000)` 按条目数与字符预算双重边界分页批量读取三层临时记忆和永久记忆，不得对全量条目逐条 `get`；`self_improve` 的候选匹配和晋升融合使用 `search_many` 批量查询，运行时为该子代理强制 `include_content=true`，只有完整命中回执才能绑定旧目标。

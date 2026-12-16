@@ -26,6 +26,7 @@ from plugins.memory_manage.important_view import (
 
 
 MANAGED_TIERS = frozenset((*TIERS, "important"))
+_MAX_SNIPPET_CHARS = 6000
 _SEARCH_TIER_RANK = {name: index for index, name in enumerate(TIERS)}
 
 
@@ -404,7 +405,7 @@ def search_by_content(
     pattern = compile_query(needle, match_mode, regex, case_sensitive=case_sensitive)
     normalized_limit = _bounded_integer(limit, field="limit", minimum=1, maximum=500)
     normalized_context = _bounded_integer(
-        context_chars, field="context_chars", minimum=60, maximum=2000
+        context_chars, field="context_chars", minimum=60, maximum=_MAX_SNIPPET_CHARS
     )
     matches: list[dict[str, Any]] = []
     if match_mode == "fulltext" and not regex:
@@ -475,7 +476,7 @@ def search_many(
         maximum=50,
     )
     normalized_context = _bounded_integer(
-        context_chars, field="context_chars", minimum=60, maximum=2000
+        context_chars, field="context_chars", minimum=60, maximum=_MAX_SNIPPET_CHARS
     )
     prepared_queries = []
     for index, raw_query in enumerate(queries):
