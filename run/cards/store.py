@@ -302,6 +302,15 @@ class CardStore:
         if active:
             raise CardConflictError("会话仍有活动整合或未确认退出的工具，不能关闭、删除或重置")
 
+    def save_auto_context(self, snapshot: CardSnapshot, policy: dict[str, Any]) -> bool:
+        """Publish only for the history on which this decision was made."""
+        with self.db(write=True) as db:
+            return db.execute(
+                "UPDATE card_sessions SET record_json=json_set(record_json,'$.auto_context',json(?)) "
+                "WHERE session_key=? AND generation=? AND lifecycle='open' AND view_epoch=? AND last_seq=?",
+                (json_text(policy), snapshot.session_key, snapshot.generation, snapshot.view_epoch, snapshot.last_seq),
+            ).rowcount == 1
+
     def update_record(self, source: str, session_id: str, changes: dict[str, Any]) -> None:
         """Control-plane metadata is separate from immutable historical facts."""
         key = session_key(source, session_id)

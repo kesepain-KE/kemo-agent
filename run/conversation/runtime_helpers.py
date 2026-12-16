@@ -73,7 +73,7 @@ def record_tool_result(
         if status not in synthetic_statuses and not capacity_limited:
             identical.record(event.tool_name, arguments)
             if not (event.tool_name == "todo" and error.get("category") == "todo_precondition"):
-                failures.record(event.tool_name, succeeded=payload.get("ok") is True or result_too_large)
+                failures.record_result(event.tool_name, payload, oversized=result_too_large)
             seen.remember(
                 event.tool_name, arguments, payload, iteration,
                 retain_failure_for_retry=(status == "failed"),

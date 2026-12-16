@@ -12,6 +12,7 @@ from run.cards import CardConflictError, CardStore, card_connection, json_text, 
 
 def session_record(db, row) -> dict[str, Any]:
     record = json.loads(row["record_json"])
+    record.pop("auto_context", None)
     live = db.execute(
         "SELECT count(*) FROM card_integrations i WHERE session_key=? AND "
         "(response_closed=0 OR EXISTS(SELECT 1 FROM card_tool_executions t WHERE "
@@ -62,8 +63,11 @@ def write_record(db, row, record: dict, *, updated_at: str = "") -> None:
         "source", "session_id", "session_generation", "lifecycle", "last_seq",
         "active_tokens", "memory_processed_seq", "created_at", "updated_at",
         "integration_count", "run_state",
-        "_metadata_token",
+        "_metadata_token", "auto_context",
     }}
+    policy = json.loads(row["record_json"]).get("auto_context")
+    if policy is not None:
+        metadata["auto_context"] = policy
     db.execute("UPDATE card_sessions SET record_json=?,lifecycle=?,updated_at=? WHERE session_key=?",
                (json_text(metadata), lifecycle, updated_at or row["updated_at"], row["session_key"]))
 

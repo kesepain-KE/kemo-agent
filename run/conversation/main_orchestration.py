@@ -86,25 +86,29 @@ from run.conversation.runtime_helpers import (
 )
 
 def _apply_automatic_context_policy(
-    barrier, *, context_policy, input_limit, provider, config, model, capabilities,
+    barrier, *, context_policy, input_limit, provider, config, runtime, capabilities,
     capacity, cancel_event, decision_deadline, usage_total, context_stats,
     dynamic_tail, store, source, session_id, channel, tool_runtime,
 ):
-    """Re-evaluate Auto after compaction without splitting the Run state machine."""
+    """Publish fresh decisions and recheck points, never transient fallback or stale results."""
     if context_policy.mode == "auto":
         used = max(barrier.occupancy.total, barrier.wire_tokens)
         bounds = auto_threshold_bounds(input_limit, used)
-        last_seq = barrier.snapshot.history.last_seq
+        frozen = barrier.snapshot.history
+        last_seq = frozen.last_seq
+        previous = context_policy.threshold, context_policy.recheck
+        changed = False
         if barrier.compaction is not None:
             if bounds is None:
                 context_policy.defer_auto(
                     input_limit, used, last_seq, reason="压后占用没有留出软阈值增长空间",
                 )
+                changed = True
             else:
                 observation = decision_observation(barrier, bounds, policy=context_policy, capacity=capacity)
                 decision_started = time.monotonic()
                 proposed, status, reason = decide_threshold(
-                    observation, provider=provider, config=config, model=model,
+                    observation, provider=provider, config=config, model=runtime["model"],
                     capabilities=capabilities, capacity=capacity, cancel_event=cancel_event,
                     remaining_seconds=decision_deadline - decision_started, usage_total=usage_total,
                 )
@@ -115,7 +119,6 @@ def _apply_automatic_context_policy(
                 if cancel_event.is_set():
                     raise RetryCancelled("用户停止了当前整合")
                 latest_task = task_state(dynamic_tail())
-                frozen = barrier.snapshot.history
                 current = store.session(source, session_id)
                 if (current is None or current["lifecycle"] != "open"
                         or (current["generation"], current["view_epoch"], current["last_seq"])
@@ -126,13 +129,21 @@ def _apply_automatic_context_policy(
                     context_policy.decision_reason = "决策期间任务或上下文发生变化，保留原阈值"
                 else:
                     context_policy.apply_auto(bounds, proposed=proposed, status=status, reason=reason)
+                    changed = proposed is not None
         elif context_policy.threshold is None:
+            changed = bounds is not None or barrier.auto_rechecked or context_policy.recheck is None
             if bounds is not None:
                 context_policy.apply_auto(bounds, status="rearmed", reason="请求重新腾出了软阈值增长空间")
-            elif barrier.auto_rechecked or context_policy.recheck is None:
+            elif changed:
                 context_policy.defer_auto(
                     input_limit, used, last_seq, reason="当前占用没有留出软阈值增长空间",
                 )
+        if changed and not cancel_event.is_set():
+            state = context_policy.session_record(runtime, capabilities, input_limit, frozen.generation)
+            if not store.save_auto_context(frozen, state):
+                context_policy.threshold, context_policy.recheck = previous
+                context_policy.decision_status = "stale"
+                context_policy.decision_reason = "会话已变化，未保存本次阈值"
         barrier = replace(barrier, compression_threshold=context_policy.threshold)
     return barrier
 
@@ -275,7 +286,7 @@ class _Conversation:
                              else "")
         self.capacity, self.input_limit = session.capacity, session.input_limit
         self.context_policy, self.context_model = restore_context_policy(
-            self.settings, self.runtime, self.reasoning.capabilities, self.input_limit, resumed_record,
+            self.settings, self.runtime, self.reasoning.capabilities, self.input_limit, resumed_record, session.session_state,
         )
         self.ratio, self.retry, self.todo, self.registry = session.ratio, session.retry, session.todo, session.registry
         self.prepared = session.prepared
@@ -824,12 +835,15 @@ class _Conversation:
                 self.memory_revision = self.memory.prompt_revision()
 
         def dynamic_tail():
-            return runtime_dynamic_tail(
+            tail = runtime_dynamic_tail(
                 read_dynamic_tail(self.root, self.user, self.config, source=self.source, session_id=self.session_id),
                 self.integration, self.coordinator, dispatched=self.dispatched,
                 child_notice=self.child_notice, shell_notice=self.shell_notice, todo=self.todo,
                 input_limit=self.input_limit, references=self.request.get("_package_reference_snapshots"),
             )
+            if notice := self.failures.notice():
+                tail["tool_availability"] = notice
+            return tail
 
         request_system_prompt = (
             system_prompt_with_tool_argument_repair(
@@ -907,7 +921,7 @@ class _Conversation:
             return
         barrier = _apply_automatic_context_policy(
             barrier, context_policy=self.context_policy, input_limit=self.input_limit,
-            provider=self.provider, config=self.config, model=self.runtime["model"],
+            provider=self.provider, config=self.config, runtime=self.runtime,
             capabilities=self.reasoning.capabilities, capacity=self.capacity,
             cancel_event=self.cancel_event, decision_deadline=decision_deadline, usage_total=self.usage_total,
             context_stats=self.context_stats, dynamic_tail=dynamic_tail, store=self.store, source=self.source,
@@ -1017,7 +1031,7 @@ class _Conversation:
         calls = [] if plan_waiting else [item for item in response.output if isinstance(item, ToolCallItem)]
         provider_argument_error = None if plan_waiting else response_invalid_tool_arguments_error(response)
         schemas = {tool.name: tool.parameters for tool in request_tools}
-        invalid = validate_tool_call_batch(calls, schemas)
+        invalid = validate_tool_call_batch(calls, schemas, native_replay=self.fidelity is not None)
         invalid_batch = bool(
             invalid or any(call.name not in self.registry.tools for call in calls)
             or provider_argument_error

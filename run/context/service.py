@@ -54,8 +54,10 @@ def context_status(request: dict[str, Any], *, root: Path | None = None,
     output_reserve = int(agents.get("output_reserve", 10000))
     configured = int(agents.get("token_limit", 1000000))
     try:
-        capabilities = cached_model_capabilities(provider_runtime_config(config))
+        runtime = provider_runtime_config(config)
+        capabilities = cached_model_capabilities(runtime)
     except ConfigError:
+        runtime = provider
         capabilities = None  # Status remains readable before API credentials exist.
     max_output_tokens = model_output_token_limit(
         capabilities, configured=provider.get("max_tokens"),
@@ -67,6 +69,7 @@ def context_status(request: dict[str, Any], *, root: Path | None = None,
     limit = capacity["effective_token_limit"]
     soft_limit = agents.get("max_active_context_tokens", DEFAULT_MAX_ACTIVE_CONTEXT_TOKENS)
     policy = ContextPolicy.from_settings(agents, limit)
+    inherited = live_window is None and policy.restore_session(state, runtime, capabilities, limit)
     threshold = policy.threshold
     compression_ratio = agents.get("token_compression_ratio", .3)
     tools = [tool.model_dump(mode="json", exclude_none=True) for tool in registry.protocol_tools()]
@@ -100,7 +103,7 @@ def context_status(request: dict[str, Any], *, root: Path | None = None,
         "compression_ratio": compression_ratio,
         "compression_threshold": threshold,
         "compression_target_tokens": target,
-        "context_policy": policy.status("default"),
+        "context_policy": policy.status("session" if inherited else "default"),
     } if live_window is None else live_window
     threshold, target = window["compression_threshold"], window["compression_target_tokens"]
     effective_limit, policy_status = window["input_limit_tokens"], window["context_policy"]

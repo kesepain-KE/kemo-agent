@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from run.conversation.runtime_helpers import positive
 
 
-def restore_context_policy(settings, runtime, capabilities, input_limit, resumed_record):
+def restore_context_policy(settings, runtime, capabilities, input_limit, resumed_record, session):
     from run.context import ContextPolicy
 
     context_policy = ContextPolicy.from_settings(settings, input_limit)
@@ -20,6 +20,8 @@ def restore_context_policy(settings, runtime, capabilities, input_limit, resumed
             model_changed=previous_window.get("runtime_model") != context_model,
             recheck=(resumed_record or {}).get("context_recheck"),
         )
+    elif session:
+        context_policy.restore_session(session, runtime, capabilities, input_limit)
     return context_policy, context_model
 
 
@@ -49,8 +51,9 @@ def prepare_session_runtime(request, *, root, user, source, session_id, integrat
     integration = IntegrationStore(store, source, session_id, integration_id)
     runtime_state["integration"] = integration
     resumed_record = integration.resume_decisions() if resume_id else None
+    session = None
     if resumed_record is None:
-        integration.start()
+        session = integration.start()
         if request.get("_package_reference_snapshots"):
             from store.runtime.references import engine_started
             engine_started(root, user, run_id, integration_id)
@@ -112,7 +115,7 @@ def prepare_session_runtime(request, *, root, user, source, session_id, integrat
             and (todo is None or "shell" not in registry.tools)):
         raise EngineError("严格 Todo 需要当前主对话获准使用 todo 和 shell 工具")
     return SimpleNamespace(
-        run_id=run_id, compress_only=compress_only, content_blocks=content_blocks,
+        run_id=run_id, compress_only=compress_only, content_blocks=content_blocks, session_state=session,
         config=config, runtime=runtime, provider=provider,
         store=store, integration=integration, tool_runtime=tool_runtime, resumed_record=resumed_record,
         settings=settings, tool_settings=tool_settings, argument_repairs=argument_repairs, output_reserve=capacity["output_reserve"],

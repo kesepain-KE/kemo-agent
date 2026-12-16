@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
+import json
 from typing import Any, Literal
 
 from run.config import DEFAULT_MAX_ACTIVE_CONTEXT_TOKENS
@@ -36,6 +38,12 @@ def auto_threshold_bounds(input_limit: int, used: int) -> tuple[int, int] | None
     return (lower, upper) if lower <= upper else None
 
 
+def _route(runtime: dict[str, Any]) -> str:
+    # A URL may contain credentials. Only persist a fingerprint of the selected route.
+    route = [runtime.get(key) for key in ("type", "base_url", "model")]
+    return hashlib.sha256(json.dumps(route).encode()).hexdigest()
+
+
 @dataclass(slots=True)
 class ContextPolicy:
     mode: CompressionMode
@@ -58,6 +66,36 @@ class ContextPolicy:
         manual_limit = settings.get("max_active_context_tokens", DEFAULT_MAX_ACTIVE_CONTEXT_TOKENS)
         cap = compression_threshold(input_limit, soft_limit=manual_limit)
         return cls(mode, cap, history_cap=cap, manual_limit=manual_limit)
+
+    def session_record(self, runtime, capabilities, input_limit: int, generation: str) -> dict[str, Any]:
+        return {
+            "generation": generation, "route": _route(runtime),
+            "model": [capabilities.provider_id, capabilities.provider_model] if capabilities else None,
+            "input_limit": input_limit, "threshold": self.threshold, "recheck": self.recheck,
+            "status": self.decision_status, "reason": self.decision_reason,
+        }
+
+    def restore_session(self, session, runtime, capabilities, input_limit: int) -> bool:
+        if self.mode != "auto" or not session or session["lifecycle"] == "deleted":
+            return False
+        saved = json.loads(session["record_json"]).get("auto_context")
+        if not saved or saved["generation"] != session["generation"] or saved["route"] != _route(runtime):
+            return False
+        # A cold Web status read has no capability cache. Validate the resolved model
+        # once it is known, without fetching it just to display a session.
+        if capabilities and saved["model"] != [capabilities.provider_id, capabilities.provider_model]:
+            return False
+        if not capabilities:
+            input_limit = min(input_limit, saved["input_limit"])
+        if saved["threshold"] is None:
+            if input_limit != saved["input_limit"]:
+                return False
+            self.recheck = tuple(saved["recheck"])
+        self.threshold = saved["threshold"]
+        self.decision_status = saved["status"]
+        self.decision_reason = saved["reason"]
+        self.fit_limit(input_limit)
+        return True
 
     @classmethod
     def resume(
@@ -119,7 +157,7 @@ class ContextPolicy:
         next_tokens, after_seq = self.recheck
         return used >= next_tokens and last_active_seq > after_seq
 
-    def status(self, scope: Literal["default", "run"]) -> dict[str, Any]:
+    def status(self, scope: Literal["default", "session", "run"]) -> dict[str, Any]:
         data: dict[str, Any] = {"mode": self.mode, "scope": scope}
         if self.mode == "auto":
             data.update(decision_status=self.decision_status, decision_reason=self.decision_reason)
