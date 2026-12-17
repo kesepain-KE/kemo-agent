@@ -274,11 +274,11 @@
     },
     {
       "id": "memory-fragments",
-      "claim": "[机制] 类型 A 正文硬上限 {a} 字，类型 B 硬上限 {b} 字（`run/memory/__init__.py` 的 `MEMORY_FRAGMENT_TYPE_LIMITS`）。",
+      "claim": "[机制] 类型 A 正文硬上限 {a} 字，类型 B 硬上限 {b} 字（`run/memory/rules.py` 的 `MEMORY_FRAGMENT_TYPE_LIMITS`）。",
       "facts": {
         "a": {
           "kind": "python",
-          "path": "run/memory/__init__.py",
+          "path": "run/memory/rules.py",
           "symbol": "MEMORY_FRAGMENT_TYPE_LIMITS",
           "key": [
             "A"
@@ -286,7 +286,7 @@
         },
         "b": {
           "kind": "python",
-          "path": "run/memory/__init__.py",
+          "path": "run/memory/rules.py",
           "symbol": "MEMORY_FRAGMENT_TYPE_LIMITS",
           "key": [
             "B"
@@ -375,7 +375,7 @@
       ],
       "source_guards": [
         {
-          "path": "run/tools/__init__.py",
+          "path": "run/tools/arguments.py",
           "symbol": "resolve_tool_timeout",
           "ast_sha256": "2283417e5ea8ce2d003b16dac81c605279d930f5f386fe43d445fbffddefd4f7"
         },

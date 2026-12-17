@@ -22,6 +22,7 @@ jobs:
       mode: ${{ steps.plan.outputs.mode }}
       targets: ${{ steps.plan.outputs.targets }}
       frontend: ${{ steps.plan.outputs.frontend }}
+      related: ${{ steps.plan.outputs.related }}
       licenses: ${{ steps.plan.outputs.licenses }}
       stress: ${{ steps.plan.outputs.stress }}
     steps:
@@ -73,6 +74,7 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install -r requirements-dev.txt
       - name: Verify user stop and process-tree cleanup
+        if: needs.repository-checks.outputs.mode != 'scoped'
         run: python -m pytest -q tests/core/test_run_stop.py --junitxml=tmp/ci-stop.xml
       - name: Run selected backend tests
         env:
@@ -80,14 +82,19 @@ jobs:
           KEMO_TARGETS: ${{ needs.repository-checks.outputs.targets }}
         run: python -m tests.validation.ci backend
       - name: Validate the Kemo 2.0 shared wire contract
+        if: needs.repository-checks.outputs.mode != 'scoped'
         run: python -m pytest -q tests/contracts/kemo_v2 --junitxml=tmp/ci-protocol.xml
       - name: Run template contract tests
+        if: needs.repository-checks.outputs.mode != 'scoped'
         run: python -m pytest -q tests/template_tests --junitxml=tmp/ci-templates.xml
       - name: Require non-empty evidence for each backend gate
+        env:
+          KEMO_MODE: ${{ needs.repository-checks.outputs.mode }}
         run: python -m tests.validation.ci evidence
 
   stability-contracts:
     needs: repository-checks
+    if: needs.repository-checks.outputs.mode != 'scoped'
     name: Stability contracts
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -155,15 +162,19 @@ jobs:
         env:
           I18N_BASE: ${{ github.event.pull_request.base.sha }}
         run: npm run check:i18n -- --diff --details
+      - name: Install configuration parser
+        run: python -m pip install "PyYAML>=6.0.0,<7.0.0"
       - name: Run frontend tests
-        run: npm test
+        working-directory: .
+        env:
+          KEMO_MODE: ${{ needs.repository-checks.outputs.mode }}
+          KEMO_RELATED: ${{ needs.repository-checks.outputs.related }}
+        run: python -m tests.validation.ci frontend
       - name: Build production frontend
         run: npm run build
       - name: Validate the release tree with current frontend
         working-directory: .
-        run: |
-          python -m pip install "PyYAML>=6.0.0,<7.0.0"
-          python -B deploy/pack.py --check-release
+        run: python -B deploy/pack.py --check-release
       - name: Verify official release eligibility without packaging
         if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         working-directory: .
@@ -235,14 +246,15 @@ jobs:
           WEB: ${{ needs.frontend-tests.result }}
           LICENSES: ${{ needs.license-assets.result }}
         run: |
-          test "$PLAN:$BACKEND:$STABILITY" = success:success:success
+          test "$PLAN:$BACKEND" = success:success
           check_gate() {
             case "$1:$2" in true:success|false:skipped) return 0;; *) return 1;; esac
           }
           check_gate "$WANT_WEB" "$WEB"
           check_gate "$WANT_LICENSES" "$LICENSES"
           case "$MODE" in
-            full) test "$WEB:$LICENSES" = success:success ;;
-            standard) echo "Scoped checks only; not a full release run." ;;
+            scoped) test "$STABILITY" = skipped ;;
+            standard) test "$STABILITY" = success ;;
+            full) test "$STABILITY:$WEB:$LICENSES" = success:success:success ;;
             *) exit 1 ;;
           esac
