@@ -17,7 +17,7 @@ def framework(bridge, tmp_path, monkeypatch):
     (config / "global_config.yaml").write_text("{}", encoding="utf-8")
     service = WebRunService(tmp_path)
     web = create_app(root=tmp_path, service=service)
-    upstream = httpx.AsyncClient(base_url="http://test", transport=httpx.ASGITransport(app=web))
+    upstream = httpx.AsyncClient(base_url="http://localhost", transport=httpx.ASGITransport(app=web))
     monkeypatch.setattr(bridge[0].UPSTREAM, "client", upstream)
     return service
 
@@ -161,7 +161,8 @@ def test_knowledge_and_upload_are_bound_user_areas(bridge, framework, tmp_path):
     assert (tmp_path / Path("users/bob/knowledge/notes.md")).read_text() == "users/bob/knowledge"
 
 
-def test_retry_uses_cardstream_integration_count_and_preserves_raw(bridge, framework, tmp_path):
+@pytest.mark.parametrize("prompt", ["A synthetic prompt", ""])
+def test_retry_uses_cardstream_integration_id_and_count_and_preserves_raw(bridge, framework, tmp_path, prompt):
     from run.cards import CardStore, IntegrationStore
 
     module, client = bridge
@@ -170,14 +171,22 @@ def test_retry_uses_cardstream_integration_count_and_preserves_raw(bridge, frame
     store = CardStore(tmp_path, "alice")
     original = IntegrationStore(store, "app", sid, "qa-retry")
     original.start()
-    prompt = "A synthetic prompt"
-    store.append("app", sid, original.id, "user_text", {"text": prompt}, level="initial")
+    attachments = [] if prompt else [{"name": "phone.txt", "scope": "file_upload", "relative_path": "phone.txt"}]
+    store.append("app", sid, original.id, "user_text", {"text": prompt, "attachments": attachments}, level="initial")
     original.finish("failed", final_payload={"text": "The original partial response"})
     endpoint = f"/v1/conversations/{sid}/withdraw-integration"
-    assert client.post(endpoint, headers=headers, json={"expected_integration_count": 2, "prompt": prompt}).status_code == 409
-    assert client.post(endpoint, headers=headers, json={"expected_integration_count": 1, "prompt": "Wrong prompt"}).status_code == 409
-    result = client.post(endpoint, headers=headers, json={"expected_integration_count": 1, "prompt": prompt})
+    history = client.get(f"/v1/conversations/{sid}/messages", headers=headers).json()
+    body = {"expected_integration_count": history["pagination"]["integration_count"], "prompt": prompt}
+    assert client.post(endpoint, headers=headers, json=body).status_code == 422
+    body["expected_integration_id"] = history["cards"][0]["integration_id"]
+    for invalid in ({"expected_integration_count": 2}, {"prompt": "Wrong prompt"}, {"expected_integration_id": "stale"}):
+        assert client.post(endpoint, headers=headers, json={**body, **invalid}).status_code == 409
+    missing = {**body, "uploaded_files": ["missing.txt"]}
+    assert client.post(endpoint, headers=headers, json=missing).status_code == 404
+    result = client.post(endpoint, headers=headers, json=body)
     assert result.status_code == 200
+    assert result.json()["integration_id"] == original.id
+    assert client.post(endpoint, headers=headers, json=body).status_code == 409
     assert result.json()["withdrawn"] is True and result.json()["raw_preserved"] is True
     assert [card.raw_payload["text"] for card in store.raw_page("app", sid, limit=10)] == [
         prompt, "The original partial response",

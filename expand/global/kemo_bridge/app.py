@@ -159,8 +159,11 @@ class ChatRequest(BaseModel):
 
 
 class WithdrawIntegrationRequest(BaseModel):
-    expected_integration_count: int = Field(ge=1)
-    prompt: str = Field(min_length=1, max_length=1_000_000)
+    expected_integration_id: str = Field(strict=True, min_length=1, max_length=256)
+    expected_integration_count: int = Field(strict=True, ge=1)
+    prompt: str = Field(max_length=1_000_000)
+    uploaded_files: list[str] = Field(default_factory=list, max_length=20)
+    upload_checksums: dict[str, str] = Field(default_factory=dict, max_length=20)
 
 
 class GuidanceRequest(BaseModel):
