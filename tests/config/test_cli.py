@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -147,6 +148,9 @@ class CLITests(unittest.TestCase):
 
     def test_interactive_cron_is_owned_by_each_loop_and_closed_on_exit(self) -> None:
         roots = [Path(self.make_root("kesepain").name) for _ in range(2)]
+        if os.name == "nt":
+            # Exercise the case-insensitive path alias seen on GitHub Windows.
+            roots[1] = Path(str(roots[1]).swapcase())
         outputs = [io.StringIO(), io.StringIO()]
 
         def inner(_):
@@ -159,8 +163,11 @@ class CLITests(unittest.TestCase):
                 patch("cron.collector.CollectorSupervisor") as collectors:
             cli.run_interactive(inner, "kesepain", "cli", "outer", "text",
                                 io.StringIO("/cron-start\ncall inner\n/exit\n"), outputs[0], root=roots[0])
-            self.assertEqual([call.args[0] for call in scheduler.call_args_list], roots)
-            self.assertEqual([call.args[0] for call in collectors.call_args_list], roots)
+            self.assertEqual(len(scheduler.call_args_list), len(roots))
+            self.assertEqual(len(collectors.call_args_list), len(roots))
+            for calls in (scheduler.call_args_list, collectors.call_args_list):
+                for call, expected in zip(calls, roots):
+                    self.assertTrue(call.args[0].samefile(expected))
             collectors.return_value.stop.assert_called_once_with()
             collectors.return_value.detach.assert_called_once_with()
         for worker in workers:
