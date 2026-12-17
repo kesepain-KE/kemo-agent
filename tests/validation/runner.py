@@ -36,9 +36,19 @@ def _pytest(name: str, *paths: str) -> Stage:
     return Stage(name, (PY, "-m", "pytest", "-q", *paths), reporter="pytest")
 
 
+def frontend_command(related: tuple[str, ...]) -> tuple[str, ...]:
+    if not related:
+        return (_node("npm"), "test")
+    for path in related:
+        if not path.startswith("src/") or ".." in path or not (WEB / path).is_file():
+            raise ValueError("Invalid Vitest related path")
+    mode = ("run",) if all(p.endswith((".test.ts", ".test.tsx")) for p in related) else ("related", "--run")
+    return (_node("node"), "node_modules/vitest/vitest.mjs", *mode, *related)
+
+
 def stages(plan: Plan, files: set[str] | None = None) -> list[Stage]:
     full = plan.mode == "full"
-    standard = plan.mode in ("standard", "full")
+    standard = plan.mode in ("standard", "full") and not plan.light
     result = [
         Stage("syntax", (PY, "-m", "tests.validation.syntax")),
         Stage("version_check", (PY, ".github/scripts/check_versions.py")),
@@ -58,15 +68,16 @@ def stages(plan: Plan, files: set[str] | None = None) -> list[Stage]:
     if standard:
         result += [_pytest("shared_wire_contract", WIRE), _pytest("template_contracts", TEMPLATES)]
     typed: list[str] = []
-    if not standard:
+    if not standard and not plan.light:
         typed = sorted({p.split("::")[0] for p in paths} | {
             p for p in files or () if p.endswith(".py") and (ROOT / p).is_file()
         })
-    result.append(Stage("python_types", (_node("npx"), "--yes", "pyright@1.1.414", "--pythonpath", PY, *typed)))
-    if full or "frontend" in plan.areas:
+    if not plan.light:
+        result.append(Stage("python_types", (_node("npx"), "--yes", "pyright@1.1.414", "--pythonpath", PY, *typed)))
+    if plan.frontend:
         npm = _node("npm")
         result += [
-            Stage("frontend_tests", (npm, "test"), WEB, "vitest"),
+            Stage("frontend_tests", frontend_command(plan.related), WEB, "vitest"),
             Stage("frontend_build", (npm, "run", "build"), WEB),
             Stage("release_tree", (PY, "-B", "deploy/pack.py", "--check-release")),
         ]
@@ -124,7 +135,9 @@ def run_stage(stage: Stage, directory: Path, timeout: float) -> dict[str, Any]:
     if stage.reporter == "pytest":
         command.extend(["--durations=12", f"--junitxml={xml}"])
     elif stage.reporter == "vitest":
-        command.extend(["--", "--reporter=junit", f"--outputFile={xml}"])
+        if command[-1] == "test":
+            command.append("--")
+        command.extend(["--reporter=junit", f"--outputFile={xml}"])
     env = dict(os.environ, PYTHONUTF8="1", PYTHONUNBUFFERED="1")
     env.pop("PYTHONPATH", None)
     env.pop("PYTEST_ADDOPTS", None)
@@ -161,6 +174,7 @@ def execute(suite: str, plan: Plan, selected: list[Stage], *, partial: bool, dir
     data: dict[str, Any] = {
         "version": json.loads((ROOT / "version.json").read_text("utf-8"))["version"],
         "suite": suite, "mode": plan.mode, "areas": plan.areas, "reason": plan.reason,
+        "requires_full": plan.mode == "feedback", "related": plan.related,
         "expected_stages": [s.name for s in selected], "results": results, "release_ready": False,
     }
     report.parent.mkdir(parents=True, exist_ok=True)
@@ -194,4 +208,6 @@ def execute(suite: str, plan: Plan, selected: list[Stage], *, partial: bool, dir
     )
     save("passed")
     print(f"{data['passed']} tests passed, {data['skipped']} skipped; {len(results)} stages passed; local release_ready={data['release_ready']}")
+    if plan.mode == "feedback":
+        print(f"Quick feedback only; {plan.reason}")
     return 0

@@ -110,3 +110,30 @@ def test_all_skipped_or_missing_evidence_cannot_pass(tmp_path):
 def test_timeout_is_not_success(tmp_path):
     sleeping = Stage("sleep", (sys.executable, "-c", "import time; time.sleep(30)"))
     assert run_stage(sleeping, tmp_path, 0.1)["status"] == "timed_out"
+
+
+def test_light_plans_keep_business_checks_and_the_real_build():
+    docs = {s.name for s in stages(choose("standard", {"readme.md"}))}
+    assert {"syntax", "manual_contract", "backend_tests"} <= docs
+    assert docs.isdisjoint({"stop", "test_kemo", "python_types", "frontend_tests"})
+    web = {s.name: s for s in stages(choose("standard", {"web/frontend/src/market/Installed.tsx"}))}
+    assert "related" in web["frontend_tests"].command
+    todo = stages(choose("standard", {"web/frontend/src/components/RunTodoCard.module.css"}))
+    command = next(s.command for s in todo if s.name == "frontend_tests")
+    assert "run" in command and "src/components/RunTodoCard.test.tsx" in command
+    assert {"frontend_build", "release_tree"} <= web.keys()
+    runtime = {s.name for s in stages(choose("standard", {"cron/service.py"}))}
+    assert {"stop", "shared_wire_contract", "template_contracts", "python_types"} <= runtime
+
+
+def test_scoped_evidence_still_requires_actual_backend_passes(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        check_evidence(tmp_path, scoped=True)
+    xml = tmp_path / "ci-backend.xml"
+    xml.write_text('<testsuite><testcase name="skip"><skipped/></testcase></testsuite>', "utf-8")
+    with pytest.raises(ValueError, match="backend"):
+        check_evidence(tmp_path, scoped=True)
+    xml.write_text('<testsuite><testcase name="ok"/></testsuite>', "utf-8")
+    check_evidence(tmp_path, scoped=True)
+    with pytest.raises(FileNotFoundError):
+        check_evidence(tmp_path)

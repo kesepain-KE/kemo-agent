@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from tests.validation.selection import AREAS, ROOT, changed_paths, choose, ci_plan, targets
+from tests.validation.selection import AREAS, ROOT, changed_paths, choose, ci_plan, local_plan, targets
 
 
 def test_real_diff_includes_commit_index_worktree_untracked_and_both_rename_paths(tmp_path):
@@ -83,9 +83,57 @@ def test_ci_matrix_matches_event_and_platform_risk():
     for event, ref in (("push", "refs/tags/v2.3.0"), ("workflow_dispatch", "refs/heads/dev")):
         assert ci_plan(docs, event, ref)["mode"] == "full"
     main = ci_plan(docs, "push", "refs/heads/main")
-    assert main["mode"] == "standard" and main["frontend"] and main["licenses"]
+    assert main == ordinary
+    assert main["mode"] == "scoped" and not main["stress"]
+    assert "tests/deploy/test_documentation.py" in main["targets"]
     shell = ci_plan({"plugins/shell/tool.py"}, "pull_request", "refs/pull/1/merge")
     matrix = shell["matrix"]["include"]
     assert any(row["os"] == "windows-latest" for row in matrix)
     assert any(row["python-version"] == "3.10" for row in matrix)
     assert shell["stress"]
+
+
+def test_quick_feedback_cannot_narrow_the_real_gate_or_drop_known_changes():
+    paths = {"unknown.py", "plugins/todo/tool.py", "web/frontend/src/components/RunTodoCard.tsx"}
+    local = local_plan("quick", paths)
+    assert local.mode == "feedback" and "incomplete" in local.reason
+    assert "tests/cards/test_run_todo.py" in targets(local)
+    assert local.frontend and local.related
+    assert local_plan("standard", paths).mode == "full"
+    assert ci_plan(paths, "push", "refs/heads/main")["mode"] == "full"
+    assert local_plan("quick", None).mode == "full"
+    assert not local_plan("quick", paths | {"web/frontend/package.json"}).related
+
+
+def test_scoped_only_for_static_inputs_and_never_for_prompts_or_changed_backend_tests():
+    for name in ("agents.md", "knowledge/global/runtime/context-window-policy.md",
+                 "tests/cron/test_cron_retry.py", "cron/service.py"):
+        plan = ci_plan({"store/README.md", name}, "push", "refs/heads/main")
+        assert plan["mode"] == "standard"
+        assert "tests/core/contracts" in plan["targets"]
+    licenses = {"web/frontend/public/licenses/manifest.json"}
+    plan = ci_plan(licenses, "pull_request", "refs/pull/2/merge")
+    assert plan["mode"] == "scoped" and plan["frontend"] and plan["licenses"]
+    assert "src/pages/LicensesSettings.test.tsx" in plan["related"]
+    assert "tests/deploy/test_license_assets.py" in plan["targets"]
+    assert ci_plan(licenses | {"requirements.txt"}, "push", "refs/heads/main")["mode"] == "full"
+
+
+def test_related_vitest_unions_guards_and_falls_back_for_shared_or_removed_files():
+    files = {"web/frontend/src/components/RunTodoCard.module.css", "web/frontend/src/market/Advanced.tsx"}
+    plan = ci_plan(files, "push", "refs/heads/main")
+    assert plan["mode"] == "scoped" and plan["frontend"] and not plan["licenses"]
+    assert {"src/components/RunTodoCard.test.tsx", "src/market/Market.test.tsx",
+            "src/market/Advanced.tsx"} <= set(plan["related"])
+    for path in ("src/market/missing.tsx", "src/test/setup.ts", "src/api/client.ts", "index.html"):
+        wide = ci_plan(files | {"web/frontend/" + path}, "push", "refs/heads/main")
+        assert wide["frontend"] and not wide["related"]
+    assert not ci_plan(files, "workflow_dispatch", "refs/heads/main")["related"]
+
+
+def test_heavy_boundaries_still_run_for_relevant_changes():
+    for path, heavy in (("plugins/todo/tool.py", "tests/cards/test_unlimited_run.py"),
+                        ("plugins/attach_media/tool.py", "tests/plugins/test_attach_media.py")):
+        assert heavy not in targets(choose("quick", {path}))
+        assert heavy in targets(choose("standard", {path}))
+    assert "tests/store" in targets(choose("standard", {"store/runtime/catalog.py"}))

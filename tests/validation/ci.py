@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from .runner import junit
+from .runner import WEB, frontend_command, junit
 from .selection import ROOT, SEPARATE, backend_args, changed_paths, ci_plan
 
 
@@ -31,7 +31,7 @@ def run_backend() -> int:
             if not path.startswith("tests/") or ".." in path or "\\" in path:
                 raise ValueError("Invalid backend target")
     mode = os.environ["KEMO_MODE"]
-    if mode not in {"standard", "full"} or (paths == ["tests"]) != (mode == "full"):
+    if mode not in {"scoped", "standard", "full"} or (paths == ["tests"]) != (mode == "full"):
         raise ValueError("Backend targets do not match the planned gate")
     # Stop, wire and template contracts are independent mandatory CI steps.
     selected = [p for p in paths if p not in SEPARATE]
@@ -43,9 +43,17 @@ def run_backend() -> int:
     ], cwd=ROOT)
 
 
-def check_evidence(directory: Path) -> None:
+def run_frontend() -> int:
+    paths = json.loads(os.environ["KEMO_RELATED"])
+    if not isinstance(paths, list) or (paths and os.environ["KEMO_MODE"] not in {"scoped", "standard"}):
+        raise ValueError("Invalid frontend plan")
+    return subprocess.call(frontend_command(tuple(paths)), cwd=WEB)
+
+
+def check_evidence(directory: Path, *, scoped: bool = False) -> None:
     rows = ["| Backend gate | Passed | Skipped |", "|---|---:|---:|"]
-    for gate in ("stop", "backend", "protocol", "templates"):
+    gates = ("backend",) if scoped else ("stop", "backend", "protocol", "templates")
+    for gate in gates:
         result = junit(directory / f"ci-{gate}.xml")
         if not result["passed"] or result["failed"]:
             raise ValueError(f"{gate}: no successful tests or failures recorded")
@@ -61,7 +69,9 @@ if __name__ == "__main__":
         plan_job()
     elif sys.argv[1:] == ["backend"]:
         raise SystemExit(run_backend())
+    elif sys.argv[1:] == ["frontend"]:
+        raise SystemExit(run_frontend())
     elif sys.argv[1:] == ["evidence"]:
-        check_evidence(ROOT / "tmp")
+        check_evidence(ROOT / "tmp", scoped=os.environ["KEMO_MODE"] == "scoped")
     else:
-        raise SystemExit("Expected plan, backend or evidence")
+        raise SystemExit("Expected plan, backend, frontend or evidence")

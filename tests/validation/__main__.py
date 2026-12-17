@@ -9,7 +9,7 @@ import tempfile
 import sys
 
 from .runner import execute, select_stages, stages
-from .selection import AREAS, MODES, ROOT, changed_paths, choose
+from .selection import AREAS, MODES, ROOT, changed_paths, local_plan
 
 
 def main() -> int:
@@ -26,7 +26,7 @@ def main() -> int:
     if args.base and args.suite not in {"quick", "standard"}:
         parser.error("--base only applies to quick and standard")
     files = changed_paths(base=args.base) if args.suite in {"quick", "standard"} else None
-    plan = choose(args.suite, files)
+    plan = local_plan(args.suite, files)
     try:
         selected = select_stages(stages(plan, files), args.only)
     except ValueError as exc:

@@ -45,6 +45,49 @@ areas:
     quick: [tests/web/test_operation_response_contracts.py]
     standard: [tests/web/test_audit_api_contracts.py, tests/web/test_web_language.py]
   docs:
-    paths: [readme.md, README_EN.md, knowledge/global/*.md, agents.md, tests/README.md]
+    paths: [knowledge/global/*.md, agents.md]
     quick: [tests/contracts/test_agents_manual.py, tests/deploy/test_documentation.py]
     standard: [tests/core/test_prompt_knowledge.py, tests/contracts/test_release_versions.py]
+  readme:
+    paths: [readme.md, README_EN.md, tests/README.md, store/README.md, deploy/README.md]
+    quick: [tests/deploy/test_documentation.py, tests/core/contracts/test_test_suite_boundaries.py]
+    standard: [tests/contracts/test_release_versions.py]
+  licenses:
+    paths: [web/frontend/public/licenses/components.json, web/frontend/public/licenses/manifest.json, web/frontend/public/licenses/project-license.txt, web/frontend/public/licenses/texts/*.txt]
+    quick: [tests/deploy/test_license_assets.py]
+    standard: [tests/deploy/test_web_build.py]
+  todo:
+    paths: [plugins/todo/, run/conversation/todo.py]
+    quick: [tests/cards/test_run_todo.py]
+    standard: [tests/core/test_tool_batch_policy.py, tests/cards/test_runtime_completion.py, tests/web/test_plan_long_task.py, tests/cards/test_unlimited_run.py]
+  task_plan:
+    paths: [plugins/task_plan/, run/tasks/plan_validation.py]
+    quick: [tests/plugins/test_task_plan_plugin.py, tests/core/test_task_plan_boundary.py]
+    standard: [tests/cron/test_task_plan.py, tests/web/test_plan_long_task.py]
+  media:
+    paths: [plugins/attach_media/, run/extensions/media_input_metadata.py]
+    quick: [tests/core/test_media_input_runtime.py, tests/plugins/test_attach_media.py::test_route_budget_and_limits_are_atomic]
+    standard: [tests/plugins/test_attach_media.py, tests/plugins/test_media_asset_lifetime.py, tests/plugins/test_media_loading_parity.py, tests/web/test_native_media_linkage.py, tests/cron/test_media_asset_sweep.py]
+    windows: true
+  market:
+    paths: [store/runtime/catalog.py, store/runtime/inventory.py]
+    quick: [tests/store/test_market.py::test_refresh_empty_snapshot_ttl_and_failure_cooldown, tests/store/test_market.py::test_refresh_lease_deduplicates_and_fences_old_results]
+    standard: [tests/store, tests/web/test_module_workspaces.py]
+    windows: true
+
+# Only these bounded components use explicit suites instead of the entire app import graph.
+leaves:
+  - components/RunTodoCard.tsx
+  - components/RunTodoCard.module.css
+  - market/market.module.css
+  - market/CatalogPages.tsx
+  - pages/LicensesSettings.tsx
+# For other known modules, trace imports and add indirect consumers and styles.
+# Unlisted files, deletions and shared infrastructure run the entire frontend.
+related:
+  'market/': [market/Market.test.tsx, components/workspace/MarketWorkspace.test.tsx]
+  'components/Chat/': [components/Chat/MarkdownMessage.test.tsx, components/Chat/inlineWidgetProtocol.test.ts, components/Chat/inlineWidgetSchemas.test.ts, components/Chat/PlainTextMessage.test.tsx, components/Chat/streamReveal.test.ts]
+  'components/RunTodoCard.*': [components/RunTodoCard.test.tsx, pages/ChatPage.styles.test.ts, pages/ChatPageView.performance.test.tsx, pages/ChatPage.test.ts, pages/assistantOutput.test.tsx, router.production.test.tsx]
+  'components/CronEditorDialog.*': [components/CronEditorDialog.test.tsx, reference/ReferenceCronConfirmation.test.tsx]
+  'pages/ChatPage*.tsx': [pages/ChatPage.test.ts, pages/ChatPage.styles.test.ts, pages/ChatPageView.performance.test.tsx]
+  'pages/LicensesSettings.*': [pages/LicensesSettings.test.tsx]
