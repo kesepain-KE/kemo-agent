@@ -128,7 +128,7 @@ class InstallerProvider:
 
 
 @pytest.fixture
-def market_app(tmp_path, monkeypatch):
+def market_app(tmp_path, monkeypatch, request):
     from store.runtime import catalog
     monkeypatch.setattr(catalog, "BUILTIN_SOURCES", ())
     for directory in ("agents", "plugins", "config"):
@@ -153,6 +153,10 @@ def market_app(tmp_path, monkeypatch):
         return get_agent_scheduler(root, user, config=config, provider_factory=lambda _: provider)
     monkeypatch.setattr(queue, "get_agent_scheduler", scheduler)
     app = create_app(root=tmp_path)
+    # Bind a single recovery owner before entering lifespan. Web recovery has
+    # separate coverage in tests/cards/test_user_decision_recovery_service.py.
+    if getattr(request, "param", None) == "manual-resume":
+        monkeypatch.setattr(app.state.web_service, "recover_decision_runs", None)
     try:
         with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 51111)) as http:
             yield http, app.state.web_service.market, provider
@@ -629,6 +633,7 @@ def test_package_occupancy_outlives_partial_until_card_execution_exits(host):
     assert ok(http.post(path))["action"] == "uninstall"
 
 
+@pytest.mark.parametrize("market_app", ["manual-resume"], indirect=True)
 def test_package_occupancy_survives_host_exit_and_native_decision_resume(host):
     from run.cards import CardStore
     from run.conversation import iter_request_events

@@ -16,8 +16,7 @@ from agents._runtime.schema import AgentError, _load_manifest
 from message.plugin_contracts import MessagePluginConfig, MessagePluginError
 from plugins.manifest import PluginManifestError, parse_plugin_manifest
 from run.config import PromptRegistrationError, parse_skill_descriptor
-from run.modules import read_manifest
-from run.modules.spec import ModuleKind
+from run.modules import ModuleKind, read_manifest
 from typing import cast
 from web.errors import InvalidRequestError
 from web.services._io import atomic_write
