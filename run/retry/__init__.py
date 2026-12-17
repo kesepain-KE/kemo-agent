@@ -12,6 +12,7 @@ budgets; when they fail, their terminal error flows into this package.
 """
 
 from run.retry.loop import RetryLedger, RunAttemptContext, run_attempts
+from run.retry.recovery import MAX_RECOVERY_CALLS, MAX_RECOVERY_CHARS
 from run.retry.tool_dedup import AttemptToolDedup, attempt_dedup_policy
 from run.retry.policy import (
     BUDGET_EXHAUSTED,
@@ -27,6 +28,7 @@ from run.retry.policy import (
     retry_reason,
     retrying_event,
     should_retry,
+    should_retry_new_run,
     view_from_event,
     view_from_error,
     view_from_exception,
@@ -38,6 +40,8 @@ __all__ = [
     "attempt_dedup_policy",
     "MAX_ATTEMPTS",
     "MAX_RETRIES",
+    "MAX_RECOVERY_CALLS",
+    "MAX_RECOVERY_CHARS",
     "FailureView",
     "HOST_CONTROL_EXCEPTIONS",
     "RetryLedger",
@@ -51,6 +55,7 @@ __all__ = [
     "retrying_event",
     "run_attempts",
     "should_retry",
+    "should_retry_new_run",
     "view_from_event",
     "view_from_error",
     "view_from_exception",

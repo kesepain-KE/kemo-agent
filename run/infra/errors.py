@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from run.retry.policy import FailureView
+    from run.retry import FailureView
 
 
 class EngineError(RuntimeError):

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-from run.config.prompt_source_helpers import natural_path_key
+from run.infra import natural_path_key
 from run.modules.errors import ModuleError, ModuleSpecError
 from run.modules.manifest import read_manifest
 from run.modules.spec import ModuleKind, ModuleSpec

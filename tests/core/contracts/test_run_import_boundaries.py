@@ -4,25 +4,11 @@ import ast
 import unittest
 from pathlib import Path
 
-from tests.support.source_tree import source_files
+from tests.support.run_imports import EXCLUDED, domain_sources, python_files, run_imports
 
 
 ROOT = Path(__file__).resolve().parents[3]
 RUN_ROOT = ROOT / "run"
-DOMAINS = {
-    "agents",
-    "cards",
-    "config",
-    "context",
-    "conversation",
-    "extensions",
-    "history",
-    "infra",
-    "memory",
-    "scheduler",
-    "tasks",
-    "tools",
-}
 LEGACY_MODULES = {
     "run.agent_queue",
     "run.agent_runner",
@@ -78,47 +64,6 @@ LEGACY_MODULES = {
     "run.usage",
     "run.users",
 }
-PRODUCTION_EXCLUDES = {
-    ".git",
-    ".venv",
-    "build",
-    "开发临时目录",
-    "dist",
-    "node_modules",
-    "output",
-    "run",
-    "tests",
-    "tmp",
-    "users",
-    "venv",
-}
-NESTED_PRODUCTION_EXCLUDES = {".test-work", "__pycache__", "tests"}
-
-
-def production_python_files() -> list[Path]:
-    return [
-        path for path in source_files(
-            ROOT, NESTED_PRODUCTION_EXCLUDES | {"node_modules", ".git"}, at_root=PRODUCTION_EXCLUDES
-        ) if path.suffix.lower() == ".py"
-    ]
-
-
-def imported_modules(tree: ast.AST) -> list[tuple[int, str]]:
-    imports: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module:
-            imports.append((node.lineno, node.module))
-            if node.module == "run":
-                imports.extend(
-                    (node.lineno, f"run.{alias.name}")
-                    for alias in node.names
-                    if alias.name in {
-                        module.removeprefix("run.") for module in LEGACY_MODULES
-                    }
-                )
-        elif isinstance(node, ast.Import):
-            imports.extend((node.lineno, alias.name) for alias in node.names)
-    return imports
 
 
 def is_legacy_reference(value: str) -> bool:
@@ -126,8 +71,10 @@ def is_legacy_reference(value: str) -> bool:
 
 
 class RunImportBoundaryTests(unittest.TestCase):
+    maxDiff = None
+
     def test_deployment_test_work_is_not_production_source(self) -> None:
-        self.assertIn(".test-work", NESTED_PRODUCTION_EXCLUDES)
+        self.assertIn(".test-work", EXCLUDED)
 
     def test_run_root_contains_only_the_lazy_entry_and_total_facade(self) -> None:
         self.assertEqual(
@@ -139,19 +86,14 @@ class RunImportBoundaryTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.domain_violations: list[str] = []
         cls.private_imports: list[str] = []
-        for path in production_python_files():
-            tree = ast.parse(path.read_text("utf-8"), filename=str(path))
-            for line, module in imported_modules(tree):
-                parts = module.split(".")
-                is_private_domain_import = (
-                    len(parts) >= 3
-                    and parts[0] == "run"
-                    and parts[1] in DOMAINS
-                )
-                if is_legacy_reference(module) or is_private_domain_import:
-                    cls.domain_violations.append(
-                        f"{path.relative_to(ROOT)}:{line} imports {module}"
-                    )
+        domains = set(domain_sources(ROOT))
+        for path in [*python_files(ROOT, external=True), *RUN_ROOT.glob("*.py")]:
+            tree = ast.parse(path.read_bytes(), filename=str(path))
+            for ref in run_imports(tree, path.relative_to(ROOT)):
+                if is_legacy_reference(ref.module) or ref.deep_crossing(domains):
+                    cls.domain_violations.append(str(ref))
+                if ref.module == "run.engine" and any(name.startswith("_") for name in ref.names):
+                    cls.private_imports.append(str(ref))
             for node in ast.walk(tree):
                 if (
                     isinstance(node, ast.Constant)
@@ -160,16 +102,6 @@ class RunImportBoundaryTests(unittest.TestCase):
                 ):
                     cls.domain_violations.append(
                         f"{path.relative_to(ROOT)}:{node.lineno} references {node.value}"
-                    )
-            for node in ast.walk(tree):
-                if not isinstance(node, ast.ImportFrom) or node.module != "run.engine":
-                    continue
-                private_names = [
-                    alias.name for alias in node.names if alias.name.startswith("_")
-                ]
-                if private_names:
-                    cls.private_imports.append(
-                        f"{path.relative_to(ROOT)}:{node.lineno}: {', '.join(private_names)}"
                     )
 
     def test_production_code_uses_domain_entries(self) -> None:

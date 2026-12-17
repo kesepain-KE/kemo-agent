@@ -13,8 +13,10 @@ from provider.protocol.diagnostics import incomplete_retry_metadata, safe_provid
 from provider.protocol.enums import ResponseStatus
 from provider.protocol.models import JsonContent, ToolCallItem, ToolResultItem
 from run.agents.contracts import AgentProviderError
-from run.retry.policy import (
+from run.retry import (
     MAX_ATTEMPTS,
+    MAX_RECOVERY_CALLS,
+    MAX_RECOVERY_CHARS,
     backoff_seconds,
     mark_retry_exhausted,
     retry_reason,
@@ -22,7 +24,6 @@ from run.retry.policy import (
     view_from_error,
     view_from_exception,
 )
-from run.retry.recovery import MAX_RECOVERY_CALLS, MAX_RECOVERY_CHARS
 from run.tools import tool_call_signature
 
 _MAX_AGENT_RETRY_ATTEMPTS = MAX_ATTEMPTS
@@ -59,7 +60,7 @@ def _agent_tool_result_dedup_required(
 ) -> bool:
     """Keep a signature guard for calls that must not execute twice."""
 
-    from run.retry.tool_dedup import attempt_dedup_policy
+    from run.retry import attempt_dedup_policy
 
     return attempt_dedup_policy(name, arguments) == "block"
 

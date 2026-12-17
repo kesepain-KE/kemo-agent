@@ -5,12 +5,12 @@ import unittest
 from pathlib import Path
 
 import run.engine as engine
-from tests.support.source_tree import source_files
+from tests.support.run_imports import domain_sources, run_imports
 
 
 ROOT = Path(__file__).resolve().parents[3]
 RUN_ROOT = ROOT / "run"
-DOMAINS = {
+EXPECTED_DOMAINS = {
     "agents",
     "cards",
     "config",
@@ -20,6 +20,8 @@ DOMAINS = {
     "history",
     "infra",
     "memory",
+    "modules",
+    "retry",
     "scheduler",
     "tasks",
     "tools",
@@ -35,27 +37,11 @@ ENGINE_PUBLIC_API = {
 }
 
 
-def imported_modules(path: Path) -> list[tuple[int, str]]:
-    tree = ast.parse(path.read_text("utf-8"), filename=str(path))
-    imports: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module:
-            imports.append((node.lineno, node.module))
-        elif isinstance(node, ast.Import):
-            imports.extend((node.lineno, alias.name) for alias in node.names)
-    return imports
-
-
 class RunPackageLayoutTests(unittest.TestCase):
+    maxDiff = None
+
     def test_all_runtime_domains_have_one_package_entry(self) -> None:
-        actual = {
-            path.name
-            for path in RUN_ROOT.iterdir()
-            if path.is_dir() and not path.name.startswith("__")
-        }
-        self.assertTrue(DOMAINS <= actual)
-        for domain in sorted(DOMAINS):
-            self.assertTrue((RUN_ROOT / domain / "__init__.py").is_file(), domain)
+        self.assertEqual(set(domain_sources(ROOT)), EXPECTED_DOMAINS)
 
     def test_engine_is_the_small_stable_total_facade(self) -> None:
         self.assertEqual(set(engine.__all__), ENGINE_PUBLIC_API)
@@ -81,23 +67,27 @@ class RunPackageLayoutTests(unittest.TestCase):
         self.assertIn("def __getattr__", path.read_text("utf-8"))
 
     def test_domains_do_not_import_another_domain_private_module(self) -> None:
-        violations: list[str] = []
-        for owner in sorted(DOMAINS):
-            for path in source_files(RUN_ROOT / owner, {".git", "node_modules", "__pycache__"}):
-                if path.suffix.lower() != ".py":
-                    continue
-                for line, module in imported_modules(path):
-                    parts = module.split(".")
-                    if (
-                        len(parts) >= 3
-                        and parts[0] == "run"
-                        and parts[1] in DOMAINS
-                        and parts[1] != owner
-                    ):
-                        violations.append(
-                            f"{path.relative_to(ROOT)}:{line} imports {module}"
-                        )
+        sources = domain_sources(ROOT)
+        domains = set(sources)
+        violations = []
+        for files in sources.values():
+            for path in files:
+                tree = ast.parse(path.read_bytes(), filename=str(path))
+                for ref in run_imports(tree, path.relative_to(ROOT)):
+                    if ref.deep_crossing(domains):
+                        violations.append(str(ref))
         self.assertEqual(violations, [])
+
+    def test_shared_helpers_do_not_restore_reverse_dependencies(self) -> None:
+        sources = domain_sources(ROOT)
+        for owner, forbidden in (("modules", "config"), ("memory", "conversation")):
+            with self.subTest(owner=owner):
+                violations = [
+                    str(ref) for path in sources[owner]
+                    for ref in run_imports(ast.parse(path.read_bytes(), filename=str(path)), path.relative_to(ROOT))
+                    if ref.target == forbidden
+                ]
+                self.assertEqual(violations, [])
 
 
 if __name__ == "__main__":
