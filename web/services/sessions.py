@@ -89,6 +89,7 @@ class SessionServiceMixin:
         require_session_title = WebRunService.require_session_title
         require_source = WebRunService.require_source
         require_user = WebRunService.require_user
+        require_uploaded_files = WebRunService.require_uploaded_files
         root: Path
         summary_waker: Callable[[], None] | None
 
@@ -495,17 +496,25 @@ class SessionServiceMixin:
         expected_integration_count: Any,
         prompt: Any,
         *,
+        expected_integration_id: str,
+        uploaded_files: list[str] | None = None,
+        upload_checksums: dict[str, str] | None = None,
         source: Any = "web",
     ) -> dict[str, Any]:
         name = self.require_user(user)
         normalized_source = self.require_source(source)
         normalized_session = self.require_session_id(session_id)
+        if not isinstance(expected_integration_id, str) or not expected_integration_id.strip():
+            raise InvalidRequestError("expected_integration_id 必须是非空字符串")
         if isinstance(expected_integration_count, bool) or not isinstance(expected_integration_count, int):
             raise InvalidRequestError("expected_integration_count 必须是正整数")
         if expected_integration_count < 1:
             raise InvalidRequestError("expected_integration_count 必须是正整数")
-        if not isinstance(prompt, str) or not prompt.strip():
-            raise InvalidRequestError("prompt 不能为空")
+        if not isinstance(prompt, str):
+            raise InvalidRequestError("prompt 必须是字符串")
+        # Validate the edited selection before changing VIEW, outside the active-run lock.
+        if uploaded_files or upload_checksums:
+            self.require_uploaded_files(name, uploaded_files, checksums=upload_checksums)
         with self._active_runs_lock:
             if any(
                 active.user == name
@@ -520,6 +529,7 @@ class SessionServiceMixin:
                     name,
                     normalized_source,
                     normalized_session,
+                    expected_integration_id=expected_integration_id,
                     expected_integration_count=expected_integration_count,
                     expected_prompt=prompt,
                 )

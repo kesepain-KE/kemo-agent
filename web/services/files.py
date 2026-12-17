@@ -333,40 +333,40 @@ class FileServiceMixin(SoundServiceMixin):
             return target
         raise NotFoundError("附件缩略图不存在")
 
-    def require_uploaded_files(self, user: str, uploaded_files: Any) -> list[dict[str, Any]]:
-        if uploaded_files in (None, []):
-            return []
+    def require_uploaded_files(
+        self, user: str, uploaded_files: Any, *, checksums: dict[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        if uploaded_files is None:
+            uploaded_files = []
         if not isinstance(uploaded_files, list) or len(uploaded_files) > 20:
             raise InvalidRequestError("uploaded_files 必须是不超过 20 项的文件路径数组")
+        if any(not isinstance(value, str) or not value.strip() for value in uploaded_files):
+            raise InvalidRequestError("uploaded_files 只能包含非空文件路径")
+        if checksums and not set(checksums).issubset(uploaded_files):
+            raise InvalidRequestError("附件校验信息与所选文件不匹配")
+        if not uploaded_files:
+            return []
         directory = (self.root / "users" / user / "file_upload").resolve()
-        normalized: list[dict[str, Any]] = []
-        seen: set[str] = set()
+        normalized: dict[str, dict[str, Any]] = {}
         for value in uploaded_files:
-            if not isinstance(value, str) or not value.strip():
-                raise InvalidRequestError("uploaded_files 只能包含非空文件路径")
-            relative, target = _safe_relative_target(directory, value)
+            relative_path, target = _safe_relative_target(directory, value)
             _reject_link_path(directory, target)
-            relative_path = relative.as_posix() if isinstance(relative, Path) else str(relative).replace("\\", "/")
-            if relative_path in seen:
-                continue
             if not target.is_file():
-                raise NotFoundError(f"上传文件不存在：{relative_path}")
-            seen.add(relative_path)
-            try:
-                descriptor = describe_uploaded_asset(
-                    self.root,
-                    user,
-                    {
-                    "name": target.name,
-                    "path": self._project_path(target),
-                    "size": target.stat().st_size,
-                    },
-                )
-                self._ensure_attachment_thumbnail(user, target, descriptor)
-                normalized.append(descriptor)
-            except AttachmentError as exc:
-                raise InvalidRequestError(str(exc)) from None
-        return normalized
+                raise NotFoundError(f"上传文件不存在：{relative_path}，请移除或重新上传")
+            descriptor = normalized.get(relative_path)
+            if descriptor is None:
+                try:
+                    descriptor = describe_uploaded_asset(
+                        self.root, user,
+                        {"name": target.name, "path": self._project_path(target), "size": target.stat().st_size},
+                    )
+                except AttachmentError as exc:
+                    raise InvalidRequestError(str(exc)) from None
+                normalized[relative_path] = descriptor
+            if checksums and value in checksums and checksums[value] != descriptor["checksum_sha256"]:
+                raise ConflictError(f"附件内容已改变：{relative_path}，请移除或重新上传")
+            self._ensure_attachment_thumbnail(user, target, descriptor)
+        return list(normalized.values())
 
     def write_file_text(
         self,

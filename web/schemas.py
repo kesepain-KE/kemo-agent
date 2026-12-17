@@ -27,6 +27,7 @@ class ChatBody(BaseModel):
     prompt: str = ""
     content: list[dict[str, Any]] = Field(default_factory=list)
     uploaded_files: list[str] = Field(default_factory=list, max_length=20)
+    upload_checksums: dict[str, str] = Field(default_factory=dict, max_length=20)
     run_id: str = ""
     plan_id: str = ""
     client_id: str = ""
@@ -130,10 +131,11 @@ class SessionClientBody(BaseModel):
 
 
 class SessionWithdrawIntegrationBody(BaseModel):
-    expected_integration_count: int = Field(ge=1)
-    prompt: str = Field(min_length=1, max_length=1_000_000)
-
-
+    expected_integration_id: StrictStr = Field(min_length=1, max_length=256)
+    expected_integration_count: int = Field(strict=True, ge=1)
+    prompt: str = Field(max_length=1_000_000)
+    uploaded_files: list[str] = Field(default_factory=list, max_length=20)
+    upload_checksums: dict[str, str] = Field(default_factory=dict, max_length=20)
 
 
 class SoulBody(BaseModel):

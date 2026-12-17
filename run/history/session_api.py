@@ -215,7 +215,8 @@ def integration_usage_rows(root, user, *, start="", end=""):
         yield {"occurred_at": row["updated_at"], "usage": json.loads(row["value_json"]).get("usage") or {}}
 
 
-def withdraw_last_integration(root, user, source, session_id, *, expected_integration_count, expected_prompt):
+def withdraw_last_integration(root, user, source, session_id, *, expected_integration_id,
+                              expected_integration_count, expected_prompt):
     """UI resend withdraws VIEW only; the original integration stays in RAW."""
     store = CardStore(root, user)
     key = session_key(source, session_id)
@@ -234,10 +235,14 @@ def withdraw_last_integration(root, user, source, session_id, *, expected_integr
         )
         if last is None:
             raise HistoryError("该整合已经撤回，不能重复撤回")
+        # VIEW withdrawal keeps the RAW count; even two identical inputs must never share a target.
+        if last["integration_id"] != expected_integration_id:
+            raise HistoryError("目标整合已撤回或不再是最新一轮，请刷新后重试")
         first = db.execute("SELECT raw_payload FROM context_cards WHERE integration_id=? "
                            "AND raw_kind='user_text' AND raw_level='initial' ORDER BY seq LIMIT 1",
                            (last["integration_id"],)).fetchone()
-        if first is None or json.loads(first[0]).get("text") != expected_prompt:
+        original = json.loads(first[0]) if first is not None else {}
+        if original.get("text") != expected_prompt or (not expected_prompt.strip() and not original.get("attachments")):
             raise HistoryError("原始输入不匹配，不修改前台")
         # A separate suffix can be withdrawn without changing the earlier summary.
         if db.execute(
@@ -259,4 +264,4 @@ def withdraw_last_integration(root, user, source, session_id, *, expected_integr
                    (json_text(record), last["integration_id"]))
         return {"withdrawn": True, "integration_id": last["integration_id"],
                 "raw_preserved": True, "integration_count": len(integrations),
-                "prompt": expected_prompt, "content": json.loads(first[0]).get("content") or []}
+                "prompt": expected_prompt, "content": original.get("content") or []}

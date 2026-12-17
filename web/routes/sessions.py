@@ -263,7 +263,10 @@ def register_session_routes(app: FastAPI, backend: WebRunService) -> None:
             session_id,
             body.expected_integration_count,
             body.prompt,
+            expected_integration_id=body.expected_integration_id,
             source=source,
+            uploaded_files=body.uploaded_files,
+            upload_checksums=body.upload_checksums,
         )
 
 
