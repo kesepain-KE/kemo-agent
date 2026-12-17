@@ -704,6 +704,43 @@ def test_cancel_wins_before_correction_request_or_limited_commit(root, at_commit
     assert session_todo(root, "alice", "web", "s1")["items"][0]["status"] == "pending"
 
 
+@pytest.mark.parametrize("strict", [False, True])
+def test_create_and_continue_from_dynamic_tail_without_get(root, strict):
+    policy = configure(root, strict=strict)
+    store = CardStore(root, "alice")
+    integration = IntegrationStore(store, "web", "s1", "i")
+    integration.start()
+    todo = TodoStore(integration, "run_1", policy)
+    cancel = threading.Event()
+    initial = todo.tail(20_000)
+    assert initial.get("total", 0) == 0
+    if strict:
+        assert initial["revision"] == 0 and initial["checks"]
+        with store.db(write=True) as db:
+            todo.steer(1, transaction=db)
+        initial = todo.tail(20_000)
+        assert initial["revision"] == 1 and not initial["total"]
+        with pytest.raises(TodoError, match="版本冲突"):
+            todo.apply("apply", cancel_event=cancel, expected_revision=0, goal="旧请求", changes=[add("old")])
+    with pytest.raises(TodoError, match="run_todo.revision") as missing:
+        todo.apply("apply", cancel_event=cancel, goal="目标", changes=[add("a")])
+    assert "get" not in str(missing.value)
+    todo.apply("apply", cancel_event=cancel, expected_revision=initial.get("revision", 0),
+               goal="目标", changes=[add("a")])
+    current = todo.tail(20_000)
+    with pytest.raises(TodoError, match="已挂载.*不能重复创建") as duplicate:
+        todo.apply("apply", cancel_event=cancel, expected_revision=0, goal="替换目标", changes=[add("b")])
+    assert f"revision={current['revision']}" in str(duplicate.value)
+    assert todo.tail(20_000) == current
+    todo.apply("apply", cancel_event=cancel, expected_revision=current["revision"],
+               changes=[{"id": "a", "op": "update", "status": "in_progress"}])
+    updated = todo.tail(20_000)
+    assert updated["goal"] == "目标" and updated["items"][0]["status"] == "in_progress"
+    with pytest.raises(TodoError, match="版本冲突") as stale:
+        todo.apply("apply", cancel_event=cancel, expected_revision=current["revision"], changes=[add("b")])
+    assert "get" not in str(stale.value) and todo.tail(20_000) == updated
+
+
 def test_todo_projection_is_bounded_and_skip_does_not_complete_items(root):
     policy = configure(root)
     integration = IntegrationStore(CardStore(root, "alice"), "web", "s1", "i")

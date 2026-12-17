@@ -204,7 +204,8 @@ class TodoStore:
                 return {"ok": True, "board": {**_public(board), **_counts(board["items"]),
                                               "items": board["items"][offset:offset + _PAGE]}}
         if expected_revision is None:
-            raise TodoError("请提供 expected_revision；先用 get 读取当前版本")
+            raise TodoError("请提供 expected_revision，使用动态尾部 run_todo.revision；"
+                            "首次创建且无版本时填 0")
         with self.integration.store.db(write=True) as db:
             row, record, board = self._load(db)
             if cancel_event.is_set():
@@ -212,7 +213,11 @@ class TodoStore:
             if row["response_closed"]:
                 raise TodoError("Run 已结束，不能改写 Todo")
             if expected_revision != board["revision"]:
-                raise TodoError(f"Todo 版本冲突；当前 revision={board['revision']}，请先 get")
+                if action == "apply" and expected_revision == 0 and board["items"]:
+                    raise TodoError(f"当前 Run 已挂载 Todo 清单，不能重复创建；当前 revision={board['revision']}。"
+                                    "请根据动态尾部 run_todo 继续维护原清单")
+                raise TodoError(f"Todo 版本冲突；当前 revision={board['revision']}。"
+                                "请核对最新动态尾部 run_todo 后再提交，勿直接重放旧请求")
             if board.get("end_reason"):
                 raise TodoError("Todo 已申请提前结束，等待 Run 收尾")
             if action == "end":
