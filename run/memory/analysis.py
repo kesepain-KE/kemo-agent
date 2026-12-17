@@ -11,7 +11,7 @@ import threading
 from typing import Any
 
 from run.agents import AgentRunner
-from run.infra import EngineError
+from run.infra import EngineError, new_usage_total, record_provider_request, usage_from_dict
 from run.memory import (
     MemoryStore,
     memory_extraction_mode,
@@ -19,7 +19,6 @@ from run.memory import (
     memory_domains_for_profile,
 )
 from run.memory.evidence import trusted_dates, text as evidence_text
-from run.conversation import new_usage_total, record_provider_request, usage_from_dict
 
 
 def memory_round_data(

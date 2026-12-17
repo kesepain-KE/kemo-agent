@@ -10,7 +10,7 @@ from run.memory.replacements import fragment_by_ref, fragment_ref, is_active, pa
 from run.memory.sources import merge_history_sources
 from run.memory.store import connection, database_path, inspect_database
 from run.memory.work import WorkLedger
-from run.scheduler import SystemCronLease
+from run.infra import SystemCronLease
 
 
 _LIMIT = 30

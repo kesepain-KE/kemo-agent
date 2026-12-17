@@ -7,7 +7,8 @@ import pytest
 from provider.tokenizer import count_value
 from run.cards import CardStore, compact
 from run.history import claim_pending_memory, queue_memory_extraction
-from run.memory.analysis import extract_card_memory
+from run.memory.analysis import analyze_memory_batch_resilient, extract_card_memory
+from run.memory.work import WorkLedger
 from run.memory.evidence import quoted_rounds
 from run.memory.extraction import MemoryWorkPending, run_extraction_pages, source_pages
 from run.agents import AgentRunResult
@@ -141,6 +142,55 @@ def test_complete_model_input_respects_small_token_budget_and_excludes_global_da
     result = run_extraction_pages(context, data)
     assert result.data == {"candidates": []} and captured
     assert all("evidence_dates" not in item["source"] for item in captured)
+
+
+def test_extraction_resume_counts_only_accepted_pages_and_preserves_total(root):
+    calls = []
+
+    def model(data):
+        calls.append(data)
+        if len(calls) == 2:
+            raise RuntimeError("failed page")
+        first = len(calls) == 1
+        return AgentRunResult(
+            agent="self_improve", raw_text="", metadata={}, model="mock",
+            data={"candidates": [{"filename": "first"}] if first else [], "has_more": first},
+            usage={"input_tokens": 7, "output_tokens": 2} if first else {"prompt_tokens": 5},
+        )
+
+    context = SimpleNamespace(runner=SimpleNamespace(root=root, user="alice", config={}), run_model=model)
+    data = {"rounds": [{"round": 1, "messages": [{"role": "user", "content": "主题"}]}]}
+    with pytest.raises(RuntimeError, match="failed page"):
+        run_extraction_pages(context, data)
+    result = run_extraction_pages(context, data)
+    assert result.usage["total_tokens"] == 5 and result.usage["provider_request_count"] == 1
+    job = WorkLedger(root, "alice").require(result.metadata["extraction_work_key"])
+    total = job["payload"]["usage"]
+    assert (total["input_tokens"], total["output_tokens"], total["total_tokens"]) == (12, 2, 14)
+    assert total["provider_request_count"] == 2 and total["estimated"] is False
+    assert run_extraction_pages(context, data).usage == {}
+    assert len(calls) == 3
+
+
+def test_malformed_batch_retries_once_and_counts_only_completed_halves():
+    batches = []
+
+    def run(agent, data, **kwargs):
+        numbers = [row["round"] for row in data["rounds"]]
+        batches.append(numbers)
+        return AgentRunResult(
+            agent=agent, raw_text="", metadata={}, model="mock",
+            data={} if len(numbers) > 1 else {"candidates": []},
+            usage={"input_tokens": sum(numbers), "output_tokens": 2},
+        )
+
+    result = analyze_memory_batch_resilient(
+        rounds=[{"round": 1}, {"round": 2}], agent_runner=SimpleNamespace(run=run), cancel_event=None,
+    )
+    assert batches == [[1, 2], [1, 2], [1], [2]]
+    assert result["fallback_split"] and result["status"] == "completed"
+    assert result["usage"]["provider_request_count"] == 2
+    assert result["usage"]["total_tokens"] == 7
 
 
 def test_pending_page_geometry_survives_config_change(root, monkeypatch):

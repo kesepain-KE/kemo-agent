@@ -16,6 +16,9 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 
+import run.memory.clock as clock
+import run.memory.rules as rules
+import run.memory.validation as validation
 from run.memory.store import connection, database_path
 from run.memory.sources import (
     had_history_sources, inherit_source_archives, merge_history_sources, split_source_archives,
@@ -25,7 +28,6 @@ from run.memory.sqlite_support import (
     content_hash as _hash,
     entry_from_row as _entry_from_row,
     filename_key as _filename_key,
-    memory_api as _memory_api,
     row_meta as _row_meta,
 )
 
@@ -49,20 +51,19 @@ class PromotionStoreMixin:
         memory_type: str | None = None,
         require_explicit_type: bool = False,
     ) -> None:
-        api = _memory_api()
         source_tier = str(row["tier"])
         if str(row["domain"]) == "state":
-            raise api.MemoryError("state 记忆不参与晋升")
-        if source_tier == "permanent" or target_tier not in api.TIERS:
-            raise api.MemoryError(f"无效记忆晋升：{source_tier}→{target_tier}")
-        target_name = api.normalize_memory_filename(target_filename or row["filename"])
+            raise rules.MemoryError("state 记忆不参与晋升")
+        if source_tier == "permanent" or target_tier not in rules.TIERS:
+            raise rules.MemoryError(f"无效记忆晋升：{source_tier}→{target_tier}")
+        target_name = validation.normalize_memory_filename(target_filename or row["filename"])
         target = self._row_by_filename(database, target_name)
         content = str(row["content"])
         if merged_content is not None:
-            content = api._normalise_text(merged_content)
-            if not content or api.contains_sensitive_credential(content):
-                raise api.MemoryError("融合后的记忆内容无效或包含疑似敏感凭据")
-        content, _ = api.validate_memory_fragment_size(
+            content = validation._normalise_text(merged_content)
+            if not content or validation.contains_sensitive_credential(content):
+                raise rules.MemoryError("融合后的记忆内容无效或包含疑似敏感凭据")
+        content, _ = validation.validate_memory_fragment_size(
             content,
             memory_type,
             operation="融合后的记忆" if merged_content is not None else "晋升记忆",
@@ -70,9 +71,9 @@ class PromotionStoreMixin:
         )
         if target is not None and int(target["id"]) != int(row["id"]):
             if str(target["domain"]) != str(row["domain"]):
-                raise api.MemoryError("不同记忆域不能融合")
+                raise rules.MemoryError("不同记忆域不能融合")
             if merged_content is None or str(target["tier"]) != target_tier:
-                raise api.MemoryError(f"晋升目标已存在同名记忆：{target_name}")
+                raise rules.MemoryError(f"晋升目标已存在同名记忆：{target_name}")
             target_meta = self._new_meta(
                 target_tier,
                 current,
@@ -91,7 +92,7 @@ class PromotionStoreMixin:
                     _hash(content),
                     target_meta["tier_entered_at"],
                     target_meta["expires_at"],
-                    api.iso(current),
+                    clock.iso(current),
                     int(target["id"]),
                 ),
             )
@@ -109,7 +110,7 @@ class PromotionStoreMixin:
             return
         if target_tier == "permanent":
             meta = {
-                "tier_entered_at": api.iso(current),
+                "tier_entered_at": clock.iso(current),
                 "expires_at": None,
             }
         else:
@@ -134,7 +135,7 @@ class PromotionStoreMixin:
                 _hash(content),
                 meta["tier_entered_at"],
                 meta["expires_at"],
-                api.iso(current)
+                clock.iso(current)
                 if merged_content is not None
                 else row["content_updated_at"],
                 int(row["id"]),
@@ -157,11 +158,10 @@ class PromotionStoreMixin:
         memory_type: str | None = None,
         require_explicit_type: bool = False,
     ) -> None:
-        api = _memory_api()
         with self._lock, connection(self.root, self.user, write=True) as database:
             row = self._row_by_filename(database, location.filename, tier=location.tier)
             if row is None:
-                raise api.MemoryError(f"晋升来源不存在：{location.filename}")
+                raise rules.MemoryError(f"晋升来源不存在：{location.filename}")
             self._promote_row(
                 database,
                 row,
@@ -191,22 +191,21 @@ class PromotionStoreMixin:
         Every child is validated before the source row is removed; any later
         SQLite or validation failure rolls the whole write transaction back.
         """
-        api = _memory_api()
-        if target_tier not in api.TIERS:
-            raise api.MemoryError(f"未知记忆档位：{target_tier}")
+        if target_tier not in rules.TIERS:
+            raise rules.MemoryError(f"未知记忆档位：{target_tier}")
         if not isinstance(split_into, list) or not split_into:
-            raise api.MemoryError("拆分晋升至少需要一个子碎片")
+            raise rules.MemoryError("拆分晋升至少需要一个子碎片")
 
         with self._lock, connection(self.root, self.user, write=True) as database:
             row = self._row_by_filename(
                 database, location.filename, tier=location.tier
             )
             if row is None:
-                raise api.MemoryError(f"晋升来源不存在：{location.filename}")
+                raise rules.MemoryError(f"晋升来源不存在：{location.filename}")
             if str(row["tier"]) == "permanent":
-                raise api.MemoryError("永久记忆不能继续晋升")
+                raise rules.MemoryError("永久记忆不能继续晋升")
             if str(row["domain"]) == "state":
-                raise api.MemoryError("state 记忆不参与晋升")
+                raise rules.MemoryError("state 记忆不参与晋升")
 
             source_id = int(row["id"])
             reserved_keys = {
@@ -219,14 +218,14 @@ class PromotionStoreMixin:
             prepared: list[tuple[str, str]] = []
 
             def unique_name(raw_name: Any) -> str:
-                requested = api.normalize_memory_filename(raw_name)
+                requested = validation.normalize_memory_filename(raw_name)
                 stem = requested[:-3]
                 candidate = requested
                 index = 2
                 while _filename_key(candidate) in reserved_keys:
                     suffix = f"-{index}"
-                    candidate = api.normalize_memory_filename(
-                        f"{stem[: max(1, api.FILENAME_MAX_CHARS - len(suffix))]}{suffix}"
+                    candidate = validation.normalize_memory_filename(
+                        f"{stem[: max(1, rules.FILENAME_MAX_CHARS - len(suffix))]}{suffix}"
                     )
                     index += 1
                 reserved_keys.add(_filename_key(candidate))
@@ -234,14 +233,14 @@ class PromotionStoreMixin:
 
             for child in split_into:
                 if not isinstance(child, dict):
-                    raise api.MemoryError("拆分晋升的子碎片必须是对象")
+                    raise rules.MemoryError("拆分晋升的子碎片必须是对象")
                 filename = unique_name(child.get("filename"))
-                content = api._normalise_text(child.get("content"))
+                content = validation._normalise_text(child.get("content"))
                 if not content:
-                    raise api.MemoryError("拆分晋升的子碎片内容不能为空")
-                if api.contains_sensitive_credential(content):
-                    raise api.MemoryError("拆分晋升的子碎片包含疑似敏感凭据")
-                content, _ = api.validate_memory_fragment_size(
+                    raise rules.MemoryError("拆分晋升的子碎片内容不能为空")
+                if validation.contains_sensitive_credential(content):
+                    raise rules.MemoryError("拆分晋升的子碎片包含疑似敏感凭据")
+                content, _ = validation.validate_memory_fragment_size(
                     content,
                     child.get("memory_type", memory_type),
                     operation="拆分晋升的子碎片",
@@ -271,7 +270,7 @@ class PromotionStoreMixin:
                         content,
                         _hash(content),
                         row["created_at"],
-                        api.iso(current),
+                        clock.iso(current),
                         row["last_used_at"],
                         row["tier_entered_at"],
                         row["expires_at"],

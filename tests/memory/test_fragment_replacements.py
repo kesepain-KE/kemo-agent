@@ -113,7 +113,9 @@ def test_successor_loss_does_not_promote_history(root, pair, loss):
     elif loss == "deleted":
         store.delete_fragment("seven_days", "项目新地址.md")
     elif loss == "withdrawn":
-        assert WebRunService(root).withdraw_integration("alice", "项目新地址.md", 1, NEW_RAW)["raw_preserved"]
+        assert WebRunService(root).withdraw_integration(
+            "alice", "项目新地址.md", 1, NEW_RAW, expected_integration_id="项目新地址.md",
+        )["raw_preserved"]
         withdrawn = preview_replacement(root, "alice", OLD_REF, NEW_REF)
         assert not withdrawn["can_confirm"] and withdrawn["newer"]["evidence"] == []
     else:

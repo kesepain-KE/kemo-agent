@@ -9,8 +9,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from run.memory.sqlite_support import _store_lock
+import run.memory.rules as rules
 from run.memory.store import database_path
-from run.memory.sqlite_support import memory_api as _memory_api
 from run.memory.sqlite_fragments import FragmentStoreMixin
 from run.memory.sqlite_promotion import PromotionStoreMixin
 from run.memory.sqlite_candidates import CandidateStoreMixin
@@ -24,13 +25,12 @@ class SqliteMemoryStore(
     ImportantStoreMixin,
 ):
     def __init__(self, root: Path, user: str, config: dict[str, Any]) -> None:
-        api = _memory_api()
         self.root = root.resolve()
         self.user = user
         self.config = config
-        api.memory_domain_rules(config)
-        self.rules = api.tier_rules(config)
-        self._lock = api._store_lock(self.root, user)
+        rules.memory_domain_rules(config)
+        self.rules = rules.tier_rules(config)
+        self._lock = _store_lock(self.root, user)
 
     def database_path(self) -> Path:
         return database_path(self.root, self.user)

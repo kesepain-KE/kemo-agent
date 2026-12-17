@@ -72,7 +72,7 @@ def run_extraction_pages(context, input_data):
     """Never mark a saturated model response as a fully consumed source."""
     from run.agents import AgentRunResult
     from run.memory import memory_extraction_candidate_limit, memory_extraction_input_tokens
-    from run.conversation import new_usage_total
+    from run.infra import new_usage_total
 
     runner = context.runner
     limit = memory_extraction_candidate_limit(runner.config, len(input_data["rounds"]))
@@ -96,7 +96,7 @@ def run_extraction_pages(context, input_data):
 
 def _run_pages(context, input_data, ledger, key, state, limit, token):
     from run.agents import AgentRunResult
-    from run.conversation import new_usage_total, record_provider_request, usage_from_dict
+    from run.infra import new_usage_total, record_provider_request, usage_from_dict
     usage = new_usage_total()
     input_budget = state["input_budget"]
     base_input = {k: v for k, v in input_data.items() if k != "rounds"}

@@ -16,13 +16,15 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 
+import run.memory.clock as clock
+import run.memory.rules as rules
+import run.memory.validation as validation
 from run.memory.sources import HistorySourceBatch, register_sources, registered_cards
 from run.memory.store import connection, database_path, inspect_database
 from run.memory.sqlite_support import (
     content_hash as _hash,
     entry_from_row as _entry_from_row,
     filename_key as _filename_key,
-    memory_api as _memory_api,
     row_meta as _row_meta,
 )
 
@@ -64,7 +66,6 @@ class CandidateStoreMixin:
         result: dict[str, Any],
         current: datetime,
     ) -> None:
-        api = _memory_api()
         database.execute(
             """
             INSERT OR REPLACE INTO memory_operations(
@@ -73,11 +74,11 @@ class CandidateStoreMixin:
             """,
             (
                 operation_id,
-                api.iso(current),
+                clock.iso(current),
                 json.dumps(result, ensure_ascii=False, separators=(",", ":")),
             ),
         )
-        limit = int(api.MEMORY_OPERATION_HISTORY_LIMIT)
+        limit = int(rules.MEMORY_OPERATION_HISTORY_LIMIT)
         database.execute(
             """
             DELETE FROM memory_operations WHERE operation_id IN (
@@ -90,15 +91,14 @@ class CandidateStoreMixin:
 
     def _weight_evidence(self, database, row, candidate, source, current, *, created=False):
         """Use only dates supplied by the history host, never model date fields."""
-        api = _memory_api()
         if row["tier"] == "permanent":
             return [], [], []
         if "evidence_dates" not in source:
             if created:
                 return [], [], []
             added = self._touch_row(database, row, current, reason="reference")
-            return ([api.local_day(current)] if added else [],
-                    [] if added else [api.local_day(current)], [])
+            return ([clock.local_day(current)] if added else [],
+                    [] if added else [clock.local_day(current)], [])
         mapping = source["evidence_dates"]
         valid_dates = set()
         day_sources = {}
@@ -106,7 +106,7 @@ class CandidateStoreMixin:
         for number in candidate.get("evidence_rounds", []):
             day = mapping.get(str(number)) if isinstance(mapping, dict) else None
             try:
-                if isinstance(day, str) and date.fromisoformat(day).isoformat() == day and day <= api.local_day(current):
+                if isinstance(day, str) and date.fromisoformat(day).isoformat() == day and day <= clock.local_day(current):
                     valid_dates.add(day)
                     role = (candidate.get("evidence_sources") or {}).get(str(number),
                             source.get("evidence_source") or candidate.get("evidence_source")
@@ -140,17 +140,17 @@ class CandidateStoreMixin:
                     row["id"],
                     dates[0],
                     day_sources.get(dates[0], "historical_migration"),
-                    api.iso(current),
+                    clock.iso(current),
                 ),
             )
             floor = dates[0]
         else:
             floor = (baseline[0] if baseline else
-                     api.local_day(api.parse_time(row["tier_entered_at"]) or current))
+                     clock.local_day(clock.parse_time(row["tier_entered_at"]) or current))
         weighted, locked = [], []
         skipped = ["missing_evidence_date"] if missing_date else []
         for day in dates:
-            if day < floor or day > api.local_day(current):
+            if day < floor or day > clock.local_day(current):
                 skipped.append("outside_tier_evidence_window")
                 continue
             if self._touch_row(
@@ -176,8 +176,7 @@ class CandidateStoreMixin:
         now: datetime | None = None,
     ) -> dict[str, Any]:
         source = source or {}
-        api = _memory_api()
-        current = now or api.utc_now()
+        current = now or clock.current_time()
         created: list[str] = []
         updated: list[str] = []
         skipped_permanent: list[str] = []
@@ -191,7 +190,7 @@ class CandidateStoreMixin:
         rejection_reasons: list[dict[str, Any]] = []
         normalized_operation_id = str(operation_id or "").strip()
         if len(normalized_operation_id) > 256:
-            raise api.MemoryError("记忆批次 operation_id 不能超过 256 个字符")
+            raise rules.MemoryError("记忆批次 operation_id 不能超过 256 个字符")
         with self._lock, connection(self.root, self.user, write=True) as database:
             if normalized_operation_id:
                 previous = self._load_operation(database, normalized_operation_id)
@@ -206,29 +205,29 @@ class CandidateStoreMixin:
                     rejected += 1
                     continue
                 try:
-                    domain = api.normalize_memory_domain(candidate.get("memory_domain"))
-                except api.MemoryError:
+                    domain = rules.normalize_memory_domain(candidate.get("memory_domain"))
+                except rules.MemoryError:
                     rejected += 1
                     rejection_reasons.append({"reason": "invalid_memory_domain"})
                     continue
-                if domain not in api.memory_domains_for_profile(self.config):
+                if domain not in rules.memory_domains_for_profile(self.config):
                     rejected += 1
                     rejection_reasons.append({"reason": "domain_not_enabled"})
                     continue
                 action = str(candidate.get("action") or "upsert").strip().casefold()
                 raw_filename = candidate.get("filename") or candidate.get("target")
-                content = api._normalise_text(candidate.get("content"))
+                content = validation._normalise_text(candidate.get("content"))
                 ref = candidate.get("memory_ref")
                 if ref:
                     try:
                         ref_tier, ref_name = str(ref).split(":", 1)
                         referenced = self._row_by_filename(database, ref_name, tier=ref_tier)
-                        if referenced is None or (raw_filename and api.normalize_memory_filename(raw_filename) != ref_name):
+                        if referenced is None or (raw_filename and validation.normalize_memory_filename(raw_filename) != ref_name):
                             raise ValueError("stale_memory_ref")
                         expected = candidate.get("expected_content_hash")
                         if expected and expected != referenced["content_hash"]:
                             raise ValueError("stale_memory_content")
-                    except (ValueError, api.MemoryError) as exc:
+                    except (ValueError, rules.MemoryError) as exc:
                         rejected += 1
                         rejection_reasons.append({"memory_ref": ref, "reason": str(exc)})
                         continue
@@ -243,8 +242,8 @@ class CandidateStoreMixin:
                     if raw_filename is None:
                         raw_filename = content
                     try:
-                        filename = api.normalize_memory_filename(raw_filename)
-                    except api.MemoryError:
+                        filename = validation.normalize_memory_filename(raw_filename)
+                    except rules.MemoryError:
                         rejected += 1
                         continue
                     row = self._row_by_filename(database, filename)
@@ -261,17 +260,17 @@ class CandidateStoreMixin:
                 if (
                     action not in {"upsert", "create", "reinforce", "revise"}
                     or not content
-                    or api.contains_sensitive_credential(content)
+                    or validation.contains_sensitive_credential(content)
                 ):
                     rejected += 1
                     continue
                 try:
-                    filename = api.normalize_memory_filename(raw_filename or content)
+                    filename = validation.normalize_memory_filename(raw_filename or content)
                     if action != "reinforce":
-                        content, _ = api.validate_memory_fragment_size(
+                        content, _ = validation.validate_memory_fragment_size(
                             content, "B" if domain == "state" else candidate.get("memory_type"),
                             operation="候选记忆")
-                except api.MemoryError:
+                except rules.MemoryError:
                     rejected += 1
                     continue
                 explicit = (candidate.get("explicit") is True
@@ -319,7 +318,7 @@ class CandidateStoreMixin:
                         UPDATE memory_fragments SET content=?, content_hash=?,
                             content_updated_at=?, revision=revision+1 WHERE id=?
                         """,
-                        (content, _hash(content), api.iso(current), int(row["id"])),
+                        (content, _hash(content), clock.iso(current), int(row["id"])),
                     )
                     self._refresh_state_expiry(database, row, current)
                 if explicit and tier != "permanent" and domain != "state":
@@ -376,10 +375,9 @@ class CandidateStoreMixin:
             return result
 
     def forget(self, query: str) -> list[str]:
-        api = _memory_api()
         try:
-            filename = api.normalize_memory_filename(query)
-        except api.MemoryError:
+            filename = validation.normalize_memory_filename(query)
+        except rules.MemoryError:
             return []
         with self._lock, connection(self.root, self.user, write=True) as database:
             row = self._row_by_filename(database, filename)
@@ -392,8 +390,7 @@ class CandidateStoreMixin:
 
     def review_due(self, *, now: datetime | None = None) -> dict[str, list[str]]:
         from run.memory.archive import archive_expired
-        api = _memory_api()
-        current = now or api.utc_now()
+        current = now or clock.current_time()
         upgraded: list[str] = []
         deleted: list[str] = []
         with self._lock, connection(self.root, self.user) as database:
@@ -403,34 +400,33 @@ class CandidateStoreMixin:
                 WHERE tier != 'permanent' AND expires_at <= ?
                 ORDER BY expires_at, filename_key
                 """,
-                (api.iso(current),),
+                (clock.iso(current),),
             ).fetchall()
         for row in rows:
             tier = str(row["tier"])
             filename = str(row["filename"])
             rule = self.rules[tier]
-            threshold = api.memory_upgrade_threshold(self.config, tier, str(row["domain"]))
+            threshold = rules.memory_upgrade_threshold(self.config, tier, str(row["domain"]))
             if threshold is not None and int(row["weight"]) >= threshold:
                 if rule.next is None:
-                    raise api.MemoryConfigError(f"临时记忆层缺少晋升目标：{tier}")
-                self._promote_location(api.MemoryLocation(tier, filename), rule.next, current)
+                    raise rules.MemoryConfigError(f"临时记忆层缺少晋升目标：{tier}")
+                self._promote_location(rules.MemoryLocation(tier, filename), rule.next, current)
                 upgraded.append(filename)
             elif archive_expired(self, tier, filename, current)["archived"]:
                 deleted.append(filename)
         return {"upgraded": upgraded, "deleted": deleted}
 
     def search(self, query: str, *, limit: int = 20) -> list[dict[str, Any]]:
-        api = _memory_api()
-        query_key = api._key(query)
-        query_tokens = api._tokens(query)
+        query_key = validation._key(query)
+        query_tokens = validation._tokens(query)
         tier_rank = {"seven_days": 1, "one_month": 2, "half_year": 3, "permanent": 4}
         with connection(self.root, self.user) as database:
             rows = database.execute("SELECT * FROM memory_fragments").fetchall()
         scored: list[tuple[float, sqlite3.Row]] = []
         for row in rows:
             title = Path(str(row["filename"])).stem
-            title_key = api._key(title)
-            title_tokens = api._tokens(title)
+            title_key = validation._key(title)
+            title_tokens = validation._tokens(title)
             overlap = len(query_tokens & title_tokens)
             substring = (
                 2
@@ -461,17 +457,16 @@ class CandidateStoreMixin:
         max_files: int | None,
         mode: str = "full",
     ) -> Any:
-        api = _memory_api()
-        if tier not in api.TIERS:
-            raise api.MemoryError(f"未知记忆档位：{tier}")
+        if tier not in rules.TIERS:
+            raise rules.MemoryError(f"未知记忆档位：{tier}")
         if mode != "full":
-            raise api.MemoryConfigError(f"{tier} 记忆注入模式暂不支持：{mode}")
+            raise rules.MemoryConfigError(f"{tier} 记忆注入模式暂不支持：{mode}")
         if max_files is not None and (
             isinstance(max_files, bool)
             or not isinstance(max_files, int)
             or max_files < 0
         ):
-            raise api.MemoryConfigError(f"{tier} 记忆文件上限必须是非负整数或 null")
+            raise rules.MemoryConfigError(f"{tier} 记忆文件上限必须是非负整数或 null")
         with connection(self.root, self.user) as database:
             database.execute("BEGIN")
             rows = database.execute(
@@ -494,7 +489,7 @@ class CandidateStoreMixin:
                        WHERE f.tier=? AND instr(f.content,r.newer_text)>0""", (tier,),
                 )
             }
-        if tier != "permanent" and api.memory_profile(self.config) == "companion":
+        if tier != "permanent" and rules.memory_profile(self.config) == "companion":
             priority = {"state": 0, "relation": 1, "fact": 2}
             rows.sort(key=lambda row: (
                 priority[str(row["domain"])], -int(row["weight"]), str(row["filename_key"]),
@@ -518,7 +513,7 @@ class CandidateStoreMixin:
             return f"- [{row['filename']}]{weight}{note} {row['content']}"
 
         text = "\n".join(line(row) for row in selected_rows)
-        return api.TierPromptSelection(
+        return rules.TierPromptSelection(
             tier=tier,
             items=tuple(selected),
             text=text,
@@ -537,14 +532,13 @@ class CandidateStoreMixin:
     ) -> list[str]:
         if not filenames:
             return []
-        api = _memory_api()
-        current = now or api.utc_now()
+        current = now or clock.current_time()
         changed: list[str] = []
         with self._lock, connection(self.root, self.user, write=True) as database:
             for raw_filename in dict.fromkeys(filenames):
                 try:
                     row = self._row_by_filename(database, raw_filename)
-                except api.MemoryError:
+                except rules.MemoryError:
                     continue
                 if row is None or str(row["tier"]) == "permanent":
                     continue
@@ -557,8 +551,7 @@ class CandidateStoreMixin:
 
     def weight_status(self, tier: str, filename: str, *, now: datetime | None = None) -> dict[str, Any]:
         """Today's evidence lock is not necessarily an actual +1 (creation is zero)."""
-        api = _memory_api()
-        day = api.local_day(now or api.utc_now())
+        day = clock.local_day(now or clock.current_time())
         with connection(self.root, self.user) as database:
             row = self._row_by_filename(database, filename, tier=tier)
             event = database.execute(
@@ -578,12 +571,11 @@ class CandidateStoreMixin:
 
     @staticmethod
     def _weight_activity(database: sqlite3.Connection, start: datetime, end: datetime) -> dict[str, dict[str, Any]]:
-        api = _memory_api()
         rows = database.execute(
             """SELECT f.filename, MAX(e.created_at) AS applied_at, COUNT(*) AS increments
                FROM memory_weight_events e JOIN memory_fragments f ON f.id=e.fragment_id
                WHERE e.reason != 'creation' AND e.created_at >= ? AND e.created_at < ?
-               GROUP BY f.id""", (api.iso(start), api.iso(end)),
+               GROUP BY f.id""", (clock.iso(start), clock.iso(end)),
         ).fetchall()
         return {row["filename"]: {"applied_at": row["applied_at"], "increments": row["increments"]}
             for row in rows}

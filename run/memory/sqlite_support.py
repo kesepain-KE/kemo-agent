@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+import threading
+from pathlib import Path
 from typing import Any
 
 
-def memory_api() -> Any:
-    # Imported lazily because run.memory installs the implementation after
-    # defining the shared validation helpers and public data classes.
-    from run import memory
+_STORE_LOCKS: dict[tuple[str, str], threading.RLock] = {}
+_STORE_LOCKS_GUARD = threading.Lock()
 
-    return memory
+
+def _store_lock(root: Path, user: str) -> threading.RLock:
+    key = (str(root.resolve()).casefold(), user)
+    with _STORE_LOCKS_GUARD:
+        return _STORE_LOCKS.setdefault(key, threading.RLock())
 
 
 def content_hash(content: str) -> str:

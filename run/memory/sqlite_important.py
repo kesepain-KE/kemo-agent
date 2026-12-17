@@ -14,8 +14,10 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 
+import run.memory.clock as clock
+import run.memory.rules as rules
+import run.memory.validation as validation
 from run.memory.store import connection
-from run.memory.sqlite_support import memory_api as _memory_api
 
 class ImportantStoreMixin:
     if TYPE_CHECKING:
@@ -27,8 +29,7 @@ class ImportantStoreMixin:
     def _important_view_snapshot(
         self, *, now: datetime | None = None,
     ) -> tuple[dict[str, Any], list[sqlite3.Row]]:
-        api = _memory_api()
-        current = now or api.utc_now()
+        current = now or clock.current_time()
         with connection(self.root, self.user) as database:
             # Count and source rows must describe the same read-only snapshot.
             database.execute("BEGIN")
@@ -70,7 +71,7 @@ class ImportantStoreMixin:
             if str(row["tier"]) == "permanent":
                 reasons["source_promoted"] = "来源已转为长期记忆"
             elif row["expires_at"] is not None:
-                expires_at = api.parse_time(row["expires_at"])
+                expires_at = clock.parse_time(row["expires_at"])
                 if expires_at is None:
                     reasons["invalid_metadata"] = "来源记录异常"
                 elif expires_at <= current:
@@ -104,17 +105,16 @@ class ImportantStoreMixin:
         *,
         now: datetime | None = None,
     ) -> list[str]:
-        api = _memory_api()
-        current = now or api.utc_now()
+        current = now or clock.current_time()
         normalized = list(
-            dict.fromkeys(api.normalize_memory_filename(name) for name in filenames)
+            dict.fromkeys(validation.normalize_memory_filename(name) for name in filenames)
         )
         with self._lock, connection(self.root, self.user, write=True) as database:
             rows: list[sqlite3.Row] = []
             for filename in normalized:
                 row = self._row_by_filename(database, filename)
-                if row is None or str(row["tier"]) not in api.TEMPORARY_TIERS:
-                    raise api.MemoryError(
+                if row is None or str(row["tier"]) not in rules.TEMPORARY_TIERS:
+                    raise rules.MemoryError(
                         f"临时重要记忆来源不是有效临时碎片：{filename}"
                     )
                 rows.append(row)
@@ -126,7 +126,7 @@ class ImportantStoreMixin:
                 ) VALUES(?, ?, ?)
                 """,
                 [
-                    (int(row["id"]), str(row["content_hash"]), api.iso(current))
+                    (int(row["id"]), str(row["content_hash"]), clock.iso(current))
                     for row in rows
                 ],
             )
@@ -137,7 +137,6 @@ class ImportantStoreMixin:
         return normalized
 
     def integrity_issues(self) -> list[str]:
-        api = _memory_api()
         issues: list[str] = []
         with connection(self.root, self.user) as database:
             meta = database.execute(
@@ -145,7 +144,7 @@ class ImportantStoreMixin:
             ).fetchone()
             if meta is None:
                 issues.append("missing_schema_version")
-            elif str(meta["value"]) != str(api.MEMORY_SCHEMA_VERSION):
+            elif str(meta["value"]) != str(rules.MEMORY_SCHEMA_VERSION):
                 issues.append(f"unsupported_schema_version:{meta['value']}")
             rows = database.execute(
                 """

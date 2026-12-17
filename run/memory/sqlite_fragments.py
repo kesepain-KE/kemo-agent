@@ -16,12 +16,14 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 
+import run.memory.clock as clock
+import run.memory.rules as rules
+import run.memory.validation as validation
 from run.memory.store import connection, database_path
 from run.memory.sqlite_support import (
     content_hash as _hash,
     entry_from_row as _entry_from_row,
     filename_key as _filename_key,
-    memory_api as _memory_api,
     row_meta as _row_meta,
 )
 
@@ -43,15 +45,14 @@ class FragmentStoreMixin:
         *,
         tier: str | None = None,
     ) -> sqlite3.Row | None:
-        api = _memory_api()
-        normalized = api.normalize_memory_filename(filename)
+        normalized = validation.normalize_memory_filename(filename)
         if tier is None:
             return database.execute(
                 "SELECT * FROM memory_fragments WHERE filename_key=?",
                 (_filename_key(normalized),),
             ).fetchone()
-        if tier not in api.TIERS:
-            raise api.MemoryError(f"未知记忆档位：{tier}")
+        if tier not in rules.TIERS:
+            raise rules.MemoryError(f"未知记忆档位：{tier}")
         return database.execute(
             "SELECT * FROM memory_fragments WHERE filename_key=? AND tier=?",
             (_filename_key(normalized), tier),
@@ -65,30 +66,29 @@ class FragmentStoreMixin:
         source_meta: dict[str, Any] | None = None,
         content_changed: bool = False,
     ) -> dict[str, Any]:
-        api = _memory_api()
         rule = self.rules[tier]
         if tier == "permanent":
-            raise api.MemoryError(f"永久层不应创建生命周期索引：{tier}")
+            raise rules.MemoryError(f"永久层不应创建生命周期索引：{tier}")
         source = source_meta or {}
-        created_at = api.parse_time(source.get("created_at")) or current
+        created_at = clock.parse_time(source.get("created_at")) or current
         content_updated_at = (
             current
             if content_changed
-            else api.parse_time(
+            else clock.parse_time(
                 source.get("content_updated_at") or source.get("updated_at")
             )
             or current
         )
-        last_used_at = api.parse_time(source.get("last_used_at"))
+        last_used_at = clock.parse_time(source.get("last_used_at"))
         return {
             "weight": 0,
-            "created_at": api.iso(created_at),
-            "content_updated_at": api.iso(content_updated_at),
-            "updated_at": api.iso(content_updated_at),
-            "last_used_at": api.iso(last_used_at) if last_used_at else None,
+            "created_at": clock.iso(created_at),
+            "content_updated_at": clock.iso(content_updated_at),
+            "updated_at": clock.iso(content_updated_at),
+            "last_used_at": clock.iso(last_used_at) if last_used_at else None,
             "last_weight_date": None,
-            "tier_entered_at": api.iso(current),
-            "expires_at": api.iso(current + timedelta(days=rule.days)) if rule.days is not None else None,
+            "tier_entered_at": clock.iso(current),
+            "expires_at": clock.iso(current + timedelta(days=rule.days)) if rule.days is not None else None,
         }
 
     def _insert_fragment(
@@ -102,26 +102,25 @@ class FragmentStoreMixin:
         source_meta: dict[str, Any] | None = None,
         domain: str = "fact",
     ) -> sqlite3.Row:
-        api = _memory_api()
-        domain = api.normalize_memory_domain(domain)
-        if domain not in api.memory_domains_for_profile(self.config):
-            raise api.MemoryError("domain_not_enabled")
+        domain = rules.normalize_memory_domain(domain)
+        if domain not in rules.memory_domains_for_profile(self.config):
+            raise rules.MemoryError("domain_not_enabled")
         if domain == "state" and tier != "seven_days":
-            raise api.MemoryError("state 记忆只能写入 seven_days")
-        normalized = api.normalize_memory_filename(filename)
-        body = api._normalise_text(content)
+            raise rules.MemoryError("state 记忆只能写入 seven_days")
+        normalized = validation.normalize_memory_filename(filename)
+        body = validation._normalise_text(content)
         if not body:
-            raise api.MemoryError("记忆内容不能为空")
-        if api.contains_sensitive_credential(body):
-            raise api.MemoryError("记忆内容包含疑似敏感凭据")
+            raise rules.MemoryError("记忆内容不能为空")
+        if validation.contains_sensitive_credential(body):
+            raise rules.MemoryError("记忆内容包含疑似敏感凭据")
         if domain == "state":
-            api.validate_memory_fragment_size(body, "B", operation="近期状态")
-        if tier not in api.TIERS:
-            raise api.MemoryError(f"未知记忆档位：{tier}")
+            validation.validate_memory_fragment_size(body, "B", operation="近期状态")
+        if tier not in rules.TIERS:
+            raise rules.MemoryError(f"未知记忆档位：{tier}")
         if self._row_by_filename(database, normalized) is not None:
             raise FileExistsError(f"同名记忆已存在：{normalized}")
         if tier == "permanent":
-            timestamp = api.iso(current)
+            timestamp = clock.iso(current)
             meta = {
                 "weight": 0,
                 "created_at": timestamp,
@@ -168,17 +167,15 @@ class FragmentStoreMixin:
         now: datetime | None = None,
         domain: str = "fact",
     ) -> dict[str, Any]:
-        api = _memory_api()
-        current = now or api.utc_now()
+        current = now or clock.current_time()
         with self._lock, connection(self.root, self.user, write=True) as database:
             row = self._insert_fragment(database, tier, filename, content, current, domain=domain)
             return _entry_from_row(row)
 
     def _refresh_state_expiry(self, database, row, current: datetime) -> None:
-        api = _memory_api()
         if str(row["domain"]) != "state" or str(row["tier"]) != "seven_days":
             return
-        rule = api.memory_domain_rules(self.config).get("state", {})
+        rule = rules.memory_domain_rules(self.config).get("state", {})
         if not rule.get("refresh_expiry_on_update", False):
             return
         meta = self._new_meta("seven_days", current, source_meta=_row_meta(row))
@@ -188,22 +185,20 @@ class FragmentStoreMixin:
         )
 
     def locate(self, filename: str) -> Any | None:
-        api = _memory_api()
-        normalized = api.normalize_memory_filename(filename)
+        normalized = validation.normalize_memory_filename(filename)
         with connection(self.root, self.user) as database:
             row = self._row_by_filename(database, normalized)
         if row is None:
             return None
-        return api.MemoryLocation(str(row["tier"]), str(row["filename"]))
+        return rules.MemoryLocation(str(row["tier"]), str(row["filename"]))
 
     def locate_in_tier(self, tier: str, filename: str) -> Any | None:
-        api = _memory_api()
-        normalized = api.normalize_memory_filename(filename)
+        normalized = validation.normalize_memory_filename(filename)
         with connection(self.root, self.user) as database:
             row = self._row_by_filename(database, normalized, tier=tier)
         if row is None:
             return None
-        return api.MemoryLocation(tier, str(row["filename"]))
+        return rules.MemoryLocation(tier, str(row["filename"]))
 
     def get_entry(self, tier: str, filename: str) -> dict[str, Any] | None:
         with connection(self.root, self.user) as database:
@@ -214,11 +209,10 @@ class FragmentStoreMixin:
         self, location: Any, meta: dict[str, Any] | None = None
     ) -> dict[str, Any]:
         del meta
-        api = _memory_api()
         entry = self.get_entry(location.tier, location.filename)
         if entry is None:
             issue = f"missing_row:{location.tier}/{location.filename}"
-            raise api.MemoryIntegrityError(
+            raise rules.MemoryIntegrityError(
                 issue, f"记忆表中不存在：{location.filename}"
             )
         return entry
@@ -227,9 +221,8 @@ class FragmentStoreMixin:
         self, tier: str, *, now: datetime | None = None
     ) -> list[dict[str, Any]]:
         del now
-        api = _memory_api()
-        if tier not in api.TIERS:
-            raise api.MemoryError(f"未知记忆档位：{tier}")
+        if tier not in rules.TIERS:
+            raise rules.MemoryError(f"未知记忆档位：{tier}")
         with connection(self.root, self.user) as database:
             rows = database.execute(
                 "SELECT * FROM memory_fragments WHERE tier=? ORDER BY filename_key",
@@ -281,10 +274,9 @@ class FragmentStoreMixin:
         evidence_date: str | None = None,
         evidence_source: str = "manual",
     ) -> bool:
-        api = _memory_api()
         if str(row["tier"]) == "permanent":
             return False
-        day = evidence_date or api.local_day(current)
+        day = evidence_date or clock.local_day(current)
         inserted = (
             database.execute(
                 """
@@ -292,18 +284,18 @@ class FragmentStoreMixin:
                 fragment_id, evidence_date, reason, source, created_at
             ) VALUES(?, ?, ?, ?, ?)
             """,
-                (int(row["id"]), day, reason, evidence_source, api.iso(current)),
+                (int(row["id"]), day, reason, evidence_source, clock.iso(current)),
             ).rowcount
             > 0
         )
         assignments = ["last_used_at=?", "revision=revision+1"]
-        params: list[Any] = [api.iso(current)]
+        params: list[Any] = [clock.iso(current)]
         if inserted:
             assignments.extend(("weight=weight+1", "last_weight_date=MAX(COALESCE(last_weight_date, ''), ?)"))
             params.append(day)
         if content_changed:
             assignments.append("content_updated_at=?")
-            params.append(api.iso(current))
+            params.append(clock.iso(current))
         params.append(int(row["id"]))
         database.execute(
             f"UPDATE memory_fragments SET {', '.join(assignments)} WHERE id=?",
@@ -318,11 +310,10 @@ class FragmentStoreMixin:
         *,
         content_changed: bool = False,
     ) -> bool:
-        api = _memory_api()
         with self._lock, connection(self.root, self.user, write=True) as database:
             row = self._row_by_filename(database, location.filename, tier=location.tier)
             if row is None:
-                raise api.MemoryError(f"临时记忆不存在：{location.filename}")
+                raise rules.MemoryError(f"临时记忆不存在：{location.filename}")
             return self._touch_row(
                 database,
                 row,
@@ -339,7 +330,7 @@ class FragmentStoreMixin:
             )
 
     def delete_fragment(self, tier: str, filename: str) -> bool:
-        filename = _memory_api().normalize_memory_filename(filename)
+        filename = validation.normalize_memory_filename(filename)
         with self._lock, connection(self.root, self.user, write=True) as database:
             return (
                 database.execute(
@@ -358,21 +349,20 @@ class FragmentStoreMixin:
         new_filename: str | None = None,
         now: datetime | None = None,
     ) -> str:
-        api = _memory_api()
-        current = now or api.utc_now()
-        body = api._normalise_text(content)
+        current = now or clock.current_time()
+        body = validation._normalise_text(content)
         if not body:
-            raise api.MemoryError("记忆内容不能为空")
-        if api.contains_sensitive_credential(body):
-            raise api.MemoryError("记忆内容包含疑似敏感凭据")
-        source_name = api.normalize_memory_filename(filename)
-        target_name = api.normalize_memory_filename(new_filename or source_name)
+            raise rules.MemoryError("记忆内容不能为空")
+        if validation.contains_sensitive_credential(body):
+            raise rules.MemoryError("记忆内容包含疑似敏感凭据")
+        source_name = validation.normalize_memory_filename(filename)
+        target_name = validation.normalize_memory_filename(new_filename or source_name)
         with self._lock, connection(self.root, self.user, write=True) as database:
             row = self._row_by_filename(database, source_name, tier=tier)
             if row is None:
                 raise FileNotFoundError(f"记忆不存在：{tier}/{source_name}")
             if row["domain"] == "state":
-                api.validate_memory_fragment_size(body, "B", operation="近期状态")
+                validation.validate_memory_fragment_size(body, "B", operation="近期状态")
             conflict = self._row_by_filename(database, target_name)
             if conflict is not None and int(conflict["id"]) != int(row["id"]):
                 raise FileExistsError(f"目标记忆已存在：{target_name}")
@@ -387,7 +377,7 @@ class FragmentStoreMixin:
                     _filename_key(target_name),
                     body,
                     _hash(body),
-                    api.iso(current),
+                    clock.iso(current),
                     int(row["id"]),
                 ),
             )
