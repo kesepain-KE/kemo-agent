@@ -36,7 +36,7 @@ plugins/
 发现入口为：
 
 - `plugins/manifest.py::discover_plugin_manifests()`；
-- `run/tools/__init__.py::discover_tools()`。
+- `run/tools/registry.py::discover_tools()`。
 
 运行时只发现同时有 `SKILL.md` 和 `plugin.yaml` 的插件目录；缺任一文件不注册，成对文件中
 有无效契约则明确报错。不读取旧的 Markdown 内嵌工具 JSON。共享技能、用户技能、拓展、感知和子代理即使包含
@@ -248,7 +248,7 @@ def run(text: str, *, context: dict[str, Any]) -> dict[str, Any]:
 ```
 
 运行时按函数签名决定是否注入 `context`。插件无需自行解析元数据，也不能信任模型已经
-正确校验参数；`run/tools/__init__.py` 会先检查必填字段、顶层额外字段、基础类型和数值上下限，入口
+正确校验参数；`run/tools/arguments.py` 会先检查必填字段、顶层额外字段、基础类型和数值上下限，入口
 仍应校验业务关系、路径、安全确认和外部资源状态。
 
 同步函数和 `async def` 函数都可作为入口。入口返回可等待对象时，运行时在当前工具执行单元
@@ -271,7 +271,7 @@ def run(text: str, *, context: dict[str, Any]) -> dict[str, Any]:
   → Tool Schema 发送给 Provider
   → Provider 返回完整工具调用
   → 协议层确认终态和参数 JSON 完整
-  → run/tools/__init__.py 校验参数
+  → run/tools/arguments.py 校验参数
   → 按 execution_mode 在独立工具线程或隔离子进程执行入口并等待异步结果
   → 结果大小检查
   → 工具结果回填 Provider 历史

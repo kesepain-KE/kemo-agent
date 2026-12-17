@@ -34,13 +34,73 @@ kemo-agent 是本地优先、多用户、事件驱动的 Agent Runtime。它把�
 | `run/scheduler/` | Cron、维护、运行状态和 RuntimeHost 生命周期 |
 | `run/config/` | 配置合并、用户路径、Prompt 来源/组装和知识范围策略 |
 | `run/extensions/` | 感知/拓展子进程、多模态、附件、媒体产物和模型能力 |
-| `run/infra/` | 原子 I/O、进程执行、公共错误、日志和 CLI 桥 |
+| `run/modules/` | 感知与拓展的发现、声明校验、模块路径和 Prompt 片段收集 |
+| `run/retry/` | Run 内尝试预算、失败视图、恢复上限与工具去重策略；Cron 另行判断是否启动新 Run |
+| `run/infra/` | 原子 I/O、路径排序、进程执行、用量聚合、公共错误、日志和 CLI 桥 |
 | `provider/` | Kemo 原生协议、Chat 兼容桥和统一内部模型 |
 | `web/` | FastAPI API、认证、领域路由/服务和 React 前端 |
 
 `run/__init__.py` 保持懒加载，避免插件或子代理发现时初始化完整对话运行时。`run/` 顶层只保留
-该入口和 `run/engine.py` 总门面；旧平铺模块已经删除，生产代码、插件、测试和部署脚本必须统一
-使用领域入口，不能再次建立平行兼容层。
+该入口和 `run/engine.py` 总门面，不为领域 API 新增顶层兼容模块。
+
+### 领域入口与验证
+
+- 生产调用（含插件、部署代码、函数内和 `TYPE_CHECKING` 分支）跨域只取公共符号。例如
+  `from run.retry import FailureView`，不用 `from run.retry.policy import FailureView`。
+  同域实现及白盒测试可以直连内部文件。相对导入、别名与条件导入不改变所属领域。
+- 模块发现和 Prompt 枚举都从 `run.infra` 获取 `natural_path_key`，记忆和维护任务也直接从
+  `run.infra` 取用量聚合函数，避免 `modules → config`、`memory → conversation` 反向依赖。
+  现有 `run.config` 排序入口及 `run.conversation` 用量入口仍可用。
+- `tests/support/run_imports.py` 按 `run/` 直接子目录中的生产 Python 源发现领域，排除测试、
+  私有数据、缓存与生成目录。新增领域须提供 `__init__.py` 并同步布局契约的领域清单及本表。
+  用 `python -m tests.support.run_imports` 复查深层引用与同名子模块候选。包属性如
+  `run.modules.collect`、`run.history.session_payload` 是函数，不能仅凭文件名判违规；
+  静态检查不推断动态加载目标。
+- CLI 入口按需调用 `run.infra.handle_interactive_command`，显式传入会话收尾回调。
+  定时调度器与监护线程按交互循环收尾；退出解除监护，只有显式 `/cron-stop` 才停止共享采集。
+  `running` 只表示扫描循环存活；确认停止需 `fully_stopped` 同时核对扫描、系统维护与用户任务。
+  超时后提示仍在退出，允许再次等待，未退出前不重启、不提前释放维护租约。不能向处理模块复制
+  `globals()` 或把运行状态挂在函数上。回归：`python -m pytest -q tests/config/test_cli.py tests/core/test_engine_cli.py`。
+- 执行 `python -m pytest -q tests/core/contracts tests/core/test_runtime_import_boundaries.py`。
+  契约目录属于标准验证；共享测试基础设施变更使用 `python -m tests.validation full`。
+
+### 依赖方向与增量检查
+
+用 `python -m tests.support.run_dependencies` 查看领域间每条静态边的来源、行号及符号、
+直接互引和成环的强连通分量。范围只含发现的运行时领域；同域、总门面和外部适配器不计入。
+依次累加模块顶层、函数内和类型检查分支，模块顶层不等于进程启动时一定加载。
+动态导入只列可定位的调用线索，不为未知表达式推测目标。移入函数不等于解除依赖。
+
+- 无环的新单向调用可以通过；若已有 A → B → C，即便三者已在同一个环内，
+  新增 C → B 也要阻断并展示闭合路径。A 批既有禁止回流的方向仍单独阻断。
+- 存量成环边在 `tests/core/contracts/run_cycles.yaml` 按方向记录最早出现的层、用途及退出条件。
+  边或整个环消失时同步删掉失效项；改变依赖层需复核。不能用扫描结果自动覆盖清单。
+- `python -m pytest -q tests/core/contracts/test_run_dependencies.py` 验证；
+  标准与全量后端检查均收集本契约，不需要额外的服务、依赖图数据库或独立 CI 作业。
+
+### 记忆内部边界
+
+- `run.memory` 重导出原有规则、异常、数据类及 `MemoryStore`。域内 SQLite 实现直接调用
+  `rules`（分层、晋升、预算）、`validation`（正文和文件名）、`clock`（UTC 与本地日期），
+  不得重新取回整个门面。`clock.current_time()` 只解析可替换的公共 `utc_now`。
+- `sqlite_support` 持有唯一的同目录同用户写锁。跨进程租约由 `run.infra.SystemCronLease` 实现，
+  调度器仍导出原名；手动和定时整理必须共用同一命名空间、注册表及 `runtime/.<namespace>.lock`。
+  验证：`python -m pytest -q tests/memory tests/persistence tests/plugins/test_memory_manage.py tests/web/test_memory_api_contract.py`。
+
+### 工具契约
+
+生产调用仍从 `run.tools` 获取 `ToolDefinition`、`ToolRegistry`、`execute_tool` 等符号。
+域内 `registry.py` 负责发现和授权筛选，`arguments.py` 负责入参和时限，
+`process.py` 负责隔离进程取消与退出确认；入口组合调用并保留真实回执与诊断。
+可选运行组件按公开名称延迟解析，未知属性不应为查找名称而加载一串模块。
+验证：`python -m pytest -q tests/core/test_tool_facade.py tests/core/test_tool_deadlock_isolation.py`。
+
+### 配置来源与优先级
+
+`run.config.parsing` 读取文件、校验重复键并保留原错误类型；`run.config.merge` 负责深合并与归属，
+`load_config` 仍在公共入口组织加载及校验。不要让全局 Provider 或插件设置成为用户的隐式回退，
+也不要用用户配置覆盖全局保留天数。Prompt 和用户骨架按名称精确加载，不按扫描顺序选择同名符号。
+验证：`python -m pytest -q tests/config tests/core/test_prompt_pipeline.py tests/core/test_source_policy.py`。
 
 ### 工具装载原生媒体
 
@@ -222,6 +282,19 @@ Provider 返回可执行工具调用后，运行时：
 5. 将成功或结构化错误结果回填消息历史；
 6. 再次调用 Provider，直到最终回答或明确终态。
 
+工具批次先由任务计划创建边界逐条交付，以下规则按表中顺序判定。仅 Todo 与定时草案准入
+由 `run/conversation/batch_policy.py` 纯计算，收据、权限、去重状态与执行计数仍由原分派链路维护。
+
+| 条件 | 行为 |
+| --- | --- |
+| 用户已取消 | 抛出 `RetryCancelled`，不为当前调用新增批次拒绝回执 |
+| 同批再次变更 Todo，或非单独调用 `end` | `todo_batch_limit`；被拒绝的 `end` 不占用后续 `apply` 名额 |
+| 同批生成对应 `time_plan` 草案（不论先后），或已有草案尚未成功交付 | 对应写入返回 `time_plan_required`；与 Todo 拒绝一样，状态为 `not_executed`，不记调用轮次 |
+| 同批相同签名 | 已记轮次，记录 `duplicate_blocked`，不重复启动 |
+| 受管工具权限撤销 | 去重后、启动前记录 `capability_tool_unavailable`，不计入已启动数 |
+
+回归：`python -m pytest -q tests/core/test_tool_batch_policy.py tests/core/test_agent_task_lifecycle.py`。
+
 主整合默认持续处理工具直到真实终态，不设调用总数限制。工具结果完整写入 RAW，
 由 VIEW 压缩及请求容量屏障管理，不静默截断。子代理仍使用独立的 100,000 字符内联结果预算，
 超限保存完整产物并返回有界回执。完整机制见 `knowledge/global/modules/plugin-development.md`。
@@ -375,8 +448,14 @@ CLI 拥有独立 `cli:<user>` 续接绑定，进程内交互可接续；`/new` �
 
 ### 外部消息队列
 
-MessageRouter 默认 8 个工作线程和 20 个排队位置。消息幂等状态存入用户历史数据库，路由健康
-状态存入 `runtime/logs.sqlite3`。
+MessageRouter 默认 8 个工作线程和 20 个排队位置。路由健康状态存入 `runtime/logs.sqlite3`。
+消息幂等状态位于各用户 `history/cards.sqlite3` 的 `message_processed_messages` 表，与 RAW/VIEW 分开。
+
+- `message.state.ProcessedMessageStore` 保留用户锁、幂等键归一化、终态校验和中断不重放规则。
+  只调用 `run.cards.MessageReceipts` 的认领、完成、读取与恢复操作，不持有通用数据库连接。
+- `run/cards/schema.py` 管理表结构、初始化与事务。批量查重和写入、整批完成前的缺键检查、
+  恢复和对应清理分别在各自的写事务内完成；清理不删除进行中记录。历史连接入口保留给初始化与迁移。
+- 回归：`python -m pytest -q tests/message tests/history tests/persistence tests/update_restart/test_update_runtime_writers.py`。
 
 ### 子代理队列
 

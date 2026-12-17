@@ -238,6 +238,7 @@
 - `confirm` 提供 `message`、`confirm` 和本地 `cancel_label?`；取消只收起当前确认，不发送消息；
 - `approval` 提供 `request`、`approve`、`reject?`，仍只产生上述文本动作，不直接调用插件、API 或工具。
 
+编辑重发期间，`copy` 仍可用；`fill-input` 与 `send-message` 提示先完成或取消编辑，不改动草稿、附件或历史。
 会话正在生成回复时，`send-message` 不会并发启动第二个 Run，而是把文本放入输入框等待用户处理。
 
 为恢复已经进入历史的早期模型输出，解析器还会在严格校验前把 `follow-up.props.options` 兼容转换为

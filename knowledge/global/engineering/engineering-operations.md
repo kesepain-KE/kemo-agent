@@ -1,6 +1,6 @@
 # 工程操作与运行机制（按需查阅）
 
-> 当前稳定版本：`kemo-agent 2.3.1`（源码定档），配套 `kemo-adapter-api 2.3.0`，使用 Kemo 2.0。2.0.0 收敛插件权限与工具合同；版本与完整更新说明见 `knowledge/global/overview/project-introduction.md`，各项机制仍按下表进入专题文档。Release、npm 与 GHCR 产物须另行构建和发布。
+> 当前稳定版本：`kemo-agent 2.3.2`（源码定档），配套 `kemo-adapter-api 2.3.0`，使用 Kemo 2.0。2.0.0 收敛插件权限与工具合同；版本与完整更新说明见 `knowledge/global/overview/project-introduction.md`，各项机制仍按下表进入专题文档。Release、npm 与 GHCR 产物须另行构建和发布。
 
 ## 0. 本手册怎么用
 
@@ -155,7 +155,7 @@ continuation 标识，不把 reasoning 正文发给上游。
 <!-- /rule -->
 
 <!-- rule:memory-fragments -->
-[机制] 类型 A 正文硬上限 4000 字，类型 B 硬上限 600 字（`run/memory/__init__.py` 的 `MEMORY_FRAGMENT_TYPE_LIMITS`）。
+[机制] 类型 A 正文硬上限 4000 字，类型 B 硬上限 600 字（`run/memory/rules.py` 的 `MEMORY_FRAGMENT_TYPE_LIMITS`）。
 提示词仍要求 A 类不超过 2000 字、B 类不超过 300 字，运行时的额外余量只用于容纳估算偏差。A 类按「同一主体、同一属性轴」合并；B 类保持最小独立事实。归类看内容性质而非字数：写一个人的整体样子是 A，写一件具体的事是 B。200 字是写作目标，不是 B 类硬上限。超过 B 上限须显式类型 A，不能用合并绕过上限，晋升超限才拆分。
 <!-- /rule -->
 
