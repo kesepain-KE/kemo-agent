@@ -168,11 +168,11 @@ export const handlers = [
     integration_number: 2, candidates: 1, extraction: { status: 'completed', candidate_count: 1 },
   })),
   http.post('/api/users/kesepain/sessions/:sessionId/withdraw-integration', async ({ params, request }) => {
-    const body = await request.json() as { expected_integration_count: number; prompt: string }
+    const body = await request.json() as { expected_integration_id: string; expected_integration_count: number; prompt: string }
     return HttpResponse.json({
       user: 'kesepain', source: 'web', session_id: params.sessionId, found: true,
-      rolled_back: true, integration_number: body.expected_integration_count,
-      integration_count: Math.max(0, body.expected_integration_count - 1), prompt: body.prompt,
+      withdrawn: true, raw_preserved: true, integration_id: body.expected_integration_id,
+      integration_count: body.expected_integration_count, prompt: body.prompt,
       content: [{ type: 'text', text: body.prompt }],
     })
   }),

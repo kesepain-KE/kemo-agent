@@ -1602,6 +1602,19 @@ describe('reduceRunEvent', () => {
     ])
   })
 
+  it('实时终态仅绑定本轮真实整合 ID，不把重试、重放或计划执行当成新输入', () => {
+    const initial: ChatItem = { id: 'local', kind: 'message', role: 'user', content: '' }
+    const terminal: RunEvent = { type: 'done', metadata: { committed: true, integration_id: 'saved-1', run_id: 'run-1' } }
+    const first = reduceRunEvent([initial, { id: 'retry', kind: 'retry_boundary', attempt: 2, phase: 'active' }], terminal)
+    expect(first[0]).toMatchObject({ id: 'local', integrationId: 'saved-1' })
+    const second = [...first, { ...initial, id: 'local-2' }]
+    expect(reduceRunEvent(second, terminal)).toBe(second)
+    const plan = reduceRunEvent([initial, { id: 'plan', kind: 'execution_marker', planId: 'p' }], terminal)
+    expect(plan[0]).not.toHaveProperty('integrationId')
+    expect(reduceRunEvent([initial], { type: 'done', metadata: { committed: false, integration_id: 'ignored' } })[0])
+      .not.toHaveProperty('integrationId')
+  })
+
   it('done 生成可持久化的逐轮统计卡片', () => {
     const items = reduceRunEvent([], { type: 'done', usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12, provider_request_count: 2 }, metadata: { elapsed_ms: 35, tool_calls: 1 } })
     expect(items[0]).toMatchObject({ kind: 'usage', elapsedMs: 35, toolCalls: 1, providerRequestCount: 2, usage: { total_tokens: 12 } })

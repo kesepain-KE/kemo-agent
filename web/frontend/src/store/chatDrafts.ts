@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { InputAttachment } from '../types/api'
 import type { PackageReferenceIntent } from '../api/streamClient'
 
 export interface PendingUploadedFile {
@@ -8,6 +9,20 @@ export interface PendingUploadedFile {
   mimeType?: string
   mediaKind?: 'image' | 'audio' | 'video' | 'file'
   checksumSha256?: string
+  unavailable?: boolean
+}
+
+export function uploadFromAttachment(item: InputAttachment): PendingUploadedFile {
+  const available = item.available && item.scope === 'file_upload' && Boolean(item.relative_path)
+  return {
+    path: available ? item.relative_path : '',
+    name: item.name,
+    size: item.size,
+    mimeType: item.mime_type,
+    mediaKind: item.media_kind,
+    checksumSha256: item.checksum_sha256 || undefined,
+    ...(!available ? { unavailable: true } : {}),
+  }
 }
 
 export interface UploadFeedback {
@@ -22,6 +37,14 @@ export interface DraftPackageReference {
 }
 
 export interface ChatDraftSnapshot {
+  editingSource?: {
+    id: string
+    integrationId: string
+    content: string
+    sessionId: string
+    remainingRounds: number
+    previousDraft: ChatDraftSnapshot
+  }
   text: string
   packageReferences: DraftPackageReference[]
   pendingUploads: PendingUploadedFile[]
@@ -34,6 +57,7 @@ type ValueUpdater<T> = T | ((current: T) => T)
 interface ChatDraftState {
   drafts: Record<string, ChatDraftSnapshot>
   setText: (key: string, value: ValueUpdater<string>) => void
+  replaceDraft: (key: string, snapshot: ChatDraftSnapshot) => void
   setMessage: (key: string, text: string, references: DraftPackageReference[]) => void
   setPendingUploads: (key: string, value: ValueUpdater<PendingUploadedFile[]>) => void
   setUploadFeedback: (key: string, value: UploadFeedback | null) => void
@@ -73,6 +97,9 @@ export const useChatDraftStore = create<ChatDraftState>((set) => ({
     const packageReferences = current.packageReferences.filter(reference => lines.includes(reference.line))
     return { drafts: { ...state.drafts, [key]: { ...current, text, packageReferences } } }
   }),
+  replaceDraft: (key, snapshot) => set(state => ({
+    drafts: { ...state.drafts, [key]: snapshot },
+  })),
   setMessage: (key, text, packageReferences) => set(state => ({
     drafts: { ...state.drafts, [key]: { ...draftFor(state, key), text, packageReferences } },
   })),

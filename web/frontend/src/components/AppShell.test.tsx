@@ -1,4 +1,5 @@
 import { cardHistory } from '../test/cardHistory'
+import * as clipboard from '../utils/clipboard'
 import { InfiniteQueryObserver, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { delay, http, HttpResponse } from 'msw'
@@ -2102,6 +2103,39 @@ describe('AppShell navigation', () => {
     expect(screen.queryByRole('dialog', { name: '模型与上下文' })).not.toBeInTheDocument()
   })
 
+  it('顶栏、上下文抽屉和输入框按同一声明来源切换窗口与占用率', async () => {
+    const app = renderApp('/chat?user=kesepain&session=s1')
+    const key = ['overview', 'kesepain', 's1']
+    const status = screen.getByTitle('查看上下文与运行状态')
+    await waitFor(() => expect(status).toHaveTextContent('22.4K / 120K'))
+    const overview = app.client.getQueryData<OverviewResponse>(key)!
+    for (const [window, input, denominator, percent, label] of [
+      [null, 272000, '272K', '19.8%', '输入预算 · 总窗口未声明'],
+      [200000, 120000, '200K', '26.9%', '模型声明窗口'],
+      [64000, null, '64K', '84%', '模型声明窗口'],
+      [null, null, '1M', '5.4%', '配置兜底'],
+    ] as const) {
+      const snapshot: OverviewResponse['context_snapshot'] = {
+        ...overview.context_snapshot, total_tokens: 53740, capacity_tokens: 1000000, percent: 5.374,
+        context_window_source: window ? 'model' : 'configuration', context_window_tokens: window ?? 1000000,
+        input_limit_source: input ? 'max_input_tokens' : window ? 'context_window' : 'configuration',
+        input_limit_tokens: input ?? (window ?? 1000000) - 10000,
+      }
+      server.use(http.get('/api/users/kesepain/overview', () => HttpResponse.json({ ...overview, context_snapshot: snapshot })))
+      await act(async () => { await app.client.refetchQueries({ queryKey: key, exact: true }) })
+      await waitFor(() => expect(status).toHaveTextContent(`53.7K / ${denominator}`))
+      expect(status).toHaveTextContent(percent)
+      const composer = screen.getByRole('button', { name: '查看上下文用量' })
+      expect(composer.title).toContain(`${percent} · ~53.7K / ${denominator}`)
+      fireEvent.click(status)
+      const metric = screen.getByText('容量上限').closest('.context-metric')
+      expect(metric).toHaveTextContent(denominator)
+      expect(metric).toHaveTextContent(label)
+      if (input === 272000) expect(document.querySelector('.context-capacity')).toHaveTextContent('19.76%')
+      fireEvent.keyDown(document, { key: 'Escape' })
+    }
+  })
+
   it('顶部模型弹层在运行参数不可用时不展示旧阈值或虚构默认值', async () => {
     const app = renderApp('/chat?user=kesepain&session=s1')
     const providerButton = await screen.findByTitle('模型与思考档位')
@@ -2117,6 +2151,7 @@ describe('AppShell navigation', () => {
     await act(async () => { await app.client.refetchQueries({ queryKey: key }) })
     fireEvent.click(providerButton)
     const dialog = screen.getByRole('dialog', { name: '模型与上下文' })
+    expect(screen.getByTitle('查看上下文与运行状态')).toHaveTextContent('暂不可用')
     expect(dialog).toHaveTextContent('上下文参数暂不可用')
     expect(within(dialog).queryByRole('progressbar')).not.toBeInTheDocument()
     expect(within(dialog).getByText('自动压缩阈值', { selector: 'dt' }).parentElement?.querySelector('dd')).toHaveTextContent('—')
@@ -2258,6 +2293,7 @@ describe('AppShell navigation', () => {
     const snapshot = () => app.client.getQueryData<OverviewResponse>(['overview', 'kesepain', 's1'])?.context_snapshot
     await waitFor(() => expect(snapshot()?.input_limit_tokens).toBe(990000))
     expect(snapshot()?.request_output_limit_tokens).toBe(limits.max_output_tokens ?? null)
+    await waitFor(() => expect(screen.getByTitle('查看上下文与运行状态')).toHaveTextContent('22.4K / 120K'))
     await act(async () => { await delay(50) })
     expect(overviewRequests).toBe(2)
   })
@@ -2425,6 +2461,157 @@ describe('AppShell navigation', () => {
     expect(screen.queryByLabelText('待发送附件：limited.png')).not.toBeInTheDocument()
   })
 
+  function mediaTurn(prompt = '原问题', available = true, answer = '原回答') {
+    const requests: Array<{ url: string; body: Record<string, unknown> }> = []
+    const attachments = (['image', 'audio', 'video', 'file'] as const).map((media_kind, i) => ({
+      asset_id: 'asset_' + i, name: ['image (96).png', 'a.mp3', 'v.mp4', 'f.pdf'][i],
+      media_kind, mime_type: ['image/png', 'audio/mpeg', 'video/mp4', 'application/pdf'][i],
+      size: 1024, checksum_sha256: String(i).repeat(64), scope: 'file_upload' as const,
+      relative_path: ['sub/image (96).png', 'a.mp3', 'v.mp4', 'f.pdf'][i], available: i !== 0 || available,
+    }))
+    const history = cardHistory({ session_id: 's1', messages: [
+      { role: 'user', content: prompt, attachments, integration_id: 'media_turn' },
+      { role: 'assistant', content: answer, integration_id: 'media_turn' },
+    ] })
+    server.use(
+      http.get('/api/users/kesepain/sessions/s1/history', () => HttpResponse.json(history)),
+      http.post('/api/users/kesepain/sessions/s1/withdraw-integration', async ({ request }) => {
+        requests.push({ url: 'withdraw', body: await request.json() as Record<string, unknown> })
+        return HttpResponse.json({ integration_id: 'media_turn', integration_count: 1, withdrawn: true, raw_preserved: true,
+          content: [{ type: 'text', text: prompt }, { type: 'text', text: '[本轮输入资产] 旧说明' }] })
+      }),
+      http.post('/api/chat', async ({ request }) => {
+        requests.push({ url: 'chat', body: await request.json() as Record<string, unknown> })
+        return new HttpResponse('event: done\ndata: {"type":"done","metadata":{"status":"completed","committed":true}}\n\n',
+          { headers: { 'Content-Type': 'text/event-stream' } })
+      }),
+    )
+    renderApp('/chat?user=kesepain&session=s1')
+    return { requests, attachments }
+  }
+
+  it('媒体重发：取消恢复独立草稿，编辑时可增删，发送只带选择的文件及校验值', async () => {
+    const { requests, attachments } = mediaTurn()
+    const edit = await screen.findByRole('button', { name: '编辑后重发' })
+    const composer = screen.getByRole('textbox', { name: '消息内容' })
+    const upload = (name: string) => fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!,
+      { target: { files: [new File(['file'], name, { type: 'text/plain' })] } })
+    fireEvent.change(composer, { target: { value: '未发送的草稿' } })
+    upload('draft.txt')
+    await screen.findByLabelText('待发送附件：draft.txt')
+    fireEvent.click(edit)
+    expect(composer).toHaveValue('原问题')
+    expect(screen.queryByLabelText('待发送附件：draft.txt')).not.toBeInTheDocument()
+    for (const attachment of attachments) expect(screen.getByLabelText('待发送附件：' + attachment.name)).toBeInTheDocument()
+    expect(screen.getByLabelText('预览图片 image (96).png')).toHaveAttribute('href', expect.stringContaining('image'))
+    fireEvent.click(screen.getByRole('button', { name: '取消引用 a.mp3' }))
+    fireEvent.click(screen.getByRole('button', { name: '取消编辑' }))
+    expect(composer).toHaveValue('未发送的草稿')
+    expect(screen.getByLabelText('待发送附件：draft.txt')).toBeInTheDocument()
+    expect(requests).toEqual([])
+    fireEvent.click(edit)
+    fireEvent.change(composer, { target: { value: '新问题' } })
+    fireEvent.click(screen.getByRole('button', { name: '取消引用 a.mp3' }))
+    upload('new.txt')
+    await screen.findByLabelText('待发送附件：new.txt')
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => expect(requests.map(item => item.url)).toEqual(['withdraw', 'chat']))
+    const selection = {
+      uploaded_files: ['sub/image (96).png', 'v.mp4', 'f.pdf', 'new.txt'],
+      upload_checksums: { 'sub/image (96).png': '0'.repeat(64), 'v.mp4': '2'.repeat(64), 'f.pdf': '3'.repeat(64) },
+    }
+    expect(requests[0].body).toMatchObject({ expected_integration_id: 'media_turn', prompt: '原问题', ...selection })
+    expect(requests[1].body).toMatchObject({ prompt: '新问题', content: [], ...selection })
+    expect(composer).toHaveValue('未发送的草稿')
+    expect(screen.getByLabelText('待发送附件：draft.txt')).toBeInTheDocument()
+  })
+
+  it('媒体重发：编辑期间组件只能复制，只有输入框确认提交才能携带附件替换', async () => {
+    const copy = vi.spyOn(clipboard, 'copyText').mockResolvedValue(undefined)
+    const widget = '```kemo-widget\n' + JSON.stringify({
+      schema_version: 1, id: 'edit-actions', component: 'button-group', fallback_text: '请选择',
+      props: { buttons: [
+        { label: '组件发送', action: { type: 'send-message', text: '另一问题' } },
+        { label: '组件填入', action: { type: 'fill-input', text: '替换文字' } },
+        { label: '组件复制', action: { type: 'copy', text: '复制内容' } },
+      ] },
+    }) + '\n```'
+    const { requests, attachments } = mediaTurn('', true, widget)
+    fireEvent.click(await screen.findByRole('button', { name: '编辑后重发' }))
+    const input = screen.getByRole('textbox', { name: '消息内容' })
+    fireEvent.change(input, { target: { value: '修改中的正文' } })
+    fireEvent.click(await screen.findByRole('button', { name: '组件发送' }))
+    expect(await screen.findByText('请先发送或取消当前编辑，再使用此操作。')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '组件填入' }))
+    fireEvent.click(screen.getByRole('button', { name: '组件复制' }))
+    await waitFor(() => expect(copy).toHaveBeenCalledWith('复制内容'))
+    expect(input).toHaveValue('修改中的正文')
+    for (const file of attachments) expect(screen.getByLabelText('待发送附件：' + file.name)).toBeInTheDocument()
+    expect(requests).toEqual([])
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => expect(requests.map(value => value.url)).toEqual(['withdraw', 'chat']))
+    expect(requests[0].body).toMatchObject({ expected_integration_id: 'media_turn', prompt: '' })
+    expect(requests[1].body).toMatchObject({ prompt: '修改中的正文', uploaded_files: attachments.map(file => file.relative_path) })
+  })
+
+  it('媒体重发：重新生成使用原附件而非旧资产说明，不改待发送草稿', async () => {
+    const { requests, attachments } = mediaTurn()
+    const retry = await screen.findByRole('button', { name: '重试智能体回复' })
+    const composer = screen.getByRole('textbox', { name: '消息内容' })
+    fireEvent.change(composer, { target: { value: '下一条草稿' } })
+    fireEvent.click(retry)
+    await waitFor(() => expect(requests).toHaveLength(2))
+    expect(requests[0].body).toMatchObject({ expected_integration_id: 'media_turn', expected_integration_count: 1 })
+    expect(requests[1].body).toMatchObject({
+      prompt: '原问题', content: [], uploaded_files: attachments.map(value => value.relative_path),
+    })
+    expect(composer).toHaveValue('下一条草稿')
+  })
+
+  it('媒体重发：撤回预检发现文件改变时，原消息和编辑中的附件都保留', async () => {
+    const { requests } = mediaTurn()
+    server.use(http.post('/api/users/kesepain/sessions/s1/withdraw-integration', () =>
+      HttpResponse.json({ error: { code: 'conflict', message: '附件内容已改变，请移除或重新上传' } }, { status: 409 })))
+    fireEvent.click(await screen.findByRole('button', { name: '编辑后重发' }))
+    const composer = screen.getByRole('textbox', { name: '消息内容' })
+    fireEvent.change(composer, { target: { value: '修改中' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await screen.findByText('附件内容已改变，请移除或重新上传')
+    expect(composer).toHaveValue('修改中')
+    expect(screen.getByText('原回答')).toBeInTheDocument()
+    expect(screen.getByLabelText('待发送附件：image (96).png')).toBeInTheDocument()
+    expect(requests).toHaveLength(0)
+  })
+
+  it('媒体重发：发送时文件消失，显示真实错误并恢复输入，不当作断流', async () => {
+    const { requests } = mediaTurn()
+    server.use(http.post('/api/chat', () =>
+      HttpResponse.json({ error: { code: 'not_found', message: '上传文件不存在，请移除或重新上传' } }, { status: 404 })))
+    fireEvent.click(await screen.findByRole('button', { name: '编辑后重发' }))
+    const composer = screen.getByRole('textbox', { name: '消息内容' })
+    fireEvent.change(composer, { target: { value: '校验之后文件丢失' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await screen.findByText('上传文件不存在，请移除或重新上传')
+    expect(requests.map(item => item.url)).toEqual(['withdraw'])
+    expect(composer).toHaveValue('校验之后文件丢失')
+    expect(screen.getByLabelText('待发送附件：image (96).png')).toBeInTheDocument()
+    expect(screen.queryByText('校验之后文件丢失', { selector: 'p' })).not.toBeInTheDocument()
+  })
+
+  it('媒体重发：纯附件轮次也可编辑，失效时阻止撤回，显式移除后可发', async () => {
+    const { requests } = mediaTurn('', false)
+    fireEvent.click(await screen.findByRole('button', { name: '编辑后重发' }))
+    expect(screen.getByText('附件不可用，请移除或重新上传。')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await screen.findByText('image (96).png：附件不可用，请移除或重新上传。')
+    expect(requests).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: '取消引用 image (96).png' }))
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => expect(requests).toHaveLength(2))
+    expect(requests[0].body.prompt).toBe('')
+    expect(requests[1].body).toMatchObject({ prompt: '', uploaded_files: ['a.mp3', 'v.mp4', 'f.pdf'] })
+  })
+
   it('历史图片附件显示缩略图和下载入口', async () => {
     server.use(http.get('/api/users/kesepain/sessions/s1/history', () => HttpResponse.json(cardHistory({
       user: 'kesepain', source: 'web', session_id: 's1',
@@ -2519,7 +2706,7 @@ describe('AppShell navigation', () => {
     expect(screen.getByRole('button', { name: '上传文件' })).toBeEnabled()
   })
 
-  it('聊天请求失败时恢复本次文本但不恢复已提交附件', async () => {
+  it('聊天请求失败时在空草稿内同时恢复本次文本和附件', async () => {
     const interceptedFetch = globalThis.fetch.bind(globalThis)
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -2535,7 +2722,7 @@ describe('AppShell navigation', () => {
     fireEvent.click(screen.getByRole('button', { name: '发送' }))
 
     await waitFor(() => expect(screen.getByRole('textbox', { name: '消息内容' })).toHaveValue('失败后需要恢复'))
-    expect(screen.queryByLabelText('待发送附件：retry.txt')).not.toBeInTheDocument()
+    expect(screen.getAllByLabelText('待发送附件：retry.txt')).toHaveLength(1)
     expect(screen.getByLabelText('附件：retry.txt')).toBeInTheDocument()
   })
 
@@ -2971,7 +3158,7 @@ describe('AppShell navigation', () => {
     fireEvent.change(input, { target: { value: '第二条修改后的问题' } })
     fireEvent.click(screen.getByRole('button', { name: '发送' }))
     await screen.findByText('该轮内容已合并进压缩摘要，无法单独撤回')
-    expect(undoBodies).toEqual([{ expected_integration_count: 2, prompt: '第二条问题' }])
+    expect(undoBodies).toEqual([{ expected_integration_id: 'i_2', expected_integration_count: 2, prompt: '第二条问题' }])
     expect(input).toHaveValue('第二条修改后的问题')
     expect(screen.getByText('第二条回答')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '取消编辑' }))
@@ -2984,7 +3171,8 @@ describe('AppShell navigation', () => {
     let undoBody: Record<string, unknown> | null = null
     let chatBody: Record<string, unknown> | null = null
     const requestOrder: string[] = []
-    let historyMessages = [
+    let withdrawn = false
+    const historyMessages = [
       { role: 'user', content: '第一轮原问题' },
       { role: 'assistant', content: '第一轮原回答' },
     ]
@@ -2994,10 +3182,10 @@ describe('AppShell navigation', () => {
       if (!url.endsWith('/api/chat')) return interceptedFetch(input, init)
       requestOrder.push('chat')
       chatBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>
-      historyMessages = [
+      historyMessages.push(
         { role: 'user', content: '修改后的第一轮问题' },
         { role: 'assistant', content: '修改后的第一轮回答' },
-      ]
+      )
       return new Response(
         'event: text_delta\ndata: {"type":"text_delta","content":"修改后的第一轮回答"}\n\n'
         + 'event: done\ndata: {"type":"done","metadata":{"committed":true}}\n\n',
@@ -3007,15 +3195,15 @@ describe('AppShell navigation', () => {
     server.use(
       http.get('/api/users/kesepain/sessions/s1/history', () => HttpResponse.json(cardHistory({
         user: 'kesepain', source: 'web', session_id: 's1',
-        messages: historyMessages, integrations: [], integration_traces: [],
+        messages: historyMessages, integrations: [{ integration_number: 1, withdrawn }], pagination: {},
       }))),
       http.post('/api/users/kesepain/sessions/s1/withdraw-integration', async ({ request }) => {
         requestOrder.push('withdraw')
         undoBody = await request.json() as Record<string, unknown>
-        historyMessages = []
+        withdrawn = true
         return HttpResponse.json({
           user: 'kesepain', source: 'web', session_id: 's1', found: true,
-          rolled_back: true, integration_number: 1, integration_count: 0, prompt: '第一轮原问题',
+          withdrawn: true, raw_preserved: true, integration_id: 'i_1', integration_count: 1, prompt: '第一轮原问题',
           content: [{ type: 'text', text: '第一轮原问题' }],
         })
       }),
@@ -3037,7 +3225,7 @@ describe('AppShell navigation', () => {
     expect(sendButton).toBeEnabled()
     fireEvent.click(sendButton)
 
-    await waitFor(() => expect(undoBody).toEqual({ expected_integration_count: 1, prompt: '第一轮原问题' }))
+    await waitFor(() => expect(undoBody).toEqual({ expected_integration_id: 'i_1', expected_integration_count: 1, prompt: '第一轮原问题' }))
     await waitFor(() => expect(chatBody).toMatchObject({
       session_id: 's1',
       prompt: '修改后的第一轮问题',

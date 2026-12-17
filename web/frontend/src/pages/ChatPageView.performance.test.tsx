@@ -525,7 +525,9 @@ describe('ChatPageView streaming render boundaries', () => {
         { id: 'usage', kind: 'usage' as const, usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 }, providerRequestCount: 3, elapsedMs: 1200 },
       ] },
       user: 'alice', sessionId: 'session-1', running: false, conversationBusy: '',
-      lastUserMessage: { id: 'user-final', kind: 'message' as const, role: 'user' as const, content: '测试问题' }, copiedItem: '', copyMessage: vi.fn(),
+      lastUserMessage: { id: 'user-final', kind: 'message' as const, role: 'user' as const,
+        integrationId: 'persisted-final', content: '测试问题' },
+      copiedItem: '', copyMessage: vi.fn(),
       resolvePlan: (plan: PlanSummary) => plan,
       revealPlan: vi.fn(), regenerateLastResponse: vi.fn(), handleWidgetAction: vi.fn(),
     }
@@ -682,18 +684,23 @@ describe('ChatPageView streaming render boundaries', () => {
       copyMessage: vi.fn(), resolvePlan: (plan: PlanSummary) => plan, revealPlan: vi.fn(),
       regenerateLastResponse: vi.fn(), handleWidgetAction: vi.fn(),
     }
-    const show = (items: ChatItem[]) => <AssistantTurn {...callbacks}
+    const show = (items: ChatItem[], integrationId?: string) => <AssistantTurn {...callbacks}
       block={{ id: 'same-turn', kind: 'assistant', items }}
       user="alice" sessionId="session-1" running={false}
       revealItems={items.filter(item => item.kind === 'message' && item.role === 'assistant'
         && Boolean(item.streaming))} conversationBusy=""
-      lastUserMessage={{ id: 'q', kind: 'message', role: 'user', content: '检查一下' }} copiedItem="" />
+      lastUserMessage={{ id: 'q', kind: 'message', role: 'user', content: '检查一下', integrationId }} copiedItem="" />
     const view = render(show(items))
     await waitFor(() => expect(view.container.querySelector('.assistant-processing .stream-text-reveal')).not.toBeNull())
     const completed = reduceRunEvent(reduceRunEvent(items, { type: 'text_delta', content: last, ...id }), {
-      type: 'done', metadata: { status: 'completed', text: first + last, final_item_ids: ['a'] },
+      type: 'done', metadata: { status: 'completed', text: first + last, final_item_ids: ['a'], integration_id: 'saved-turn' },
     })
     view.rerender(show(completed))
+    const unbound = screen.getByRole('button', { name: '重试智能体回复' })
+    expect(unbound).toBeDisabled()
+    fireEvent.click(unbound)
+    expect(callbacks.regenerateLastResponse).not.toHaveBeenCalled()
+    view.rerender(show(completed, 'saved-turn'))
     const answer = view.container.querySelector('.msg-body > .assistant-response')!
     expect(answer).toHaveTextContent(first + last)
     expect(answer.querySelector('.stream-text-reveal')).toBeNull()

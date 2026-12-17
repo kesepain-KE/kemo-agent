@@ -238,6 +238,20 @@ export function reduceRunEvent(items: ChatItem[], event: RunEvent): ChatItem[] {
     ))) return items
   }
   const mediaTerminal = event.type === 'done' || (event.type === 'error' && !isProvisionalRunError(event))
+  if (mediaTerminal && integrationId && event.metadata?.committed !== false) {
+    // Provider retries share one input; a plan execution starts a different integration.
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+      const item = items[index]
+      if (item.kind === 'execution_marker') break
+      if (item.kind !== 'message' || item.role !== 'user') continue
+      if (!item.integrationId) {
+        if (items.some(previous => previous.kind === 'message' && previous.integrationId === integrationId)) return items
+        items = items.slice()
+        items[index] = { ...item, integrationId }
+      }
+      break
+    }
+  }
   if (event.type === 'media_input_update' || mediaTerminal) {
     const merged = reduceNativeMediaInputs(items, event, currentRoundStartIndex(items), mediaTerminal)
     if (event.type === 'media_input_update') return merged

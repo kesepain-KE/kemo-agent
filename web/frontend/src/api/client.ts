@@ -80,7 +80,7 @@ export { ApiError, AUTH_REQUIRED_EVENT, AVATAR_UPDATED_EVENT } from './transport
 import {
   streamChat as streamChatImpl,
 } from './streamClient'
-export { cancelRun, parseSseFrames, submitGuidance } from './streamClient'
+export { cancelRun, ChatRequestError, parseSseFrames, submitGuidance } from './streamClient'
 
 export async function streamChat(...args: Parameters<typeof streamChatImpl>): ReturnType<typeof streamChatImpl> {
   // Public API contract: this facade delegates POST /api/chat (method: 'POST') SSE stream.
@@ -238,15 +238,21 @@ export async function compressSession(
 export async function withdrawIntegration(
   user: string,
   sessionId: string,
+  expectedIntegrationId: string,
   expectedIntegrationCount: number,
   prompt: string,
+  uploadedFiles: string[] = [],
+  uploadChecksums?: Record<string, string>,
 ): Promise<SessionWithdrawIntegrationResponse> {
   return requestJson(
     `/api/users/${encodeURIComponent(user)}/sessions/${encodeURIComponent(sessionId)}/withdraw-integration`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ expected_integration_count: expectedIntegrationCount, prompt }),
+      body: JSON.stringify({
+        expected_integration_id: expectedIntegrationId, expected_integration_count: expectedIntegrationCount, prompt,
+        ...(uploadedFiles.length ? { uploaded_files: uploadedFiles, upload_checksums: uploadChecksums } : {}),
+      }),
     },
   )
 }

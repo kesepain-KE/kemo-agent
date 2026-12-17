@@ -26,7 +26,7 @@ const apiErrorSchema = z.object({
   }),
 })
 
-export async function responseError(response: Response, label = '请求失败') {
+export async function responseError(response: Response, label = '请求失败', ErrorType = ApiError) {
   let payload: z.infer<typeof apiErrorSchema> | undefined
   try {
     const parsed = apiErrorSchema.safeParse(await response.json())
@@ -34,7 +34,7 @@ export async function responseError(response: Response, label = '请求失败') 
   } catch {
     payload = undefined
   }
-  return new ApiError(
+  return new ErrorType(
     payload?.error?.message || `${label}（${response.status}）`,
     response.status,
     payload?.error?.code,

@@ -5,7 +5,7 @@ import { Download, File, FileImage, FileMusic, FileVideo, PanelRight, Quote, X }
 import { getHistory } from '../api/client'
 import { mediaArtifactUrl } from '../pages/chatPresentation'
 import { getUserAttachmentThumbnailUrl, getUserFileDownloadUrl } from '../api/client'
-import { chatDraftKey, EMPTY_CHAT_DRAFT, useChatDraftStore, type PendingUploadedFile } from '../store/chatDrafts'
+import { chatDraftKey, EMPTY_CHAT_DRAFT, uploadFromAttachment, useChatDraftStore, type PendingUploadedFile } from '../store/chatDrafts'
 import type { ChatItem, HistoryResponse, InputAttachment, MediaArtifact, NativeMediaInput } from '../types/api'
 import type { ChatRunSnapshot } from './appShellTypes'
 import styles from './ConversationFilesPopover.module.css'
@@ -39,9 +39,10 @@ interface FileEntry {
 
 function attachmentEntry(user: string, attachment: InputAttachment): FileEntry {
   const image = attachment.media_kind === 'image'
+  const file = uploadFromAttachment(attachment)
   return {
     resourceKey: `file_upload:${attachment.relative_path}`,
-    onPreview: attachment.available && attachment.scope === 'file_upload' && attachment.relative_path
+    onPreview: file.path
       ? () => openWorkspacePath(user, 'file_upload', attachment.relative_path, attachment.name, attachment.size) : undefined,
     id: `input:${attachment.asset_id || attachment.relative_path}:${attachment.checksum_sha256}`,
     name: attachment.name,
@@ -51,20 +52,11 @@ function attachmentEntry(user: string, attachment: InputAttachment): FileEntry {
     thumbnailUrl: image && attachment.checksum_sha256
       ? getUserAttachmentThumbnailUrl(user, attachment.checksum_sha256, attachment.relative_path)
       : undefined,
-    href: attachment.available && attachment.scope === 'file_upload' && attachment.relative_path
+    href: file.path
       ? getUserFileDownloadUrl(user, 'file_upload', attachment.relative_path)
       : undefined,
     downloadName: attachment.name,
-    reference: attachment.available && attachment.scope === 'file_upload' && attachment.relative_path
-      ? {
-          path: attachment.relative_path,
-          name: attachment.name,
-          size: attachment.size,
-          mimeType: attachment.mime_type,
-          mediaKind: attachment.media_kind,
-          checksumSha256: attachment.checksum_sha256 || undefined,
-        }
-      : undefined,
+    reference: file.unavailable ? undefined : file,
   }
 }
 
@@ -78,12 +70,12 @@ function pendingEntry(user: string, file: PendingUploadedFile): FileEntry {
     kind: file.mediaKind || (image ? 'image' : 'file'),
     mimeType: file.mimeType,
     size: file.size,
-    thumbnailUrl: image && file.checksumSha256
+    thumbnailUrl: !file.unavailable && image && file.checksumSha256
       ? getUserAttachmentThumbnailUrl(user, file.checksumSha256, file.path)
       : undefined,
     href: file.path ? getUserFileDownloadUrl(user, 'file_upload', file.path) : undefined,
     downloadName: file.name,
-    reference: file,
+    reference: file.unavailable ? undefined : file,
   }
 }
 

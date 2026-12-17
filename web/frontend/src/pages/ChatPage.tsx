@@ -20,7 +20,7 @@ import {
   X,
 } from 'lucide-react'
 import { useNavigate, useOutletContext, useSearchParams } from 'react-router-dom'
-import { ApiError, cancelRun, closeSession, commandPlan, compressSession, deleteSession, getExpands, getKnowledge, getRuntimeStatus, getSkills, getTasks, getUserArtifactUrl, getUserAttachmentThumbnailUrl, getUserFileDownloadUrl, getUserFilePreviewUrl, retryPlanStep, streamChat, submitGuidance, withdrawIntegration, uploadUserFile } from '../api/client'
+import { ApiError, cancelRun, closeSession, commandPlan, compressSession, deleteSession, getExpands, getKnowledge, getRuntimeStatus, getSkills, getTasks, getUserArtifactUrl, getUserAttachmentThumbnailUrl, getUserFileDownloadUrl, getUserFilePreviewUrl, retryPlanStep, streamChat, submitGuidance, uploadUserFile } from '../api/client'
 import { AgentComposer } from '../components/AgentComposer'
 import { GlobalConfirmDialog } from '../components/GlobalConfirmDialog'
 import { buildCapabilityReferenceItems, capabilityReferencePrompt, capabilityReferenceMarker, packageReferenceDraft, packageReferenceMarker, withPackageReferenceLines } from '../components/capabilityReferences'
@@ -42,7 +42,7 @@ import { copyText } from '../utils/clipboard'
 import { playUserCompletionSound, playUserFailureSound } from '../utils/completionSound'
 import { randomUUID } from '../randomId'
 import { t , useLanguage } from '../i18n'
-import { chatDraftKey, EMPTY_CHAT_DRAFT, useChatDraftStore, type DraftPackageReference, type PendingUploadedFile } from '../store/chatDrafts'
+import { chatDraftKey, EMPTY_CHAT_DRAFT, uploadFromAttachment, useChatDraftStore, type PendingUploadedFile } from '../store/chatDrafts'
 import { useCompressionStatus } from '../store/compressionStatus'
 import { refreshSessionSummary } from '../api/sessionSummary'
 import { useScratchSender } from '../store/scratchNotes'
@@ -53,7 +53,6 @@ import {
   buildHistoryItems,
   buildUserMessageMarkers,
   createDeltaEventBatcher,
-  dropLastLiveRound,
   executeStopRequest,
   extractPlanSummary,
   finalizeCurrentRoundItems,
@@ -171,14 +170,7 @@ export function ChatPage() {
   const setDraft = (value: string | ((current: string) => string)) => setDraftText(draftKey, value)
   const setUploadFeedback = (value: typeof uploadFeedback) => setDraftUploadFeedback(draftKey, value)
   const setPendingUploads = (value: PendingUploadedFile[] | ((current: PendingUploadedFile[]) => PendingUploadedFile[])) => setDraftUploads(draftKey, value)
-  const [editingSource, setEditingSource] = useState<{
-    id: string
-    content: string
-    sessionId: string
-    remainingRounds: number
-    previousDraft: string
-    previousReferences: DraftPackageReference[]
-  } | null>(null)
+  const editingSource = draftSnapshot.editingSource ?? null
   const [editedSources, setEditedSources] = useState<Set<string>>(() => new Set())
   const [copiedItem, setCopiedItem] = useState('')
   const copyTimer = useRef<number | undefined>(undefined)
@@ -228,7 +220,6 @@ export function ChatPage() {
     setNavigationTarget(null)
     if (error) setConversationFeedback({ tone: 'error', text: `消息定位失败：${error}` })
   }, [])
-  const submittedUploadsRef = useRef(new Map<string, PendingUploadedFile[]>())
   const completionSoundRunIdsRef = useRef(new Set<string>())
   const failureSoundRunIdsRef = useRef(new Set<string>())
   const consumingNextTurnRef = useRef(false)
@@ -405,7 +396,6 @@ export function ChatPage() {
     followOutputRef.current = restorePositionRef.current?.follow ?? true
     lastScrollTopRef.current = restorePositionRef.current?.top ?? 0
     setShowFollowOutput(!followOutputRef.current)
-    setEditingSource(null)
     undoneRoundBaselineRef.current = null
     setEditedSources(new Set())
     setCopiedItem('')
@@ -490,14 +480,14 @@ export function ChatPage() {
   const sendTurn = createSendHandler({
     draft, packageReferences, user, running, stopping, uploading, sessionId, draftKey, clientId,
     persistedUserMessages, editingSource, lastAttemptSessionRef, currentUserRef,
-    currentLiveSessionRef, submittedUploadsRef, undoneRoundBaselineRef,
+    currentLiveSessionRef, undoneRoundBaselineRef,
     followOutputRef, locallyCommittedSessionRef, queryClient, beginChatRun, restoreChatRun,
     setRunRetryNoticeFor, setRunErrorNoticeFor, setConversationBusy, setDraft, setPendingUploads,
     setRunning, setActiveRunId, setShowFollowOutput,
-    setEditedSources, updateChatRunItems, setEditingSource, setChatAbortController,
-    playCompletionSoundOnce, playFailureSoundOnce, setDraftUploads,
+    setEditedSources, updateChatRunItems, setChatAbortController,
+    playCompletionSoundOnce, playFailureSoundOnce,
     refreshSessions, isCurrentConversation, moveDraft, setSessionId,
-    refreshOverview, setDraftText, finishChatRun, setStopping, createNewSession, creatingSendSessionRef,
+    refreshOverview, finishChatRun, setStopping, createNewSession, creatingSendSessionRef,
   })
   const send = (...args: Parameters<typeof sendTurn>) => sessionWritable ? sendTurn(...args) : Promise.resolve(false)
 
@@ -550,7 +540,7 @@ export function ChatPage() {
   }, [liveRun?.nextTurnQueue, liveSessionId, removeNextTurnMessage, running, setNextTurnMessageStatus, stopping, uploading, user, editingSource, sessionWritable, providerConfigSaving])
 
   const uploadFiles = async (files: File[]) => {
-    if (!sessionWritable || !user || uploading || !files.length) return
+    if (!sessionWritable || !user || uploading || conversationBusy || !files.length) return
     const remainingSlots = Math.max(0, 20 - pendingUploads.length)
     if (!remainingSlots) {
       setUploadFeedback({ tone: 'error', text: '每轮最多附加 20 个文件，请先移除部分附件' })
@@ -790,22 +780,22 @@ export function ChatPage() {
     }
   }
 
-  const editAndResend = (id: string, content: string) => {
-    if (!sessionWritable || running || conversationBusy || lastUserMessage?.kind !== 'message' || lastUserMessage.id !== id) return
+  const editAndResend = () => {
+    if (!sessionWritable || running || uploading || conversationBusy || editingSource || lastUserMessage?.kind !== 'message') return
     const targetSession = sessionId || lastAttemptSessionRef.current
-    const expectedIntegrationCount = conversationIntegrationCount
-    if (!targetSession || expectedIntegrationCount < 1) return
+    if (!targetSession || conversationIntegrationCount < 1 || !lastUserMessage.integrationId) return
     setConversationFeedback(null)
-    setEditingSource({
-      id,
-      content,
-      sessionId: targetSession,
-      remainingRounds: expectedIntegrationCount,
-      previousDraft: editingSource?.previousDraft ?? draft,
-      previousReferences: editingSource?.previousReferences ?? packageReferences,
+    const { id, content, attachments, packageReferences: references = [] } = lastUserMessage
+    useChatDraftStore.getState().replaceDraft(draftKey, {
+      ...EMPTY_CHAT_DRAFT,
+      text: withPackageReferenceLines(content, references),
+      packageReferences: references,
+      pendingUploads: attachments?.map(uploadFromAttachment) ?? [],
+      editingSource: {
+        id, content, integrationId: lastUserMessage.integrationId, sessionId: targetSession, remainingRounds: conversationIntegrationCount,
+        previousDraft: draftSnapshot,
+      },
     })
-    const references = lastUserMessage.packageReferences ?? []
-    useChatDraftStore.getState().setMessage(draftKey, withPackageReferenceLines(content, references), references)
     window.requestAnimationFrame(() => {
       const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="消息内容"]')
       if (!input) return
@@ -815,8 +805,9 @@ export function ChatPage() {
   }
 
   const cancelEditAndResend = () => {
-    useChatDraftStore.getState().setMessage(draftKey, editingSource?.previousDraft ?? '', editingSource?.previousReferences ?? [])
-    setEditingSource(null)
+    if (!editingSource || uploading || conversationBusy) return
+    useChatDraftStore.getState().replaceDraft(draftKey, editingSource.previousDraft)
+    setRunErrorNotice(null)
     setConversationFeedback(null)
   }
 
@@ -828,7 +819,7 @@ export function ChatPage() {
   }
 
   const queueFollowUp = () => {
-    if (!sessionWritable) return
+    if (!sessionWritable || editingSource) return
     const content = draft.trim()
     const uploadedFiles = pendingUploads.map((file) => ({ ...file }))
     if ((!content && !uploadedFiles.length) || !user || uploading) return
@@ -905,7 +896,7 @@ export function ChatPage() {
   }
 
   const guideDraft = (mode: GuidanceMode) => {
-    if (!sessionWritable) return
+    if (!sessionWritable || editingSource) return
     if (packageReferences.length) {
       setConversationFeedback({ tone: 'error', text: t('含能力包引用的消息只能发到下一轮。') })
       return
@@ -954,40 +945,18 @@ export function ChatPage() {
     && !followUpQueue.some((message) => message.id === latestRunningGuidance.id && message.status !== 'guiding')
     ? latestRunningGuidance : undefined
   const regenerateLastResponse = async () => {
-    if (!sessionWritable || running || conversationBusy || editingSource || !lastUserMessage || lastUserMessage.kind !== 'message') return
-    if (queryClient.isMutating(providerSaveFilter(user))) {
-      setConversationFeedback({ tone: 'error', text: t('请等待 Provider 配置保存后再发送。') })
-      return
-    }
-    const prompt = lastUserMessage.content
+    if (!sessionWritable || running || uploading || conversationBusy || editingSource || lastUserMessage?.kind !== 'message') return
     const targetSession = sessionId || lastAttemptSessionRef.current
-    const expectedIntegrationCount = conversationIntegrationCount
-    if (expectedIntegrationCount < 1) return
-    setConversationBusy('retry')
+    if (!targetSession || conversationIntegrationCount < 1 || !lastUserMessage.integrationId) return
+    const { content, attachments, packageReferences: references = [] } = lastUserMessage
     setConversationFeedback(null)
-    try {
-      const undo = targetSession
-        ? await withdrawIntegration(user, targetSession, expectedIntegrationCount, prompt)
-        : null
-      setLiveItems((current) => dropLastLiveRound(current))
-      if (sessionId) {
-        await queryClient.invalidateQueries({ queryKey: ['history', user, sessionId] })
-      }
-      const references = lastUserMessage.packageReferences ?? []
-      await send(withPackageReferenceLines(prompt, references), {
-        sessionId: targetSession || undefined,
-        content: undo?.content?.length ? undo.content : undefined,
-        historyUserMessages: undo?.integration_count ?? expectedIntegrationCount,
-        packageReferences: references,
-      })
-    } catch (error) {
-      setConversationFeedback({
-        tone: 'error',
-        text: error instanceof Error ? error.message : '撤销上一轮并重新发送失败',
-      })
-    } finally {
-      setConversationBusy('')
-    }
+    await send(withPackageReferenceLines(content, references), {
+      sessionId: targetSession,
+      regenerate: { content, integrationId: lastUserMessage.integrationId, remainingRounds: conversationIntegrationCount },
+      uploadedFiles: attachments?.map(uploadFromAttachment) ?? [],
+      packageReferences: references,
+      preserveDraft: true,
+    })
   }
   useEffect(() => {
     const handleConversationCommand = (event: Event) => {

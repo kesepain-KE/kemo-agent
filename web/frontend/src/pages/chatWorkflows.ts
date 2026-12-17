@@ -1,10 +1,10 @@
 import { describeError } from '../i18n/errors'
 import type { QueryClient } from '@tanstack/react-query'
-import { ApiError, commandPlan, retryPlanStep, streamChat, withdrawIntegration } from '../api/client'
+import { ApiError, ChatRequestError, commandPlan, retryPlanStep, streamChat, withdrawIntegration } from '../api/client'
 import { refreshSessionSummary } from '../api/sessionSummary'
 import { t as tr } from '../i18n'
 import type { ChatItem, OverviewResponse, PlanSummary, RunEvent } from '../types/api'
-import { chatDraftKey, EMPTY_CHAT_DRAFT, useChatDraftStore, type DraftPackageReference, type PendingUploadedFile } from '../store/chatDrafts'
+import { chatDraftKey, EMPTY_CHAT_DRAFT, useChatDraftStore, type ChatDraftSnapshot, type DraftPackageReference, type PendingUploadedFile } from '../store/chatDrafts'
 import { useCompressionStatus } from '../store/compressionStatus'
 import { randomUUID } from '../randomId'
 import { packageReferencesKey } from '../market/api'
@@ -28,7 +28,6 @@ import {
   createSessionId,
   eventId,
   isFailedRunCompletion,
-  isSuccessfulRunCompletion,
   pendingInputAttachment,
   removeSubmittedUploads,
   type RunErrorNotice,
@@ -63,11 +62,10 @@ export interface SendWorkflowDependencies {
   draftKey: string
   clientId: string
   persistedUserMessages: number
-  editingSource: { id: string; content: string; sessionId: string; remainingRounds: number } | null
+  editingSource: ChatDraftSnapshot['editingSource'] | null
   lastAttemptSessionRef: MutableValue<string>
   currentUserRef: MutableValue<string>
   currentLiveSessionRef: MutableValue<string>
-  submittedUploadsRef: MutableValue<Map<string, PendingUploadedFile[]>>
   undoneRoundBaselineRef: MutableValue<{ sessionId: string; remainingRounds: number } | null>
   followOutputRef: MutableValue<boolean>
   locallyCommittedSessionRef: MutableValue<string>
@@ -84,17 +82,14 @@ export interface SendWorkflowDependencies {
   setShowFollowOutput: AnyFn
   setEditedSources: AnyFn
   updateChatRunItems: AnyFn
-  setEditingSource: AnyFn
   setChatAbortController: AnyFn
   playCompletionSoundOnce: AnyFn
   playFailureSoundOnce: AnyFn
-  setDraftUploads: AnyFn
   refreshSessions: AnyFn
   isCurrentConversation: AnyFn
   moveDraft: AnyFn
   setSessionId: AnyFn
   refreshOverview: AnyFn
-  setDraftText: AnyFn
   finishChatRun: AnyFn
   setStopping: AnyFn
   createNewSession: () => Promise<string | undefined>
@@ -105,14 +100,14 @@ export function createSendHandler(dependencies: SendWorkflowDependencies) {
   const {
     draft, packageReferences, user, running, stopping, uploading, sessionId, draftKey, clientId,
     persistedUserMessages, editingSource, lastAttemptSessionRef, currentUserRef,
-    currentLiveSessionRef, submittedUploadsRef, undoneRoundBaselineRef,
+    currentLiveSessionRef, undoneRoundBaselineRef,
     followOutputRef, locallyCommittedSessionRef, queryClient, beginChatRun, restoreChatRun,
     setRunRetryNoticeFor, setRunErrorNoticeFor, setConversationBusy, setDraft, setPendingUploads,
     setRunning, setActiveRunId, setShowFollowOutput,
-    setEditedSources, updateChatRunItems, setEditingSource, setChatAbortController,
-    playCompletionSoundOnce, playFailureSoundOnce, setDraftUploads,
+    setEditedSources, updateChatRunItems, setChatAbortController,
+    playCompletionSoundOnce, playFailureSoundOnce,
     refreshSessions, isCurrentConversation, moveDraft, setSessionId,
-    refreshOverview, setDraftText, finishChatRun, setStopping, createNewSession, creatingSendSessionRef,
+    refreshOverview, finishChatRun, setStopping, createNewSession, creatingSendSessionRef,
   } = dependencies
 
 return async (
@@ -120,6 +115,8 @@ return async (
   options: {
     sessionId?: string
     content?: Array<Record<string, unknown>>
+    editIntegrationId?: string
+    regenerate?: { content: string; integrationId: string; remainingRounds: number }
     historyUserMessages?: number
     uploadedFiles?: PendingUploadedFile[]
     packageReferences?: DraftPackageReference[]
@@ -128,10 +125,27 @@ return async (
     userMessageId?: string
   } = {},
 ) => {
+  // Only an explicit composer submission may replace the current edit.
+  const currentEdit = useChatDraftStore.getState().drafts[draftKey]?.editingSource ?? null
+  if (currentEdit !== editingSource || options.editIntegrationId !== editingSource?.integrationId) return false
+  if (editingSource && (promptOverride !== undefined || !options.uploadedFiles || options.regenerate)) return false
   const prompt = (promptOverride ?? draft).trim()
   const uploadedFiles = options.uploadedFiles ?? []
   const references = options.packageReferences ?? (promptOverride === undefined ? packageReferences ?? [] : [])
-  const hasContent = Boolean(options.content?.length)
+  let content = options.content
+  const hasContent = Boolean(content?.length)
+  const unavailable = uploadedFiles.find(file => file.unavailable)
+  if (unavailable) {
+    setRunErrorNoticeFor(user, sessionId, {
+      id: eventId('run-error'),
+      message: unavailable.name + '：' + tr('附件不可用，请移除或重新上传。'),
+    })
+    return false
+  }
+  const paths = uploadedFiles.map(file => file.path)
+  const checksums = Object.fromEntries(uploadedFiles.flatMap(file =>
+    file.checksumSha256 ? [[file.path, file.checksumSha256]] : []))
+  const uploadChecksums = Object.keys(checksums).length ? checksums : undefined
   if ((!prompt && !hasContent && !uploadedFiles.length) || !user || (!options.internalNextTurn && (running || stopping)) || uploading) return false
   const providerSavePending = () => {
     if (!queryClient.isMutating(providerSaveFilter(user))) return false
@@ -164,13 +178,18 @@ return async (
     editingSource,
     undoneRoundBaselineRef.current,
   )
-  if (editingSource?.sessionId === activeSession) {
+  if (editingSource && editingSource.sessionId !== activeSession) return false
+  const replacement = editingSource ?? options.regenerate
+  if (replacement) {
     creatingSendSessionRef.current = true
-    setConversationBusy('edit')
+    setConversationBusy(editingSource ? 'edit' : 'retry')
     try {
       const undo = await withdrawIntegration(
-        user, activeSession, editingSource.remainingRounds, editingSource.content,
+        user, activeSession, replacement.integrationId, replacement.remainingRounds, replacement.content, paths, uploadChecksums,
       )
+      // A media turn's durable content already contains its old, route-specific asset notes.
+      // Rebuild them from the verified uploads instead of replaying stale notes as user text.
+      if (options.regenerate && !paths.length && undo.content?.length) content = undo.content
       historyUserMessages = undo.integration_count
       undoneRoundBaselineRef.current = { sessionId: activeSession, remainingRounds: historyUserMessages }
       updateChatRunItems(user, activeSession, (current: ChatItem[]) => dropLastLiveRound(current))
@@ -186,26 +205,26 @@ return async (
       setConversationBusy('')
     }
   }
-  if (providerSavePending()) return false
+  if (!replacement && providerSavePending()) return false
   const targetUser = user
-  const submissionDraftKey = chatDraftKey(user, activeSession)
-  const finalDraftKey = submissionDraftKey
+  const finalDraftKey = chatDraftKey(user, activeSession)
   lastAttemptSessionRef.current = activeSession
   currentUserRef.current = targetUser
   currentLiveSessionRef.current = activeSession
   const runId = `run_${randomUUID().replaceAll('-', '')}`
   let activeRunIdForScope = runId
-  if (uploadedFiles.length) {
-    submittedUploadsRef.current.set(runId, uploadedFiles.map((file) => ({ ...file })))
-  }
   beginChatRun(targetUser, activeSession, runId, historyUserMessages)
   setRunRetryNoticeFor(targetUser, activeSession, null)
   setRunErrorNoticeFor(targetUser, activeSession, null)
-  if (!options.preserveDraft) setDraft('')
-  if (uploadedFiles.length) {
-    setPendingUploads((current: any) => removeSubmittedUploads(current, uploadedFiles))
+  if (editingSource) {
+    useChatDraftStore.getState().replaceDraft(draftKey, editingSource.previousDraft)
+  } else if (!options.preserveDraft) {
+    setDraft('')
+    if (uploadedFiles.length) {
+      setPendingUploads((current: PendingUploadedFile[]) => removeSubmittedUploads(current, uploadedFiles))
+    }
   }
-  if (draftKey !== submissionDraftKey) moveDraft(draftKey, submissionDraftKey)
+  if (draftKey !== finalDraftKey) moveDraft(draftKey, finalDraftKey)
   setRunning(true, targetUser, activeSession, runId)
   setActiveRunId(runId, targetUser, activeSession)
   followOutputRef.current = true
@@ -229,11 +248,9 @@ return async (
     activeSession,
     (current: any) => prepareRunUserMessage(current, userItem, Boolean(options.internalNextTurn)),
   )
-  setEditingSource(null)
   const controller = new AbortController()
   setChatAbortController(controller, targetUser, activeSession, runId)
   let committed = false
-  let successful = false
   let restoreDraftAfterFailure = false
   let terminalReceived = false
   const deltaBatcher = createDeltaEventBatcher((events) => {
@@ -246,9 +263,10 @@ return async (
       user,
       sessionId: activeSession,
       clientId,
-      prompt: options.content?.length ? '' : prompt,
-      content: options.content,
-      uploadedFiles: uploadedFiles.map((file) => file.path),
+      prompt: content?.length ? '' : prompt,
+      content,
+      uploadedFiles: paths,
+      uploadChecksums,
       ...(references.length ? { capabilityReferences: references.map(value => value.intent) } : {}),
       runId,
       signal: controller.signal,
@@ -302,7 +320,6 @@ return async (
         if (event.type === 'done') {
           terminalReceived = true
           committed = event.metadata?.committed !== false
-          successful = isSuccessfulRunCompletion(event)
           restoreDraftAfterFailure = isFailedRunCompletion(event)
           setRunRetryNoticeFor(targetUser, activeSession, null)
           if (restoreDraftAfterFailure) {
@@ -318,11 +335,6 @@ return async (
           }
           playCompletionSoundOnce(runId, event)
           playFailureSoundOnce(runId, event)
-          const submitted = submittedUploadsRef.current.get(runId) ?? []
-          submittedUploadsRef.current.delete(runId)
-          if (successful && submitted.length) {
-            setDraftUploads(submissionDraftKey, (current: any) => removeSubmittedUploads(current, submitted))
-          }
         } else if (event.type === 'error') {
           terminalReceived = true
           committed = event.metadata?.committed !== false
@@ -333,7 +345,6 @@ return async (
             message: tr('最终错误：{message}', { message: describeError(event.error?.code, String(event.error?.message || tr('智能体运行失败'))) }),
           })
           playFailureSoundOnce(runId, event)
-          submittedUploadsRef.current.delete(runId)
         }
         updateChatRunItems(user, activeSession, (current: any) => reduceRunEvent(current, event))
       },
@@ -375,11 +386,15 @@ return async (
     refreshOverview()
   } catch (error) {
     deltaBatcher.flush()
-    if (error instanceof ApiError && (error.code === 'credential_in_chat' || (references.length && error.status === 409))) {
+    if (error instanceof ChatRequestError && (error.code === 'credential_in_chat'
+      || (references.length && error.status === 409)
+      || (paths.length && [400, 404, 409].includes(error.status)))) {
       updateChatRunItems(user, activeSession, (current: ChatItem[]) => current.filter(item => item.id !== userMessageId))
       setRunErrorNoticeFor(targetUser, activeSession, { id: eventId('run-error'), message: error.message })
       if (references.length) void queryClient.invalidateQueries({ queryKey: packageReferencesKey(targetUser) })
-      if (!options.preserveDraft) {
+      if (replacement || paths.length) {
+        restoreDraftAfterFailure = true
+      } else if (!options.preserveDraft) {
         const store = useChatDraftStore.getState()
         const current = store.drafts[finalDraftKey] ?? EMPTY_CHAT_DRAFT
         const combinedReferences = [...current.packageReferences, ...references.filter(reference =>
@@ -388,8 +403,6 @@ return async (
           current.packageReferences.some(value => value.key === reference.key)).map(reference => reference.line))
         const original = prompt.split('\n').filter(line => !conflictingLines.has(line.trim())).join('\n')
         store.setMessage(finalDraftKey, [current.text, original].filter(Boolean).join('\n'), combinedReferences)
-        setDraftUploads(finalDraftKey, (current: PendingUploadedFile[]) =>
-          [...current, ...uploadedFiles.filter(file => !current.some(value => value.path === file.path))])
       }
       return false
     }
@@ -430,11 +443,15 @@ return async (
     }
   } finally {
     deltaBatcher.dispose()
-    submittedUploadsRef.current.delete(runId)
-    if (restoreDraftAfterFailure && promptOverride === undefined && prompt) {
+    if (restoreDraftAfterFailure && (options.regenerate || (!options.preserveDraft && promptOverride === undefined))) {
       const store = useChatDraftStore.getState()
-      if (references.length && !store.drafts[finalDraftKey]?.text) store.setMessage(finalDraftKey, prompt, references)
-      else setDraftText(finalDraftKey, (current: any) => current || prompt)
+      const current = store.drafts[finalDraftKey] ?? EMPTY_CHAT_DRAFT
+      // Never mix a failed turn with a pre-existing draft or a newly composed follow-up.
+      if (!current.text && !current.pendingUploads.length && !current.uploading && !current.editingSource) {
+        store.replaceDraft(finalDraftKey, {
+          ...EMPTY_CHAT_DRAFT, text: prompt, packageReferences: references, pendingUploads: uploadedFiles,
+        })
+      }
     }
     finishChatRun(targetUser, activeSession, committed, activeRunIdForScope)
     setChatAbortController(null, targetUser, activeSession, activeRunIdForScope)

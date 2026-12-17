@@ -130,8 +130,10 @@ export function PendingAttachmentCard({
   user,
   file,
   onRemove,
+  disabled,
 }: {
   user: string
+  disabled?: boolean
   file: PendingUploadedFile
   onRemove: () => void
 }) {
@@ -139,7 +141,7 @@ export function PendingAttachmentCard({
   const [previewFailed, setPreviewFailed] = useState(false)
   const image = file.mediaKind === 'image' || file.mimeType?.startsWith('image/')
   const mediaKind = file.mediaKind || (image ? 'image' : 'file')
-  const previewUrl = image ? getUserFilePreviewUrl(user, 'file_upload', file.path) : ''
+  const previewUrl = image && !file.unavailable ? getUserFilePreviewUrl(user, 'file_upload', file.path) : ''
   const thumbnailUrl = image && file.checksumSha256
     ? getUserAttachmentThumbnailUrl(user, file.checksumSha256, file.path)
     : previewUrl
@@ -157,7 +159,11 @@ export function PendingAttachmentCard({
 
   return (
     <article className={`pending-attachment-card${image ? ' image' : ' file'}`} role="listitem" aria-label={`待发送附件：${file.name}`} title={file.name}>
-      {image && !previewFailed ? (
+      {file.unavailable ? (
+        <span className="pending-attachment-unavailable" role="alert">
+          <FileX2 size={16} />{tr('附件不可用，请移除或重新上传。')}
+        </span>
+      ) : image && !previewFailed ? (
         <span className="pending-attachment-preview-shell">
           <a className="pending-attachment-preview" href={previewUrl} target="_blank" rel="noreferrer" aria-label={`预览图片 ${file.name}`}>
             <img src={thumbnailUrl} alt={file.name} onError={() => setPreviewFailed(true)} />
@@ -169,7 +175,7 @@ export function PendingAttachmentCard({
         </span>
       )}
       <span className="pending-attachment-name" title={file.name}>{file.name}</span>
-      <button type="button" className="pending-attachment-remove" onClick={onRemove} aria-label={`取消引用 ${file.name}`} title="取消本次引用">
+      <button type="button" className="pending-attachment-remove" disabled={disabled} onClick={onRemove} aria-label={`取消引用 ${file.name}`} title="取消本次引用">
         <X size={15} />
       </button>
     </article>
@@ -180,8 +186,10 @@ export function PendingAttachmentTray({
   user,
   files,
   onRemove,
+  disabled,
 }: {
   user: string
+  disabled?: boolean
   files: PendingUploadedFile[]
   onRemove: (index: number) => void
 }) {
@@ -193,6 +201,7 @@ export function PendingAttachmentTray({
           key={`${file.path}:${index}`}
           user={user}
           file={file}
+          disabled={disabled}
           onRemove={() => onRemove(index)}
         />
       ))}

@@ -16,6 +16,9 @@ export interface PackageReferenceIntent {
   client_reference_id: string
 }
 
+// A rejected POST is distinct from an error querying a run that may already exist.
+export class ChatRequestError extends ApiError {}
+
 export interface StreamChatOptions {
   user: string
   sessionId: string
@@ -23,6 +26,7 @@ export interface StreamChatOptions {
   prompt: string
   content?: Array<Record<string, unknown>>
   uploadedFiles?: string[]
+  uploadChecksums?: Record<string, string>
   capabilityReferences?: PackageReferenceIntent[]
   runId: string
   planId?: string
@@ -236,6 +240,7 @@ async function openChatStream(options: StreamChatOptions): Promise<void> {
       prompt: options.prompt,
       content: options.content ?? [],
       uploaded_files: options.uploadedFiles ?? [],
+      upload_checksums: options.uploadChecksums,
       ...(options.capabilityReferences?.length ? { capability_references: options.capabilityReferences } : {}),
       run_id: options.runId,
       plan_id: options.planId ?? '',
@@ -243,7 +248,7 @@ async function openChatStream(options: StreamChatOptions): Promise<void> {
     }),
     signal: options.signal,
   })
-  if (!response.ok) throw await responseError(response, '聊天请求失败')
+  if (!response.ok) throw await responseError(response, '聊天请求失败', ChatRequestError)
   if (!response.body) throw new ApiError('浏览器没有提供流式响应正文', 0)
 
   const reader = response.body.getReader()

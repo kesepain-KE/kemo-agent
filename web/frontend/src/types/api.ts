@@ -1064,7 +1064,7 @@ export type GuidanceHandoffAction = 'background' | 'stop' | 'wait'
 
 export type ChatItem =
   | { id: string; kind: 'subagent_progress'; callId: string; agent: string; status: string; iteration: number; toolName: string; toolCount: number; nextAttempt: number; heartbeatSeconds?: number }
-  | { id: string; kind: 'message'; role: 'user' | 'assistant'; content: string; level?: 'initial' | 'guidance' | 'interim' | 'final'; providerItemId?: string; providerResponseId?: string; integrationNumber?: number; attachments?: InputAttachment[]; packageReferences?: import('../store/chatDrafts').DraftPackageReference[]; streaming?: boolean; edited?: boolean; originalContent?: string }
+  | { id: string; kind: 'message'; role: 'user' | 'assistant'; content: string; level?: 'initial' | 'guidance' | 'interim' | 'final'; providerItemId?: string; providerResponseId?: string; integrationNumber?: number; integrationId?: string; attachments?: InputAttachment[]; packageReferences?: import('../store/chatDrafts').DraftPackageReference[]; streaming?: boolean; edited?: boolean; originalContent?: string }
   | { id: string; kind: 'execution_marker'; planId: string; integrationNumber?: number }
   | { id: string; kind: 'plan_creation'; planId: string }
   | { id: string; kind: 'context_compression'; runId: string; status: 'started' | 'ready' | 'failed'; trigger: string; historyTokensBefore: number; historyTokensAfter: number; absorbedCards: number; content: string }

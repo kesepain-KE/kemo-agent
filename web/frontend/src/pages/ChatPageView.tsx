@@ -289,7 +289,7 @@ export const AssistantTurn = memo(function AssistantTurn({
             type="button"
             className="assistant-turn-retry"
             onClick={() => void regenerateLastResponse()}
-            disabled={running || Boolean(conversationBusy) || !lastUserMessage}
+            disabled={running || Boolean(conversationBusy) || lastUserMessage?.kind !== 'message' || !lastUserMessage.integrationId}
             aria-label="重试智能体回复"
             title="重试智能体回复"
           >
@@ -455,6 +455,10 @@ export function ChatPageView(props: ChatPageViewProps) {
         return
       }
       if (!sessionWritable) return
+      if (editingSource) {
+        setConversationFeedback({ tone: 'error', text: tr('请先发送或取消当前编辑，再使用此操作。') })
+        return
+      }
       if (action.type === 'fill-input' || running || stopping) {
         setDraft(action.text)
         window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="消息内容"]')?.focus())
@@ -570,7 +574,7 @@ return (
                   <div className="user-message-actions">
                     {item.edited ? <span className="edited-label">{tr("编辑后重发")}</span> : null}
                     {editedSources.has(item.id) ? <span className="edited-label">{tr("已用于重发")}</span> : null}
-                    {sessionWritable && !running && item.content && lastUserMessage?.id === item.id ? <button type="button" onClick={() => void editAndResend(item.id, item.content)} disabled={Boolean(conversationBusy)} aria-label={tr("编辑后重发")}><KemoIcon name="edit" size={12} />{conversationBusy === 'edit' ? tr('正在撤销…') : tr('编辑重发')}</button> : null}
+                    {sessionWritable && !running && Boolean(item.content || item.attachments?.length) && lastUserMessage?.id === item.id ? <button type="button" onClick={editAndResend} disabled={!item.integrationId || Boolean(conversationBusy) || uploading || Boolean(editingSource)} aria-label={tr("编辑后重发")}><KemoIcon name="edit" size={12} />{conversationBusy === 'edit' ? tr('正在撤销…') : tr('编辑重发')}</button> : null}
                     <button type="button" className={copiedItem === item.id ? 'copy-feedback' : undefined} onClick={() => void copyMessage(item.id, item.content)} disabled={!item.content} aria-label={tr("复制消息")}><KemoIcon name={copiedItem === item.id ? 'check' : 'copy'} size={12} />{copiedItem === item.id ? tr('已复制') : tr('复制')}</button>
                   </div>
                 </article>
@@ -676,15 +680,15 @@ return (
           cacheHitRate={overviewMatches && sessionId ? overview.context.usage.cache_hit_rate : undefined} />}
         running={running}
         stopping={stopping}
-        disabled={!user || !sessionWritable || conversationBusy === 'edit'}
+        disabled={!user || !sessionWritable || conversationBusy === 'edit' || conversationBusy === 'retry'}
         commandBusy={Boolean(conversationBusy)}
         pendingFileCount={pendingUploads.length}
         uploading={uploading}
         uploadFeedback={<>
           {uploadFeedback ? <div className={`upload-feedback ${uploadFeedback.tone}`} role="status"><span>{uploadFeedback.text}</span><button type="button" onClick={() => setUploadFeedback(null)} aria-label={tr("关闭上传提示")}>×</button></div> : null}
-            {pendingUploads.length ? <PendingAttachmentTray user={user} files={pendingUploads} onRemove={(index: number) => setPendingUploads((current: PendingUploadedFile[]) => current.filter((_: PendingUploadedFile, currentIndex: number) => currentIndex !== index))} /> : null}
+            {pendingUploads.length ? <PendingAttachmentTray user={user} files={pendingUploads} disabled={Boolean(conversationBusy)} onRemove={(index: number) => setPendingUploads((current: PendingUploadedFile[]) => current.filter((_: PendingUploadedFile, currentIndex: number) => currentIndex !== index))} /> : null}
         </>}
-        notice={editingSource ? <div className="edit-resend-banner"><span>{tr('修改后发送将替换最新一轮；取消编辑保留原对话。')}</span><button onClick={cancelEditAndResend} disabled={Boolean(conversationBusy)}>{tr('取消编辑')}</button></div> : null}
+        notice={editingSource ? <div className="edit-resend-banner"><span>{tr('修改后发送将替换最新一轮；取消编辑保留原对话。')}</span><button onClick={cancelEditAndResend} disabled={Boolean(conversationBusy) || uploading}>{tr('取消编辑')}</button></div> : null}
         onChange={setDraft}
         onUploadFiles={uploadFiles}
         onOpenKnowledge={() => {
@@ -698,7 +702,11 @@ return (
         onSlashCommand={(action: ConversationCommandAction) => {
           window.dispatchEvent(new CustomEvent<ConversationCommandAction>(CONVERSATION_COMMAND_EVENT, { detail: action }))
         }}
-        onSubmit={() => { if (running || stopping) queueFollowUp(); else void send(undefined, { uploadedFiles: pendingUploads }) }}
+        onSubmit={() => {
+          if (running || stopping) return queueFollowUp()
+          if (editingSource) setConversationFeedback(null)
+          void send(undefined, { uploadedFiles: pendingUploads, editIntegrationId: editingSource?.integrationId })
+        }}
         onGuide={guideDraft}
         onStop={() => { void stopCurrentRun() }}
       />

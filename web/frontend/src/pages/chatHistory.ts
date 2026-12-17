@@ -91,7 +91,7 @@ export function buildHistoryItems(
           planId })
       } else {
         result.push({ id: `history_${card.card_id}_user`, kind: 'message', role: 'user',
-          integrationNumber: round, content: message.content, attachments: message.attachments,
+          integrationNumber: round, integrationId: card.integration_id, content: message.content, attachments: message.attachments,
           ...(message.capability_references?.length
             ? { packageReferences: packageReferencesFromHistory(message.content, message.capability_references) }
             : {}),
