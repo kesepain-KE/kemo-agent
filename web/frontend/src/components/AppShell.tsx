@@ -80,6 +80,7 @@ import {
 
 import type { ShellOutletContext } from './appShellTypes'
 import { useChatRunRegistry } from './useChatRunRegistry'
+import { contextUsage, formatContextPercent, formatContextTokens } from '../utils/contextUsage'
 import { CompressionStatusIndicator } from './CompressionStatusIndicator'
 import { useCompressionStatus } from '../store/compressionStatus'
 import { useKnowledgeClipboard } from '../store/knowledgeClipboard'
@@ -757,13 +758,11 @@ export function AppShell() {
   const contextWindow = overview?.context_window
   const hasContextSnapshot = overview?.context_snapshot !== undefined
   const contextTokens = hasContextSnapshot ? overview?.context_snapshot : contextWindow?.tokens
-  const contextAvailable = hasContextSnapshot
-    ? Boolean(overview?.context_snapshot?.available)
-    : Boolean(contextWindow?.tokens && contextWindow.tokens.source !== 'unavailable')
-  const contextTotal = Number(contextTokens?.total_tokens ?? 0)
-  const contextLimit = Number(contextTokens?.capacity_tokens ?? 0)
-  const contextPercent = Number(contextTokens?.percent ?? 0)
-  const runtimeInputLimit = contextAvailable ? contextTokens?.input_limit_tokens : undefined
+  const usage = contextUsage(contextTokens, overview?.context.limit)
+  const contextAvailable = usage.total !== undefined
+  const contextTotal = usage.total ?? 0
+  const contextPercent = usage.fraction === undefined ? undefined : usage.fraction * 100
+  const runtimeInputLimit = contextAvailable ? usage.inputLimit : undefined
   const runtimeThreshold = contextAvailable ? contextTokens?.compression_threshold : undefined
   const runtimeInputPercent = runtimeInputLimit ? contextTotal * 100 / runtimeInputLimit : 0
   const runtimeTriggerPercent = runtimeInputLimit && runtimeThreshold != null
@@ -891,8 +890,8 @@ export function AppShell() {
               ? <CompressionStatusIndicator className="topbar-compression-status" status={compressionStatus} />
               : null}
             <button className="status-pill" title={tr('查看上下文与运行状态')} onClick={openContextDrawer}>
-              <ReferenceIcon name="gauge" small /><span className="sp-val">{contextAvailable && contextLimit ? `${contextPercent.toFixed(1)}%` : '—'}</span>
-              <span className="faint">{contextAvailable && contextLimit ? `${formatTokens(contextTotal)} / ${formatTokens(contextLimit)}` : tr('暂不可用')}</span>
+              <ReferenceIcon name="gauge" small /><span className="sp-val">{formatContextPercent(usage.fraction, ui.language)}</span>
+              <span className="faint">{contextPercent !== undefined ? `${formatContextTokens(contextTotal)} / ${formatContextTokens(usage.capacity)}` : tr('暂不可用')}</span>
             </button>
             <div className="reference-menu-anchor" ref={modelMenuRef}>
               <button className={`status-pill ${modelStyles.trigger}`} onClick={() => setModelMenuOpen(value => !value)}
@@ -1014,12 +1013,12 @@ export function AppShell() {
               <div className="context-metric"><span>{tr("工具定义")}</span><strong>{contextAvailable ? formatTokens(contextTokens?.tool_schema_tokens ?? 0) : '—'}</strong><small>Token</small></div>
               <div className="context-metric"><span>{tr('对话与摘要')}</span><strong>{contextAvailable ? formatTokens(Number(contextTokens?.conversation_tokens ?? contextWindow?.tokens.context_tokens ?? 0) + Number(contextTokens?.summary_tokens ?? 0)) : '—'}</strong><small>Token</small></div>
               <div className="context-metric emphasized"><span>{tr('当前总占用')}</span><strong>{contextAvailable ? formatTokens(contextTokens?.total_tokens ?? 0) : '—'}</strong><small>Token</small></div>
-              <div className="context-metric"><span>{tr('容量上限')}</span><strong>{contextLimit ? formatTokens(contextLimit) : '—'}</strong><small>{tr('配置窗口 · Token')}</small></div>
-              <div className="context-metric"><span>{tr('有效输入上限')}</span><strong>{contextTokens?.input_limit_tokens ? formatTokens(contextTokens.input_limit_tokens) : '—'}</strong><small>{contextTokens?.input_limit_source === 'max_input_tokens' ? tr('模型输入上限 · Token') : contextTokens?.input_limit_source === 'context_window' ? tr('模型窗口 · Token') : tr('配置兜底 · Token')}</small></div>
+              <div className="context-metric"><span>{tr('容量上限')}</span><strong>{formatContextTokens(usage.capacity)}</strong><small>{usage.capacity ? tr(usage.capacityLabel) : tr('暂不可用')}</small></div>
+              <div className="context-metric"><span>{tr('有效输入上限')}</span><strong>{formatContextTokens(runtimeInputLimit)}</strong><small>{contextTokens?.input_limit_source === 'max_input_tokens' ? tr('模型输入上限 · Token') : contextTokens?.input_limit_source === 'context_window' ? tr('模型窗口 · Token') : tr('配置兜底 · Token')}</small></div>
               <div className="context-metric"><span>{tr('压缩阈值')}</span><strong>{runtimeThreshold == null ? '—' : formatTokens(runtimeThreshold)}</strong><small>{runtimeThreshold === null ? tr('软压缩暂缓') : 'Token'}</small></div>
               <div className="context-metric"><span>{tr('Token 总命中率')}</span><strong>{sessionId && overview?.session_id === sessionId ? cacheHitRate : '—'}</strong><small>{tr('当前对话空间累计')}</small></div>
             </div>
-            <div className="context-capacity"><div><span>{tr('上下文容量')}</span><strong>{contextAvailable ? `${Number(contextTokens?.percent ?? 0).toFixed(2)}%` : '—'}</strong></div><span className="context-capacity-track"><i style={{ width: `${contextAvailable ? contextTokens?.percent ?? 0 : 0}%` }} /></span></div>
+            <div className="context-capacity"><div><span>{tr('上下文容量')}</span><strong>{contextPercent !== undefined ? `${contextPercent.toFixed(2)}%` : '—'}</strong></div><span className="context-capacity-track"><i style={{ width: `${Math.min(100, contextPercent ?? 0)}%` }} /></span></div>
           </section>
 
           <section className="context-drawer-card">

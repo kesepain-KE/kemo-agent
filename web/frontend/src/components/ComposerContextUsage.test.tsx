@@ -120,6 +120,22 @@ describe('ComposerContextUsage', () => {
     expect(dialog.querySelector('[data-context-marker="input"]')).toHaveStyle({ left: '99%' })
   })
 
+  it('ignores invalid declarations and output-only limits, and never invents a capacity', () => {
+    const invalid = snapshot({
+      context_window_source: 'model', context_window_tokens: 0, capacity_tokens: 0,
+      input_limit_source: 'max_input_tokens', input_limit_tokens: Number.NaN, request_output_limit_tokens: 64000,
+    })
+    const { rerender } = render(<ComposerContextUsage snapshot={invalid} capacityTokens={500000} />)
+    fireEvent.click(screen.getByRole('button', { name: '查看上下文用量' }))
+    const dialog = screen.getByRole('dialog', { name: '上下文用量' })
+    expect(dialog).toHaveTextContent('配置兜底')
+    expect(dialog).toHaveTextContent('~277.5K / 500K')
+    rerender(<ComposerContextUsage snapshot={invalid} />)
+    expect(dialog).toHaveTextContent('上下文已用 —')
+    expect(dialog).toHaveTextContent('~277.5K / —')
+    expect(dialog.querySelector('[role="progressbar"]')).toBeNull()
+  })
+
   it('does not present unavailable context or a missing cache rate as zero', () => {
     render(<ComposerContextUsage snapshot={snapshot({
       available: false, context_window_source: 'model', context_window_tokens: 1000000,

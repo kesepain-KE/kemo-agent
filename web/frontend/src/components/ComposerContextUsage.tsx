@@ -2,20 +2,13 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent } 
 import { createPortal } from 'react-dom'
 import { t, useLanguage } from '../i18n'
 import type { OverviewResponse } from '../types/api'
+import { contextUsage, formatContextPercent, formatContextTokens as compact, isTokenCount } from '../utils/contextUsage'
 import styles from './ComposerContextUsage.module.css'
 
 interface ComposerContextUsageProps {
   snapshot?: OverviewResponse['context_snapshot']
   capacityTokens?: number
   cacheHitRate?: number | null
-}
-
-function isTokenCount(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0
-}
-
-function isPositiveTokenCount(value: unknown): value is number {
-  return isTokenCount(value) && value > 0
 }
 
 export function ComposerContextUsage({ snapshot, capacityTokens, cacheHitRate }: ComposerContextUsageProps) {
@@ -29,25 +22,13 @@ export function ComposerContextUsage({ snapshot, capacityTokens, cacheHitRate }:
   const [position, setPosition] = useState({
     left: 12, bottom: 12 as number | undefined, top: undefined as number | undefined, width: 340, maxHeight: 420,
   })
-  const configuredCapacity = isPositiveTokenCount(snapshot?.capacity_tokens) ? snapshot.capacity_tokens : capacityTokens
-  const modelWindow = snapshot?.context_window_source === 'model' && isPositiveTokenCount(snapshot.context_window_tokens)
-    ? snapshot.context_window_tokens : undefined
-  const inputLimit = isPositiveTokenCount(snapshot?.input_limit_tokens) ? snapshot.input_limit_tokens : undefined
-  const inputOnly = modelWindow === undefined && snapshot?.input_limit_source === 'max_input_tokens' && inputLimit !== undefined
-  const capacity = modelWindow ?? (inputOnly ? inputLimit : configuredCapacity)
-  const capacityLabel = modelWindow !== undefined ? '模型声明窗口' : inputOnly ? '输入预算 · 总窗口未声明' : '配置兜底'
-  const available = snapshot?.available === true && isTokenCount(snapshot.total_tokens) && isPositiveTokenCount(capacity)
-  const total = available ? snapshot.total_tokens : undefined
-  const fraction = available ? snapshot.total_tokens / capacity : undefined
+  const { capacity, capacityLabel, inputLimit, total, fraction } = contextUsage(snapshot, capacityTokens)
+  const available = snapshot?.available === true && total !== undefined && capacity !== undefined
   const ringPercent = Math.min(100, (fraction ?? 0) * 100)
   const estimated = ['estimated', 'local_estimate'].includes(snapshot?.measurement ?? '')
-  const compact = (value: number | undefined, estimate = false) => isTokenCount(value)
-    ? `${estimate ? '~' : ''}${new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(value)}`
-    : '—'
   const exact = (value: number | undefined) => isTokenCount(value)
     ? new Intl.NumberFormat(language).format(value) : '—'
-  const percent = (value: number | undefined) => typeof value === 'number' && Number.isFinite(value)
-    ? new Intl.NumberFormat(language, { style: 'percent', maximumFractionDigits: 1 }).format(value) : '—'
+  const percent = formatContextPercent(fraction, language)
   const cacheRate = typeof cacheHitRate === 'number' && Number.isFinite(cacheHitRate)
     && cacheHitRate >= 0 && cacheHitRate <= 1 ? cacheHitRate : undefined
   const cacheRateLabel = cacheRate === undefined ? '—' : new Intl.NumberFormat(language, {
@@ -138,7 +119,7 @@ export function ComposerContextUsage({ snapshot, capacityTokens, cacheHitRate }:
       <button ref={triggerRef} type="button" className={styles.trigger}
         aria-label={t('查看上下文用量')} aria-haspopup="dialog" aria-expanded={open}
         aria-controls={open ? popoverId : undefined}
-        title={`${t('上下文已用')} ${percent(fraction)} · ${compact(total, estimated)} / ${compact(capacity)}`}
+        title={`${t('上下文已用')} ${percent} · ${compact(total, estimated)} / ${compact(capacity)}`}
         onClick={togglePopover}>
         <span className="context-usage-ring" aria-hidden="true">
           <svg viewBox="0 0 36 36">
@@ -153,7 +134,7 @@ export function ComposerContextUsage({ snapshot, capacityTokens, cacheHitRate }:
       <div ref={popoverRef} id={popoverId} className={styles.popover} style={position}
         role="dialog" aria-label={t('上下文用量')} tabIndex={-1}>
         <div className={styles.heading}>
-          <span>{t('上下文已用')} <strong>{percent(fraction)}</strong></span>
+          <span>{t('上下文已用')} <strong>{percent}</strong></span>
           <div className={styles.readout}>
             <strong title={`${exact(total)} / ${exact(capacity)} Token`}>
               {compact(total, estimated)} / {compact(capacity)}
