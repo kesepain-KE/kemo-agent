@@ -10,7 +10,7 @@ from run.extensions import (
     EXPAND_CALL_RESULT_PREFIX, EXPAND_CALL_RUNNER, invoke_expand, module_execution_lock,
     module_update_timeout, resolve_expand, run_protocol_process,
 )
-from run.modules.spec import ModuleSpec
+from run.modules import ModuleSpec
 from web.errors import InvalidRequestError, WebServiceError
 from web.services.message_workspace import MessageWorkspaceSpec
 

@@ -10,8 +10,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator, SchemaError
 
-from run.modules.paths import module_path
-from run.modules.spec import ModuleSpec
+from run.modules import ModuleSpec, module_path
 from web.errors import InvalidRequestError
 from web.services.module_panels import load_module_panel
 from web.services.message_workspace import MessageWorkspaceSpec

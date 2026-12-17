@@ -49,6 +49,7 @@ def stream_chat(
     run_id: Any = "",
     content: Any = None,
     uploaded_files: Any = None,
+    upload_checksums: dict[str, str] | None = None,
     capability_references: Any = None,
     task_plan_id: str = "",
     task_plan_mode: str = "",
@@ -64,7 +65,7 @@ def stream_chat(
         raise InvalidRequestError("prompt 必须是字符串")
     normalized_prompt = prompt.strip()
     normalized_content = service.require_content(content)
-    normalized_uploaded_files = service.require_uploaded_files(name, uploaded_files)
+    normalized_uploaded_files = service.require_uploaded_files(name, uploaded_files, checksums=upload_checksums)
     if not normalized_prompt and not normalized_content and not normalized_uploaded_files:
         raise InvalidRequestError("prompt、content 和 uploaded_files 不能同时为空")
     normalized_run_id = (

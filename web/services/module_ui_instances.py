@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from run.modules.paths import module_path
+from run.modules import module_path
 from web.errors import ConflictError, InvalidRequestError, NotFoundError
 from web.services.module_panels import module_panel_response
 from web.services.module_workspace import ModuleWorkspaceService, WorkspaceForbidden

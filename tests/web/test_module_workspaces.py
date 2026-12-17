@@ -500,7 +500,71 @@ def test_builtin_consoles_initialize_local_config_and_preserve_existing_values(
         assert config["status_token"] not in json.dumps(again)
 
 
-def test_bridge_management_requires_web_session_and_workspace_permission(service: ModuleWorkspaceService):
+def test_bridge_panel_uses_real_subprocess_with_production_wait_budget(service: ModuleWorkspaceService, monkeypatch):
+    from web.services.module_workspace_actions import invoke_ui_action
+
+    target = _stage_builtin_workspace(service, "kemo_bridge")
+    (target / "module/status.json").write_text('{"bridge_state":"在线"}', "utf-8")
+    finished = threading.Event()
+    observed = []
+
+    def observe(*args, **kwargs):
+        try:
+            result = invoke_ui_action(*args, **kwargs)
+            observed.append(result["bridge_state"])
+            return result
+        finally:
+            finished.set()
+
+    # Observe the real action inside the worker, never pre-read or change the panel deadline.
+    monkeypatch.setattr("web.services.module_workspace.invoke_ui_action", observe)
+    assert module_panels._STATUS_WAIT_SECONDS == 0.5
+    panel = service.panel("alice", "expand", "global", "kemo_bridge")
+    status = panel["panel"]["containers"][0]
+    assert finished.wait(10)  # Even a cold subprocess must eventually succeed, not just look unavailable.
+    assert observed == ["未初始化"]
+    assert (status["data"]["bridge_state"], status["data_error"]) in {
+        ("未初始化", ""), (None, "实时状态读取失败，请刷新或检查拓展"),
+    }
+
+
+def test_bridge_status_timeout_never_returns_cached_online(service: ModuleWorkspaceService):
+    target = _stage_builtin_workspace(service, "kemo_bridge")
+    (target / "module/status.json").write_text('{"bridge_state":"在线"}', "utf-8")
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+
+    def busy(command):
+        calls.append(command)
+        entered.set()
+        try:
+            assert release.wait(10)
+            return {"bridge_state": "未初始化"}
+        finally:
+            finished.set()
+
+    try:
+        for _ in range(2):
+            panel = module_panel_response(target, "expand", read_status=busy)
+            status = panel["panel"]["containers"][0]
+            assert status["data"]["bridge_state"] is None and status["data_error"]
+            assert entered.wait(2)
+        assert len(calls) == 1
+    finally:
+        release.set()
+        assert finished.wait(2)
+
+
+def test_bridge_management_requires_web_session_and_workspace_permission(service: ModuleWorkspaceService, monkeypatch):
+    # Exercise the real subprocess and real panel projection without measuring
+    # OS startup against the UI wait budget. The stalled path is tested above.
+    live_status = module_panels._live_panel_status
+
+    def ready_status(root, read_status, command):
+        result = read_status(command)
+        return live_status(root, lambda _: result, command)
+
+    monkeypatch.setattr(module_panels, "_live_panel_status", ready_status)
     target = _stage_builtin_workspace(service, "kemo_bridge")
     (target / "module/status.json").write_text('{"bridge_state":"在线"}', "utf-8")
     app = create_app(service=service.backend, auth_config=WebAuthConfig(access_token="test-web-token"))

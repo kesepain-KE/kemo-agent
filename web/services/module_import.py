@@ -18,9 +18,7 @@ from typing import Any, cast
 import yaml
 
 from run.extensions import module_execution_lock
-from run.modules import read_manifest
-from run.modules.spec import ModuleKind
-from run.modules.paths import module_path
+from run.modules import ModuleKind, module_path, read_manifest
 from store.runtime.bindings import manual_change
 from web.errors import ConflictError, InvalidRequestError
 from web.services._paths import _reject_tree_links

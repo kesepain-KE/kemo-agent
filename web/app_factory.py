@@ -320,6 +320,7 @@ def _register_auth(app: FastAPI, configured_auth: WebAuthConfig) -> None:
 class _ChatOptions(TypedDict, total=False):
     content: list[dict[str, object]]
     uploaded_files: list[str]
+    upload_checksums: dict[str, str]
     capability_references: list[PackageReferenceIntent]
 
 
@@ -370,6 +371,8 @@ def _register_chat(app: FastAPI, backend: WebRunService, stream_cleanup: StreamC
             content_options: _ChatOptions = {"content": body.content} if body.content else {}
             if body.uploaded_files:
                 content_options["uploaded_files"] = body.uploaded_files
+            if body.upload_checksums:
+                content_options["upload_checksums"] = body.upload_checksums
             if body.capability_references:
                 content_options["capability_references"] = body.capability_references
             # stream_chat 可能在用户级并发闸前有界等待；放入工作线程，避免

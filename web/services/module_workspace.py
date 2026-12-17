@@ -11,9 +11,7 @@ from typing import Any, TYPE_CHECKING, cast
 from jsonschema import Draft202012Validator, ValidationError
 
 from run.extensions import ExpandRuntimeError, read_expand_runtime
-from run.modules import ModuleSpecError, locate_modules, read_manifest
-from run.modules.paths import module_path
-from run.modules.spec import ModuleKind, ModuleSpec
+from run.modules import ModuleKind, ModuleSpec, ModuleSpecError, locate_modules, module_path, read_manifest
 from web.errors import ConflictError, InvalidRequestError, NotFoundError, WebServiceError
 from web.services._io import atomic_write
 from web.services.module_panels import PanelKind, load_module_panel, module_panel_response, save_module_panel_values

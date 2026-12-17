@@ -3306,7 +3306,8 @@ class WebBackendTests(unittest.TestCase):
                 before = [c.raw_payload_json for c in history.cards]
 
                 response = self.request(app, "POST", "/api/users/alice/sessions/s1/withdraw-integration",
-                                        json={"expected_integration_count": 2, "prompt": "retry me"})
+                                        json={"expected_integration_id": history.cards[-1].integration_id,
+                                              "expected_integration_count": 2, "prompt": "retry me"})
 
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertTrue(response.json()["withdrawn"] and response.json()["raw_preserved"])
@@ -3315,13 +3316,105 @@ class WebBackendTests(unittest.TestCase):
                 self.assertEqual(after.cards, prefix.cards)
                 self.assertEqual(after.history_tokens, prefix.history_tokens)
 
+    def test_resend_checks_attachments_before_withdrawal_and_again_on_send(self):
+        _, root = self.make_root()
+        captured = []
+
+        def source(request, **_kwargs):
+            captured.append(request)
+            yield RunEvent(type="done")
+
+        service = WebRunService(root, event_source=source)
+        app = create_app(service=service)
+        service.save_file("alice", "file_upload", "note.txt", b"first")
+        service.save_file("bob", "file_upload", "private.txt", b"other")
+        files = service.require_uploaded_files("alice", ["note.txt"])
+        store = CardStore(root, "alice")
+        reserve_session(root, "alice", "web", "s1")
+        integration = IntegrationStore(store, "web", "s1", "attachment_resend")
+        integration.start()
+        store.append("web", "s1", integration.id, "user_text", {
+            "text": "", "attachments": history_attachment_descriptors(files),
+        }, level="initial")
+        integration.request_started()
+        integration.request_finished(accepted_seq=store.snapshot("web", "s1").last_seq)
+        integration.finish("completed", final_payload={"text": "ok"})
+        before = store.snapshot("web", "s1")
+        url = "/api/users/alice/sessions/s1/withdraw-integration"
+        checksums = {"note.txt": files[0]["checksum_sha256"]}
+        media = {"uploaded_files": ["note.txt"], "upload_checksums": checksums}
+        withdrawal = {"expected_integration_id": integration.id, "expected_integration_count": 1, "prompt": ""}
+        for path, status in (("missing.txt", 404), ("../../bob/file_upload/private.txt", 400)):
+            response = self.request(app, "POST", url, json={**withdrawal, "uploaded_files": [path]})
+            self.assertEqual(response.status_code, status, response.text)
+            self.assertEqual(store.snapshot("web", "s1"), before)
+
+        for alias, status in (("other.txt", 400), ("./note.txt", 409)):
+            selection = {"uploaded_files": ["note.txt", "./note.txt"], "upload_checksums": {alias: "0" * 64}}
+            response = self.request(app, "POST", url, json={**withdrawal, **selection})
+            self.assertEqual(response.status_code, status, response.text)
+            self.assertEqual(store.snapshot("web", "s1"), before)
+
+        file = root / "users/alice/file_upload/note.txt"
+        file.write_bytes(b"other")  # Same size, different bytes.
+        response = self.request(app, "POST", url, json={**withdrawal, **media})
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(store.snapshot("web", "s1"), before)
+        file.write_bytes(b"first")
+        response = self.request(app, "POST", url, json={**withdrawal, **media})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.json()["raw_preserved"])
+        self.assertFalse(store.snapshot("web", "s1").cards)
+        chat = {"user": "alice", "session_id": "s1", "prompt": "edited", **media}
+        file.write_bytes(b"other")
+        self.assertEqual(self.request(app, "POST", "/api/chat", json=chat).status_code, 409)
+        self.assertFalse(captured)
+        file.write_bytes(b"first")
+        response = self.request(app, "POST", "/api/chat", json=chat)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(captured[0]["uploaded_files"], files)
+        self.assertEqual(captured[0]["prompt"], "edited")
+
+    def test_withdrawal_never_retargets_an_identical_earlier_input(self):
+        for prompt in ("", "重复提问"):
+            with self.subTest(prompt=prompt):
+                _, root = self.make_root()
+                app = create_app(service=WebRunService(root))
+                url = "/api/users/alice/sessions/s1/withdraw-integration"
+                messages = []
+                for name in ("a.png", "b.png"):
+                    attachments = [] if prompt else [{"name": name, "scope": "file_upload", "relative_path": name}]
+                    messages.extend([{"role": "user", "content": prompt, "attachments": attachments},
+                                     {"role": "assistant", "content": "ok"}])
+                history = seed_history(root, "alice", "web", "s1", messages)
+                first, _, last, _ = history.cards
+                before = history.store.snapshot("web", "s1")
+                body = {"expected_integration_count": 2, "prompt": prompt}
+                self.assertEqual(self.request(app, "POST", url, json=body).status_code, 400)
+                older = {**body, "expected_integration_id": first.integration_id}
+                request = {**body, "expected_integration_id": last.integration_id}
+                for stale in (older, {**request, "expected_integration_count": 1}):
+                    self.assertEqual(self.request(app, "POST", url, json=stale).status_code, 409)
+                    self.assertEqual(history.store.snapshot("web", "s1"), before)
+                result = self.request(app, "POST", url, json=request)
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(result.json()["integration_id"], last.integration_id)
+                self.assertEqual(result.json()["integration_count"], 2)
+                after = history.store.snapshot("web", "s1")
+                self.assertEqual([card.integration_id for card in after.cards], [first.integration_id] * 2)
+                self.assertEqual(self.request(app, "POST", url, json=request).status_code, 409)
+                self.assertEqual(history.store.snapshot("web", "s1"), after)
+                self.assertEqual(len(history.cards), 4)
+                self.assertEqual(self.request(app, "POST", url, json=older).status_code, 200)
+
     def test_session_withdrawal_rejects_stale_or_active_requests(self):
         _, root = self.make_root()
         history = card_seed(root)
         before = history.store.snapshot("web", "s1")
         service = WebRunService(root)
         app = create_app(service=service)
-        body = {"expected_integration_count": 1, "prompt": "different"}
+        body = {"expected_integration_id": history.cards[0].integration_id,
+                "expected_integration_count": 1, "prompt": "different"}
         self.assertEqual(self.request(app, "POST", "/api/users/alice/sessions/s1/withdraw-integration", json=body).status_code, 409)
         service._active_runs["run_busy_undo"] = ActiveRun("run_busy_undo", "alice", "s1")
         body["prompt"] = "question"

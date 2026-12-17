@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Literal
 
 from message.plugin_contracts import MessagePluginConfig
-from run.modules.paths import module_path
+from run.modules import module_path
 from web.errors import InvalidRequestError
 
 

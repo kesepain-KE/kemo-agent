@@ -42,7 +42,7 @@ from web.constants import (
 from web.errors import InvalidRequestError, NotFoundError, WebServiceError
 from web.services._io import restore_tombstone
 from web.services._paths import _flat_files, _reject_tree_links, _visible_children
-from run.modules.paths import module_path
+from run.modules import module_path
 from web.services.module_workspace_actions import invoke_expand_action
 from web.services.module_panels import (
     load_module_panel,
