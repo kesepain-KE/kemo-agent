@@ -29,7 +29,7 @@ from run.extensions import (
 )
 from run.tools import ToolRegistry, discover_tools
 from run.infra import diagnostic_text
-from run.retry.policy import FailureView, raise_if_host_exception
+from run.retry import FailureView, raise_if_host_exception
 from cron.attempt import AttemptOutcome, AttemptReceipts
 from cron.history import record_attempt
 from cron.schedule import compute_next_run, is_due, next_retry_at, reconcile_user_edit, user_claim_time

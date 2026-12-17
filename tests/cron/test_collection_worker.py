@@ -55,22 +55,85 @@ def test_collector_write_cleans_temporary_after_replace_failure(tmp_path):
     assert json.loads(path.read_text("utf-8")) == {"state": "starting"}
 
 
-def test_cli_background_scheduler_also_separates_collection(tmp_path, monkeypatch):
+def test_cli_background_scheduler_also_separates_collection(tmp_path):
     import io
-    from types import SimpleNamespace
-    from unittest.mock import MagicMock
-    from run.infra import cli_interactive
+    import cli
 
-    monkeypatch.setattr(cli_interactive, "run_interactive", SimpleNamespace(), raising=False)
     with patch("cron.scheduler.CronScheduler") as scheduler, patch("cron.collector.CollectorSupervisor") as collector:
         scheduler.return_value.running = False
-        for command in ("/cron-start", "/cron-stop"):
-            cli_interactive._interactive_command(
-                command, root=tmp_path, user="a", source="cli", session_id="s", stdout=io.StringIO(),
-            )
+        scheduler.return_value.fully_stopped = True
+        selected = cli.run_interactive(
+            lambda _: pytest.fail("cron commands must not reach a model"), "a", "cli", "s", "text",
+            io.StringIO("/cron-start\n/cron-stop\n/exit\n"), io.StringIO(), root=tmp_path,
+        )
+        assert selected == "s"
+        scheduler.return_value.start.assert_called_once()
+        scheduler.return_value.stop.assert_called_once()
         assert scheduler.call_args.kwargs["excluded_system_actions"] == {"perception_update", "expand_update"}
         collector.return_value.start.assert_called_once()
         collector.return_value.stop.assert_called_once()
+
+
+@pytest.mark.parametrize("blocked", ["scan", "system", "user"])
+def test_cli_waits_for_all_scheduler_workers_before_confirming_stop(tmp_path, blocked):
+    import cli
+
+    entered, release = threading.Event(), threading.Event()
+    scheduler = CronScheduler(tmp_path, include_user_tasks=False, poll_interval=60)
+    scan_once, stop = scheduler._scan_once, scheduler.stop
+    controller = cli._InteractiveCron(tmp_path)
+    contender = SystemCronLease(tmp_path)
+
+    def block(*args):
+        entered.set()
+        assert release.wait(15)
+        return 0
+
+    def scan(*, include_system):
+        if blocked == "scan":
+            return block()
+        if blocked == "user":
+            return scheduler._dispatch_user_task("alice", {"task_id": "blocked"})
+        return scan_once(include_system=include_system)
+
+    with patch("cron.scheduler.CronScheduler", return_value=scheduler), \
+            patch("cron.collector.CollectorSupervisor") as collector, \
+            patch.object(scheduler, "_scan_once", side_effect=scan), \
+            patch.object(scheduler, "_scan_system_tasks", side_effect=block), \
+            patch.object(scheduler, "_execute_user_task", side_effect=block), \
+            patch.object(scheduler, "flush_persistence"):
+        try:
+            assert scheduler.fully_stopped
+            assert controller.start() == "调度器已启动。"
+            assert entered.wait(5)
+            assert controller.start() == "调度器已在运行。"
+            scanner = scheduler._thread
+            assert scanner is not None
+            with patch.object(scheduler, "stop", side_effect=lambda: stop(timeout=0)):
+                assert "仍在退出" in controller.stop()
+                if blocked != "scan":
+                    scanner.join(timeout=3)
+                    assert not scheduler.running
+                assert controller.active and not scheduler.fully_stopped
+                assert "仍在退出" in controller.stop()
+                assert "暂不能重启" in controller.start()
+                with pytest.raises(RuntimeError, match="仍在退出"):
+                    scheduler.start()
+                if blocked != "user":
+                    assert not contender.try_acquire()
+            release.set()
+            assert controller.stop() == "调度器已停止。"
+            assert scheduler.fully_stopped and not controller.active
+            assert contender.try_acquire()
+            contender.release()
+            collector.return_value.stop.assert_called_once_with()
+            assert controller.start() == "调度器已启动。"
+            assert controller.stop(exiting=True) == "调度器已停止。"
+            collector.return_value.detach.assert_called_once_with()
+        finally:
+            release.set()
+            contender.release()
+            stop()
 
 
 def test_host_excludes_collection_and_worker_never_dispatches_user_tasks(tmp_path):

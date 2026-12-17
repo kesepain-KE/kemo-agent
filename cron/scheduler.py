@@ -490,9 +490,13 @@ class CronScheduler:
     def start(self) -> None:
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
+                if self._stop_event.is_set():
+                    raise RuntimeError("上次调度扫描仍在退出，不能重启调度器")
                 return
             if self._system_worker is not None and self._system_worker.is_alive():
                 raise RuntimeError("上次系统维护仍在退出，不能重启调度器")
+            if self._user_executions:
+                raise RuntimeError("上次用户任务仍在退出，不能重启调度器")
             self._stop_event.clear()
             self._thread = threading.Thread(
                 target=self._run_loop,
@@ -533,6 +537,16 @@ class CronScheduler:
     def running(self) -> bool:
         with self._lock:
             return self._thread is not None and self._thread.is_alive()
+
+    @property
+    def fully_stopped(self) -> bool:
+        """Unlike running, include maintenance and user work draining after stop()."""
+        with self._lock:
+            return not (
+                self._thread is not None and self._thread.is_alive()
+                or self._system_worker is not None and self._system_worker.is_alive()
+                or self._user_executions
+            )
 
     def scan_once(self) -> int:
         """Run one foreground scan with temporary system-task leadership.

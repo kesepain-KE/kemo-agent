@@ -1,14 +1,12 @@
 """Interactive command dispatcher for the CLI facade."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-if TYPE_CHECKING:
-    from cli import _close_cli_session, run_interactive
-
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-def _interactive_command(
+
+def handle_interactive_command(
     prompt: str,
     *,
     root: Path,
@@ -16,6 +14,7 @@ def _interactive_command(
     source: str,
     session_id: str,
     stdout: Any,
+    close_session: Callable[[Path, str, str, str], None],
 ) -> tuple[bool, str]:
     from run.engine import compress_context, context_status
     from run.config import load_config
@@ -33,7 +32,7 @@ def _interactive_command(
         if find_record(root, user, source, new_session) is not None:
             print(f"会话 ID 已存在，请换一个名称：{new_session}", file=stdout)
             return True, session_id
-        _close_cli_session(root, user, source, session_id)
+        close_session(root, user, source, session_id)
         reserve_session(
             root, user, source, new_session,
             active_key=f"cli:{user}" if source == "cli" else None,
@@ -52,7 +51,7 @@ def _interactive_command(
             print(f"会话已经结束，只能查看历史，不能继续：{argument}", file=stdout)
             return True, session_id
         if argument != session_id:
-            _close_cli_session(root, user, source, session_id)
+            close_session(root, user, source, session_id)
             if source == "cli":
                 set_active(root, user, f"cli:{user}", argument, source=source)
         print(f"已切换会话：{argument}", file=stdout)
@@ -441,44 +440,4 @@ def _interactive_command(
         except Exception as exc:
             print(f"执行失败：{exc}", file=stdout)
         return True, session_id
-    if command == "/cron-start":
-        from cron.scheduler import CronScheduler
-        from cron.collector import COLLECTION_ACTIONS, CollectorSupervisor
-                # 使用模块级单例
-        if not hasattr(run_interactive, '_cron_scheduler'):
-            setattr(run_interactive, "_cron_scheduler", CronScheduler(
-                root, excluded_system_actions=COLLECTION_ACTIONS,
-            ))
-            setattr(run_interactive, "_collector_supervisor", CollectorSupervisor(root))
-        sched = getattr(run_interactive, "_cron_scheduler")
-        if sched.running:
-            print("调度器已在运行。", file=stdout)
-        else:
-            sched.start()
-            getattr(run_interactive, "_collector_supervisor").start()
-            print("调度器已启动。", file=stdout)
-        return True, session_id
-    if command == "/cron-stop":
-        if hasattr(run_interactive, '_cron_scheduler'):
-            sched = getattr(run_interactive, "_cron_scheduler")
-            sched.stop()
-            collector = getattr(run_interactive, "_collector_supervisor", None)
-            if collector is not None:
-                collector.stop()
-            print("调度器已停止。", file=stdout)
-        else:
-            print("调度器未运行。", file=stdout)
-        return True, session_id
-
     return False, session_id
-
-_IMPLEMENTATION = _interactive_command
-
-def configure(context: dict[str, Any]) -> None:
-    for name, value in context.items():
-        if name.startswith("__") or name == "_interactive_command":
-            continue
-        globals()[name] = value
-
-def invoke(*args: Any, **kwargs: Any) -> Any:
-    return _IMPLEMENTATION(*args, **kwargs)

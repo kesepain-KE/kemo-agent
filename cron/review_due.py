@@ -18,7 +18,7 @@ from run.memory import (
     utc_now,
     memory_upgrade_threshold,
 )
-from run.conversation import new_usage_total, record_provider_request, usage_from_dict
+from run.infra import new_usage_total, record_provider_request, usage_from_dict
 from run.memory import (
     WorkLedger,
     archive_expired,

@@ -120,10 +120,14 @@ class CollectorSupervisor:
         self._thread = threading.Thread(target=self._monitor, name="collector-supervisor", daemon=True)
         self._thread.start()
 
-    def stop(self, *, timeout: float = 10) -> None:
+    def detach(self, *, timeout: float = 10) -> None:
+        """Stop monitoring, without signalling the shared collector process."""
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=min(2, timeout))
+
+    def stop(self, *, timeout: float = 10) -> None:
+        self.detach(timeout=timeout)
         status = collector_status(self.root)
         if not status:
             return

@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "2.3.1"
+VERSION = "2.3.2"
 DEFAULT_SOURCE = "cli"
 DEFAULT_SESSION = "default"
 
@@ -362,11 +362,61 @@ def run_single(
         )
         return
     emit_response(invoke_handler(handler, request), output, stdout)
-def _interactive_command(*args: Any, **kwargs: Any):
-    from run.infra import cli_interactive as _interactive
-    _interactive.configure(globals())
-    return _interactive.invoke(*args, **kwargs)
 
+
+class _InteractiveCron:
+    """A CLI loop owns the workers it starts, not the module or another CLI."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.scheduler = None
+        self.collector = None
+        self.active = False
+
+    def start(self) -> str:
+        from cron.scheduler import CronScheduler
+        from cron.collector import COLLECTION_ACTIONS, CollectorSupervisor
+
+        if self.scheduler is None:
+            self.scheduler = CronScheduler(self.root, excluded_system_actions=COLLECTION_ACTIONS)
+        elif self.active and self.collector is not None:
+            if self.scheduler.running:
+                return "调度器已在运行。"
+            return "采集进程尚未确认停止，请再次执行 /cron-stop。"
+        elif not self.scheduler.fully_stopped:
+            return "调度器仍在退出，暂不能重启。请再次执行 /cron-stop 等待。"
+        self.scheduler.start()
+        self.active = True
+        self.collector = CollectorSupervisor(self.root)
+        try:
+            self.collector.start()
+        except (OSError, RuntimeError):
+            self.stop(exiting=True)
+            raise
+        return "调度器已启动。"
+
+    def stop(self, *, exiting: bool = False) -> str:
+        if not self.active or self.scheduler is None:
+            return "调度器未运行。"
+        try:
+            self.scheduler.stop()
+        finally:
+            if self.collector is not None:
+                if exiting:
+                    self.collector.detach()
+                else:
+                    self.collector.stop()
+                self.collector = None
+        self.active = not self.scheduler.fully_stopped
+        if self.active:
+            return "调度器仍在退出，请再次执行 /cron-stop 等待。"
+        return "调度器已停止。"
+
+
+def _interactive_command(*args: Any, **kwargs: Any):
+    from run.infra import handle_interactive_command
+
+    return handle_interactive_command(*args, close_session=_close_cli_session, **kwargs)
 
 
 def run_interactive(
@@ -418,38 +468,49 @@ def run_interactive(
         print("  /exit                退出")
         print("─" * 50)
 
-    while True:
-        try:
-            if getattr(stdin, "isatty", lambda: False)():
-                print("> ", end="", flush=True, file=stdout)
-            line = stdin.readline()
-        except KeyboardInterrupt:
-            print(file=stdout)
-            return session_id
-        if line == "":
-            return session_id
-        prompt = line.strip()
-        if not prompt:
-            continue
-        if prompt.lower() in {"/exit", "/quit"}:
-            return session_id
-        if prompt.startswith("/"):
-            handled, session_id = _interactive_command(
-                prompt, root=base, user=user, source=source,
-                session_id=session_id, stdout=stdout,
-            )
-            if handled:
+    cron = _InteractiveCron(base)
+    try:
+        while True:
+            try:
+                if getattr(stdin, "isatty", lambda: False)():
+                    print("> ", end="", flush=True, file=stdout)
+                line = stdin.readline()
+            except KeyboardInterrupt:
+                print(file=stdout)
+                return session_id
+            if line == "":
+                return session_id
+            prompt = line.strip()
+            if not prompt:
                 continue
-        try:
-            run_single(
-                handler, user, prompt, source, session_id, output, stdout,
-                stderr=error_stream, stream_handler=stream_handler,
-                show_reasoning=show_reasoning,
-            )
-        except KeyboardInterrupt:
-            print("本轮已取消。", file=stdout)
-        except Exception as exc:
-            print(f"错误：{exc}", file=error_stream)
+            if prompt.lower() in {"/exit", "/quit"}:
+                return session_id
+            command = prompt.partition(" ")[0].lower()
+            if command in ("/cron-start", "/cron-stop"):
+                try:
+                    print(cron.start() if command == "/cron-start" else cron.stop(), file=stdout)
+                except (OSError, RuntimeError) as exc:
+                    print(f"调度器操作失败：{exc}", file=error_stream)
+                continue
+            if prompt.startswith("/"):
+                handled, session_id = _interactive_command(
+                    prompt, root=base, user=user, source=source,
+                    session_id=session_id, stdout=stdout,
+                )
+                if handled:
+                    continue
+            try:
+                run_single(
+                    handler, user, prompt, source, session_id, output, stdout,
+                    stderr=error_stream, stream_handler=stream_handler,
+                    show_reasoning=show_reasoning,
+                )
+            except KeyboardInterrupt:
+                print("本轮已取消。", file=stdout)
+            except Exception as exc:
+                print(f"错误：{exc}", file=error_stream)
+    finally:
+        cron.stop(exiting=True)
 
 
 def main(
