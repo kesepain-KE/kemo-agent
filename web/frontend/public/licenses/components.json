@@ -6625,7 +6625,7 @@
     },
     {
       "name": "python-multipart",
-      "version": "0.0.34",
+      "version": "0.0.36",
       "license": "Apache-2.0",
       "license_expression_raw": "Apache-2.0",
       "license_choice": null,
@@ -6641,7 +6641,7 @@
       "review_reason": null,
       "id": "python-python-multipart",
       "license_text_file": "texts/python-python-multipart.txt",
-      "license_text_sha256": "sha256:dc4c8d01be9b77db59d2f31772b8b101348a0ce51115d64f2dac55f1787173dd",
+      "license_text_sha256": "sha256:57fa7387760c23c0958d7d0dc5e5c5dbd432b365dedf7f9807c4c167ef7fbdcd",
       "notice_text_file": null,
       "notice_text_sha256": null
     },
