@@ -84,6 +84,7 @@ export function KnowledgeView({ user, data }: { user: string; data: KnowledgeRes
   const { roots, entries, byId, children } = useMemo(() => inventory(data), [data])
   const [directoryId, setDirectory] = useState('')
   const [selected, select] = useState('')
+  const [reloadRevision, setReloadRevision] = useState(0)
   const [editor, setEditor] = useState<Editor>()
   const [expanded, expand] = useState(new Set<string>())
   const [marked, mark] = useState(new Set<string>())
@@ -268,7 +269,12 @@ export function KnowledgeView({ user, data }: { user: string; data: KnowledgeRes
   }
   const parts = directory?.relative_path.split('/').filter(Boolean) ?? []
   return <><PageHead title={tr('知识库')}><SearchBox placeholder={tr('按名称或路径搜索…')} value={query} update={q => { search(q); setFolder('') }} />
-    <button className="btn btn-outline" onClick={async () => { if (await canLeave()) { setEditor(undefined); void refreshPage() } }}><Icon name="refresh" small />{tr('重新读取')}</button>
+    <button className="btn btn-outline" onClick={async () => {
+      if (!await canLeave()) return
+      setEditor(undefined)
+      setReloadRevision(value => value + 1)
+      void refreshPage()
+    }}><Icon name="refresh" small />{tr('重新读取')}</button>
     <button className="btn btn-outline" onClick={() => void upload()}><Icon name="upload" small />{tr('导入文件')}</button>
     <button className="btn btn-primary" disabled={!roots.length} onClick={e => showMenu(e, directory || roots[0])}><Icon name="plus" small />{tr('新建')}</button></PageHead>
     <div className="knowledge-clipboard-status" role="status" hidden={!clipboard}>{clipboard && <><span>{tr(clipboard.action === 'copy' ? '待粘贴副本：{name}' : '待移动：{name}', {
@@ -295,7 +301,7 @@ export function KnowledgeView({ user, data }: { user: string; data: KnowledgeRes
             <button className="icon-btn" title={tr('更多操作')} aria-label={tr('操作 {name}', { name: entry.name })} onClick={e => showMenu(e,entry)}><Icon name="moreH" small /></button></div>)}
           {!folder && !rows.length && <Empty title={tr(query ? '没有匹配的知识文件' : '此文件夹为空')} icon="folder" />}</div></section>
       <Separator index={1} /><section className="knowledge-preview-panel" aria-label={tr('知识文件预览')}>
-        {file?.document ? <KnowledgeEditor key={selected} file={file} user={user} editor={editor} setEditor={setEditor} canLeave={canLeave} close={() => { select(''); setEditor(undefined) }} /> :
+        {file?.document ? <KnowledgeEditor key={`${selected}:${reloadRevision}`} file={file} user={user} editor={editor} setEditor={setEditor} canLeave={canLeave} close={() => { select(''); setEditor(undefined) }} /> :
           <Empty title={tr('选择知识文件')} desc="从目录中选择文件，在此预览或编辑。" icon="book" />}</section></div>
     {menu && renderMenu(menu.entry, menu.x, menu.y)}</>
 }

@@ -69,6 +69,7 @@ export function FilePreview({ file, user, area = 'file_upload', source, toolbar,
 
   useEffect(() => { if (!active) setExpanded(false) }, [active])
 
+  // 知识库等入口会在运行状态更新时重建文件对象，只有来源或文件版本变化才需要重读。
   useEffect(() => {
     const controller = new AbortController()
     let blobUrl = ''
@@ -110,7 +111,7 @@ export function FilePreview({ file, user, area = 'file_upload', source, toolbar,
       })().catch(cause => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : '预览失败') })
     }
     return () => { controller.abort(); if (blobUrl) URL.revokeObjectURL(blobUrl) }
-  }, [file, url, media, max, retry])
+  }, [url, file.relative_path, file.updated_at, file.size, media, max, retry])
 
   useEffect(() => {
     if (!expanded) return

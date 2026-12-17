@@ -27,10 +27,13 @@ function renderPage(files = documents, folders = directories) {
   })))
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   client.setQueryDefaults(['knowledge-editor'], { staleTime: 15_000 })
-  const context = { user: 'kesepain', sessionId: 's1', chatRunning: false } as ShellOutletContext
-  return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/knowledge']}>
-    <Routes><Route element={<Outlet context={context} />}><Route path="*" element={<ReferencePage />} /></Route></Routes>
-  </MemoryRouter></QueryClientProvider>)
+  const view = (chatRunning: boolean) => <QueryClientProvider client={client}><MemoryRouter initialEntries={['/knowledge']}>
+    <Routes><Route element={<Outlet context={{ user: 'kesepain', sessionId: 's1', chatRunning } as ShellOutletContext} />}>
+      <Route path="*" element={<ReferencePage />} />
+    </Route></Routes>
+  </MemoryRouter></QueryClientProvider>
+  const page = render(view(false))
+  return { ...page, updateRun: (running: boolean) => page.rerender(view(running)) }
 }
 async function openFolder() {
   fireEvent.click(await screen.findByRole('treeitem', { name: '用户' }))
@@ -357,6 +360,24 @@ describe('真实路径知识库', () => {
     fireEvent.click(screen.getByRole('button', { name: '预览' }))
     expect(await screen.findByRole('heading', { name: '未保存的新正文' })).toBeInTheDocument()
     expect(textReads).toHaveBeenCalledTimes(1)
+  })
+
+  it('运行状态更新不清空知识预览，显式重新读取即使元数据没变也刷新正文', async () => {
+    let reads = 0
+    server.use(http.get('/api/users/kesepain/knowledge/user/preview', () => HttpResponse.text(`# 正文版本 ${++reads}`)))
+    const page = renderPage()
+    await openFolder()
+    fireEvent.click(screen.getByRole('treeitem', { name: 'notes.md' }))
+    const heading = await screen.findByRole('heading', { name: '正文版本 1' })
+    for (const running of [true, true, true, false]) {
+      page.updateRun(running)
+      expect(heading).toBeInTheDocument()
+      expect(screen.queryByText('正在读取文件…')).not.toBeInTheDocument()
+    }
+    expect(reads).toBe(1)
+    fireEvent.click(screen.getByRole('button', { name: '重新读取' }))
+    expect(await screen.findByRole('heading', { name: '正文版本 2' })).toBeInTheDocument()
+    expect(reads).toBe(2)
   })
 
   it('同一文件重新进入编辑时读取最新正文，不复用上一次的编辑缓存', async () => {

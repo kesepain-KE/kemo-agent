@@ -50,6 +50,27 @@ describe('文件空间右侧及放大预览', () => {
     expect(button).toHaveFocus()
   })
 
+  it('读取中等价文件不打断请求，修改时间、大小或来源变化才重新读取', async () => {
+    let reads = 0
+    server.use(http.get('/api/users/kesepain/files/:area/preview', ({ params }) =>
+      HttpResponse.text(`# ${params.area} ${++reads}`)))
+    const view = (updated_at: number, size: number, area: 'file_upload' | 'download' = 'file_upload') =>
+      <FilePreview file={{ ...file('notes.md'), updated_at, size }} user="kesepain" area={area} onClose={() => {}} />
+    const { rerender } = render(view(1, 64))
+    const signal = vi.mocked(fetch).mock.calls[0][1]?.signal
+    rerender(view(1, 64))
+    expect(signal?.aborted).toBe(false)
+    await screen.findByRole('heading', { name: 'file_upload 1' })
+    rerender(view(2, 64))
+    expect(signal?.aborted).toBe(true)
+    await screen.findByRole('heading', { name: 'file_upload 2' })
+    rerender(view(2, 90))
+    await screen.findByRole('heading', { name: 'file_upload 3' })
+    rerender(view(2, 90, 'download'))
+    await screen.findByRole('heading', { name: 'download 4' })
+    expect(reads).toBe(4)
+  })
+
   it('JSON 格式化而普通文本保留换行；HTML 不执行', async () => {
     server.use(http.get('/api/tmp/preview', () => HttpResponse.text('{"first":1,"second":[2,3]}')))
     const { unmount } = render(<FilePreview file={file('data.json')} user="kesepain" area="tmp" onClose={() => {}} />)
@@ -74,10 +95,14 @@ describe('文件空间右侧及放大预览', () => {
         reads++
         return new HttpResponse('%PDF-1.7\npreview', { headers: { 'Content-Type': 'application/pdf' } })
       }))
-      const { unmount } = render(<FilePreview file={file('slides.pptx')} user="kesepain" area="file_upload" onClose={() => {}} />)
+      const view = () => <FilePreview file={file('slides.pptx')} user="kesepain" area="file_upload" onClose={() => {}} />
+      const { unmount, rerender } = render(view())
       expect(await screen.findByRole('document', { name: 'PDF 预览 slides.pptx' })).toHaveAttribute('data-url', 'blob:document-preview')
       fireEvent.click(screen.getByRole('button', { name: '放大预览' }))
       expect(await within(screen.getByRole('dialog')).findByRole('document', { name: 'PDF 预览 slides.pptx' })).toBeInTheDocument()
+      rerender(view())
+      expect(revoke).not.toHaveBeenCalled()
+      expect(create).toHaveBeenCalledTimes(1)
       expect(reads).toBe(1)
       unmount()
       expect(revoke).toHaveBeenCalledWith('blob:document-preview')
