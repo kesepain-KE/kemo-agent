@@ -1,13 +1,29 @@
-"""Offline directory enumeration for file-space search."""
+"""Path ordering and offline directory enumeration for file-space search."""
 from __future__ import annotations
 
 import os
 from pathlib import Path
 import platform
+import re
 import struct
 import subprocess
 
 from run.infra.process_utils import hidden_subprocess_kwargs
+
+
+_NUMBER_PART = re.compile(r"(\d+)")
+
+
+def natural_path_key(value: str | Path) -> tuple[tuple[int, object], ...]:
+    """Return a case-insensitive natural key for a complete relative path."""
+
+    rendered = value.as_posix() if isinstance(value, Path) else str(value).replace("\\", "/")
+    parts: list[tuple[int, object]] = []
+    for part in _NUMBER_PART.split(rendered.casefold()):
+        if not part:
+            continue
+        parts.append((0, int(part)) if part.isdigit() else (1, part))
+    return tuple(parts)
 
 
 class FileSearchError(RuntimeError):

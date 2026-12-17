@@ -6,7 +6,7 @@ import os
 import re
 from pathlib import Path
 from typing import Iterable
-from run.infra import cached_read_text
+from run.infra import cached_read_text, natural_path_key
 
 from run.config.markdown import scan_markdown_structure
 from run.config.prompt_models import SkillDescriptor
@@ -24,7 +24,6 @@ class PerceptionError(PromptSourceError):
     pass
 
 
-_NUMBER_PART = re.compile(r"(\d+)")
 _EXPAND_INJECTION_HEADING = re.compile(r"^##\s+注入层\s*$", re.MULTILINE)
 _EXPAND_OPERATION_HEADING = re.compile(r"^##\s+操作层\s*$", re.MULTILINE)
 
@@ -35,18 +34,6 @@ def _extract_expand_injection_layer(text: str) -> str:
         return ""
     operation = _EXPAND_OPERATION_HEADING.search(text, match.end())
     return text[match.end() : operation.start() if operation else len(text)].strip()
-
-
-def natural_path_key(value: str | Path) -> tuple[tuple[int, object], ...]:
-    """Return a case-insensitive natural key for a complete relative path."""
-
-    rendered = value.as_posix() if isinstance(value, Path) else str(value).replace("\\", "/")
-    parts: list[tuple[int, object]] = []
-    for part in _NUMBER_PART.split(rendered.casefold()):
-        if not part:
-            continue
-        parts.append((0, int(part)) if part.isdigit() else (1, part))
-    return tuple(parts)
 
 
 def relative_path(path: Path, root: Path) -> str:

@@ -1,4 +1,3 @@
-
 """kemo-agent 的配置加载。
 
 全局默认值与一个用户的覆盖值合并。  秘密值是
@@ -7,14 +6,28 @@
 from __future__ import annotations
 
 import copy
-import json
 import os
 import re
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
-import yaml
-from run.infra import cached_read_text, record_runtime_event
+
+from run.infra import record_runtime_event, natural_path_key as natural_path_key
+from run.config.parsing import (
+    ConfigError as ConfigError,
+    dotenv_values as dotenv_values,
+    load_kemo_yaml as load_kemo_yaml,
+    read_json_object as read_json_object,
+    read_yaml_object as read_yaml_object,
+)
+from run.config.merge import (
+    USER_ONLY_SECTIONS as USER_ONLY_SECTIONS,
+    cron_history_retention_days as cron_history_retention_days,
+    cron_session_idle_close_seconds as cron_session_idle_close_seconds,
+    deep_merge as deep_merge,
+    memory_prompt_injection as memory_prompt_injection,
+    merge_user_config as merge_user_config,
+)
 
 from provider.protocol.models import (
     normalize_kemo_reasoning_effort,
@@ -22,21 +35,6 @@ from provider.protocol.models import (
 )
 
 
-USER_ONLY_SECTIONS = frozenset(
-    {
-        "provider",
-        "agent_models",
-        "multimodal_models",
-        "multimodal_routing",
-        "knowledge",
-        "skills",
-        "expand",
-        "perception",
-        "plugins",
-        "web_ui",
-        "interactive_decisions",
-    }
-)
 MULTIMODAL_CAPABILITIES = frozenset(
     {
         "vision",
@@ -60,36 +58,6 @@ MAX_TOOL_ARGUMENT_RETRIES = 8
 PROVIDER_API_KEY_ENVS = frozenset({
     "KEMO_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY",
 })
-
-
-class ConfigError(RuntimeError):
-    """Configuration is missing or malformed."""
-
-
-class _ConfigYamlLoader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):  # pyright: ignore[reportGeneralTypeIssues]
-    def construct_mapping(self, node, deep=False):
-        self.flatten_mapping(node)
-        result = {}
-        for key_node, value_node in node.value:
-            key = self.construct_object(key_node, deep=deep)
-            if not isinstance(key, str) or key in result:
-                raise ConfigError("YAML 配置键必须是字符串且不能重复")
-            result[key] = self.construct_object(value_node, deep=deep)
-        return result
-
-
-def _parse_yaml_mapping(text: str, path: Path, *, allow_empty: bool = False) -> dict[str, Any]:
-    try:
-        value = yaml.load(text, Loader=_ConfigYamlLoader)
-    except yaml.YAMLError as exc:
-        mark = getattr(exc, "problem_mark", None)
-        location = f"第 {mark.line + 1} 行、第 {mark.column + 1} 列" if mark else "语法错误"
-        raise ConfigError(f"配置文件 YAML 无效：{path}（{location}）") from None
-    if value is None and allow_empty:
-        return {}
-    if not isinstance(value, dict):
-        raise ConfigError(f"配置文件根节点必须是映射：{path}")
-    return value
 
 
 def validate_provider_security(config: dict[str, Any]) -> None:
@@ -123,191 +91,11 @@ def validate_provider_security(config: dict[str, Any]) -> None:
         raise ConfigError("provider.base_url 必须是有效 HTTP 或 HTTPS 地址，不得含用户凭据")
 
 
-def cron_history_retention_days(config: dict[str, Any]) -> int:
-    """Global-only cleanup policy. Invalid values fail closed, never delete data."""
-    cron = config.get("cron", {})
-    if not isinstance(cron, dict):
-        raise ConfigError("cron 必须是对象")
-    value = cron.get("history_retention_days", 7)
-    if type(value) is not int or not 0 <= value <= 3650:
-        raise ConfigError("cron.history_retention_days 必须是 0 到 3650 的整数；0 表示永久保留")
-    return value
-
-
-def cron_session_idle_close_seconds(config: dict[str, Any]) -> int:
-    """Global-only idle-session fallback threshold."""
-    cron = config.get("cron", {})
-    if not isinstance(cron, dict):
-        raise ConfigError("cron 必须是对象")
-    value = cron.get("session_idle_close_seconds", 90 * 60)
-    if type(value) is not int or value < 3600:
-        raise ConfigError("cron.session_idle_close_seconds 必须是至少 3600 秒的整数")
-    return value
-
-
-def dotenv_values(
-    path: Path,
-    *,
-    max_bytes: int | None = None,
-    max_entries: int | None = None,
-    max_value_chars: int | None = None,
-    duplicate_policy: str = "last",
-    case_insensitive_names: bool = False,
-) -> dict[str, str]:
-    """Read simple ``KEY=VALUE`` entries without mutating the process.
-
-    Keeping parsing separate from installation lets isolated module processes
-    consume their own private ``.env`` without changing the Web process or a
-    concurrently running module's environment.
-    """
-
-    if duplicate_policy not in {"first", "last", "error"}:
-        raise ValueError("duplicate_policy 必须是 first、last 或 error")
-
-    try:
-        if max_bytes is None:
-            text = path.read_text("utf-8-sig")
-        else:
-            if max_bytes <= 0:
-                raise ValueError("max_bytes 必须大于 0")
-            with path.open("rb") as handle:
-                raw = handle.read(max_bytes + 1)
-            if len(raw) > max_bytes:
-                raise ConfigError(f"环境变量文件超过 {max_bytes} 字节上限：{path}")
-            text = raw.decode("utf-8-sig")
-    except FileNotFoundError:
-        return {}
-    except ConfigError:
-        raise
-    except (OSError, UnicodeError) as exc:
-        raise ConfigError(f"环境变量文件不可读：{path}（{exc}）") from exc
-
-    values: dict[str, str] = {}
-    stored_names: dict[str, str] = {}
-    for line_number, raw_line in enumerate(text.splitlines(), start=1):
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export "):
-            line = line[7:].lstrip()
-        name, separator, value = line.partition("=")
-        name = name.strip()
-        if not separator or not name or not name.replace("_", "a").isalnum() or name[0].isdigit():
-            raise ConfigError(f".env 第 {line_number} 行格式无效")
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in {'\"', "'"}:
-            value = value[1:-1]
-        if "\x00" in value:
-            raise ConfigError(f".env 第 {line_number} 行包含空字符")
-        if max_value_chars is not None and len(value) > max_value_chars:
-            raise ConfigError(
-                f".env 第 {line_number} 行的值超过 {max_value_chars} 字符上限"
-            )
-        identity = name.casefold() if case_insensitive_names else name
-        previous_name = stored_names.get(identity)
-        if previous_name is not None:
-            if duplicate_policy == "error":
-                raise ConfigError(f".env 第 {line_number} 行重复定义变量 {name}")
-            if duplicate_policy == "first":
-                continue
-            if previous_name != name:
-                values.pop(previous_name, None)
-        elif max_entries is not None and len(values) >= max_entries:
-            raise ConfigError(f".env 变量数量超过 {max_entries} 项上限")
-        stored_names[identity] = name
-        values[name] = value
-    return values
-
-
-def load_kemo_yaml(path: Path, *, override: bool = False) -> None:
-    """Load root environment settings from a YAML mapping."""
-    try:
-        text = path.read_text("utf-8-sig")
-    except FileNotFoundError:
-        return
-    except (OSError, UnicodeError) as exc:
-        raise ConfigError(f"kemo.yaml 无法读取：{path}") from exc
-    values = _parse_yaml_mapping(text, path, allow_empty=True)
-
-    normalized_names: set[str] = set()
-    environment: dict[str, str] = {}
-    for name, value in values.items():
-        if (
-            not isinstance(name, str)
-            or not name
-            or not name.replace("_", "a").isalnum()
-            or name[0].isdigit()
-        ):
-            raise ConfigError(f"kemo.yaml 包含无效环境变量名：{name!r}")
-        identity = name.casefold() if os.name == "nt" else name
-        if identity in normalized_names:
-            raise ConfigError(f"kemo.yaml 包含重复环境变量：{name}")
-        normalized_names.add(identity)
-        if value is None:
-            text = ""
-        elif isinstance(value, bool):
-            text = "true" if value else "false"
-        elif isinstance(value, (str, int, float)):
-            text = str(value)
-        else:
-            raise ConfigError(f"kemo.yaml 环境变量值必须是标量：{name}")
-        if "\x00" in text:
-            raise ConfigError(f"kemo.yaml 环境变量包含空字符：{name}")
-        environment[name] = text
-    for name, text in environment.items():
-        if override or name not in os.environ:
-            os.environ[name] = text
-
-
 def project_root() -> Path:
     # This module lives at ``run/config/__init__.py``.  The project root is
     # therefore two directory levels above ``run``; using ``parents[1]``
     # would incorrectly return ``run/`` and hide version/config/user data.
     return Path(__file__).resolve().parents[2]
-
-
-def read_json_object(path: Path, *, allow_empty: bool = False) -> dict[str, Any]:
-    try:
-        text = cached_read_text(path, "utf-8")
-    except FileNotFoundError:
-        if allow_empty:
-            return {}
-        raise ConfigError(f"配置文件不存在：{path}") from None
-    if not text.strip():
-        if allow_empty:
-            return {}
-        raise ConfigError(f"配置文件为空：{path}")
-    try:
-        value = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise ConfigError(f"配置文件 JSON 无效：{path}（{exc}）") from exc
-    if not isinstance(value, dict):
-        raise ConfigError(f"配置文件根节点必须是对象：{path}")
-    return value
-
-
-def read_yaml_object(path: Path, *, allow_empty: bool = False) -> dict[str, Any]:
-    try:
-        text = cached_read_text(path, "utf-8")
-    except FileNotFoundError:
-        if allow_empty:
-            return {}
-        raise ConfigError(f"配置文件不存在：{path}") from None
-    if not text.strip():
-        if allow_empty:
-            return {}
-        raise ConfigError(f"配置文件为空：{path}")
-    return _parse_yaml_mapping(text, path, allow_empty=allow_empty)
-
-
-def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
-    result = copy.deepcopy(base)
-    for key, value in override.items():
-        if isinstance(value, dict) and isinstance(result.get(key), dict):
-            result[key] = deep_merge(result[key], value)
-        else:
-            result[key] = copy.deepcopy(value)
-    return result
 
 
 def tool_argument_retry_limit(config: dict[str, Any]) -> int:
@@ -327,67 +115,6 @@ def memory_review_times(config: dict[str, Any]) -> list[str]:
     if not times or any(not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", part) for part in times):
         raise ConfigError("agents.daily_memory_review_time 必须是逗号分隔的有效 HH:MM 时间")
     return sorted(set(times))
-
-
-def memory_prompt_injection(
-    config: dict[str, Any], *, kind: Literal["tiered", "important"] | None = None,
-) -> bool:
-    memory = config.get("memory") or {}
-    if not isinstance(memory, dict):
-        raise ConfigError("memory 必须是对象")
-    field = "prompt_injection" if kind is None else f"{kind}_prompt_injection"
-    value = memory.get(field, True)
-    if not isinstance(value, bool):
-        raise ConfigError(f"memory.{field} 必须是布尔值")
-    return value if kind is None else memory_prompt_injection(config) and value
-
-
-def merge_user_config(
-    global_config: dict[str, Any], user_config: dict[str, Any]
-) -> dict[str, Any]:
-    """Merge framework defaults with one user's private runtime choices.
-
-    Provider routing and main-agent source selection are user-owned.  Keeping
-    those sections out of the global merge prevents a stale global file from
-    silently becoming a credential/model or data-scope fallback.
-    """
-
-    global_defaults = {
-        key: value
-        for key, value in global_config.items()
-        if key not in USER_ONLY_SECTIONS
-    }
-    if isinstance(plan_defaults := global_defaults.get("task_plan"), dict):
-        global_defaults["task_plan"] = {key: value for key, value in plan_defaults.items()
-                                        if key != "auto_accept_on_timeout"}
-    user_media = user_config.get("media_assets")
-    if isinstance(user_media, dict) and "local_path_roots" in user_media:
-        raise ConfigError("media_assets.local_path_roots 仅支持全局配置")
-    merged = deep_merge(global_defaults, user_config)
-    # Retired host policies do not affect user-owned Provider routes.
-    merged.pop("provider_security", None)
-    memory = merged.get("memory")
-    if memory is None:
-        memory = merged["memory"] = {}
-    if not isinstance(memory, dict):
-        raise ConfigError("memory 必须是对象")
-    memory["prompt_injection"] = memory_prompt_injection(global_config)
-    # Category switches belong to the user; global copies never become defaults.
-    for kind in ("tiered", "important"):
-        field = f"{kind}_prompt_injection"
-        memory[field] = (user_config.get("memory") or {}).get(field, True)
-        memory_prompt_injection(merged, kind=kind)
-    retention_days = cron_history_retention_days(global_config)
-    idle_close_seconds = cron_session_idle_close_seconds(global_config)
-    if isinstance(merged.get("cron", {}), dict):
-        merged.setdefault("cron", {})["history_retention_days"] = retention_days
-        merged.setdefault("cron", {})["session_idle_close_seconds"] = idle_close_seconds
-    for section in USER_ONLY_SECTIONS:
-        if section in user_config:
-            merged[section] = copy.deepcopy(user_config[section])
-        else:
-            merged.pop(section, None)
-    return merged
 
 
 def validate_cardstream_settings(config: dict[str, Any]) -> None:
@@ -666,23 +393,69 @@ def resolve_capability_model(config: dict[str, Any], capability: str) -> str:
     return default_model
 
 
-_DOMAIN_MODULES = (
-    "web_ui",
-    "user_skeleton",
-    "source_policy",
-    "users",
-    "prompt_source_helpers",
-    "prompt_sources",
-    "markdown",
-    "prompt",
-)
+_LAZY_EXPORTS = {
+    "DEFAULT_WEB_BACKGROUND": "web_ui",
+    "DEFAULT_WEB_LANGUAGE": "web_ui",
+    "WEB_LANGUAGES": "web_ui",
+    "web_background": "web_ui",
+    "web_language": "web_ui",
+    "OPTIONAL_USER_FILES": "user_skeleton",
+    "REQUIRED_USER_DIRS": "user_skeleton",
+    "RUNTIME_GENERATED_DIRS": "user_skeleton",
+    "SOUND_FILE_PREFIXES": "user_skeleton",
+    "TEMPLATE_BACKGROUND_FILE": "user_skeleton",
+    "TEMPLATE_ONLY_EMPTY_DIRS": "user_skeleton",
+    "_contains_reparse_point": "user_skeleton",
+    "ensure_user_skeleton": "user_skeleton",
+    "inspect_user_skeleton": "user_skeleton",
+    "MainAgentSourcePolicy": "source_policy",
+    "NameFilter": "source_policy",
+    "PLUGIN_PERMISSIONS": "source_policy",
+    "UserDataError": "users",
+    "ensure_user": "users",
+    "list_users": "users",
+    "user_dir": "users",
+    "user_template_dir": "users",
+    "validate_user_name": "users",
+    "write_json_if_empty": "users",
+    "IGNORED_RUNTIME_DIRECTORY_NAMES": "prompt_source_helpers",
+    "PerceptionError": "prompt_source_helpers",
+    "PromptRegistrationError": "prompt_source_helpers",
+    "PromptSourceError": "prompt_source_helpers",
+    "SkillDescriptor": "prompt_source_helpers",
+    "iter_files": "prompt_source_helpers",
+    "parse_skill_descriptor": "prompt_source_helpers",
+    "read_optional_text": "prompt_source_helpers",
+    "read_required_text": "prompt_source_helpers",
+    "relative_path": "prompt_source_helpers",
+    "truncate_chars": "prompt_source_helpers",
+    "PromptSourceRegistry": "prompt_sources",
+    "load_prompt_source_registry": "prompt_sources",
+    "read_dynamic_tail": "prompt_sources",
+    "MarkdownFence": "markdown",
+    "MarkdownHeading": "markdown",
+    "MarkdownStructure": "markdown",
+    "scan_markdown_structure": "markdown",
+    "DEFAULT_CHAR_LIMITS": "prompt",
+    "DEFAULT_IMPORTANT_MEMORY_MAX_CHARS": "prompt",
+    "DEFAULT_TEMPORARY_MEMORY_LIMITS": "prompt",
+    "INJECTION_MODE": "prompt",
+    "PROMPT_SECTION_ORDER": "prompt",
+    "PromptBundle": "prompt",
+    "PromptConfigError": "prompt",
+    "PromptSection": "prompt",
+    "PromptSettings": "prompt",
+    "build_prompt_bundle": "prompt",
+    "build_system_prompt": "prompt",
+    "parse_prompt_settings": "prompt",
+    "refresh_memory_prompt_bundle": "prompt",
+}
 
 
 def __getattr__(name: str) -> Any:
     from importlib import import_module
 
-    for module_name in _DOMAIN_MODULES:
-        module = import_module(f"run.config.{module_name}")
-        if hasattr(module, name):
-            return getattr(module, name)
-    raise AttributeError(name)
+    module = _LAZY_EXPORTS.get(name)
+    if module is None:
+        raise AttributeError(name)
+    return getattr(import_module(f"run.config.{module}"), name)

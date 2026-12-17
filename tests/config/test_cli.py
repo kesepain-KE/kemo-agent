@@ -6,7 +6,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import cli
 from events import RunEvent
@@ -144,6 +144,68 @@ class CLITests(unittest.TestCase):
         self.assertIn("当前会话暂无历史", value)
         self.assertIn("已切换会话：beta", value)
         self.assertIn("session=beta", value)
+
+    def test_interactive_cron_is_owned_by_each_loop_and_closed_on_exit(self) -> None:
+        roots = [Path(self.make_root("kesepain").name) for _ in range(2)]
+        outputs = [io.StringIO(), io.StringIO()]
+
+        def inner(_):
+            cli.run_interactive(lambda _: "ok", "kesepain", "cli", "inner", "text",
+                                io.StringIO("/cron-start\n/cron-stop\n/exit\n"), outputs[1], root=roots[1])
+            return "ok"
+
+        workers = [Mock(running=False, fully_stopped=True), Mock(running=False, fully_stopped=True)]
+        with patch("cron.scheduler.CronScheduler", side_effect=workers) as scheduler, \
+                patch("cron.collector.CollectorSupervisor") as collectors:
+            cli.run_interactive(inner, "kesepain", "cli", "outer", "text",
+                                io.StringIO("/cron-start\ncall inner\n/exit\n"), outputs[0], root=roots[0])
+            self.assertEqual([call.args[0] for call in scheduler.call_args_list], roots)
+            self.assertEqual([call.args[0] for call in collectors.call_args_list], roots)
+            collectors.return_value.stop.assert_called_once_with()
+            collectors.return_value.detach.assert_called_once_with()
+        for worker in workers:
+            worker.stop.assert_called_once_with()
+        self.assertFalse(hasattr(cli.run_interactive, "_cron_scheduler"))
+
+    def test_cron_command_failure_keeps_the_interactive_loop_available(self) -> None:
+        root = Path(self.make_root("kesepain").name)
+        output, errors = io.StringIO(), io.StringIO()
+        with patch("cron.scheduler.CronScheduler") as scheduler, patch("cron.collector.CollectorSupervisor") as collector:
+            scheduler.return_value.start.side_effect = [RuntimeError("仍在退出"), None]
+            scheduler.return_value.running = False
+            scheduler.return_value.fully_stopped = True
+            collector.return_value.stop.side_effect = [TimeoutError("采集进程尚未完成退出"), None]
+            cli.run_interactive(lambda _: "交互仍可用", "kesepain", "cli", "s", "text",
+                                io.StringIO("/cron-start\n/cron-start\n/cron-stop\n/cron-start\n/cron-stop\n继续\n/exit\n"),
+                                output, stderr=errors, root=root)
+        self.assertIn("仍在退出", errors.getvalue())
+        self.assertIn("采集进程尚未完成退出", errors.getvalue())
+        self.assertIn("采集进程尚未确认停止", output.getvalue())
+        self.assertIn("交互仍可用", output.getvalue())
+        self.assertEqual(output.getvalue().count("调度器已停止。"), 1)
+        self.assertEqual(scheduler.return_value.start.call_count, 2)
+        self.assertEqual(collector.return_value.stop.call_count, 2)
+        collector.return_value.detach.assert_not_called()
+
+    def test_detach_does_not_stop_a_shared_collector(self) -> None:
+        from cron.collector import CollectorSupervisor
+
+        supervisor = CollectorSupervisor(Path(self.make_root("kesepain").name))
+        with patch("cron.collector.collector_status") as status, patch("cron.collector._write") as write:
+            supervisor.detach()
+            status.assert_not_called()
+            write.assert_not_called()
+
+    def test_command_close_callbacks_are_explicit_and_not_retained(self) -> None:
+        from run.infra import handle_interactive_command
+        for label in ("first", "second"):
+            root = Path(self.make_root("kesepain").name)
+            close = Mock()
+            self.assertEqual(handle_interactive_command(
+                "/new next", root=root, user="kesepain", source="cli", session_id=label,
+                stdout=io.StringIO(), close_session=close,
+            ), (True, "next"))
+            close.assert_called_once_with(root, "kesepain", "cli", label)
 
     def test_interactive_memory_commands(self) -> None:
         root = Path(self.make_root("kesepain").name)

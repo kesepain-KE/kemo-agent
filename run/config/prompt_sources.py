@@ -18,13 +18,13 @@ from run.config.prompt_source_helpers import (
     PromptSourceError,
     _extract_expand_injection_layer,
     iter_files,
-    natural_path_key,
     parse_skill_descriptor,
     read_optional_text,
     read_required_text,
     relative_path,
     truncate_chars,
 )
+from run.infra import natural_path_key
 from run.modules import Collected, Located, ModuleError, ModuleSpec, ModuleSpecError, Piece, collect, locate_modules, read_manifest
 
 _logger = logging.getLogger(__name__)
