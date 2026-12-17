@@ -149,7 +149,8 @@ def test_web_history_navigation_includes_all_formal_inputs_without_deduplicating
         integration.request_finished(accepted_seq=store.snapshot("web", "s1").last_seq)
         integration.finish("completed", final_payload={"text": "完成"})
     withdraw_last_integration(root, "alice", "web", "s1",
-                              expected_integration_count=5, expected_prompt="撤回的问题")
+                              expected_integration_id="withdrawn", expected_integration_count=5,
+                              expected_prompt="撤回的问题")
     page = WebRunService(root).history("alice", "s1", limit=1)
     assert len(page["cards"]) == 1
     messages = page["user_messages"]
@@ -318,6 +319,7 @@ def test_withdraw_only_changes_view_and_is_not_repeatable(root):
     store, _ = completed(root)
     before = store.raw_page("web", "s1")
     withdraw_last_integration(root, "alice", "web", "s1", expected_integration_count=1,
+                              expected_integration_id=before[0].integration_id,
                               expected_prompt=before[0].raw_payload["text"])
     assert store.snapshot("web", "s1").history_tokens == 0
     after = store.raw_page("web", "s1")
@@ -329,6 +331,7 @@ def test_withdraw_only_changes_view_and_is_not_repeatable(root):
                for card, original in zip(after, before))
     with pytest.raises(CardConflictError, match="已经撤回"):
         withdraw_last_integration(root, "alice", "web", "s1", expected_integration_count=1,
+                                  expected_integration_id=before[0].integration_id,
                                   expected_prompt=before[0].raw_payload["text"])
 
 
@@ -343,9 +346,11 @@ def test_withdraw_skips_already_withdrawn_integrations_and_preserves_raw(root):
     before = store.raw_page("web", "s1")
 
     latest = withdraw_last_integration(
-        root, "alice", "web", "s1", expected_integration_count=2, expected_prompt="第二轮问题")
+        root, "alice", "web", "s1", expected_integration_id="i_second",
+        expected_integration_count=2, expected_prompt="第二轮问题")
     previous = withdraw_last_integration(
-        root, "alice", "web", "s1", expected_integration_count=2, expected_prompt="第一轮问题")
+        root, "alice", "web", "s1", expected_integration_id="i_s1",
+        expected_integration_count=2, expected_prompt="第一轮问题")
 
     assert latest["integration_id"] == "i_second"
     assert previous["integration_id"] == "i_s1"
@@ -355,7 +360,8 @@ def test_withdraw_skips_already_withdrawn_integrations_and_preserves_raw(root):
         (card.card_id, card.seq, card.raw_payload_json) for card in before]
     with pytest.raises(CardConflictError, match="已经撤回"):
         withdraw_last_integration(
-            root, "alice", "web", "s1", expected_integration_count=2, expected_prompt="第一轮问题")
+            root, "alice", "web", "s1", expected_integration_id="i_s1",
+            expected_integration_count=2, expected_prompt="第一轮问题")
 
 
 @pytest.mark.parametrize("has_older_round", [False, True])
@@ -374,6 +380,7 @@ def test_withdraw_rejects_only_the_target_round_absorbed_by_a_summary(root, has_
     with pytest.raises(CardConflictError, match="该轮内容已合并进压缩摘要"):
         withdraw_last_integration(
             root, "alice", "web", "s1",
+            expected_integration_id=raw_before[-1].integration_id,
             expected_integration_count=2 if has_older_round else 1, expected_prompt=prompt)
 
     assert store.snapshot("web", "s1") == before

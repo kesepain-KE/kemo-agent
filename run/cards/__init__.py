@@ -17,6 +17,7 @@ from run.cards.compaction import CompactionResult, compact, select_batch
 from run.cards.summarize import ProviderSummarizer, SummaryCandidate
 from run.cards.barrier import PreparedCardRequest, compression_history_budget, compression_threshold, prepare_request
 from run.cards.execution import IntegrationStore
+from run.cards.message_receipts import MessageReceipts
 from run.cards.native_replay import (
     append_native_batch, load_native_checkpoint, load_agent_replay, save_agent_replay, switch_unstarted_native,
 )
@@ -34,7 +35,7 @@ __all__ = [
     "DynamicTail", "RequestSnapshot", "protocol_items", "CompactionResult",
     "compact", "select_batch", "ProviderSummarizer", "SummaryCandidate",
     "PreparedCardRequest", "compression_history_budget", "compression_threshold", "prepare_request",
-    "IntegrationStore",
+    "IntegrationStore", "MessageReceipts",
     "append_native_batch", "load_native_checkpoint", "load_agent_replay", "save_agent_replay", "switch_unstarted_native",
     "card_connection",
     "card_read_connection",
