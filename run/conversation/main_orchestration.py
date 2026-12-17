@@ -55,6 +55,7 @@ from run.tools import (
     tool_call_signature,
     validate_tool_call_batch,
 )
+from run.conversation.batch_policy import batch_admission
 from run.conversation.guidance import GuidanceInput, GuidanceMailbox, next_order, normalize_guidance
 from run.conversation.guidance_runtime import (
     InterruptGuidance, advance_queued_guidance, guidance_failure_details, prepare_guidance,
@@ -514,25 +515,14 @@ class _Conversation:
         for call, plan_generation in task_plan_creation_batch(calls, record=self.tool_runtime.record):
             if self.cancel_event.is_set():
                 raise RetryCancelled("用户停止了当前整合")
-            action = call.arguments.get("action")
-            if call.name == "todo" and action in {"apply", "end"}:
-                if todo_changed or (action == "end" and len(calls) != 1):
-                    self.tool_runtime.record(call, {
-                        "ok": False, "execution": {"executed": False},
-                        "error": {"code": "todo_batch_limit",
-                                  "message": "每次响应最多执行一次 Todo apply；Todo end 必须单独调用"},
-                    }, status="not_executed")
-                    continue
-                todo_changed = True
-            if call.name == "task_time" and isinstance(action, str) and (
-                action in batch_time_writes
-                or (action in self.time_plan_calls and action not in self.ready_time_writes)
-            ):
+            todo_changed, rejection = batch_admission(
+                call.name, call.arguments.get("action"), batch_size=len(calls),
+                todo_changed=todo_changed, batch_time_writes=batch_time_writes,
+                time_plan_calls=self.time_plan_calls, ready_time_writes=self.ready_time_writes,
+            )
+            if rejection is not None:
                 self.tool_runtime.record(call, {
-                    "ok": False, "execution": {"executed": False},
-                    "error": {"code": "time_plan_required",
-                              "message": "未取得本轮 time_plan 的有效草案，本次未写入。"
-                                         "等框架交付结果后再生成写入调用；失败或跳过时不要猜测时间。"},
+                    "ok": False, "execution": {"executed": False}, "error": rejection,
                 }, status="not_executed")
                 continue
             explicitly_async = not plan_generation and _call_is_explicitly_async(call)
