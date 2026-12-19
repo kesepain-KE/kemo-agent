@@ -562,7 +562,7 @@ class TaskLedger:
         snapshot = task.snapshot()
         error = snapshot.get("error") or {}
         live = snapshot["status"] in {"queued", "running", "timed_out_running"} or error.get("process_terminated") is False
-        actual = ("cancelling" if error.get("user_cancel_requested") and live
+        actual = ("cancelling" if (error.get("user_cancel_requested") or error.get("parent_status")) and live
                   else snapshot["status"])
         result = snapshot.get("result")
         # Raw runner metadata contains tool traces and reasoning. Persist only

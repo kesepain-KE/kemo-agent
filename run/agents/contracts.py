@@ -529,7 +529,7 @@ def _finite_json_float(text: str) -> float:
     return value
 
 
-def _parse_json_object(text: str) -> dict[str, Any]:
+def _parse_json_object(text: str, *, wrap_items: bool = False) -> dict[str, Any]:
     cleaned = text.strip()
     decoder = json.JSONDecoder(parse_float=_finite_json_float, parse_constant=_finite_json_float)
     try:
@@ -569,6 +569,8 @@ def _parse_json_object(text: str) -> dict[str, Any]:
             else:
                 if tail_end == len(tail) or tail[tail_end].isspace():
                     raise AgentOutputError("子代理最终输出包含多个 JSON 值")
+    if wrap_items and isinstance(value, list) and value and all(isinstance(item, dict) for item in value):
+        return {"items": value}
     if not isinstance(value, dict):
         raise AgentOutputError("子代理输出必须是 JSON 对象")
     return value

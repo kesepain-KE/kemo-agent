@@ -499,6 +499,7 @@ class AgentScheduler:
         *,
         source: str = "",
         session_id: str = "",
+        parent_status: str | None = None,
     ) -> bool:
         with self._lock:
             task = self._tasks.get(task_id)
@@ -517,18 +518,14 @@ class AgentScheduler:
                 return False
             task.cancel_event.set()
             self._last_activity = time.monotonic()
+            cause = ({"parent_status": parent_status} if parent_status and not detail.get("user_cancel_requested")
+                     else {"user_cancel_requested": True})
             if task.status != "queued":
-                detail = dict(detail)
-                detail["cancel_requested"] = True
-                detail["user_cancel_requested"] = True
+                detail = {**detail, **cause, "cancel_requested": True}
                 detail.setdefault("message", "已请求中断，尚未确认底层执行退出")
                 task.error = detail
             if still_running:
-                detail = dict(detail)
-                detail["cancel_requested"] = True
                 detail["process_terminated"] = False
-                detail["user_cancel_requested"] = True
-                task.error = detail
                 self._emit(task, "cancel_requested")
                 return True
             if task.status == "queued":
@@ -538,7 +535,7 @@ class AgentScheduler:
                     "message": "任务在排队时取消",
                     "exception_type": "AgentCancelledError",
                     "cancel_requested": True,
-                    "user_cancel_requested": True,
+                    **cause,
                     "process_terminated": True,
                 }
                 task.done_event.set()
@@ -725,6 +722,9 @@ class AgentScheduler:
                 task.result = getattr(exc, "partial_result", None)
                 if previous_detail.get("user_cancel_requested"):
                     task.error["user_cancel_requested"] = True
+                elif previous_detail.get("parent_status"):
+                    task.error["parent_status"] = previous_detail["parent_status"]
+                    task.error["message"] = "主任务结束，框架已请求停止子任务"
                 if isinstance(exc, (AgentTimeoutError, AgentToolLimitError)):
                     task.result = exc.partial_result
                     task.resumable = bool(

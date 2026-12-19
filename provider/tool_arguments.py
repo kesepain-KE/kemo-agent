@@ -259,25 +259,84 @@ def parse_tool_arguments(value: Any = MISSING) -> ParsedToolArguments:
     return ParsedToolArguments(parsed, raw, None)
 
 
-def normalize_shell_timeout(call: Any, schema: Mapping[str, Any]) -> None:
-    """Accept canonical decimal seconds only for the declared Shell integer field."""
-    if call.name != "shell" or getattr(call, "parse_error", None) is not None:
+def matches_tool_type(value: Any, expected: Any) -> bool:
+    expected_types = expected if isinstance(expected, list) else [expected]
+    for item in expected_types:
+        if item == "object" and isinstance(value, dict):
+            return True
+        if item == "array" and isinstance(value, list):
+            return True
+        if item == "string" and isinstance(value, str):
+            return True
+        if item == "integer" and isinstance(value, int) and not isinstance(value, bool):
+            return True
+        if item == "number" and isinstance(value, (int, float)) and not isinstance(value, bool):
+            return True
+        if item == "boolean" and isinstance(value, bool):
+            return True
+        if item == "null" and value is None:
+            return True
+    return expected is None
+
+
+def _control_value(name: str, field: str, value: str, rule: Mapping[str, Any], status: bool) -> Any:
+    """Only normalize unambiguous controls, never text, IDs or permission switches."""
+    expected = rule.get("type")
+    types = expected if isinstance(expected, list) else [expected]
+    if not types or any(t not in ("integer", "number", "null") for t in types):
+        if (field == "wait" and status and expected == "boolean"
+                and value in ("true", "false")):
+            return value == "true"
+        return value
+    if field == "timeout":
+        if name != "shell" and not status:
+            return value
+        if not (value.isascii() and value.isdecimal() and not value.startswith("0")
+                and len(value) <= 5 and int(value) <= (60 if status else 86400)):
+            return value
+    elif field not in ("limit", "offset", "page", "page_size", "max_bytes", "max_chars"):
+        return value
+    # JSON decimal notation only. No units, sign, whitespace, leading zeros or exponent.
+    if not value or len(value) > 15 or not value.isascii() or not value.replace(".", "", 1).isdecimal():
+        return value
+    try:
+        number = json.loads(value)
+    except ValueError:
+        return value
+    if not matches_tool_type(number, expected):
+        return value
+    return number
+
+
+def normalize_tool_arguments(call: Any, schema: Mapping[str, Any]) -> None:
+    """Repair declared controls before validation; the original wire JSON stays intact."""
+    if getattr(call, "parse_error", None) is not None or not isinstance(call.arguments, dict):
         return
     properties = schema.get("properties")
-    rule = properties.get("timeout") if isinstance(properties, dict) else None
-    if not isinstance(rule, dict) or rule.get("type") != "integer" or not isinstance(call.arguments, dict):
+    if not isinstance(properties, dict):
         return
-    value = call.arguments.get("timeout")
-    if not (isinstance(value, str) and 1 <= len(value) <= 5 and value.isascii()
-            and value.isdecimal() and not value.startswith("0") and int(value) <= 86400):
+    status = call.name in ("subagent_dispatch", "shell") and call.arguments.get("action") == "status"
+    changes = {}
+    for field, value in call.arguments.items():
+        rule = properties.get(field)
+        if not isinstance(value, str) or not isinstance(rule, dict):
+            continue
+        fixed = _control_value(call.name, field, value, rule, status)
+        if not isinstance(fixed, str):
+            changes[field] = fixed
+    if not changes:
         return
-    # Never repair malformed or inconsistent JSON, nor change switches or command text.
     raw = getattr(call, "arguments_raw", None)
     if raw is not None:
         parsed = parse_tool_arguments(raw)
         if parsed.parse_error or parsed.arguments != call.arguments:
             return
-    call.arguments = {**call.arguments, "timeout": int(value)}
+    call.arguments = {**call.arguments, **changes}
+
+
+def is_subagent_status(call: Any) -> bool:
+    return (call.name == "subagent_dispatch" and isinstance(call.arguments, dict)
+            and call.arguments.get("action") == "status" and not getattr(call, "parse_error", None))
 
 
 __all__ = [
@@ -285,5 +344,7 @@ __all__ = [
     "ParsedToolArguments",
     "bounded_json_length",
     "parse_tool_arguments",
-    "normalize_shell_timeout",
+    "normalize_tool_arguments",
+    "matches_tool_type",
+    "is_subagent_status",
 ]

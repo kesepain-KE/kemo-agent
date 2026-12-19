@@ -25,7 +25,7 @@ def watch_detached_completion(scheduler, task, future: Any, continuation=None):
                 user_cancel_requested = bool(
                     previous.get("user_cancel_requested")
                 )
-                if task.status == "cancelled" or user_cancel_requested:
+                if task.status == "cancelled" or user_cancel_requested or previous.get("parent_status"):
                     task.status = "cancelled"
                 elif task.status == "timed_out_running":
                     task.status = "timed_out"
@@ -42,6 +42,9 @@ def watch_detached_completion(scheduler, task, future: Any, continuation=None):
                 )
                 if user_cancel_requested:
                     detail["user_cancel_requested"] = True
+                elif previous.get("parent_status"):
+                    detail["parent_status"] = previous["parent_status"]
+                    detail["message"] = "主任务结束，框架已请求停止子任务"
                 if task.status == "cancelled":
                     detail["stop_reason"] = "cancelled"
                 task.error = detail
@@ -57,7 +60,8 @@ def watch_detached_completion(scheduler, task, future: Any, continuation=None):
         with scheduler._lock:
             if scheduler._tasks.get(task.id) is not task:
                 return
-            if (task.error or {}).get("user_cancel_requested") or task.status == "cancelled":
+            if ((task.error or {}).get("user_cancel_requested") or (task.error or {}).get("parent_status")
+                    or task.status == "cancelled"):
                 task.result = result
                 task.resumable = False
                 task.status = "cancelled"

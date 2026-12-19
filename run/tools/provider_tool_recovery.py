@@ -14,7 +14,7 @@ from provider.protocol.diagnostics import (
     safe_provider_message,
 )
 from provider.protocol.models import KemoResponse, ToolCallItem
-from provider.tool_arguments import bounded_json_length, normalize_shell_timeout
+from provider.tool_arguments import bounded_json_length, normalize_tool_arguments
 
 
 INVALID_TOOL_ARGUMENTS_STOP_REASON = "invalid_tool_arguments"
@@ -100,7 +100,7 @@ def validate_tool_call_batch(
             diagnostic["validation_error"] = {"kind": "arguments_not_object"}
         else:
             if not native_replay:
-                normalize_shell_timeout(call, schema)
+                normalize_tool_arguments(call, schema)
             arguments = call.arguments
             try:
                 validate_arguments(schema, arguments)
@@ -275,6 +275,10 @@ def response_invalid_tool_arguments_error(
         "stop_reason": INVALID_TOOL_ARGUMENTS_STOP_REASON,
         "incomplete_details": safe_details,
     }
+    invalid_calls = safe_details.get("invalid_tool_calls", [])
+    if (details.get("subagent_status_only") is True and len(invalid_calls) == 1
+            and invalid_calls[0].get("name") == "subagent_dispatch"):
+        error["subagent_status_only"] = True
     name = invalid_tool_name(error)
     if name:
         error["tool_name"] = name

@@ -5,6 +5,7 @@ import math
 from typing import TYPE_CHECKING, Any
 
 from plugins.manifest import TOOL_TIMEOUT_POLICIES
+from provider.tool_arguments import matches_tool_type
 from run.tools.errors import ToolValidationError
 
 if TYPE_CHECKING:
@@ -31,16 +32,7 @@ def validate_arguments(schema: dict[str, Any], arguments: dict[str, Any]) -> Non
         if not isinstance(rule, dict):
             continue
         expected = rule.get("type")
-        matches = {
-            "string": isinstance(value, str),
-            "integer": isinstance(value, int) and not isinstance(value, bool),
-            "number": isinstance(value, (int, float)) and not isinstance(value, bool),
-            "boolean": isinstance(value, bool),
-            "object": isinstance(value, dict),
-            "array": isinstance(value, list),
-            "null": value is None,
-        }.get(str(expected), True)
-        if not matches:
+        if not matches_tool_type(value, expected):
             raise ToolValidationError(f"参数 {name} 类型应为 {expected}", field=name, kind="type")
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             if "minimum" in rule and value < rule["minimum"]:

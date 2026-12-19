@@ -284,7 +284,7 @@ class TaskCoordinator:
             self._finished_status = terminal
         return receipt
 
-    def request_stop(self, *, include_detached=True):
+    def request_stop(self, *, include_detached=True, parent_status=None):
         """Signal owned work without waiting for the Provider or for process exit."""
         from run.agents import get_agent_scheduler
         from run.config import load_config
@@ -316,7 +316,8 @@ class TaskCoordinator:
         for child in pending:
             try:
                 if child["status"] != "cancelling":
-                    scheduler.cancel(child["id"], source=self.source, session_id=self.session_id)
+                    scheduler.cancel(child["id"], source=self.source, session_id=self.session_id,
+                                     parent_status=parent_status)
             except Exception:
                 logging.getLogger(__name__).exception("子任务取消请求失败：%s", child["id"])
                 self.ledger.update(self.id, cancel_request_failed=True)
@@ -334,7 +335,7 @@ class TaskCoordinator:
         if status == "completed":
             return self._seal_finish(status, defer_terminal=defer_terminal)
         user_stop = status == "cancelled"
-        self.request_stop(include_detached=user_stop)
+        self.request_stop(include_detached=user_stop, parent_status=None if user_stop else status)
         pending = self.pending()
         shell_pending = self._pending_shell_jobs(include_detached=user_stop)
         deadline = self._deadline() if pending or shell_pending else time.monotonic()
