@@ -273,7 +273,7 @@ def test_backup_helper_times_out_without_publishing_partial_copy(tmp_path):
         finally:
             locked.rollback()
     assert not target.exists()
-    assert list(tmp_path.glob("saved.sqlite3.*.partial"))
+    assert list(tmp_path.glob(".*.partial"))
 
 
 def test_transactional_schema_executor_handles_semicolons_inside_literals():

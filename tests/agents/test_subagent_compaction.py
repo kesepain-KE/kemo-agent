@@ -135,7 +135,7 @@ def test_compaction_reduces_the_actual_child_request_without_touching_raw_or_mem
     parent = CardStore(root, "alice")
     IntegrationStore(parent, "web", "scope", "main").start()
     parent.append("web", "scope", "main", "user_text", {"text": "Parent request"})
-    memory_context = {"root": str(root), "user": "alice"}
+    memory_context = {"root": str(root), "user": "alice", "memory_intent_current": True}
     memory_manage("add", "seven_days", filename="fixture.md", content="Parent memory stays visible.",
                   memory_type="fact", context=memory_context)
     provider = SmallProvider(store, [*(round_output(i, 85) for i in range(1, 4)),

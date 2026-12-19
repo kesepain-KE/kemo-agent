@@ -134,6 +134,33 @@ def test_child_loop_uses_the_same_explicit_success_contract(workspace, value):
     assert record["status"] == ("completed" if expected_ok else "failed")
 
 
+def test_child_permission_refusal_does_not_block_followup_read(workspace):
+    root, config = workspace
+    config["history"] = {"consecutive_tool_fail_limit": 1}
+    plugin(root, "report")
+    path = root / "plugins/report/plugin.yaml"
+    manifest = json.loads(path.read_text("utf-8"))
+    manifest["input_schema"]["properties"] = {"action": {"type": "string"}}
+    path.write_text(json.dumps(manifest), "utf-8")
+    (root / "plugins/report/tool.py").write_text(
+        "def run(action, *, context):\n"
+        "    if action == 'write': raise PermissionError('read only')\n"
+        "    return {'ok': True, 'content': 'still readable'}\n", "utf-8",
+    )
+    provider = ScriptedProvider([
+        ChatResponse(text="", tool_calls=[ToolCall("write-id", "report", {"action": "write"})]),
+        ChatResponse(text="", tool_calls=[ToolCall("read-id", "report", {"action": "read"})]),
+        ChatResponse(text=json.dumps(OUTPUT)),
+    ])
+    result = AgentRunner(root, "alice", config=config, provider_factory=lambda _: provider).run(
+        "general_worker", {"task": "report"}, source="web", session_id="child-permission",
+    )
+    denied, read = result.metadata["tool_calls"]
+    assert denied["status"] == "failed" and denied["result"]["ok"] is False
+    assert "temporarily_unavailable" not in denied["result"]["error"]
+    assert read["status"] == "completed" and read["result"]["result"]["content"] == "still readable"
+
+
 def test_child_final_boundary_includes_normalization_envelope(workspace):
     root, config = workspace
     plugin(root, "report")

@@ -84,9 +84,21 @@ class ConsecutiveToolFailureTracker:
 
     def record_result(self, name: str, payload: dict[str, Any], *, oversized: bool) -> int:
         error = payload.get("error")
-        command_exit = (name == "shell" and isinstance(error, dict)
-                        and error.get("category") == "shell_command_exit")
-        return self.record(name, succeeded=payload.get("ok") is True or oversized or command_exit)
+        if payload.get("ok") is True or oversized:
+            return self.record(name, succeeded=True)
+        if isinstance(error, dict) and not error.get("still_running"):
+            category = error.get("category")
+            if name == "shell" and category == "shell_command_exit":
+                return self.record(name, succeeded=True)
+            # A refusal is a failed request, not a failed executor. Keep prior
+            # execution failures intact; only a successful call clears them.
+            if (category in ("permission_denied", "validation_error", "invalid_arguments",
+                             "invalid_tool_arguments", "precondition_failed")
+                    or (name == "todo" and category == "todo_precondition")
+                    or (category in (None, "", "tool_result_error") and error.get("exception_type") in (
+                        "PermissionError", "ValidationError", "ToolValidationError"))):
+                return 0
+        return self.record(name, succeeded=False)
 
     def notice(self) -> str:
         if not self.unavailable:

@@ -33,7 +33,7 @@ import asyncio
 import inspect
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout, wait as _wait_futures
 from pathlib import Path
 from typing import Any, Callable
 
@@ -241,13 +241,12 @@ def _execute_tool_impl(
                     still_running=still_running,
                     completion_future=future,
                 )
-            try:
-                value = future.result(timeout=min(0.1, remaining))
+            # 等待超时和工具自己抛出的 TimeoutError 同型，先等完成，再取结果。
+            done, _ = _wait_futures((future,), timeout=min(0.1, remaining))
+            if done:
                 return _enforce_tool_result_limit(
-                    tool.name, arguments, value, context=context, preserve_result=preserve_result,
+                    tool.name, arguments, future.result(), context=context, preserve_result=preserve_result,
                 )
-            except FutureTimeout:
-                continue
     finally:
         if future.done():
             release_execution(execution_id)

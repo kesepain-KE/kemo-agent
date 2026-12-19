@@ -35,8 +35,19 @@ def tool_result_payload(
                 and category == "tool_result_error"):
             category = "shell_command_exit"
             detail = f"命令退出码 {result['exit_code']}。请检查输出并调整命令，不要原样重复执行。"
+        if name == "todo" and category == "todo_precondition" and isinstance(detail, dict):
+            # Keep one machine-readable precondition, not a second Python repr of it.
+            payload["error"] = {
+                **{key: detail[key] for key in ("code", "current_revision", "can_create", "suggested_action")
+                   if key in detail},
+                "category": category,
+                "message": diagnostic_text(str(detail.get("message") or "Todo 前置条件未满足")),
+            }
+            payload["result"] = {key: value for key, value in result.items() if key != "error"}
+            return payload
         payload["error"] = {
-            "message": diagnostic_text(str(detail or "工具未明确返回 ok:true，不能确认执行成功")),
+            "message": diagnostic_text(str((detail.get("message") if isinstance(detail, dict) else None)
+                                           or detail or "工具未明确返回 ok:true，不能确认执行成功")),
             "category": category,
         }
         if isinstance(detail, dict) and isinstance(detail.get("exception_type"), str):

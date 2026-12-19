@@ -85,9 +85,17 @@ def append_native_batch(
         )
 
 
-def load_native_checkpoint(integration: IntegrationStore) -> NativeReplayCheckpoint | None:
+def load_native_checkpoint(
+    integration: IntegrationStore, *, expected_ack: tuple[int, bool] | None = None,
+) -> NativeReplayCheckpoint | None:
+    """For live recovery, check the ACK and the payload in one read snapshot."""
     with integration.store.db() as db:
         row = integration._row(db)
+        if expected_ack is not None and (
+            row["response_closed"] or row["model_request_inflight"]
+            or (row["acknowledged_seq"], row["continuation_required"]) != expected_ack
+        ):
+            return None
         header = db.execute(
             "SELECT * FROM card_native_checkpoints WHERE integration_id=? AND session_key=? AND generation=?",
             (integration.id, integration.key, row["generation"]),

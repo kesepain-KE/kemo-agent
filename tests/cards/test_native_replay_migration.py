@@ -56,9 +56,8 @@ def test_checkpoint_round_trip_is_private_and_integrity_checked(tmp_path):
     store, integration = setup_native(tmp_path)
     snapshot = RequestSnapshot(store.snapshot("web", "native"), "fixed", DynamicTail('{"runtime":"v1"}'), "[]")
     working = NativeFidelity(integration.id)
-    working.request_extensions(snapshot)
     integration.request_started()
-    working.accept_and_checkpoint(integration, response(), accepted_seq=1, continuation_required=True)
+    working.accept_and_checkpoint(integration, response(), snapshot=snapshot, continuation_required=True)
     restored = NativeFidelity.restore(integration)
     assert restored.batches == working.batches
     assert restored.request_extensions(snapshot) == working.request_extensions(snapshot)
@@ -77,9 +76,9 @@ def test_checkpoint_round_trip_is_private_and_integrity_checked(tmp_path):
 def test_delete_purges_private_checkpoint_without_removing_legacy_raw(tmp_path):
     store, integration = setup_native(tmp_path)
     working = NativeFidelity(integration.id)
-    working.request_extensions(RequestSnapshot(store.snapshot("web", "native"), "fixed", DynamicTail(), "[]"))
+    snapshot = RequestSnapshot(store.snapshot("web", "native"), "fixed", DynamicTail(), "[]")
     integration.request_started()
-    working.accept_and_checkpoint(integration, response(), accepted_seq=1, continuation_required=True)
+    working.accept_and_checkpoint(integration, response(), snapshot=snapshot, continuation_required=True)
     integration.finish("failed")
     store.close("web", "native", deleted=True)
     with store.db() as db:
@@ -94,9 +93,9 @@ def test_native_transition_commits_with_summary_or_rolls_back_together(tmp_path)
 
     store, integration = setup_native(tmp_path)
     working = NativeFidelity(integration.id)
-    working.request_extensions(RequestSnapshot(store.snapshot("web", "native"), "fixed", DynamicTail(), "[]"))
+    snapshot = RequestSnapshot(store.snapshot("web", "native"), "fixed", DynamicTail(), "[]")
     integration.request_started()
-    working.accept_and_checkpoint(integration, response(), accepted_seq=1, continuation_required=True)
+    working.accept_and_checkpoint(integration, response(), snapshot=snapshot, continuation_required=True)
     store.append("web", "native", integration.id, "agent_text", {"text": "evidence " * 2000}, level="interim")
     before = store.snapshot("web", "native")
     raw = [card.raw_payload for card in store.raw_page("web", "native")]
