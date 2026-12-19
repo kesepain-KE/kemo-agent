@@ -30,7 +30,6 @@
   border-radius: 10px;
   background: color-mix(in srgb, var(--surface-elevated) 94%, var(--brand-soft));
   box-shadow: var(--shadow-soft);
-  scrollbar-width: thin;
 }
 
 .bubble {

@@ -95,9 +95,9 @@ import {
   EMPTY_CHAT_ITEMS,
   eventId,
   isFailedRunCompletion,
-  isSuccessfulRunCompletion,
   pendingInputAttachment,
   removeSubmittedUploads,
+  shouldPlayCompletionSound,
   type RunErrorNotice,
   type RunRetryNotice,
 } from './chatRunSupport'
@@ -255,7 +255,7 @@ export function ChatPage() {
   }
 
   const playCompletionSoundOnce = (completedRunId: string, event: RunEvent) => {
-    if (!isSuccessfulRunCompletion(event)) return
+    if (!shouldPlayCompletionSound(event)) return
     const played = completionSoundRunIdsRef.current
     if (played.has(completedRunId)) return
     if (played.size >= 100) played.clear()

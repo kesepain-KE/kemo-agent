@@ -52,10 +52,19 @@ export function pendingInputAttachment(file: PendingUploadedFile): InputAttachme
   }
 }
 
+function committedDoneStatus(event: RunEvent) {
+  if (event.type !== 'done' || event.metadata?.committed === false || event.error) return ''
+  return String(event.metadata?.status || '').toLowerCase()
+}
+
 export function isSuccessfulRunCompletion(event: RunEvent) {
-  if (event.type !== 'done' || event.metadata?.committed === false || event.error) return false
-  const status = String(event.metadata?.status || '').toLowerCase()
-  return status === 'completed'
+  return committedDoneStatus(event) === 'completed'
+}
+
+export function shouldPlayCompletionSound(event: RunEvent) {
+  if (event.metadata?.terminal === false || event.metadata?.cancelled === true) return false
+  const status = committedDoneStatus(event)
+  return status === 'completed' || status === 'limited'
 }
 
 const NON_FAILURE_RUN_STATUSES = new Set([

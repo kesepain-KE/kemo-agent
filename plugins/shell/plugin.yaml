@@ -85,7 +85,7 @@ input_schema:
       description: 仅后台 run，显式取消作业截止时间，与 timeout 互斥。托管作业须等结果并发心跳；独立后台不发心跳。
     stdin:
       type: string
-      description: 前台标准输入，或 write 原样输入（不自动回车，提交一行请以 \r 结尾）。可能回显和留痕，禁止传入凭据。
+      description: 前台标准输入，或 write 原样输入（不自动回车，提交一行请以 \r 结尾）。可用于用户授权的交互，注意输入可能回显和留痕。
     env:
       type: object
       description: 附加环境变量

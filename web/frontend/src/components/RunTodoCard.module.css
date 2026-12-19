@@ -1,6 +1,7 @@
 section.card {
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   flex-shrink: 0;
   width: 100%;
   max-height: var(--run-todo-max-height, min(39dvh, 350px));
@@ -24,10 +25,10 @@ section.card {
 .meta { flex-wrap: wrap; justify-content: space-between; color: var(--text-secondary); font-size: 11px; }
 .body {
   min-height: 0;
-  padding: 0 12px 10px;
+  margin: 0 5px 10px 0;
+  padding: 0 7px 0 12px;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  scrollbar-width: thin;
 }
 .body[hidden] { display: none; }
 .body:focus-visible, .historical .goal:focus-visible, .detailPreview:focus-visible {

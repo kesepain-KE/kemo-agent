@@ -60,7 +60,7 @@ function useRuntimeView(user: string, sessionId: string, tab: string) {
 
 export function StatusView({ user, sessionId, initialTab }: { user: string; sessionId: string; initialTab?: string }) {
   const language = useLanguage()
-  const [tab, select] = useState(RUNTIME_TABS.find(item => item.key === initialTab)?.key ?? '')
+  const [tab, select] = useState(RUNTIME_TABS.find(item => item.key === initialTab)?.key ?? 'maintenance')
   const view = useRuntimeView(user, sessionId, tab)
   const { context, provider, routes, runtime, maintenanceError, detailError } = view
   const count = view.maintenance?.pending_confirmation_count
@@ -120,7 +120,7 @@ export function StatusView({ user, sessionId, initialTab }: { user: string; sess
       className={'tab ki-trigger' + (tab === item.key ? ' is-active' : '')} onClick={() => select(item.key)}>
       <ReferenceIcon name={item.icon} small />{tr(item.label)}</button>)}</div>
     {tab === 'maintenance' && <RuntimeCongestion user={user} sessionId={sessionId} />}
-    {!tab ? <div className="runtime-muted">{tr('选择标签查看详情')}</div> : detailError
+    {detailError
       ? <div role="alert" className="banner banner-warning">{runtime ? tr('刷新失败，当前显示上次成功读取的数据。') : detailError}</div>
       : !runtime && tab !== 'logs' && <div className="runtime-muted" role="status">{tr(view.detailPending ? '正在读取真实数据…' : '服务端未返回此分区')}</div>}
     <div ref={panel} />

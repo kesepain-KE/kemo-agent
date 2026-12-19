@@ -22,6 +22,52 @@ function renderPage(path: string, tab?: string) {
 }
 
 describe('current settings and profile pages', () => {
+  it('配置搜索从只读页面按键名跨栏定位，支持键盘和鼠标，不执行搜索到的操作', async () => {
+    renderPage('settings', 'about')
+    const search = await screen.findByRole('combobox', { name: '搜索全部配置' })
+    const query = (value: string) => fireEvent.change(search, { target: { value } })
+    query('web.sensitive_input_check')
+    expect(screen.getByRole('option')).toHaveTextContent('敏感信息检查')
+    expect(screen.getByRole('heading', { name: '关于 Kemo' })).toBeInTheDocument()
+    fireEvent.keyDown(search, { key: 'Enter', isComposing: true })
+    expect(screen.getByRole('listbox')).toBeVisible()
+    fireEvent.keyDown(search, { key: 'Enter' })
+    const toggle = await screen.findByRole('switch', { name: '敏感信息检查' })
+    expect(toggle).not.toBeChecked()
+    await waitFor(() => expect(toggle.closest('.setting-row')?.className).toContain('located'))
+    fireEvent.click(toggle)
+    expect(search).toHaveValue('')
+    query('运行限制 超时')
+    const options = within(screen.getByRole('listbox')).getAllByRole('option')
+    expect(options.length).toBeGreaterThan(1)
+    fireEvent.keyDown(search, { key: 'ArrowDown' })
+    expect(options[1]).toHaveAttribute('aria-selected', 'true')
+    fireEvent.keyDown(search, { key: 'Escape' })
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    query('重启智能体')
+    fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: /重启智能体/ }))
+    expect(screen.getByRole('button', { name: '重启智能体' }).closest('article')?.className).toContain('located')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '高级配置' }))
+    expect(screen.getByRole('switch', { name: '敏感信息检查' })).toBeChecked()
+  })
+
+  it('输入搜索词不切换栏目、不检索用户实际配置值，清除搜索保留表单草稿', async () => {
+    renderPage('settings', 'runtime')
+    const value = await screen.findByRole('spinbutton', { name: '工具调用超时' })
+    fireEvent.change(value, { target: { value: '4371' } })
+    const search = screen.getByRole('combobox', { name: '搜索全部配置' })
+    fireEvent.change(search, { target: { value: '4371' } })
+    expect(screen.getByText('没有匹配的配置项')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '清除搜索' }))
+    expect(search).toHaveValue('')
+    fireEvent.change(search, { target: { value: 'token上限' } })
+    fireEvent.click(screen.getByRole('option', { name: /Token 上限/ }))
+    expect(screen.getByRole('spinbutton', { name: 'Token 上限' }).closest('.setting-row')?.className).toContain('located')
+    fireEvent.click(screen.getByRole('button', { name: '运行限制' }))
+    expect(screen.getByRole('spinbutton', { name: '工具调用超时' })).toHaveValue(4371)
+  })
+
   it('主题页只提供高级白/高级黑，切换立即生效并保存兼容的 light/dark 值', async () => {
     const saves: unknown[] = []
     server.use(http.patch('/api/users/kesepain/preferences', async ({ request }) => {
@@ -132,7 +178,7 @@ describe('current settings and profile pages', () => {
     expect(failure.getByRole('button', { name: '上传音效' }).querySelector('.ki-ul-arrow')).toBeInTheDocument()
     expect(failure.getByRole('button', { name: '试听' })).toBeDisabled()
     expect(failure.getByRole('button', { name: '清除' })).toBeDisabled()
-    expect(screen.getByText('支持 Windows 桌面网页端；格式：MP3、WAV、Ogg、WebM；智能体成功完成运行后自动播放。')).toBeInTheDocument()
+    expect(screen.getByText('支持 Windows 桌面网页端；格式：MP3、WAV、Ogg、WebM；运行成功完成或受限结束时自动播放。')).toBeInTheDocument()
     expect(screen.queryByText('播放规则')).not.toBeInTheDocument()
     expect(screen.getAllByText('未设置')).toHaveLength(2)
     fireEvent.change(screen.getByLabelText('选择结束音效文件'), {

@@ -9,6 +9,7 @@ import { AppShell } from '../components/AppShell'
 import { server } from '../test/server'
 import { ChatPage, archiveTerminalPlansInConversation, buildHistoryItems, buildScheduledTaskItems, buildSenseDataItems, buildUserMessageMarkers, createDeltaEventBatcher, executeStopRequest, extractPlanSummary, finalizeCurrentRoundItems, formatSenseUpdateInterval, groupConversationItems, isFailedRunCompletion, isNearScrollBottom, isRetryAttemptProgress, isSuccessfulRunCompletion, mediaArtifactUrl, mergeHistoryPages, partitionAssistantTurnItems, prepareRunUserMessage, reduceRunEvent, removeSubmittedUploads, resetCurrentRoundItemsForRetry, resolveHistoryUserMessages, selectDockedPlan } from './ChatPage'
 import type { ChatItem, CronTaskSummary, HistoryResponse, MediaArtifact, PlanSummary, RunEvent, SenseSourceSummary } from '../types/api'
+import { shouldPlayCompletionSound } from './chatRunSupport'
 import { resetProviderResponseForRetry } from './chatState'
 import { splitInlineWidgets } from '../components/Chat/inlineWidgetProtocol'
 import { mergeHistoryAndLiveItems, shouldPrefetchEarlierHistory } from './chatHistory'
@@ -511,7 +512,20 @@ describe('reduceRunEvent', () => {
     expect(isSuccessfulRunCompletion({ type: 'error' })).toBe(false)
   })
 
-  it('只把最终失败终态判定为失败音效，取消、暂停和受限停止不播放', () => {
+  it('受限结束可播放完成音效，但未提交、未结束、取消或报错时不播放', () => {
+    const limited = { status: 'limited', committed: true }
+    expect(shouldPlayCompletionSound({ type: 'done', metadata: limited })).toBe(true)
+    expect(shouldPlayCompletionSound({ type: 'error', metadata: limited })).toBe(false)
+    expect(shouldPlayCompletionSound({ type: 'done', metadata: limited, error: { message: '异常' } })).toBe(false)
+    for (const flags of [{ committed: false, retryable: true }, { terminal: false }, { cancelled: true }]) {
+      expect(shouldPlayCompletionSound({ type: 'done', metadata: { ...limited, ...flags } })).toBe(false)
+    }
+    for (const status of ['partial', 'paused', 'stopped', 'cancelled', 'failed']) {
+      expect(shouldPlayCompletionSound({ type: 'done', metadata: { status, committed: true } })).toBe(false)
+    }
+  })
+
+  it('只有最终失败才播放失败音效，取消、暂停和受限结束不触发失败音效', () => {
     expect(isFailedRunCompletion({ type: 'done', metadata: { status: 'failed' } })).toBe(true)
     expect(isFailedRunCompletion({ type: 'done', metadata: { status: 'error' } })).toBe(true)
     expect(isFailedRunCompletion({ type: 'done', metadata: { status: 'cancelled' } })).toBe(false)

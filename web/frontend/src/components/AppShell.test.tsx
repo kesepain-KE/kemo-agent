@@ -385,7 +385,7 @@ describe('AppShell user persistence', () => {
 })
 
 describe('Windows run sound', () => {
-  it('只在成功 done 后播放一次', async () => {
+  it.each(['completed', 'limited'])('%s 重复收到 done 也只播放一次完成音效', async (status) => {
     vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Windows NT 10.0; Win64; x64)')
     const play = vi.fn().mockResolvedValue(undefined)
     const AudioMock = vi.fn(function AudioMock(this: { play: typeof play }, _url: string) {
@@ -399,7 +399,7 @@ describe('Windows run sound', () => {
       if (!url.endsWith('/api/chat')) return interceptedFetch(input, init)
       chatRequests += 1
       return new Response(
-        'event: done\ndata: {"type":"done","metadata":{"committed":true,"status":"completed"}}\n\n',
+        ('event: done\ndata: ' + JSON.stringify({ type: 'done', metadata: { committed: true, status } }) + '\n\n').repeat(2),
         { headers: { 'Content-Type': 'text/event-stream' } },
       )
     }))
@@ -418,6 +418,7 @@ describe('Windows run sound', () => {
     fireEvent.click(screen.getByRole('button', { name: '发送' }))
 
     await waitFor(() => expect(chatRequests).toBe(1))
+    await waitFor(() => expect(screen.queryByRole('button', { name: '停止生成' })).not.toBeInTheDocument())
     await waitFor(() => expect(AudioMock).toHaveBeenCalledOnce())
     expect(String(AudioMock.mock.calls[0][0])).toContain('/api/users/kesepain/completion-sound')
     expect(String(AudioMock.mock.calls[0][0])).not.toContain('?v=')
@@ -489,7 +490,7 @@ describe('Windows run sound', () => {
     expect(play).toHaveBeenCalledOnce()
   })
 
-  it('受限终态不播放音效', async () => {
+  it('用户取消运行不播放音效', async () => {
     vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Windows NT 10.0; Win64; x64)')
     const AudioMock = vi.fn()
     vi.stubGlobal('Audio', AudioMock)
@@ -500,21 +501,21 @@ describe('Windows run sound', () => {
       if (!url.endsWith('/api/chat')) return interceptedFetch(input, init)
       chatRequests += 1
       return new Response(
-        'event: done\ndata: {"type":"done","metadata":{"committed":true,"status":"limited"}}\n\n',
+        'event: done\ndata: {"type":"done","metadata":{"committed":true,"status":"cancelled","cancelled":true}}\n\n',
         { headers: { 'Content-Type': 'text/event-stream' } },
       )
     }))
     server.use(
       http.get('/api/users/kesepain/sessions/s1/history', () => HttpResponse.json(cardHistory({
         user: 'kesepain', source: 'web', session_id: 's1',
-        messages: [{ role: 'user', content: '受限测试已就绪' }], integrations: [], integration_traces: [],
+        messages: [{ role: 'user', content: '取消测试已就绪' }], integrations: [], integration_traces: [],
       }))),
     )
 
     renderApp('/chat?user=kesepain&session=s1')
-    await screen.findByText('受限测试已就绪')
+    await screen.findByText('取消测试已就绪')
     const input = await screen.findByRole('textbox', { name: '消息内容' })
-    fireEvent.change(input, { target: { value: '受限运行' } })
+    fireEvent.change(input, { target: { value: '取消运行' } })
     fireEvent.click(screen.getByRole('button', { name: '发送' }))
     await waitFor(() => expect(chatRequests).toBe(1))
     await waitFor(() => expect(screen.queryByRole('button', { name: '停止生成' })).not.toBeInTheDocument())
@@ -4588,7 +4589,7 @@ describe('AppShell navigation', () => {
     expect(tiered).not.toBeDisabled()
     expect(important).not.toBeDisabled()
     expect(screen.getByText(/关闭后仍可通过工具检索/)).toBeInTheDocument()
-    expect(screen.getByText(/失效时不注入/)).toBeInTheDocument()
+    expect(screen.getByText(/普通变化按段标记失效；遗忘、暂停使用或来源异常时阻止注入。/)).toBeInTheDocument()
     expect(screen.getByRole('spinbutton', { name: '周记忆上限' })).toHaveValue(7)
     expect(screen.getByRole('spinbutton', { name: '月记忆上限' })).toHaveValue(200)
     expect(within(tiered.closest('.setting-row') as HTMLElement).getByText('用户')).toBeInTheDocument()
@@ -4607,6 +4608,7 @@ describe('AppShell navigation', () => {
     await waitFor(() => expect(globalSaves).toEqual([{ prompt_injection: true }]))
     await waitFor(() => expect(userSaves).toEqual([{
       tiered_prompt_injection: true, important_prompt_injection: false,
+      portrait_sources: ['seven_days', 'one_month', 'half_year'],
       temporary_injection_limits: { seven_days: 11, one_month: 22, half_year: 33 },
     }]))
     await waitFor(() => expect(screen.getByRole('button', { name: '保存记忆与上下文' })).not.toBeDisabled())
@@ -4619,6 +4621,7 @@ describe('AppShell navigation', () => {
     expect(globalSaves[1]).toEqual({ prompt_injection: false })
     expect(userSaves[1]).toEqual({
       tiered_prompt_injection: true, important_prompt_injection: true,
+      portrait_sources: ['seven_days', 'one_month', 'half_year'],
       temporary_injection_limits: { seven_days: 11, one_month: 22, half_year: 33 },
     })
     await act(async () => { await app.client.resetQueries({ queryKey: ['global-config'] }); await app.client.resetQueries({ queryKey: ['user-config', 'kesepain'] }) })

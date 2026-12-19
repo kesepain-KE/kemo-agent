@@ -315,7 +315,6 @@ details[open] > .stepTitle > span { -webkit-line-clamp: unset; }
   max-height: 100%;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
   pointer-events: auto;
   container: task-plan-side / inline-size;
 }

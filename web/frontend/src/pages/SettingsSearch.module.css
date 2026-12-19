@@ -1,0 +1,98 @@
+.search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: clamp(240px, 20vw, 320px);
+  max-width: 100%;
+  color: var(--text-tertiary);
+}
+.search > :first-child { position: absolute; left: 10px; pointer-events: none; }
+.search > input { padding-inline: 33px; height: 34px; }
+.clear {
+  position: absolute;
+  right: 5px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-sm);
+}
+.clear:hover, .option:hover { background: var(--bg-hover); }
+:global(.settings-page) :global(.page-head) {
+  position: relative;
+  z-index: 4;
+}
+.popup {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 100%;
+  padding: 5px;
+  background: var(--background-solid-surface, var(--bg-surface));
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-lg);
+}
+.popup > [role=listbox] {
+  max-height: min(420px, 50vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.option, .empty {
+  padding: 9px 11px;
+  font-size: var(--t-sm);
+  overflow-wrap: anywhere;
+}
+.option {
+  display: grid;
+  gap: 3px;
+  color: var(--text-primary);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.option[aria-selected=true] { background: var(--bg-selected); }
+.option small { font-size: var(--t-xs); color: var(--text-tertiary); }
+.located {
+  position: relative;
+  isolation: isolate;
+  outline: none;
+  --mark-inline: -10px;
+  --mark-block: 6px;
+}
+.located:global(.setting-section-head),
+.located:global(.setting-section),
+.located:global(.settings-restart-card) {
+  --mark-inline: 8px;
+}
+.located:is(label, :global(.background-enable-row)),
+:global(.memory-injection-card) > .located {
+  --mark-block: -4px;
+}
+.located::before, .located::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+}
+.located::before {
+  inset: var(--mark-block) var(--mark-inline);
+  background: var(--bg-hover);
+  border-radius: var(--r-sm);
+}
+.located::after {
+  inset-inline-start: var(--mark-inline);
+  top: calc(50% - 10px);
+  width: 3px;
+  height: 20px;
+  background: var(--text-tertiary);
+  border-radius: var(--r-full);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .located::before, .located::after {
+    animation: locate 2.2s ease-out both;
+  }
+}
+@keyframes locate {
+  0%, 100% { opacity: 0; }
+  6%, 75% { opacity: 1; }
+}

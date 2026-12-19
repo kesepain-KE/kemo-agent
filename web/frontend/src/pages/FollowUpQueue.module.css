@@ -1,6 +1,6 @@
 .queue { width: min(var(--conversation-width, 1120px), 100%); min-height: 0; margin: 0 auto var(--composer-aux-card-gap, .5rem); }
 .queue.embedded { width: 100%; margin: 0; }
-.queue ol { display: grid; gap: var(--composer-aux-card-gap, .5rem); list-style: none; padding: 0; margin: 0; max-height: var(--composer-follow-up-max, 26.25rem); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-gutter: stable; }
+.queue ol { display: grid; gap: var(--composer-aux-card-gap, .5rem); list-style: none; padding: 0; margin: 0; max-height: var(--composer-follow-up-max, 26.25rem); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .queue li { min-width: 0; min-height: 0; }
 .bubble { box-sizing: border-box; max-height: var(--composer-follow-up-max, 26.25rem); padding: 10px 12px; display: flex; flex-direction: column; overflow: hidden; border: 1px solid color-mix(in srgb, var(--brand) 24%, var(--line)); border-radius: 14px; background: var(--surface-elevated); color: var(--text); }
 .heading { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; font-size: .75rem; }

@@ -21,7 +21,7 @@
 .cardHeader { min-height: 44px; padding: .7rem .9rem; display: flex; align-items: center; justify-content: space-between; gap: .5rem; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--surface-elevated) 82%, var(--brand-soft)); }
 .cardHeader strong { color: var(--text); font-size: .85rem; }
 .cardHeader span { padding: .15rem .45rem; border-radius: 999px; background: var(--surface-3); color: var(--muted); font-size: .7rem; }
-.cardBody { min-height: 0; padding: .9rem; overflow: auto; scrollbar-width: thin; }
+.cardBody { min-height: 0; padding: .9rem; overflow: auto; }
 .statusFields, .configBody, .actions { display: grid; gap: .8rem; }
 .statusRow { min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: .65rem; }
 .statusRow > span { color: var(--muted); font-size: .8rem; }
