@@ -149,7 +149,8 @@ def check_plan(state, db, user, plan):
             if key in reserved or target.is_file() or (target.exists() and relative not in previous and key not in retained):
                 raise StoreError("target_conflict", f"市场不拥有现有目标：{relative}", 409)
             if item["kind"] == "message_route" and relative in previous and action == "update":
-                raise StoreError("unsupported_scope", "消息路由的就地升级需专门审查", 409)
+                if previous[relative].get("machine_id") != item.get("machine_id"):
+                    raise StoreError("target_conflict", "就地更新不能更改消息路由机器标识", 409)
             changed.add(relative)
             managed = previous.get(relative, {}).get("files", {})
             for name in item["files"]:
@@ -163,6 +164,10 @@ def check_plan(state, db, user, plan):
                     existing = guarded(state.root, f"{relative}/{name}")
                     if existing.exists() and not existing.is_file():
                         raise StoreError("target_conflict", f"配置目标不是普通文件：{relative}/{name}", 409)
+        if action == "update" and old is not None and "message_route" in old["kinds"]:
+            if {k for k, c in previous.items() if c["kind"] == "message_route"} != {
+                    k for k, c in incoming.items() if c["kind"] == "message_route"}:
+                raise StoreError("target_conflict", "就地更新不能替换路由平台", 409)
         _check_message_routes(state, plan["components"], previous)
     config_paths = {item["path"].replace("{user}", user) for item in plan.get("config_targets", {}).values()}
     bindings.check_occupancy(state, db, changed | config_paths, binding_id=old["id"] if bindings.live(old) else None)
@@ -461,6 +466,8 @@ def _commit(state, task, old, previous, new, change, kept):
                                         | (set(previous) - {item["target"] for item in new} - kept)),
         }
         components = new
+    if task.get("setup"):
+        value.update(setup=task["setup"], setup_status="pending", runtime_status="unchecked")
     value["revision"] = old["revision"] + 1 if bindings.live(old) else 1
     if value["restart_required"]:
         value["restart_changed_at"] = current_time
@@ -478,7 +485,10 @@ def _commit(state, task, old, previous, new, change, kept):
                    "restart_required": task["restart_required"], "version": value["version"],
                    "targets": task["targets"],
                    "retained_shared": sorted(kept)}
-        recorded = {**task, "status": "verifying", "committed": True, "receipt": receipt}
+        recorded = {**task, "status": "verifying", "committed": True, "receipt": receipt,
+                    "install_status": "committed", "installed_at": current_time}
+        if task.get("setup"):
+            recorded["setup_status"] = "pending"
         state.save_task(db, recorded)
     task.update(recorded)
 
@@ -496,6 +506,15 @@ def apply(state, task, payload, submissions, cancel_event):
                 old, previous, kept, reused = check_plan(state, db, task["user"], task)
                 shared = bindings.shared_config(db, task, exclude=old["id"] if old else None)
             for item in sorted(task["components"] + task.get("previous_components", []), key=lambda c: c["target"]):
+                if item["kind"] == "message_route" and item["target"] not in locked:
+                    from message.route_lease import acquire
+                    directory = guarded(state.root, item["target"])
+                    if directory.is_dir():
+                        try:
+                            locks.enter_context(acquire(directory))
+                        except OSError as exc:
+                            raise StoreError("resource_occupied", "消息路由仍在运行，请先停止对应路由", 409) from exc
+                        locked.add(item["target"])
                 if item["kind"] in {"sense", "expand"} and item["target"] not in locked:
                     directory = guarded(state.root, item["target"])
                     if directory.is_dir():

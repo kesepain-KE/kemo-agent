@@ -19,7 +19,7 @@ from .contracts import StoreError, dumps, now
 from . import bindings
 
 SOURCE = "store"
-ACTIVE = ("preparing", "installing", "verifying")
+ACTIVE = ("preparing", "installing", "verifying", "deploying")
 PREVIEW_SECONDS = 600
 MAX_PREVIEWS = 4
 _UNSAFE_STORAGE = "市场凭据目录或文件的访问权限不安全，未继续操作"
@@ -186,7 +186,7 @@ class State:
         if not (self.directory / "market.sqlite3").is_file():
             return False
         with self.db() as db:
-            return db.execute("SELECT 1 FROM tasks WHERE status IN ('queued','preparing','installing','verifying') LIMIT 1").fetchone() is not None
+            return db.execute("SELECT 1 FROM tasks WHERE status IN ('queued','preparing','installing','verifying','deploying') LIMIT 1").fetchone() is not None
 
 
 def bind_execution(root, user, store_task_id, agent_task_id, digest, agent):
@@ -195,7 +195,7 @@ def bind_execution(root, user, store_task_id, agent_task_id, digest, agent):
         row = state.task(db.execute(
             "SELECT * FROM tasks WHERE user=? AND id=?", (user, store_task_id)
         ).fetchone())
-        if (not row or row["status"] != "preparing" or row["agent_task_id"] or row.get("cancel_requested")
+        if (not row or row["status"] not in {"preparing", "deploying"} or row["agent_task_id"] or row.get("cancel_requested")
                 or row["agent_digest"] != digest or row["agent_name"] != agent):
             raise StoreError("agent_unavailable", "市场任务不允许绑定此执行", 409)
         db.execute("UPDATE tasks SET agent_task=? WHERE id=?", (agent_task_id, store_task_id))

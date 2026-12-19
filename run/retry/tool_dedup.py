@@ -9,7 +9,7 @@ from run.retry.recovery import _FILE_LIVE_READ_ACTIONS, _LIVE_READ_ACTIONS
 
 REEXECUTE_ACTIONS = {
     "file": _FILE_LIVE_READ_ACTIONS, **_LIVE_READ_ACTIONS,
-    "memory_manage": frozenset({"list", "get", "search_by_title", "search_by_content", "search_many", "sources"}),
+    "memory_manage": frozenset({"query", "neighbors", "list", "get", "search_by_title", "search_by_content", "search_many", "sources"}),
     "store_manage": frozenset({"inspect"}),
     "task_time": frozenset({"list", "get", "history"}),
     "task_plan": frozenset({"view", "list"}),
@@ -31,15 +31,15 @@ BLOCK_ACTIONS = {
     "file": frozenset({"write", "append", "edit", "copy", "move", "delete", "make_dir"}),
     "shell": frozenset({"run", "cancel", "write", "resize"}),
     "network": frozenset({"post", "put", "patch", "delete"}),
-    "memory_manage": frozenset({"add", "edit", "delete"}),
+    "memory_manage": frozenset({"add", "edit", "delete", "forget", "maintain"}),
     "task_time": frozenset({"create", "update", "delete"}),
     "task_plan": frozenset({
         "edit", "revise_remaining", "retry_step", "reset_step", "skip_step",
         "step_done", "step_fail", "abort", "approve", "pause", "resume",
     }),
     "user_decision": frozenset({"ask", "close"}),
-    "todo": frozenset({"apply", "end"}),
-    "store_manage": frozenset({"apply"}),
+    "todo": frozenset({"create", "apply", "end"}),
+    "store_manage": frozenset({"apply", "setup_progress", "complete_setup"}),
     "subagent_dispatch": frozenset({"create", "call", "resume", "split", "cancel", "guide"}),
     "multimodal": frozenset({"generate_image", "generate_speech", "generate_video",
                              "edit_image", "convert_speech"}),
@@ -132,6 +132,8 @@ class AttemptToolDedup:
                 "name": name, "arguments": copy.deepcopy(arguments),
                 "iteration": iteration, "dedup_policy": "block",
             }
+            if name == "todo" and isinstance(result := payload.get("result"), dict):
+                self.entries[signature]["todo_revision"] = result.get("revision")
         else:
             self.entries.pop(signature, None)
 

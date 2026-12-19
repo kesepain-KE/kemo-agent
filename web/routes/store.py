@@ -10,7 +10,7 @@ from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Message
 
-from store.runtime import backups, references
+from store.runtime import backups, deployment, references
 from store.runtime.contracts import ConfirmInput, Model, Scope, SourceInput, StoreError
 from store.runtime.packages import ZIP_MAX
 from store.runtime.service import Market
@@ -29,7 +29,14 @@ class Favorite(Model):
     package_id: str = Field(max_length=64)
 
 
+class SetupRequest(Model):
+    attempt: int = Field(ge=0)
+    reconciled: bool = False
+    authorize_setup: bool
+
+
 class Settings(Model):
+    enhanced_installer_enabled: bool | None = None
     agent_name: str = Field(min_length=1, max_length=64)
 
 
@@ -226,6 +233,12 @@ def register_store_routes(app: FastAPI, backend, market: Market):
     def cancel(task_id: str, user: str = owned):
         return queue.cancel(user, task_id)
 
+    @router.post("/tasks/{task_id}/continue-setup")
+    def continue_setup(task_id: str, body: SetupRequest, user: str = owned):
+        if not body.authorize_setup:
+            raise StoreError("setup_consent_required", "需要确认本次部署", 409)
+        return deployment.continue_setup(queue, user, task_id, body.attempt, body.reconciled)
+
     @router.post("/tasks/{task_id}/retry")
     def retry(task_id: str, user: str = owned):
         return queue.retry(user, task_id)
@@ -240,7 +253,7 @@ def register_store_routes(app: FastAPI, backend, market: Market):
 
     @router.put("/settings")
     def save_settings(body: Settings, user: str = owned):
-        return queue.save_settings(user, body.agent_name)
+        return queue.save_settings(user, body.agent_name, body.enhanced_installer_enabled)
 
     @router.get("/stats")
     def stats(user: str = owned):

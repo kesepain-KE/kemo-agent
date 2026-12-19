@@ -91,6 +91,7 @@ export function InstallDialog({ user, preview, onClose, onQueued }: {
   const [answers, setAnswers] = useState<Answers>(() => Object.fromEntries(fields
     .filter(field => !field.secret && field.question.default !== undefined).map(field => [field.id, field.question.default!])))
   const [secrets, setSecrets] = useState<Record<string, string>>({})
+  const [authorize, setAuthorize] = useState(false)
   const [keep, setKeep] = useState(true)
   const [error, setError] = useState<unknown>(null)
   const [invalid, setInvalid] = useState<string[]>([])
@@ -100,7 +101,7 @@ export function InstallDialog({ user, preview, onClose, onQueued }: {
   const request = useRef('')
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (submitting.current) return
+    if (submitting.current || (preview.setup && !authorize)) return
     if (preview.expires_at && Date.parse(preview.expires_at) <= Date.now()) {
       setExpired(true); setSecrets({}); return
     }
@@ -111,6 +112,7 @@ export function InstallDialog({ user, preview, onClose, onQueued }: {
     try {
       request.current ||= randomUUID()
       await confirmTask(user, {
+        ...(preview.setup ? { authorize_setup: authorize } : {}),
         preview_id: preview.preview_id, request_id: request.current, answers,
         secret_answers: Object.fromEntries(Object.entries(secrets).filter(([, value]) => value !== '')),
         ...(preview.action === 'uninstall' ? { keep_data: keep } : {}),
@@ -137,6 +139,22 @@ export function InstallDialog({ user, preview, onClose, onQueued }: {
         <div key={label}><dt>{t(label)}</dt><dd>{values.map((value, index) => <div key={index}>{value}</div>)}</dd></div>)}
         {preview.package_sha256 && <div><dt>SHA-256</dt><dd><code>{preview.package_sha256}</code></dd></div>}
       </dl>
+      {preview.setup && <fieldset className={styles.questionSet} disabled={busy}>
+        <legend>{t('外部部署')}</legend>
+        <p>{preview.setup.summary}</p>
+        <div className={styles.tags}>
+          {preview.setup.external_network && <span>{t('联网下载')}</span>}
+          {preview.setup.executes_build && <span>{t('执行构建')}</span>}
+          {preview.setup.starts_service && <span>{t('启动服务')}</span>}
+          <span>{t('保留用户数据')}</span>
+        </div>
+        <p className={styles.muted}>{preview.setup.component} / {preview.setup.guide}</p>
+        <p>{t('安装助手会以本机权限执行命令、读写文件。只对信任的包授权；需先在高级设置开启增强部署。')}</p>
+        <label className={styles.check}>
+          <input type="checkbox" checked={authorize} onChange={e => setAuthorize(e.target.checked)} />
+          {t('允许本次安装后部署外部依赖')}
+        </label>
+      </fieldset>}
       {preview.action === 'uninstall' && <label className={styles.check}>
         <input type="checkbox" checked={keep} disabled={!preview.can_remove_data || busy} onChange={event => setKeep(event.target.checked)} />
         {t('保留配置和数据')}
@@ -165,7 +183,7 @@ export function InstallDialog({ user, preview, onClose, onQueued }: {
       {error != null && <MarketProblem error={error} />}
       <footer className={styles.dialogActions}>
         <button type="button" disabled={busy} onClick={onClose}>{t('取消')}</button>
-        <button type="submit" className={styles.primaryButton} disabled={busy || expired}><KemoIcon name="packageCheck" />
+        <button type="submit" className={styles.primaryButton} disabled={busy || expired || (!!preview.setup && !authorize)}><KemoIcon name="packageCheck" />
           {t(busy ? '正在提交…' : '确认并加入安装队列')}</button>
       </footer>
     </form>

@@ -24,7 +24,7 @@ from run.config import ConfigError, UserDataError, load_config, read_yaml_object
 from run.extensions import ModuleRuntimeCancelled, ModuleRuntimeTimeout, module_execution_lock
 from run.tools import ToolError
 
-from . import bindings, installer, references
+from . import bindings, deployment, installer, references
 from .contracts import StoreError, digest, dumps, now, validate_answers
 from .packages import cached_package, project_payload, read_payload
 from .state import ACTIVE, SOURCE, State, check_private, guarded, private_directory, private_yaml, session
@@ -32,10 +32,11 @@ from .state import ACTIVE, SOURCE, State, check_private, guarded, private_direct
 _LOG = logging.getLogger(__name__)
 DEFAULT_AGENT = "capability_installer"
 RETRYABLE = {"install_failed", "verification_failed", "agent_unavailable"}
-TERMINAL = {"succeeded", "failed", "rolled_back", "rollback_failed", "cancelled", "interrupted_unknown", "blocked"}
+TERMINAL = {*deployment.OUTCOMES.values(), "succeeded", "failed", "rolled_back", "rollback_failed", "cancelled", "interrupted_unknown", "blocked"}
 _SUBMISSION = "能力市场：按已确认计划核查并应用事务。"
 _ACTIONS = {"install", "update", "uninstall", "repair", "materialize"}
-_PUBLIC = {"store_task_id", "package_id", "name", "action", "status", "source", "session_id", "agent_task_id",
+_PUBLIC = {"setup_stage", "setup_status", "runtime_status", "setup_attempt", "install_status",
+           "store_task_id", "package_id", "name", "action", "status", "source", "session_id", "agent_task_id",
            "agent_name", "created_at", "from_version", "to_version", "restart_required", "error_code"}
 _EXECUTIONS = {}
 _EXECUTIONS_LOCK = threading.Lock()
@@ -152,7 +153,7 @@ class Execution:
             return {"ok": True, **self.result}
 
 
-def invoke(context, action):
+def invoke(context, action, **fields):
     root = Path(context["root"]).resolve()
     user, source, sid, aid = (context.get(k) for k in ("user", "source", "session_id", "task_id"))
     if context.get("caller") != "subagent" or source != SOURCE or not isinstance(user, str):
@@ -164,6 +165,11 @@ def invoke(context, action):
         execution = _EXECUTIONS.get((root, row["store_task_id"]))
     if not execution:
         raise StoreError("agent_unavailable", "市场执行句柄不在当前进程", 409)
+    if row["status"] == "deploying":
+        with execution.lock:
+            if execution.closed:
+                raise StoreError("agent_unavailable", "部署已退出", 409)
+            return deployment.invoke(execution, action, context, fields)
     return execution.invoke(action, context["cancel_event"])
 
 
@@ -200,6 +206,7 @@ class Queue:
     def settings(self, user):
         with self.state.db() as db:
             agent = self._settings_agent(db, user)
+            enhanced = deployment.enabled(db)
         try:
             config = load_config(user, self.state.root)
             definitions = discover_agents(self.state.root, user).agents.values()
@@ -216,11 +223,13 @@ class Queue:
                            "model": model, "execution": definition.execution, "version": definition.version,
                            "tools": list(definition.capabilities.plugin_tools), "input_schema": definition.input_schema,
                            "output_schema": definition.output_schema})
-        return {"agent_name": agent, "default_agent_name": DEFAULT_AGENT, "agents": result}
+        return {"enhanced_installer_enabled": enhanced, "agent_name": agent, "default_agent_name": DEFAULT_AGENT, "agents": result}
 
-    def save_settings(self, user, agent):
+    def save_settings(self, user, agent, enhanced=None):
         _definition(self.state.root, user, agent)
         with self.state.db(write=True) as db:
+            if enhanced is not None:
+                db.execute("INSERT OR REPLACE INTO metrics VALUES (?,?)", (deployment.SETTING, str(int(enhanced))))
             db.execute("INSERT INTO settings VALUES (?,?) ON CONFLICT (user) DO UPDATE SET agent=excluded.agent", (user, agent))
         return {"ok": True}
 
@@ -278,7 +287,11 @@ class Queue:
                 references.release_exited(state, db)
                 validate_answers(plan["questions_schema"], body.answers)
                 validate_answers(plan["secret_questions_schema"], body.secret_answers)
-                definition, _ = _definition(state.root, user, self._settings_agent(db, user))
+                definition, config = _definition(state.root, user, self._settings_agent(db, user))
+                if plan.get("setup"):
+                    if not body.authorize_setup:
+                        raise StoreError("setup_consent_required", "需要单独确认本次外部部署", 409)
+                    plan["setup_digest"] = deployment.authorize(db, state.root, user, definition, config)
                 self._capacity(db)
                 data = {**plan, "created_at": now(), "agent_name": definition.name,
                         "agent_digest": fingerprint(definition), "source": SOURCE, "session_id": session(user)}
@@ -340,9 +353,14 @@ class Queue:
         state = self.state
         with bindings.gate(state, cancel_event=self.stop), state.db(write=True) as db:
             references.release_exited(state, db)
-            for row in db.execute("SELECT * FROM tasks WHERE status IN ('preparing','installing','verifying')"):
+            for row in db.execute("SELECT * FROM tasks WHERE status IN ('preparing','installing','verifying','deploying')"):
                 task = state.task(row)
-                if task["status"] == "preparing":
+                if task.get("committed") and task.get("setup"):
+                    if not installer.recovered_commit(state, db, task):
+                        task["setup_result"] = "unknown"
+                    deployment.finish(state, db, task, code="setup_interrupted")
+                    _forget(state, task)
+                elif task["status"] == "preparing":
                     if task.get("cancel_requested"):
                         _record_end(state, db, task, "cancelled")
                     else:
@@ -374,7 +392,10 @@ class Queue:
             if row is None:
                 return None
             task = state.task(row)
-            task.update(status="preparing", started_at=now())
+            if task.get("committed") and task.get("setup"):
+                task.update(status="deploying", setup_status="deploying", setup_started_at=now())
+            else:
+                task.update(status="preparing", started_at=now())
             state.save_task(db, task)
             db.execute("INSERT INTO metrics VALUES ('last_user',?) ON CONFLICT (name) DO UPDATE SET value=excluded.value",
                        (task["user"],))
@@ -383,6 +404,7 @@ class Queue:
     def _execute(self, task):
         state, root = self.state, self.state.root
         user, task_id, sid = task["user"], task["store_task_id"], task["session_id"]
+        deploying = task["status"] == "deploying"
         ledger = None
         error = None
         execution = None
@@ -398,7 +420,13 @@ class Queue:
                 if current.get("cancel_requested"):
                     raise StoreError("cancelled", "已取消市场执行", 409)
                 self._check_origin(db, user, task)
-                installer.check_plan(state, db, user, task)
+                if task.get("setup"):
+                    if deployment.authorize(db, root, user, definition, config) != task.get("setup_digest"):
+                        raise StoreError("permission_changed", "增强部署定义已变化", 409)
+                if deploying:
+                    deployment.check_binding(state, db, task)
+                else:
+                    installer.check_plan(state, db, user, task)
             payload = None
             if task["action"] != "uninstall":
                 payload, _ = read_payload(state, cached_package(state, task["package_sha256"]),
@@ -410,7 +438,7 @@ class Queue:
                         or questionnaire_digest(payload) != task["questionnaire_digest"]):
                     raise StoreError("permission_changed", "包的安装计划已改变，未运行旧快照", 409)
             data = {}
-            if task.get("has_submission"):
+            if task.get("has_submission") and not deploying:
                 path = _staged(state, user, task_id, task["has_secrets"])
                 if task["has_secrets"]:
                     check_private(path.parent)
@@ -420,12 +448,15 @@ class Queue:
                     raise StoreError("invalid_answers", "确认时的问卷快照已失效", 409)
                 validate_answers(task["questions_schema"], data.get("answers", {}))
                 validate_answers(task["secret_questions_schema"], data.get("sensitive", {}))
+            if deploying:
+                deployment.inspection(state, task, payload)
             execution = Execution(self, task, payload, {False: data.get("answers", {}), True: data.get("sensitive", {})})
             with _EXECUTIONS_LOCK:
                 _EXECUTIONS[(root, task_id)] = execution
             scheduler = get_agent_scheduler(root, user, config=config)
             aid = scheduler.submit(
-                definition.name, _input(task["action"]), allow_sync=True, source=SOURCE, session_id=sid,
+                definition.name, {**_input(task["action"]), **({"task": "已确认外部部署；只执行部署阶段，先 inspect。"}
+                                                              if deploying else {})}, allow_sync=True, source=SOURCE, session_id=sid,
                 config=config, store_submission=(task_id, task["agent_digest"]), event_callback=lambda _event: None,
             )
             with suppress(AgentRunError, AgentQueueError):
@@ -447,7 +478,15 @@ class Queue:
         with state.db(write=True) as db:
             current = state.task(db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone())
             error = (execution.error if execution else None) or error
-            if current.get("committed"):
+            if deploying:
+                if current.get("setup_result") == "deployed" and (
+                        not installer.recovered_commit(state, db, current) or not record or record.get("execution_live")):
+                    current["setup_result"] = "unknown"
+                deployment.finish(state, db, current, code=error.code if error else None)
+            elif current.get("committed") and current.get("setup"):
+                _forget(state, current)
+                deployment.enqueue(state, db, current)
+            elif current.get("committed"):
                 _record_end(state, db, current, "succeeded")
             elif error and error.effects == "unknown":
                 _record_end(state, db, current, "rollback_failed", code=error.code)
@@ -488,7 +527,7 @@ class Queue:
             """, (user,)).fetchone() is not None
             positions = {row["id"]: i for i, row in enumerate(self._turns(db), 1)}
             active = bool(positions) or db.execute(
-                "SELECT 1 FROM tasks WHERE status IN ('preparing','installing','verifying') LIMIT 1"
+                "SELECT 1 FROM tasks WHERE status IN ('preparing','installing','verifying','deploying') LIMIT 1"
             ).fetchone() is not None
         ledger = TaskLedger(state.root, user)
         result = []
@@ -500,16 +539,18 @@ class Queue:
                 public.update(execution_status=rec["status"], execution_live=bool(rec.get("execution_live")))
                 if rec.get("execution_live") and (tool := (rec.get("progress") or {}).get("tool_name")):
                     public["active_tool"] = tool
+            if row.get("setup_evidence"):
+                public["setup_evidence"] = {k: row["setup_evidence"][k] for k in ("exit_code", "checked_at", "version")}
             if row.get("cancel_requested") and row["status"] in ACTIVE:
                 public["status"] = "cancelling"
-            if row["status"] != "succeeded":
+            if not row.get("committed") and row["status"] != "succeeded":
                 public.pop("restart_required", None)
             if row["status"] == "queued":
                 public["queue_position"] = positions[row["store_task_id"]]
             scheduler = find_agent_scheduler(state.root, user) if aid else None
             local = bool(scheduler and scheduler.has_local_task(aid, source=SOURCE, session_id=row["session_id"]))
             public["can_cancel"] = row["status"] == "queued" or (
-                row["status"] in ACTIVE and not (row.get("cancel_requested") or row.get("committed")) and (not aid or local)
+                row["status"] in ACTIVE and not row.get("cancel_requested") and (not row.get("committed") or row["status"] == "deploying") and (not aid or local)
             )
             mode = _retry_mode(row)
             public["can_retry"] = mode == "retry"
@@ -558,9 +599,13 @@ class Queue:
         with state.db(write=True) as db:
             row = self._read_task(state, db, user, task_id)
             if row["status"] == "queued":
+                if row.get("committed"):
+                    row["cancel_requested"] = True
+                    deployment.finish(state, db, row)
+                    return {"ok": True, "status": row["status"]}
                 _record_end(state, db, row, "cancelled")
                 return {"ok": True, "status": "cancelled"}
-            if row["status"] not in ACTIVE or row.get("committed"):
+            if row["status"] not in ACTIVE or (row.get("committed") and (row["status"] != "deploying" or row.get("setup_result"))):
                 raise StoreError("task_not_cancellable", "任务已退出或安装记录已提交", 409)
             aid, sid = row["agent_task_id"], row["session_id"]
             if aid and scheduler is None:
@@ -608,12 +653,13 @@ class Queue:
     def restart_required(self, user):
         with self.state.db() as db:
             row = db.execute("""
-                SELECT value FROM tasks WHERE user=? AND status='succeeded'
+                SELECT value FROM tasks WHERE user=? AND (status='succeeded' OR json_extract(value,'$.committed')=1)
                 AND json_extract(value,'$.restart_required')=1 ORDER BY seq DESC LIMIT 1
             """, (user,)).fetchone()
         if not row:
             return False
-        changed = json.loads(row["value"]).get("completed_at")
+        data = json.loads(row["value"])
+        changed = data.get("installed_at") or data.get("completed_at")
         return bool(changed and datetime.fromisoformat(changed).timestamp() >= self.started)
 
     def binding_restart_required(self, binding):
@@ -632,6 +678,8 @@ class Queue:
                 if not task.get("completed_at"):
                     continue
                 status = task["status"] if task["status"] in {"succeeded", "cancelled"} else "failed"
+                if task["status"] == "installed_setup_cancelled":
+                    status = "cancelled"
                 result[status] += 1
                 if status == "succeeded" and task["action"] == "update":
                     result["updates"] += 1

@@ -5,6 +5,7 @@ import { createMemoryRouter, Outlet, RouterProvider } from 'react-router-dom'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ShellOutletContext } from '../components/appShellTypes'
 import { server } from '../test/server'
+import { InstallDialog } from './InstallDialog'
 import { StorePage } from './StorePage'
 
 const base = '/api/users/alice/store'
@@ -527,4 +528,26 @@ describe('capability market frontend', () => {
     await waitFor(() => expect(selector).toHaveValue('capability_installer'))
     expect(writes).toEqual([{ agent_name: 'alternate' }, { agent_name: 'capability_installer' }])
   })
+})
+
+it('requires explicit external deployment consent and sends it only after checking the box', async () => {
+  const queued = vi.fn()
+  const requests: unknown[] = []
+  server.use(http.post(base + '/tasks', async ({ request }) => {
+    requests.push(await request.json())
+    return HttpResponse.json({ store_task_id: 'setup' })
+  }))
+  render(<InstallDialog user="alice" onClose={vi.fn()} onQueued={queued} preview={{
+    preview_id: 'one', action: 'install', name: 'Example', version: '1', install_scope: 'user',
+    permissions: [], targets: [], changes: [], network_domains: [], dependencies: [],
+    setup: { component: 'example', guide: 'SETUP.md', guide_sha256: 'f'.repeat(64), summary: 'Prepare Node',
+      external_network: true, executes_build: true, starts_service: true },
+  }} />)
+  const submit = screen.getByRole('button', { name: '确认并加入安装队列' })
+  expect(submit).toBeDisabled()
+  expect(screen.getByText('Prepare Node')).toBeVisible()
+  fireEvent.click(screen.getByRole('checkbox', { name: '允许本次安装后部署外部依赖' }))
+  fireEvent.click(submit)
+  await waitFor(() => expect(queued).toHaveBeenCalledOnce())
+  expect(requests).toEqual([expect.objectContaining({ authorize_setup: true, preview_id: 'one' })])
 })

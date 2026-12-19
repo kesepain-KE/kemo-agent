@@ -58,6 +58,10 @@ def describe(market, db, user, binding, *, version=None):
         return unavailable("conflict", "存在尚未核清的安装事务，请查看诊断")
     if binding["status"] != "installed":
         return unavailable("broken", "安装登记异常，请在已安装页核查")
+    if binding.get("setup") and binding.get("setup_status") != "deployed":
+        return unavailable("setup_required", "文件已安装，外部部署尚未核验通过")
+    if binding.get("runtime_status") == "waiting_login":
+        return unavailable("waiting_login", "请先登录外部服务，再在已安装页重新检测")
     if not binding.get("compatibility") or not result["manifest_digest"]:
         return unavailable("stale", "无法核验该安装的原始发行清单")
     if not compatible(binding, market.catalog.version if version is None else version):

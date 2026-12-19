@@ -260,7 +260,7 @@ def migrate(db, root: Path, path: Path):
     if _migrated(db):
         db.commit()
         return
-    if db.execute("SELECT 1 FROM tasks WHERE status IN ('queued','preparing','installing','verifying') LIMIT 1").fetchone():
+    if db.execute("SELECT 1 FROM tasks WHERE status IN ('queued','preparing','installing','verifying','deploying') LIMIT 1").fetchone():
         raise StoreError("migration_required", "请用原版本排空市场任务，再迁移安装绑定", 409)
     old = list(db.execute("SELECT * FROM bindings ORDER BY rowid"))
     if old:

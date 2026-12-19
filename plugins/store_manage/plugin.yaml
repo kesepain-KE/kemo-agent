@@ -8,6 +8,17 @@ input_schema:
       enum:
       - inspect
       - apply
+      - setup_progress
+      - complete_setup
+    setup_stage:
+      type: string
+      enum: ["environment", "download", "verify", "extract", "build", "configure", "start", "healthcheck"]
+    setup_status:
+      type: string
+      enum: ["deployed", "failed", "unknown"]
+    evidence_ref:
+      type: string
+      maxLength: 200
   required:
   - action
   additionalProperties: false

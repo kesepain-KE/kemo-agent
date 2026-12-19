@@ -65,17 +65,25 @@ function AgentConfig({ user, settings, onSaved }: {
   const selected = settings.agents.find(agent => agent.name === (draft || settings.agent_name))
   const canChange = (name: string) => name !== settings.agent_name
     && settings.agents.some(agent => agent.name === name && agent.eligible)
-  const save = async (name: string) => {
-    if (busy || !canChange(name)) return
+  const save = async (name: string, enhanced?: boolean) => {
+    if (busy || (enhanced === undefined && !canChange(name))) return
     setBusy(true); setError(null)
     try {
-      await api.saveSettings(user, name)
+      await api.saveSettings(user, name, enhanced)
       await onSaved()
       setDraft('')
     } catch (cause) { setError(cause) }
     finally { setBusy(false) }
   }
   return <>
+    <MarketPanelRow control={<label className={styles.check}>
+      <input type="checkbox" checked={!!settings.enhanced_installer_enabled} disabled={busy}
+        onChange={e => void save(settings.agent_name, e.target.checked)} />
+      {t('允许增强部署')}
+    </label>}>
+      <strong>{t('外部依赖部署')}</strong>
+      <p>{t('对整个实例生效。仅内置安装助手可用，每个包仍须单独确认。命令使用本机权限，不是沙箱。')}</p>
+    </MarketPanelRow>
     <MarketPanelRow control={<div className={styles.agentControls}>
       <div className={styles.field}>
         <select id={id} value={selected?.name ?? ''} disabled={busy}
@@ -139,7 +147,7 @@ export function Advanced({ user }: { user: string }) {
   const available = sources.isSuccess
   const loading = sources.isPending || (available && (settings.isPending || stats.isPending || diagnostics.isPending))
   const installer = settings.data
-  const canChooseAgent = installer?.agents.some(agent => agent.eligible && agent.name !== installer.agent_name)
+  const canChooseAgent = installer?.enhanced_installer_enabled !== undefined || installer?.agents.some(agent => agent.eligible && agent.name !== installer.agent_name)
   useEffect(() => {
     if (hash === '#store-diagnostics' && !loading) document.getElementById('store-diagnostics')?.scrollIntoView()
   }, [hash, loading])

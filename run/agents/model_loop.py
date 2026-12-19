@@ -21,13 +21,10 @@ from provider.token_usage import reported_token_fields
 from agents._runtime.resources import effective_knowledge_scopes
 from run.config import DEFAULT_AGENT_TIMEOUT_SECONDS, tool_argument_retry_limit
 from run.extensions import (
-    MediaInputHost, context_input_budget, replay_extensions, model_output_token_limit, resolve_reasoning_selection,
-)
+    MediaInputHost, context_input_budget, replay_extensions, model_output_token_limit, resolve_reasoning_selection)
 from run.agents.contracts import (
-    AgentCancelledError, AgentInputError, AgentOutputError,
-    AgentRunError, AgentRunResult, AgentToolRetryError,
-    _parse_json_object, resolve_agent_provider_config, validate_json_schema,
-)
+    AgentCancelledError, AgentInputError, AgentOutputError, AgentRunError, AgentRunResult, AgentToolRetryError,
+    _parse_json_object, resolve_agent_provider_config, validate_json_schema)
 from run.agents.card_stream import begin_model_attempt
 from run.agents.continuation import response_items_for_next_request
 from run.agents.loop_safepoints import drain_tool, wrap_request
@@ -35,9 +32,7 @@ from run.agents.model_failures import missing_final_answer, raise_provider_failu
 from run.agents.budgets import SegmentBudget, capture_budget, stopped_result, overridable, provider_attempt, validate_input_budget
 from run.agents.controls import take_guidance
 from run.agents.retry_policy import (
-    _AgentRetryState, _agent_recovery_records,
-    _agent_tool_failure_is_retryable,
-    _record_agent_recovery,
+    _AgentRetryState, _agent_recovery_records, _agent_tool_failure_is_retryable, _record_agent_recovery,
 )
 from run.retry import HOST_CONTROL_EXCEPTIONS, AttemptToolDedup, view_from_error
 from run.tools import (
@@ -91,11 +86,13 @@ def _validation_schemas(schemas: list[dict], advertised: list[ToolDefinition]) -
     return result
 
 
-def _parse_final_text(text: str, schema: dict) -> dict:
+def _parse_final_text(text: str, schema: dict, *, managed_worker: bool = False) -> dict:
     if not text.strip():
         raise missing_final_answer()
     try:
-        data = _parse_json_object(text)
+        # Only the free-form worker accepts a complete list of records as an items envelope.
+        wrap = managed_worker and schema == {"type": "object", "additionalProperties": True}
+        data = _parse_json_object(text, wrap_items=wrap)
         validate_json_schema(data, schema)
         return data
     except (AgentInputError, AgentOutputError) as exc:
@@ -634,6 +631,10 @@ class _ModelAttempt:
         execution_attempted = False
         self.stream.start_tool(call)
         try:
+            if self.context.source == "store" and call.name != "store_manage":
+                from store.runtime.deployment import check_turn
+                check_turn(self.agent_runner.root, self.agent_runner.user, self.context.source,
+                           self.context.session_id, self.context.task_id)
             tool = self.context.tool_registry.get(call.name)
             self.progress("tool_running", iteration=iteration, tool_name=call.name,
                           tool_call_id=call.call_id, arguments=call.arguments,
@@ -655,7 +656,10 @@ class _ModelAttempt:
                         "original_call": {"name": call.name,
                                           "arguments": copy.deepcopy(call.arguments)},
                     },
+                    **({"tool_records": self.tool_records[-1:]} if call.name == "store_manage" else {}),
                     "agent_trigger": self.input_data.get("trigger"),
+                    **({"conversion_sources": self.input_data.get("conversion_sources")}
+                       if self.definition.name == "memory_temporary_important" else {}),
                     "tool_timeout": self.tool_timeout,
                     "agent_timeout": self.agent_timeout,
                     "knowledge_scopes": list(
@@ -763,7 +767,11 @@ class _ModelAttempt:
 
     def finalize(self, iteration: int) -> AgentRunResult:
         self.progress("validating", iteration=iteration)
-        data = self.final_data if self.final_data is not None else _parse_final_text(self.final_text, self.definition.output_schema)
+        data = self.final_data if self.final_data is not None else _parse_final_text(
+            self.final_text, self.definition.output_schema,
+            managed_worker=(self.context.managed and self.definition.name == "general_worker"
+                            and not self.context.structured_output_tool),
+        )
         stopped_result(self.context, self.total_usage, self.response_ids, conclusion=data)
         committed_tool_records = _committed_tools(self.retry_state, self.recovery_signatures_at_start, self.tool_records)
         return AgentRunResult(

@@ -107,6 +107,7 @@ class FileMessageTransport:
         self._active_claims: set[Path] = set()
         self._input_started_at = 0.0
         self._running = False
+        self._route_lease = None
 
     @property
     def running(self) -> bool:
@@ -117,30 +118,43 @@ class FileMessageTransport:
         with self._lock:
             if self._running:
                 return
-            self._on_message = on_message
-            self._on_error = on_error
-            self._stop_event.clear()
-            self.config.files_path.mkdir(parents=True, exist_ok=True)
-            self.config.buffer_path.parent.mkdir(parents=True, exist_ok=True)
-            self.config.buffer_path.touch(exist_ok=True)
-            self._ensure_state()
-            self._set_input_state("starting")
-            self._running = True
-            self._input_thread = self._new_input_thread()
-            self._poll_thread = threading.Thread(
-                target=self._run_poll,
-                name=f"message-poll-{self.name}",
-                daemon=True,
-            )
-            self._input_supervisor_thread = threading.Thread(
-                target=self._run_input_supervisor,
-                name=f"message-input-supervisor-{self.name}",
-                daemon=True,
-            )
-            self._input_started_at = time.monotonic()
-            self._input_thread.start()
-            self._poll_thread.start()
-            self._input_supervisor_thread.start()
+            from .route_lease import acquire
+            if self._route_lease is not None:
+                raise RuntimeError("消息路由仍在停止")
+            self._route_lease = acquire(self.config.directory)
+            try:
+                self._start_locked(on_message, on_error)
+            except BaseException:
+                if not self._running:
+                    self._route_lease.close()
+                    self._route_lease = None
+                raise
+
+    def _start_locked(self, on_message, on_error):
+        self._on_message = on_message
+        self._on_error = on_error
+        self._stop_event.clear()
+        self.config.files_path.mkdir(parents=True, exist_ok=True)
+        self.config.buffer_path.parent.mkdir(parents=True, exist_ok=True)
+        self.config.buffer_path.touch(exist_ok=True)
+        self._ensure_state()
+        self._set_input_state("starting")
+        self._running = True
+        self._input_thread = self._new_input_thread()
+        self._poll_thread = threading.Thread(
+            target=self._run_poll,
+            name=f"message-poll-{self.name}",
+            daemon=True,
+        )
+        self._input_supervisor_thread = threading.Thread(
+            target=self._run_input_supervisor,
+            name=f"message-input-supervisor-{self.name}",
+            daemon=True,
+        )
+        self._input_started_at = time.monotonic()
+        self._input_thread.start()
+        self._poll_thread.start()
+        self._input_supervisor_thread.start()
 
     def stop(self) -> None:
         with self._lock:
@@ -160,6 +174,10 @@ class FileMessageTransport:
             self._set_input_state("stopped")
             with self._lock:
                 self._running = False
+                if self._route_lease and not any(thread and thread.is_alive()
+                                                 for thread in (supervisor, self._input_thread, self._poll_thread)):
+                    self._route_lease.close()
+                    self._route_lease = None
                 self._on_message = None
                 self._on_error = None
                 self._input_thread = None

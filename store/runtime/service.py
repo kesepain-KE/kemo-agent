@@ -45,7 +45,7 @@ class Market:
             installer.check_plan(self.state, db, user, plan)
         token = uuid4().hex
         expires = self.state.save_preview(user, token, plan)
-        keys = {"action", "name", "version", "install_scope", "binding_scope", "targets", "permissions", "network_domains",
+        keys = {"setup", "action", "name", "version", "install_scope", "binding_scope", "targets", "permissions", "network_domains",
                 "dependencies", "restart_required", "changes", "questions_schema", "secret_questions_schema", "package_sha256"}
         return {**{k: v for k, v in plan.items() if k in keys}, "preview_id": token,
                 "expires_at": expires, "can_remove_data": False}
@@ -57,6 +57,8 @@ class Market:
         plan["questionnaire_digest"] = questionnaire_digest(payload)
         if plan["binding_scope"] != "user" and "message_route" in plan["kinds"]:
             raise StoreError("unsupported_scope", "绑定到指定档案的消息路由不能共享", 409)
+        if plan.get("setup") and plan["binding_scope"] != "user":
+            raise StoreError("unsupported_scope", "外部部署仅支持当前档案绑定", 409)
         users = [user]
         if binding and action != "materialize":
             users = sorted(set(binding["initialized_users"]) | {user})
@@ -160,8 +162,6 @@ class Market:
                 raise StoreError("target_conflict", "登记文件与库存一致，无需修复", 409)
             return self._preview_payload(user, binding["source_id"], cached_package(self.state, binding["package_sha256"]),
                                          binding["install_scope"], action=action, binding=binding)
-        if "message_route" in binding["kinds"]:
-            raise StoreError("unsupported_scope", "消息路由的就地升级暂不支持")
         origin, entry = self.catalog.get_entry(user, binding["source_id"], binding["package_id"], installable=True)
         if Version(entry["version"]) <= Version(binding["version"]):
             raise StoreError("package_not_found", "当前来源没有兼容的更新版本", 404)
@@ -198,6 +198,14 @@ class Market:
                           restart_required=self.queue.binding_restart_required(item))
             if public["can_manage"]:
                 public["last_task_id"] = item["last_task_id"]
+                if item.get("setup"):
+                    with self.state.db() as db:
+                        task = self.queue._read_task(self.state, db, user, item["last_task_id"])
+                    public.update(setup=item["setup"], setup_status=task.get("setup_status"),
+                                  runtime_status=task.get("runtime_status"), setup_stage=task.get("setup_stage"),
+                                  setup_attempt=task.get("setup_attempt", 0),
+                                  can_setup=task["status"] in ("installed_setup_failed", "installed_setup_unknown",
+                                                               "installed_setup_cancelled", "succeeded"))
             valid, enabled = installer.inventory(self.state.root, item, user=user)
             if not valid:
                 public["status"] = "broken"
@@ -208,7 +216,7 @@ class Market:
                 public["source_state"] = self.catalog.source_package_state(origin, item["package_id"])
             if origin:
                 public["source_name"] = origin["name"]
-            if public["can_manage"] and origin and origin["enabled"] and origin["status"] == "ready" and "message_route" not in item["kinds"]:
+            if public["can_manage"] and origin and origin["enabled"] and origin["status"] == "ready":
                 candidates = self.catalog.candidates(origin, item["package_id"], available_only=True)
                 version = self.catalog.best([row for row in candidates if not row.get("method")], current)
                 if version and compatible(version, current) and Version(version["version"]) > Version(item["version"]):
@@ -261,7 +269,7 @@ class Market:
                     result.append({"name": own[row["binding"]], "status": "occupied" if state == "active" else "exit_unconfirmed",
                                    "detail": row["run"] if row["user"] == user else "其他档案仍有未确认退出的运行"})
             for row in db.execute("""SELECT * FROM tasks WHERE user=? AND (
-                status IN ('interrupted_unknown','rollback_failed','blocked') OR
+                status IN ('interrupted_unknown','rollback_failed','blocked','installed_setup_unknown','installed_setup_failed') OR
                 json_extract(value, '$.error_code') IN ('release_conflict','resource_conflict','resource_occupied','configuration_conflict'))
                 ORDER BY seq DESC LIMIT 20""",
                                   (user,)):

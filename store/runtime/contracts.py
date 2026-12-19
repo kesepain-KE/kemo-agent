@@ -120,6 +120,31 @@ def method_document(method: MethodSpec, files: dict[str, bytes]) -> str:
     return text
 
 
+class SetupSpec(Model):
+    kind: Literal["external_deployment"]
+    component: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
+    guide: str = Field(min_length=1, max_length=240)
+    guide_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    summary: str = Field(min_length=1, max_length=500)
+    external_network: bool
+    executes_build: bool
+    starts_service: bool
+    runtime_data_policy: Literal["preserve"]
+
+    @field_validator("guide")
+    @classmethod
+    def check_guide(cls, value):
+        return MethodSpec.check_document(value)
+
+    def verify(self, files: dict[str, bytes]) -> str:
+        if not files.get("scripts/healthcheck.py"):
+            raise StoreError("manifest_mismatch", "部署组件必须提供 scripts/healthcheck.py")
+        text = method_document(MethodSpec(document=self.guide), files)
+        if digest(files[self.guide]) != self.guide_sha256:
+            raise StoreError("manifest_mismatch", "部署指南摘要与声明不符")
+        return text
+
+
 class PackageIdentity(Model):
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
     name: str = Field(min_length=1, max_length=160)
@@ -136,6 +161,7 @@ class PackageIdentity(Model):
     network_domains: list[str] = Field(default_factory=list, max_length=32)
     tags: list[str] = Field(default_factory=list, max_length=20)
     method: MethodSpec | None = None
+    setup: SetupSpec | None = None
 
     @field_validator("tags")
     @classmethod
@@ -242,6 +268,11 @@ class Manifest(PackageIdentity):
 
     @model_validator(mode="after")
     def check_method_component(self):
+        if self.setup and (self.method or self.supported_scopes != ["user"]
+                           or any(c.scope != "user" for c in self.components)
+                           or sum(c.name == self.setup.component for c in self.components) != 1
+                           or self.risk != "high" or (self.setup.external_network and not self.network_domains)):
+            raise ValueError("外部部署需要高风险用户包、唯一指南组件和明确网络域名，不能与方法混用")
         if self.method and (len(self.components) != 1 or self.components[0].kind != self.primary_kind):
             raise ValueError("方法须声明一个与主类型一致的组件")
         return self
@@ -272,8 +303,10 @@ def match_index(entry: dict, manifest: Manifest) -> None:
             matches = set(entry.get(key, [])) == set(getattr(manifest, key))
         if not matches:
             raise StoreError("manifest_mismatch", "索引与包内声明的类型、作用域或权限不一致")
-    if entry.get("network_domains") and set(entry["network_domains"]) != set(manifest.network_domains):
+    if (manifest.setup or entry.get("network_domains")) and set(entry.get("network_domains", [])) != set(manifest.network_domains):
         raise StoreError("manifest_mismatch", "索引与包内声明的网络域名不一致")
+    if entry.get("setup") != (manifest.setup.model_dump() if manifest.setup else None):
+        raise StoreError("manifest_mismatch", "索引与包内的部署声明不一致")
     method = manifest.method.model_dump() if manifest.method else None
     if set(entry.get("tags", [])) != set(manifest.tags) or entry.get("method") != method:
         raise StoreError("manifest_mismatch", "索引与包内声明的标签或方法不一致")
@@ -384,3 +417,4 @@ class ConfirmInput(Model):
     answers: dict[str, Any] = Field(default_factory=dict, max_length=32, repr=False)
     secret_answers: dict[str, str] = Field(default_factory=dict, max_length=32, repr=False)
     keep_data: bool = True
+    authorize_setup: bool = False

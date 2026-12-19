@@ -296,7 +296,7 @@ class Catalog:
         elif binding and binding["status"] != "uninstalled" and not row.get("method"):
             value["status"] = ("update_available" if value["compatible"]
                                and Version(row["version"]) > Version(binding["version"])
-                               and "message_route" not in binding["kinds"] else "installed")
+                               else "installed")
         return value
 
     def source_package_state(self, origin, package_id):

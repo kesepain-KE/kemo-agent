@@ -610,9 +610,11 @@ class SubAgentRuntimeTests(unittest.TestCase):
         self.assertEqual(len(provider.requests), 2)
 
     def test_important_memory_handles_unavailable_response_with_existing_retry_budget(self) -> None:
+        from run.memory import MemoryStore
+        MemoryStore(self.root, "kesepain", {}).create_fragment("seven_days", "p", "Updated preference.")
         profile = {
             "content": "# Profile\n\n- Updated preference.",
-            "featured": [],
+            "featured": [{"tier": "seven_days", "filename": "p.md"}],
         }
         path = self.root / "users" / "kesepain" / "memory_temporary_important.md"
         for failures, retryable, expected_attempts in (

@@ -68,7 +68,15 @@ const questions = z.object({
   properties: z.record(z.string(), question),
 })
 const taskActionType = z.enum(['install', 'update', 'uninstall', 'repair', 'materialize'])
+const setupSchema = z.object({
+  summary: z.string(), component: z.string(), guide: z.string(), guide_sha256: z.string(),
+  external_network: z.boolean(), executes_build: z.boolean(), starts_service: z.boolean(),
+})
+const deployment = {
+  setup_status: optString, setup_stage: optString, runtime_status: optString, setup_attempt: count.optional(),
+}
 const previewSchema = z.object({
+  setup: setupSchema.optional(),
   preview_id: z.string(),
   action: taskActionType,
   name: z.string(),
@@ -89,6 +97,8 @@ const previewSchema = z.object({
 }).refine(preview => Object.values(preview.questions_schema?.properties || {}).every(field => field['x-ui'] !== 'secret')
   && Object.values(preview.secret_questions_schema?.properties || {}).every(field => field['x-ui'] === 'secret'))
 const taskSchema = z.object({
+  ...deployment, install_status: optString,
+  setup_evidence: z.object({ exit_code: z.number(), checked_at: z.string(), version: z.string() }).optional(),
   store_task_id: z.string(), package_id: z.string(), name: optString, action: taskActionType,
   status: z.string(), source: optString, session_id: optString, agent_task_id: optString,
   agent_name: optString, created_at: z.string(), from_version: optString, to_version: optString,
@@ -99,6 +109,7 @@ const taskSchema = z.object({
 })
 const sourceState = z.enum(['listed', 'unlisted', 'unavailable'])
 const binding = key.extend({
+  ...deployment, setup: setupSchema.optional(), can_setup: z.boolean().optional(),
   id: z.string(), name: optString, source_name: optString, version: z.string(), install_scope: scope,
   status: z.string(), ownership: z.enum(['store', 'manual', 'external']),
   enabled: z.boolean().optional(), installed_at: optString, last_task_id: optString,
@@ -134,7 +145,7 @@ const installerAgent = z.object({
   input_schema: z.record(z.string(), z.unknown()).optional(),
   output_schema: z.record(z.string(), z.unknown()).optional(),
 })
-const settings = z.object({ agent_name: z.string(), default_agent_name: z.string(), agents: z.array(installerAgent) })
+const settings = z.object({ enhanced_installer_enabled: z.boolean().optional(), agent_name: z.string(), default_agent_name: z.string(), agents: z.array(installerAgent) })
 const stats = z.object({
   succeeded: count, failed: count, cancelled: count, updates: count,
   queue_peak: count, average_duration_seconds: z.number().nonnegative().optional(),
@@ -166,6 +177,7 @@ export interface ConfirmTask {
   request_id: string
   answers: Record<string, Answer>
   secret_answers: Record<string, string>
+  authorize_setup?: boolean
   keep_data?: boolean
 }
 export interface CatalogFilters {
@@ -291,7 +303,10 @@ export const saveSource = (user: string, input: SourceInput, id?: string) =>
 export const sourceAction = (user: string, id: string, action: 'refresh' | 'remove') =>
   execute(user, action === 'refresh' ? `${sourcePath(id)}/refresh` : sourcePath(id), json(action === 'refresh' ? 'POST' : 'DELETE'))
 export const getSettings = (user: string, signal: AbortSignal) => read(user, '/settings', settings, { signal })
-export const saveSettings = (user: string, agent_name: string) => execute(user, '/settings', json('PUT', { agent_name }))
+export const saveSettings = (user: string, agent_name: string, enhanced_installer_enabled?: boolean) =>
+  execute(user, '/settings', json('PUT', { agent_name, enhanced_installer_enabled }))
+export const continueSetup = (user: string, task: string, attempt: number, reconciled: boolean) =>
+  execute(user, `${taskPath(task)}/continue-setup`, json('POST', { attempt, reconciled, authorize_setup: true }))
 export const getStats = (user: string, signal: AbortSignal) => read(user, '/stats', stats, { signal })
 export const getDiagnostics = (user: string, signal: AbortSignal) => read(user, '/diagnostics', diagnostics, { signal })
 export const exportBackup = (user: string) => read(user, '/backup/export', z.object({ relative_path: z.string() }), json('POST'))

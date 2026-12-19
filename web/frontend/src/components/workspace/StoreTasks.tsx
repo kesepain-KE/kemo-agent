@@ -12,8 +12,13 @@ import { formatDateTime } from '../ModuleUi'
 import { agentStatus } from './agentStatus'
 import styles from './Workspace.module.css'
 
+const stages: Record<string, string> = {
+  environment: '检查环境', download: '下载依赖', verify: '校验摘要', extract: '解压程序',
+  build: '构建组件', configure: '写入配置', start: '启动服务', healthcheck: '健康检查',
+}
 const phases: Record<string, string> = {
-  queued: '排队中', preparing: '准备执行', installing: '安装中', verifying: '校验结果', succeeded: '已完成',
+  deploying: '部署中', installed_setup_failed: '已安装，部署失败', installed_setup_unknown: '已安装，部署待核对',
+  installed_setup_cancelled: '已安装，部署已取消', queued: '排队中', preparing: '准备执行', installing: '安装中', verifying: '校验结果', succeeded: '已完成',
   failed: '失败', rolled_back: '已回滚', rollback_failed: '回滚失败', cancelling: '取消收尾中',
   cancelled: '已取消', interrupted_unknown: '中断，结果未知', blocked: '受阻',
 }
@@ -86,6 +91,10 @@ export function StoreTasks({ user, active }: { user: string; active: boolean }) 
           task.queue_position != null ? t('排队位置：{position}', { position: task.queue_position }) : null,
           task.execution_live && task.execution_status ? agentStatus(task.execution_status) : null,
           task.active_tool,
+          task.setup_evidence ? t('健康检查通过') + ' · v' + task.setup_evidence.version : null,
+          task.setup_stage ? t(stages[task.setup_stage] ?? task.setup_stage) : null,
+          task.runtime_status === 'waiting_login' ? t('等待用户登录') : null,
+          task.setup_status === 'pending' ? t('文件已安装，等待部署') : null,
           task.restart_required ? t('需要重启') : null,
           task.error_code,
         ].filter(Boolean).join(' · ')
@@ -100,6 +109,8 @@ export function StoreTasks({ user, active }: { user: string; active: boolean }) 
               {task.to_version && `${task.from_version ? ' → ' : ' · '}v${task.to_version}`} · {formatDateTime(task.created_at)}
             </p>
             {progress && <p className={styles.storeTaskMeta}>{progress}</p>}
+            {task.status.startsWith('installed_setup_') && <p className={styles.storeTaskMeta}>
+              {t('组件已保留，请在能力市场「已安装」核对后继续部署。')}</p>}
             {task.retry_requires_confirmation && <p className={styles.storeTaskMeta}>{t('不会复用上次的问卷答案。')}</p>}
           </div>
           <div className={styles.storeTaskActions}>

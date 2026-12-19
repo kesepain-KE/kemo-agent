@@ -249,6 +249,14 @@ def _targets(package, normal, secret):
     return result
 
 
+def manifest_digest(manifest):
+    # Omit only the new absent field: old releases already have immutable digests.
+    fields = manifest.model_dump(mode="json")
+    if not manifest.setup:
+        fields.pop("setup")
+    return digest(dumps(fields).encode())
+
+
 @dataclass(slots=True)
 class Payload:
     manifest: Manifest
@@ -263,7 +271,8 @@ class Payload:
         scopes = {item["kind"] for item in self.components}
         return {
             "package_id": self.manifest.id, "name": self.manifest.name, "version": self.manifest.version,
-            "manifest_digest": digest(dumps(self.manifest.model_dump(mode="json")).encode()),
+            "manifest_digest": manifest_digest(self.manifest),
+            **({"setup": self.manifest.setup.model_dump()} if self.manifest.setup else {}),
             "compatibility": self.manifest.compatibility,
             "primary_kind": self.manifest.primary_kind, "kinds": [self.manifest.primary_kind, *sorted(scopes - {self.manifest.primary_kind})],
             "package_sha256": self.checksum, "permissions": sorted(set(self.manifest.permissions)),
@@ -319,7 +328,7 @@ def read_method(raw, entry):
 
 def release_manifest(raw):
     manifest, _, _ = _read_archive(raw, None)
-    return digest(dumps(manifest.model_dump(mode="json")).encode()), manifest.compatibility
+    return manifest_digest(manifest), manifest.compatibility
 
 
 def project_payload(payload, user, users, *, materialize=False):
@@ -368,6 +377,8 @@ def read_payload(state, raw, *, user, version, scope=None, entry=None):
                 raise StoreError("manifest_mismatch", "组件安装目标不得重复")
             seen.add(target.casefold())
             data = _component_files(files, component)
+            if package.setup and component.name == package.setup.component:
+                package.setup.verify(data)
             count += len(data)
             size += sum(map(len, data.values()))
             if size > EXPANDED_MAX or count > ZIP_FILES:
