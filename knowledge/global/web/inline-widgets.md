@@ -333,7 +333,9 @@
 - `media-player`：`media_type` 为 `audio|video`，提供 `src`、可选 `poster?`、`caption?`、
   `transcript?`；只使用浏览器原生控件，`autoplay` 只能省略或为 `false`；
 - `file-list.files`：1～200 项 `{name, description?, size?, mime_type?, url?, action?}`；
-  `url` 只允许站内根相对 URL，`action` 仍是纯文本动作；
+  `url` 支持站内根相对 URL，以及 `tmp/交付.zip`、`download/报告.pdf`、`file_upload/资料.md`、
+  `users/当前档案/knowledge/说明.md` 和 `knowledge/share/手册.md` 等工作区路径。路径含空格时用 `%20`。
+  可预览文件提供“查看”，压缩包等不可预览文件直接下载；`action` 仍是纯文本动作；
 - `audio` / `video` 别名会自动补 `media_type`，但新输出推荐统一写 `media-player`。
 
 ### `product-grid` 与 `order-summary`

@@ -1,4 +1,4 @@
-import { Fragment, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { Fragment, useContext, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import * as api from '../api/client'
 import { t as tr } from '../i18n'
@@ -8,6 +8,7 @@ import { canPasteKnowledge, isCutEntry, isWithin, pasteKnowledgeClipboard, useKn
 import { chooseFile, copyText, fmtBytes, fmtRelative, mutate, Overlay, refreshPage } from './shared.js'
 import { KnowledgeFilePreview, isEditableKnowledgeDocument } from './KnowledgeFilePreview'
 import { fileKind } from './FilePreview'
+import { DocumentLinksContext, type WorkspaceFile } from '../components/workspace/workspaceFileLink'
 import { Doc, Empty, PageHead, SearchBox } from './PageParts'
 import { FolderDraft, KnowledgeMenu, Separator } from './KnowledgeControls'
 import { joinPath, openKnowledgeZoom, parentPath, pathDialog, SCOPE_LABEL } from './knowledgeDialogs.js'
@@ -42,6 +43,7 @@ type Editor = { draft: string; saved: string; editing: boolean }
 function KnowledgeEditor({ user, file, editor, setEditor, close, canLeave }: {
   user: string; file: Entry; editor?: Editor; setEditor: (editor: Editor) => void; close: () => void; canLeave: () => Promise<boolean>
 }) {
+  const links = useContext(DocumentLinksContext)
   const [requested, request] = useState(false)
   const mounted = useRef(false)
   useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
@@ -59,7 +61,7 @@ function KnowledgeEditor({ user, file, editor, setEditor, close, canLeave }: {
   if (!editor) return doc.error ? <div role="alert">{doc.error.message}<button className="btn btn-outline" onClick={() => void doc.refetch()}>{tr('重试')}</button></div> : <Empty title={tr('正在加载知识文件')} />
   const { draft, saved, editing } = editor
   return <><div className="knowledge-panel-head"><div className="knowledge-preview-title"><strong title={file.name}>{file.name}</strong><small title={file.relative_path}>{SCOPE_LABEL[file.scope]} / {file.relative_path}</small></div>
-    <button className="icon-btn" aria-label={tr('放大预览')} onClick={() => openKnowledgeZoom(file, draft)}><Icon name="maximize" /></button></div>
+    <button className="icon-btn" aria-label={tr('放大预览')} onClick={() => openKnowledgeZoom(file, draft, links)}><Icon name="maximize" /></button></div>
     <div className="knowledge-preview-toolbar"><div className="segments">{[false,true].map(value => <button key={String(value)} className={'segment' + (editing === value ? ' is-active' : '')}
       aria-pressed={editing === value} onClick={() => setEditor({ ...editor, editing: value })}>{tr(value ? '编辑' : '预览')}</button>)}</div><span className="knowledge-file-meta">{fmtBytes(new TextEncoder().encode(draft).length)}</span></div>
     {editing ? <textarea className="textarea mono editor-md knowledge-document-editor" aria-label={tr('知识文件内容')} spellCheck={false} value={draft} disabled={busy} onChange={e => setEditor({ ...editor, draft: e.target.value })} /> :
@@ -130,6 +132,13 @@ export function KnowledgeView({ user, data }: { user: string; data: KnowledgeRes
     focused.current = id(entry); mark(new Set(entry.kind === 'file' ? [id(entry)] : []))
     if (entry.kind === 'file') { select(id(entry)); setEditor(undefined) }
     else if (editor) setEditor({ ...editor, draft: editor.saved })
+    return true
+  }
+  function openLink(link: WorkspaceFile) {
+    if (link.area !== 'knowledge') return false
+    const entry = byId.get(link.scope + ':' + link.path)
+    if (!entry?.document) return false
+    void browse(entry).then(opened => { if (opened) search('') })
     return true
   }
   function copy(entry: Entry, action: 'copy' | 'move') {
@@ -301,7 +310,11 @@ export function KnowledgeView({ user, data }: { user: string; data: KnowledgeRes
             <button className="icon-btn" title={tr('更多操作')} aria-label={tr('操作 {name}', { name: entry.name })} onClick={e => showMenu(e,entry)}><Icon name="moreH" small /></button></div>)}
           {!folder && !rows.length && <Empty title={tr(query ? '没有匹配的知识文件' : '此文件夹为空')} icon="folder" />}</div></section>
       <Separator index={1} /><section className="knowledge-preview-panel" aria-label={tr('知识文件预览')}>
-        {file?.document ? <KnowledgeEditor key={`${selected}:${reloadRevision}`} file={file} user={user} editor={editor} setEditor={setEditor} canLeave={canLeave} close={() => { select(''); setEditor(undefined) }} /> :
+        {file?.document ? <DocumentLinksContext.Provider value={{
+          user, base: { area: 'knowledge', scope: file.scope, path: file.relative_path }, onOpen: openLink,
+        }}>
+          <KnowledgeEditor key={`${selected}:${reloadRevision}`} file={file} user={user} editor={editor} setEditor={setEditor} canLeave={canLeave} close={() => { select(''); setEditor(undefined) }} />
+        </DocumentLinksContext.Provider> :
           <Empty title={tr('选择知识文件')} desc="从目录中选择文件，在此预览或编辑。" icon="book" />}</section></div>
     {menu && renderMenu(menu.entry, menu.x, menu.y)}</>
 }

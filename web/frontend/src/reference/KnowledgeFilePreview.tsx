@@ -1,4 +1,4 @@
-import * as api from '../api/client'
+import { workspaceFileSource } from '../components/workspace/workspaceFileLink'
 import { t as tr } from '../i18n'
 import type { FileListEntry, KnowledgeDocumentSummary } from '../types/api'
 import { FilePreview } from './FilePreview'
@@ -16,16 +16,10 @@ export function KnowledgeFilePreview({ document, user, onClose, onEdit }: {
     extension: name.includes('.') ? `.${name.split('.').at(-1)}` : '',
     type: 'file', size: document.size, child_count: 0, updated_at: document.updated_at,
   }
-  const root = document.scope === 'user' ? `users/${user}/knowledge`
-    : document.scope === 'shared' ? 'knowledge/share' : 'knowledge/global'
   return <FilePreview file={file} user={user} onClose={onClose} toolbar={onEdit && (
     <div className="knowledge-preview-toolbar"><div className="segments">
       <button className="segment is-active" aria-pressed="true">{tr('预览')}</button>
       <button className="segment" aria-pressed="false" disabled={!isEditableKnowledgeDocument(path)} onClick={onEdit}>{tr('编辑')}</button>
     </div></div>
-  )} source={{
-    previewUrl: api.getKnowledgeFilePreviewUrl(user, document.scope, path),
-    downloadUrl: api.getKnowledgeFileDownloadUrl(user, document.scope, path),
-    workspacePath: `${root}/${path}`,
-  }} />
+  )} source={workspaceFileSource(user, { area: 'knowledge', scope: document.scope, path })} />
 }

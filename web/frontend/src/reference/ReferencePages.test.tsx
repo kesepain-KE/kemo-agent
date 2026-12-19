@@ -149,7 +149,9 @@ describe('样例替换后的生产路由', () => {
       renderPage('/status')
       const prompt = screen.getByRole('button', { name: '系统提示词上下文' })
       const tokens = screen.getByRole('button', { name: '今日 Token' })
-      await waitFor(() => expect([...requests].sort()).toEqual(['api', 'maintenance']))
+      expect(screen.getByRole('button', { name: '调度与维护', pressed: true })).toBeVisible()
+      expect(screen.getByRole('region', { name: '拥塞与并发' })).toBeVisible()
+      await waitFor(() => expect([...requests].sort()).toEqual(['api', 'congestion', 'maintenance']))
       expect(screen.getByRole('button', { name: /消息路由/ })).toHaveTextContent('未读取')
       expect(screen.queryByText('无错误通道')).not.toBeInTheDocument()
       fireEvent.click(prompt)
@@ -980,6 +982,23 @@ describe('样例替换后的生产路由', () => {
     fireEvent.click(toggle)
     await screen.findByText('不允许禁用')
     await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'))
+  })
+
+  it('知识页内跳转会选中目标文档，不会静默丢弃未保存的草稿', async () => {
+    vi.stubGlobal('Blob', NodeBlob)
+    server.use(http.get('/api/users/kesepain/knowledge/user/preview', () => HttpResponse.text('[共享资料](/knowledge/share/team.md)')),
+      http.get('/api/users/kesepain/knowledge/shared/preview', () => HttpResponse.text('# 共享正文')))
+    renderPage('/knowledge')
+    fireEvent.click(await screen.findByRole('treeitem', { name: '用户' }))
+    fireEvent.click(await screen.findByRole('treeitem', { name: 'notes.md' }))
+    fireEvent.click(await screen.findByRole('link', { name: '共享资料' }))
+    await screen.findByText('共享正文')
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+    fireEvent.input(await screen.findByRole('textbox', { name: '知识文件内容' }), { target: { value: '[返回笔记](/users/kesepain/knowledge/notes.md)' } })
+    fireEvent.click(screen.getByRole('button', { name: '预览' }))
+    fireEvent.click(await screen.findByRole('link', { name: '返回笔记' }))
+    await screen.findByText('放弃未保存的修改？')
+    expect(screen.getByText('有未保存修改')).toBeVisible()
   })
 
   it('知识正文按需 GET，修改通过 PUT 保存当前用户与路径', async () => {

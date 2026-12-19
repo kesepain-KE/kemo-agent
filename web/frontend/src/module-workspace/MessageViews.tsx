@@ -1,6 +1,7 @@
 import { Fragment, useId, useState } from 'react'
 import { ArrowDownLeft, ArrowUpRight, CheckCircle2, ChevronDown, CircleAlert, Download, FileText, MessageSquare, Terminal } from 'lucide-react'
-import { messageFileDownloadUrl, messageFilePreviewUrl } from '../api/client'
+import { messageFileDownloadUrl } from '../api/client'
+import { workspaceFileSource } from '../components/workspace/workspaceFileLink'
 import { DocumentMarkdown } from '../components/DocumentMarkdown'
 import { t } from '../i18n'
 import { FilePreview, fileKind } from '../reference/FilePreview'
@@ -81,11 +82,9 @@ function MessageFilePreview({ file, user, transport, area = 'module', onClose }:
 }) {
   if (area === 'download') return <FilePreview file={file} user={user} area={area} onClose={onClose} />
   const path = file.relative_path
-  return <FilePreview file={file} user={user} onClose={onClose} source={{
-    previewUrl: messageFilePreviewUrl(user, transport.id, path),
-    downloadUrl: messageFileDownloadUrl(user, transport.id, path),
-    workspacePath: `${transport.files_path}/${path}`,
-  }} />
+  return <FilePreview file={file} user={user} onClose={onClose} source={workspaceFileSource(user, {
+    area: 'message', module: transport.id, root: transport.files_path, path,
+  })} />
 }
 
 export function MessageFiles({ user, transport: item }: { user: string; transport: MessageTransportSummary }) {

@@ -37,6 +37,18 @@ function renderDrawer(overrides: Partial<ComponentProps<typeof KnowledgeReferenc
 
 describe('KnowledgeReferenceDrawer', () => {
   beforeEach(() => useKnowledgeClipboard.setState({ user: '', clipboard: null, pending: false }))
+  it('引用侧栏里的相对链接在本层的预览弹窗内继续打开', async () => {
+    server.use(http.get('/api/users/kesepain/knowledge/shared/document', () => HttpResponse.json({
+      user: 'kesepain', scope: 'shared', relative_path: 'team.md', content: '[演示](./archive/示例.mp4)', size: 30, updated_at: 1,
+    })))
+    renderDrawer({ documents: [...documents, { ...documents[1], relative_path: 'archive/示例.mp4' }] })
+    fireEvent.click(screen.getByRole('treeitem', { name: '共享' }))
+    fireEvent.doubleClick(screen.getByRole('treeitem', { name: 'team.md' }))
+    fireEvent.click(await screen.findByRole('link', { name: '演示' }))
+    const dialog = screen.getByRole('dialog', { name: '示例.mp4' })
+    expect(dialog.querySelector('video')).toHaveAttribute('src', '/api/users/kesepain/knowledge/shared/preview?path=' + encodeURIComponent('archive/示例.mp4'))
+  })
+
   it('多媒体知识文件从引用侧栏打开时使用相同的预览和原文件下载', () => {
     renderDrawer({ documents: [{
       scope: 'shared', relative_path: 'movie.mp4', title: '视频', size: 64, updated_at: 1, active_for_main_agent: true,

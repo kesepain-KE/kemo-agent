@@ -157,7 +157,7 @@ const fileListPropsSchema = z.object({
     description: z.string().trim().max(1_000).optional(),
     size: z.string().trim().max(80).optional(),
     mime_type: z.string().trim().max(160).optional(),
-    url: siteUrlSchema.optional(),
+    url: siteUrlSchema.or(z.string().trim().max(2000).regex(/^(?:\.\/)?(?:users\/[^/\s]+\/)?(?:download|file_upload|tmp|knowledge)\/\S+$/)).optional(),
     action: actionSchema.optional(),
   }).strict()).min(1).max(200),
 }).strict()

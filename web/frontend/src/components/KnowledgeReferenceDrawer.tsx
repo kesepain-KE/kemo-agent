@@ -9,6 +9,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { deleteKnowledgeEntry, getKnowledgeDocument, transferKnowledgeEntry } from '../api/client'
 import type { KnowledgeDirectory, KnowledgeDocumentSummary, KnowledgeRoot } from '../types/api'
 import { DocumentMarkdown } from './DocumentMarkdown'
+import { DocumentLinksContext, type WorkspaceFile } from './workspace/workspaceFileLink'
 import { isEditableKnowledgeDocument, KnowledgeFilePreview } from '../reference/KnowledgeFilePreview'
 import { GlobalConfirmDialog } from './GlobalConfirmDialog'
 import { formatBytes, formatDateTime } from './ModuleUi'
@@ -229,6 +230,17 @@ export function KnowledgeReferenceDrawer({
     event.stopPropagation()
     setSelectedKey(entryKey(entry))
     setContext({ key: entryKey(entry), x: event.clientX, y: event.clientY })
+  }
+
+  function openLink(link: WorkspaceFile) {
+    const entry = link.area === 'knowledge' && entriesByKey.get(link.scope + ':' + link.path)
+    if (entry && entry.document) {
+      openEntry(entry)
+      return true
+    }
+    previewKeyRef.current = ''
+    setPreview(null)
+    return false
   }
 
   function openEntry(entry: KnowledgeEntry) {
@@ -581,7 +593,9 @@ export function KnowledgeReferenceDrawer({
           {preview.document ? <KnowledgeFilePreview key={preview.key} document={preview.document} user={user} onClose={() => setPreview(null)} />
             : preview.loading ? <div className={styles.empty}><LoaderCircle className={styles.spinning} size={22} /><strong>{tr('正在加载知识文件')}</strong></div>
             : preview.error ? <div className={styles.empty}><FileText size={22} /><strong>{preview.error}</strong></div>
-              : <DocumentMarkdown content={preview.content || ''} />}
+              : <DocumentLinksContext.Provider value={{
+                user, base: { area: 'knowledge', scope: preview.key.split(':')[0], path: preview.path }, onOpen: openLink,
+              }}><DocumentMarkdown content={preview.content || ''} /></DocumentLinksContext.Provider>}
         </div>
       </section>
     </div>, document.body)}

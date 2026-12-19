@@ -44,7 +44,11 @@ export function pathDialog(entry, mode, canLeave, updated) {
     const dialog = Overlay.modal({ title: tr(title), sub: `${SCOPE_LABEL[entry.scope]} / ${entry.relative_path}`, body: form, size: 'sm' });
   }
 
-export function openKnowledgeZoom(doc, content) {
-  Overlay.modal({ title: doc.name || doc.title, sub: doc.relative_path, size: 'knowledge', body: renderMarkdownWithWidgets(content),
-    foot: [h('button.btn.btn-ghost', { onclick: () => Overlay.stack.at(-1).close() }, tr('关闭'))] });
+export function openKnowledgeZoom(doc, content, links) {
+  const body = renderMarkdownWithWidgets(content, { links: { ...links, onOpen(file) {
+    dialog.close();
+    return links?.onOpen?.(file) ?? false;
+  } } });
+  const dialog = Overlay.modal({ title: doc.name || doc.title, sub: doc.relative_path, size: 'knowledge', body,
+    foot: [h('button.btn.btn-ghost', { onclick: () => dialog.close() }, tr('关闭'))] });
 }

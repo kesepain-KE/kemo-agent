@@ -1,5 +1,6 @@
 import { t as tr, useLanguage } from '../../i18n'
 import { useMemo, useState } from 'react'
+import { WorkspaceAnchor, useWorkspaceLink } from '../workspace/WorkspaceLink'
 import ReactMarkdown from 'react-markdown'
 import rehypeSanitize from 'rehype-sanitize'
 import remarkGfm from 'remark-gfm'
@@ -11,6 +12,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  PanelRight,
   Info,
   MapPin,
   Play,
@@ -109,7 +111,7 @@ function UiNodeView({ node, values, setValue, onAction, namespace }: {
   if (node.type === 'title') return <h4 className={`${styles.uiTitle} ${toneClass(node.tone)}`}>{node.text}</h4>
   if (node.type === 'text') return <p className={`${styles.uiText} ${toneClass(node.tone)}`}>{node.text}</p>
   if (node.type === 'caption') return <small className={`${styles.uiCaption} ${toneClass(node.tone)}`}>{node.text}</small>
-  if (node.type === 'markdown') return <div className={`${styles.uiMarkdown} ${toneClass(node.tone)}`}><ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]} components={{ img: ({ src, alt }) => typeof src === 'string' && /^\/(?!\/)/.test(src) ? <img src={src} alt={alt || ''} loading="lazy" referrerPolicy="no-referrer" /> : <span>[外部图片已阻止]</span> }}>{node.text}</ReactMarkdown></div>
+  if (node.type === 'markdown') return <div className={`${styles.uiMarkdown} ${toneClass(node.tone)}`}><ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]} components={{ a: WorkspaceAnchor, img: ({ src, alt }) => typeof src === 'string' && /^\/(?!\/)/.test(src) ? <img src={src} alt={alt || ''} loading="lazy" referrerPolicy="no-referrer" /> : <span>[外部图片已阻止]</span> }}>{node.text}</ReactMarkdown></div>
   if (node.type === 'badge') return <span className={`${styles.uiBadge} ${toneClass(node.tone)}`}>{node.label}{node.value ? <b>{node.value}</b> : null}</span>
   if (node.type === 'icon') {
     const Icon = iconMap[node.name]
@@ -153,10 +155,33 @@ function MediaPlayerWidget({ widget }: { widget: Extract<InlineWidgetDefinition,
   return <section className={styles.widget} aria-label={title || (type === 'audio' ? '音频播放器' : '视频播放器')}><Header title={title} description={description} badge={type === 'audio' ? '音频' : '视频'} />{type === 'audio' ? <audio className={styles.mediaPlayer} controls preload="metadata" src={src} /> : <video className={styles.mediaPlayer} controls preload="metadata" src={src} poster={poster} />}{caption ? <p className={styles.mediaCaption}>{caption}</p> : null}{transcript ? <details className={styles.transcript}><summary>查看文字稿</summary><p>{transcript}</p></details> : null}</section>
 }
 
+function FileListLink({ url, name }: { url: string; name: string }) {
+  const file = useWorkspaceLink(url)
+  if (file === null) return null
+  if (!file) return <a href={url} target="_blank" rel="noopener noreferrer"><ExternalLink size={15} />{tr('查看')}</a>
+  if (file.kind === 'file') return <a href={file.downloadUrl} download={file.name}><Download size={15} />{tr('下载')}</a>
+  return <button type="button" title={tr('在工作面板打开') + ' · ' + name} onClick={file.open}>
+    <PanelRight size={15} />{tr('查看')}
+  </button>
+}
+
 function FileListWidget({ widget, onAction }: { widget: Extract<InlineWidgetDefinition, { component: 'file-list' }>; onAction?: (action: InlineWidgetAction) => void }) {
   useLanguage()
   const { title, description, files } = widget.props
-  return <section className={styles.widget} aria-label={title || '文件列表'}><Header title={title} description={description} badge={`${files.length} 个文件`} /><div className={styles.fileList}>{files.map((file, index) => <article key={`${file.name}-${index}`}><FileText size={20} aria-hidden="true" /><div><strong>{file.name}</strong>{file.description ? <p>{file.description}</p> : null}<small>{[file.mime_type, file.size].filter(Boolean).join(' · ')}</small></div>{file.url ? <a href={file.url} target="_blank" rel="noreferrer"><ExternalLink size={15} />查看</a> : file.action ? <button type="button" disabled={!onAction} onClick={() => onAction?.(file.action!)}>{tr("操作")}</button> : null}</article>)}</div></section>
+  return <section className={styles.widget} aria-label={title || '文件列表'}>
+    <Header title={title} description={description} badge={files.length + ' 个文件'} />
+    <div className={styles.fileList}>{files.map((file, index) => {
+      return <article key={file.name + '-' + index}>
+        <FileText size={20} aria-hidden="true" />
+        <div>
+          <strong>{file.name}</strong>
+          {file.description ? <p>{file.description}</p> : null}
+          <small>{[file.mime_type, file.size].filter(Boolean).join(' · ')}</small>
+        </div>
+        {file.url ? <FileListLink url={file.url} name={file.name} /> : file.action ? <button type="button" disabled={!onAction} onClick={() => onAction?.(file.action!)}>{tr("操作")}</button> : null}
+      </article>
+    })}</div>
+  </section>
 }
 
 function ProductGridWidget({ widget, onAction }: { widget: Extract<InlineWidgetDefinition, { component: 'product-grid' }>; onAction?: (action: InlineWidgetAction) => void }) {

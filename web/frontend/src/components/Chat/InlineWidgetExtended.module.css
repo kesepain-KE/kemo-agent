@@ -1,5 +1,6 @@
 .widget {
   --widget-accent: var(--brand, #6c6c6c);
+  margin-block: .85rem;
   display: grid;
   gap: 14px;
   width: 100%;

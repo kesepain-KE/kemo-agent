@@ -116,7 +116,6 @@
   padding: .35rem 0 .2rem;
   overflow-x: auto;
   overscroll-behavior-inline: contain;
-  scrollbar-width: thin;
 }
 .chartScroll:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; border-radius: 10px; }
 .orbitStage {
@@ -328,7 +327,7 @@
 .dataDetails[open] summary svg, .contentDetails[open] summary svg { transform: rotate(180deg); }
 .dataDetails summary:focus-visible, .contentDetails summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 7px; }
 
-.tableScroll { max-width: 100%; max-height: min(58vh, 32rem); overflow: auto; scrollbar-width: thin; border: 1px solid var(--line); border-radius: 11px; }
+.tableScroll { max-width: 100%; max-height: min(58vh, 32rem); overflow: auto; border: 1px solid var(--line); border-radius: 11px; }
 .tableScroll:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .tableScroll table { width: 100%; min-width: max-content; margin: 0; border-collapse: separate; border-spacing: 0; font-size: .72rem; }
 .tableScroll caption { padding: .65rem .75rem; color: var(--muted); text-align: left; font-weight: 700; }

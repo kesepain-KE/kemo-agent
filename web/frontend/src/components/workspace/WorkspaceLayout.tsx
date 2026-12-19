@@ -6,6 +6,7 @@ import { openWorkspaceAgents, openWorkspaceBlank, openWorkspaceJobs, openWorkspa
 import { GlobalConfirmDialog } from '../GlobalConfirmDialog'
 import { ShellJobs, ShellJobView } from './ShellJobs'
 import { ScratchNote } from './ScratchNote'
+import { WorkspaceUser } from './workspaceFileLink'
 import styles from './Workspace.module.css'
 
 const FilePreview = lazy(() => import('../../reference/FilePreview').then(module => ({ default: module.FilePreview })))
@@ -37,7 +38,7 @@ function FilePane({ user, tab, active }: { user: string; tab: Extract<WorkspaceT
     if (!active) ref.current?.querySelectorAll('video,audio').forEach(element => (element as HTMLMediaElement).pause())
   }, [active])
   return <div ref={ref} className={styles.pane}>
-    <FilePreview user={user} area={tab.area} file={tab.file} active={active} onClose={() => useWorkspaceStore.getState().close(user, tab.id)} />
+    <FilePreview user={user} area={tab.area} source={tab.source} file={tab.file} active={active} onClose={() => useWorkspaceStore.getState().close(user, tab.id)} />
   </div>
 }
 
@@ -102,7 +103,7 @@ export function WorkspaceLayout({ user, sessionId, isMember = false, children }:
     useWorkspaceStore.getState().select(user, tabs[next].id)
     panel.current?.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus()
   }
-  return <div ref={root} className={styles.layout} data-workspace-open={open} data-workspace-overlay={overlay}
+  return <WorkspaceUser.Provider value={user}><div ref={root} className={styles.layout} data-workspace-open={open} data-workspace-overlay={overlay}
     data-workspace-dragging={dragging} style={{ '--workspace-width': `${width}px` } as CSSProperties}>
     <div className={styles.main} inert={overlay}>{children}</div>
     {open && !overlay && <div className={styles.resize} role="separator" aria-label={t('调整工作面板宽度')} aria-orientation="vertical"
@@ -183,5 +184,5 @@ export function WorkspaceLayout({ user, sessionId, isMember = false, children }:
       description={t('离开当前页面会丢失未保存的输入。')} icon={<KemoIcon name="arrowLeft" size={19} />}
       confirmLabel={t('放弃并继续')} onCancel={() => setConfirmCloseUser('')}
       onConfirm={() => { setConfirmCloseUser(''); setConsoleDirtyUser(''); useWorkspaceStore.getState().close(user, 'module-console') }} />
-  </div>
+  </div></WorkspaceUser.Provider>
 }

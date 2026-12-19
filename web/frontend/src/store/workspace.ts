@@ -1,9 +1,10 @@
 import { create } from 'zustand'
 import type { FileListEntry } from '../types/api'
 import type { FileArea } from '../reference/FilePreview'
+import type { WorkspaceSource } from '../components/workspace/workspaceFileLink'
 
 export type WorkspaceTab =
-  | { id: string; type: 'file'; title: string; file: FileListEntry; area: FileArea; pinned?: boolean }
+  | { id: string; type: 'file'; title: string; file: FileListEntry; area?: FileArea; source?: WorkspaceSource; pinned?: boolean }
   | { id: string; type: 'blank'; title: string; pinned?: boolean }
   | { id: string; type: 'jobs'; title: string; pinned?: boolean }
   | { id: string; type: 'job'; title: string; jobId: string; sessionId: string; source: string; pinned?: boolean }
@@ -68,9 +69,11 @@ export const useWorkspaceStore = create<WorkspaceStore>(set => ({
 export function openWorkspaceFile(user: string, area: FileArea, file: FileListEntry) {
   useWorkspaceStore.getState().openTab(user, { id: `file:${area}:${file.relative_path}`, type: 'file', title: file.name, area, file })
 }
-export function openWorkspacePath(user: string, area: FileArea, path: string, name: string, size = 0) {
-  openWorkspaceFile(user, area, { type: 'file', name, relative_path: path, parent_path: path.split('/').slice(0, -1).join('/'),
-    size, updated_at: 0, extension: name.split('.').pop() || '', child_count: 0 })
+export function openWorkspacePath(user: string, location: FileArea | WorkspaceSource, path: string, name: string, size = 0) {
+  const file: FileListEntry = { type: 'file', name, relative_path: path, parent_path: path.split('/').slice(0, -1).join('/'),
+    size, updated_at: 0, extension: name.split('.').pop() || '', child_count: 0 }
+  if (typeof location === 'string') return openWorkspaceFile(user, location, file)
+  useWorkspaceStore.getState().openTab(user, { id: 'file:' + location.previewUrl, type: 'file', title: name, source: location, file })
 }
 export function openWorkspaceJobs(user: string) {
   useWorkspaceStore.getState().openTab(user, { id: 'jobs', type: 'jobs', title: 'Shell 后台任务' })
