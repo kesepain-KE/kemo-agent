@@ -5,7 +5,7 @@ import asyncio
 from fastapi import FastAPI, Query
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, model_validator
 
-from run.conversation import check_conversation_text
+from web.request_policy import check_user_input
 from web.api_contracts import ResponseObject
 from web.service import WebRunService
 
@@ -65,7 +65,7 @@ def register_decision_routes(app: FastAPI, backend: WebRunService):
               response_model=DecisionAnswerResponse)
     async def answer(user: str, session_id: str, decision_id: str, body: DecisionAnswerBody,
                      source: str = Query(default="web")):
-        check_conversation_text(body.text)
+        await asyncio.to_thread(check_user_input, backend, body.text)
         return await asyncio.to_thread(
             backend.answer_decision, user, session_id, decision_id, source=source,
             option_id=body.option_id, text=body.text,

@@ -3,7 +3,7 @@ from typing import Any
 
 from fastapi import FastAPI, Query, Response
 
-from run.conversation import check_conversation_text
+from web.request_policy import check_user_input
 from web.services.workspace_jobs import job_detail, list_jobs
 from web.services.workspace_agents import cancel, guide, task, tasks
 from web.operation_contracts import (
@@ -43,7 +43,7 @@ def register_workspace_routes(app: FastAPI, backend: Any) -> None:
         session_id: str = Query(..., min_length=1, max_length=128),
     ):
         response.headers.update(_HEADERS)
-        check_conversation_text(body.guidance)
+        check_user_input(backend, body.guidance)
         return guide(
             backend, user, task_id, source=source, session_id=session_id,
             guidance=body.guidance,

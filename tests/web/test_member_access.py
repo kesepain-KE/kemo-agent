@@ -68,13 +68,34 @@ def test_profile_is_bound_to_login_across_web_operations(backend):
     asyncio.run(exercise())
 
 
-def test_new_chat_guidance_and_decision_do_not_accept_credentials(backend):
+def test_optional_user_input_check_precedes_web_side_effects(backend, monkeypatch):
+    from events import RunEvent
+
+    prompts = []
+
+    def stream(user, session_id, prompt, **kwargs):
+        prompts.append(prompt)
+        return iter([RunEvent(type="done", metadata={"status": "completed"})])
+
+    monkeypatch.setattr(backend, "stream_chat", stream)
     app = create_app(root=backend.root, service=backend)
     value = "sk-" + "testonly" * 5
 
     async def exercise():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+            chat = {"user": "alice", "session_id": "s", "prompt": value}
+            assert (await client.post("/api/chat", json=chat)).status_code == 200
+            assert prompts == [value]
+            enabled = {"web": {"sensitive_input_check": True}}
+            assert (await client.patch("/api/users/alice/config", json=enabled)).status_code == 400
+            for invalid in ("false", 1, None):
+                result = await client.patch("/api/global-config", json={"web": {"sensitive_input_check": invalid}})
+                assert result.status_code == 400
+            assert (await client.patch("/api/global-config", json=enabled)).status_code == 200
+            saved = await client.get("/api/global-config")
+            assert saved.json()["config"]["web"]["sensitive_input_check"] is True
             for path, body in [("/api/chat", {"prompt": value}),
+                               ("/api/chat", {"prompt": value[:10], "content": [{"type": "text", "text": value[10:]}]}),
                                ("/api/chat", {"content": [{"type": "text", "text": value}]}),
                                ("/api/runs/r/guidance", {"guidance": value}),
                                ("/api/users/alice/workspace/agents/a/guide?source=web&session_id=s", {"guidance": value}),
@@ -84,5 +105,10 @@ def test_new_chat_guidance_and_decision_do_not_accept_credentials(backend):
                 result = await client.post(path, json=body)
                 assert result.status_code == 400 and result.json()["error"]["code"] == "credential_in_chat"
                 assert value not in result.text
+            assert prompts == [value]
+            disabled = {"web": {"sensitive_input_check": False}}
+            assert (await client.patch("/api/global-config", json=disabled)).status_code == 200
+            assert (await client.post("/api/chat", json=chat)).status_code == 200
+            assert prompts == [value, value]
     asyncio.run(exercise())
     assert not (backend.root / "users/alice/history/cards.sqlite3").exists()

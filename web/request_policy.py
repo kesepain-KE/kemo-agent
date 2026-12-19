@@ -14,9 +14,26 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from run.config import read_yaml_object
+from run.conversation import check_conversation_text
 from web.auth import WebAuthConfig
+from web.errors import InvalidRequestError
 from web.constants import (AVATAR_MAX_BYTES, COMPLETION_SOUND_MAX_BYTES, FAILURE_SOUND_MAX_BYTES,
                            FILE_UPLOAD_MAX_BYTES, SKILL_ARCHIVE_MAX_BYTES)
+
+
+def check_user_input(backend: Any, text: str) -> None:
+    """Apply the instance policy only to newly submitted Web user text."""
+    root = getattr(backend, "root", None)
+    if not text or root is None:
+        return
+    config = read_yaml_object(root / "config" / "global_config.yaml", allow_empty=True)
+    web = config.get("web", {})
+    enabled = web.get("sensitive_input_check", False) if isinstance(web, dict) else None
+    if type(enabled) is not bool:
+        raise InvalidRequestError("web.sensitive_input_check 必须是布尔值")
+    if enabled:
+        check_conversation_text(text)
 
 
 def _origin(value: str) -> tuple[str, str, int] | None:

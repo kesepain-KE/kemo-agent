@@ -16,7 +16,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from events import RunEvent, TERMINAL_EVENTS
 from run.config import project_root
-from run.conversation import CredentialInputError, check_conversation_text
+from run.conversation import CredentialInputError
 from web.access import check_access, require_profile
 from web.auth import (
     AuthFailureLimiter, WEB_SESSION_MAX_AGE_SECONDS, WebAuthConfig,
@@ -34,7 +34,7 @@ from web.schemas import (
     RunCancelBody, TokenLoginBody,
 )
 from web.auth_middleware import WebAuthMiddleware
-from web.request_policy import RequestTrace, error_body, log_failure, server_error
+from web.request_policy import RequestTrace, check_user_input, error_body, log_failure, server_error
 from web.operation_contracts import AuthStatusResponse, AuthLogoutResponse
 from web.service import WebRunService
 from web.routes.workspace import register_workspace_routes
@@ -328,7 +328,7 @@ def _register_chat(app: FastAPI, backend: WebRunService, stream_cleanup: StreamC
     @app.post("/api/runs/{run_id}/guidance")
     async def submit_guidance(run_id: str, body: GuidanceBody, request: Request) -> dict[str, Any]:
         require_profile(request, body.user)
-        check_conversation_text(body.guidance)
+        await asyncio.to_thread(check_user_input, backend, body.guidance)
         return backend.submit_guidance(
             body.user,
             run_id,
@@ -361,8 +361,8 @@ def _register_chat(app: FastAPI, backend: WebRunService, stream_cleanup: StreamC
     @app.post("/api/chat")
     async def chat(body: ChatBody, request: Request) -> StreamingResponse:
         require_profile(request, body.user)
-        check_conversation_text(body.prompt + "".join(
-            item["text"] for item in body.content if isinstance(item.get("text"), str)
+        await asyncio.to_thread(check_user_input, backend, body.prompt.strip() + "".join(
+            item["text"] for item in body.content if item.get("type") == "text" and isinstance(item.get("text"), str)
         ))
         cancel_event = threading.Event()
         events: Iterator[RunEvent] | None = None
