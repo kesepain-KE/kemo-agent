@@ -26,6 +26,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument('--version', help='Framework SemVer; default is latest stable GitHub release')
     result.add_argument('--dry-run', action='store_true')
     result.add_argument('--yes', action='store_true')
+    result.add_argument('--profile', choices=('companion', 'work'), help='First profile for init/start only')
     result.add_argument('--force', action='store_true', help='Reinstall same version (does not allow downgrading)')
     result.add_argument('--allow-downgrade', action='store_true', help='Explicitly allow a lower version; data schema rollback is not provided')
     result.add_argument('--overwrite-modified', action='store_true', help='Replace locally edited managed code after backup; never replaces protected data')
@@ -111,7 +112,7 @@ def _run_one(args, doc, channel, bundle=None, web_args=None, available=None):
             python = old.get('python')
             if not python:
                 raise DeployError('Runtime not prepared; rerun install --force without --files-only')
-            runtime.initialize(root, python, args.yes)
+            runtime.initialize(root, python, args.yes, args.profile)
             if args.command != 'start':
                 return 0
             if channel != 'windows':

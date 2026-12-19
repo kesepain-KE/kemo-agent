@@ -2,7 +2,7 @@
 
 用法:
     python user_create.py              # 交互式管理菜单（新建/编辑/删除/退出）
-    python user_create.py <用户名>      # 静默创建用户
+    python user_create.py <用户名> --profile companion  # 静默创建，或选择 work
     python user_create.py <用户名> --overwrite  # 覆盖已有用户
 
 也可作为模块导入:
@@ -71,11 +71,20 @@ def _write_yaml(path: Path, data: dict) -> None:
 # ── 核心：创建用户 ──
 
 
+def ask_memory_profile() -> str:
+    answer = input("记忆模式：1 个人陪伴（事实、关系和近况），2 工作（仅事实）[1/2]：").strip().lower()
+    choices = {"1": "companion", "companion": "companion", "2": "work", "work": "work"}
+    if answer not in choices:
+        raise ValueError("请选择 1/companion 或 2/work")
+    return choices[answer]
+
+
 def create_user(
     name: str,
     root: Path | None = None,
     *,
     interactive: bool = False,
+    profile: str | None = None,
     provider_type: str = "kemo",
     base_url: str = "",
     api_key: str = "",
@@ -108,7 +117,14 @@ def create_user(
         template = root / "template" / "user"
         if not template.is_dir():
             raise FileNotFoundError(f"用户模板不存在：{template}")
-        shutil.copytree(template, dest)
+        if profile is None:
+            if not interactive:
+                raise ValueError("新建用户必须指定 --profile companion 或 work")
+            profile = ask_memory_profile()
+        if profile not in ("companion", "work"):
+            raise ValueError("无效的记忆模式")
+        from run.config import ensure_user
+        ensure_user(name, root, profile=profile)
 
     # ── 后处理 ──
     _post_process_knowledge(root, name)
@@ -474,6 +490,9 @@ def main(argv: list[str] | None = None) -> int:
         help="静默创建用户名（不提供则进入交互菜单）",
     )
     parser.add_argument(
+        "--profile", choices=["companion", "work"], help="新建时明确选择个人陪伴或工作模式",
+    )
+    parser.add_argument(
         "--overwrite",
         action="store_true",
         help="覆盖已有用户",
@@ -484,7 +503,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.name:
         # 静默模式
         try:
-            dest = create_user(args.name, root, overwrite=args.overwrite)
+            dest = create_user(args.name, root, overwrite=args.overwrite, profile=args.profile)
             print(f"用户 {args.name} 创建成功: {dest}")
             return 0
         except FileExistsError:

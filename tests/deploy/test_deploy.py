@@ -868,5 +868,15 @@ def read_version(root):
     return json.loads((root / 'version.json').read_bytes())['version']
 
 
+
+def test_first_init_forwards_selection_once(tmp_path):
+    args = cli.parser().parse_args(["init", "windows", "--yes", "--profile", "work"])
+    with mock.patch.object(runtime, "run_checked") as run:
+        runtime.initialize(tmp_path, sys.executable, args.yes, args.profile)
+        runtime.initialize(tmp_path, sys.executable, True, "companion")
+    run.assert_called_once_with([sys.executable, str(tmp_path / "setup.py"),
+                                 "--skip-deps", "--skip-web", "--yes", "--profile", "work"], tmp_path)
+
+
 if __name__ == '__main__':
     unittest.main()

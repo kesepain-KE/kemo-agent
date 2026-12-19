@@ -65,13 +65,15 @@ def probe(python: str, root: Path) -> None:
     run_checked([python, '-c', 'import fastapi, pydantic, uvicorn, PIL, yaml, multipart, itsdangerous, tavily; import sys; assert sys.version_info >= (3, 10)'], root)
 
 
-def initialize(root: Path, python: str, yes: bool) -> None:
+def initialize(root: Path, python: str, yes: bool, profile: str | None = None) -> None:
     marker = target(root, '.kemo-deploy/initialized.json')
     if marker.exists():
         return
     command = [python, str(root / 'setup.py'), '--skip-deps', '--skip-web']
     if yes:
         command.append('--yes')
+    if profile:
+        command.extend(['--profile', profile])
     run_checked(command, root)
     atomic(marker, json_bytes({'initialized': True}))
 

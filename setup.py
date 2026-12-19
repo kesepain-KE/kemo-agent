@@ -2,7 +2,7 @@
 
 用法:
     python setup.py              # 交互式部署向导
-    python setup.py --yes        # 跳过交互，全部使用默认值
+    python setup.py --yes --profile companion  # 非交互首次建档明确选择模式
     python setup.py --skip-deps  # 跳过 pip install
     python setup.py --skip-web   # 跳过前端构建
 """
@@ -198,7 +198,7 @@ def _build_web(assume_yes: bool) -> bool:
     return True
 
 
-def _create_first_user(assume_yes: bool) -> bool:
+def _create_first_user(assume_yes: bool, profile: str | None = None) -> bool:
     """检查并创建第一个用户"""
     from user_create import _list_users
 
@@ -212,7 +212,7 @@ def _create_first_user(assume_yes: bool) -> bool:
         _ok("使用默认用户名 kesepain 创建...")
         try:
             from user_create import create_user
-            create_user("kesepain", ROOT, interactive=False)
+            create_user("kesepain", ROOT, interactive=False, profile=profile)
             _ok("用户 kesepain 已创建（使用默认配置）")
             return True
         except Exception as exc:
@@ -231,7 +231,7 @@ def _create_first_user(assume_yes: bool) -> bool:
 
     try:
         from user_create import create_user
-        create_user(name, ROOT, interactive=True)
+        create_user(name, ROOT, interactive=True, profile=profile)
         _ok(f"用户 {name} 已创建")
         return True
     except Exception as exc:
@@ -257,7 +257,8 @@ def _ensure_dirs() -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="kemo-agent 首次部署引导")
-    parser.add_argument("--yes", "-y", action="store_true", help="跳过交互，全部默认")
+    parser.add_argument("--yes", "-y", action="store_true", help="跳过交互；首次建档须指定 --profile")
+    parser.add_argument("--profile", choices=["companion", "work"], help="首次建档模式，--yes 新建时必填")
     parser.add_argument("--skip-deps", action="store_true", help="跳过 pip install")
     parser.add_argument("--skip-web", action="store_true", help="跳过前端构建")
     args = parser.parse_args(argv)
@@ -275,7 +276,7 @@ def main(argv: list[str] | None = None) -> int:
         ("安装依赖", lambda: args.skip_deps or _install_deps()),
         ("环境变量", lambda: _setup_env(args.yes)),
         ("前端构建", lambda: args.skip_web or _build_web(args.yes)),
-        ("创建用户", lambda: _create_first_user(args.yes)),
+        ("创建用户", lambda: _create_first_user(args.yes, args.profile)),
         ("目录检查", _ensure_dirs),
     ]
 

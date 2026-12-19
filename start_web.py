@@ -319,7 +319,8 @@ def _check_users(root: Path) -> bool:
             print("用户名为空，已取消。")
             return False
         try:
-            ensure_user(name, root)
+            from user_create import ask_memory_profile
+            ensure_user(name, root, profile=ask_memory_profile())
             print(f"\n用户 {name} 创建成功，正在启动...\n")
             return True
         except Exception as exc:
