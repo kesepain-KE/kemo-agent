@@ -43,6 +43,7 @@ import { SystemRestartConfirmation } from '../components/SystemRestartConfirmati
 import { LanguageSetting } from './LanguageSetting'
 import { BackgroundSetting } from './BackgroundSetting'
 import { AdvancedSettings } from './AdvancedSettings'
+import { SettingsSearch } from './SettingsSearch'
 import { ContextCompressionSettings } from './ContextCompressionSettings'
 import { AboutSettings } from './AboutSettings'
 import { LicensesSettings } from './LicensesSettings'
@@ -107,6 +108,7 @@ function SettingsForm() {
   const windowsDesktop = isWindowsDesktop()
   const requestedTab = searchParams.get('tab')
   const [tab, setTab] = useState<SettingsTab>(() => isSettingsTab(requestedTab) ? requestedTab : 'appearance')
+  const contentRef = useRef<HTMLDivElement>(null)
   const infoTab = tab === 'about' || tab === 'licenses' || tab === 'developer'
   const configEnabled = Boolean(user) && !infoTab
   const providerConfigSaving = useIsMutating(providerSaveFilter(user)) > 0
@@ -624,7 +626,11 @@ function SettingsForm() {
   return <div className="page settings-page"><div className="page-inner wide">
     <div className="page-head"><div className="page-head-copy"><h1 className="page-title">{tr("配置")}</h1>
       {!infoTab && <p className="page-desc">{tr('主题、语言与字号仅改变网页界面；其他分类分别保存运行配置。')}</p>}</div>
-      {!infoTab && <div className="page-head-actions"><RefreshActionButton pending={settingsRefreshing} label={tr("重新读取")} pendingLabel={tr("读取中…")} onClick={refreshAll} /></div>}</div>
+      <div className="page-head-actions">
+        <SettingsSearch tab={tab} onNavigate={switchTab} contentRef={contentRef} windows={windowsDesktop}
+          provider={userDraft?.provider.type} compression={globalDraft?.agents.context_compression_mode} />
+        {!infoTab && <RefreshActionButton pending={settingsRefreshing} label={tr("重新读取")} pendingLabel={tr("读取中…")} onClick={refreshAll} />}
+      </div></div>
     {settingsQuery.data?.authentication?.unrestricted_host && <div className="banner banner-warning" role="alert">
       {tr('Web 主机名检查已关闭（WEB_ALLOWED_HOSTS=*）。来源检查和实例认证仍按当前配置执行。')}</div>}
     {!infoTab && (settingsQuery.isError || userConfigQuery.isError || globalConfigQuery.isError) ? <ModuleError message="配置读取失败，请检查配置文件格式或 Web API。" /> : null}
@@ -642,7 +648,7 @@ function SettingsForm() {
           <ReferenceIcon name={item.icon} /><span>{tr(item.label)}</span></button>)}
       </nav>
 
-      <div className="settings-content">
+      <div className="settings-content" ref={contentRef}>
         {tab === 'appearance' ? <>
           <LanguageSetting key={user} user={user} />
           <article className="setting-section">
@@ -661,7 +667,7 @@ function SettingsForm() {
             <div className="setting-row font-setting-row"><span className="setting-copy"><strong>{tr("全局界面比例")}</strong><span>{tr("小、中、大三级，默认使用“中”；字号会同步调整正文、控件和侧栏。")}</span></span><div className="font-choice-group" role="radiogroup" aria-label={tr("界面字号")}>{(['small', 'medium', 'large'] as const).map((size) => <button key={size} className={ui.fontSize === size ? 'active' : ''} role="radio" aria-checked={ui.fontSize === size} onClick={() => { ui.setFontSize(size); saveAppearance({ font_size: size }) }}><b>{size === 'small' ? tr('小') : size === 'medium' ? tr('中') : tr('大')}</b></button>)}</div></div>
           </article>
           {windowsDesktop ? <article className="setting-section">
-            <div className="setting-section-head"><strong>{tr("运行结束音效")}</strong><span>{tr("支持 Windows 桌面网页端；格式：MP3、WAV、Ogg、WebM；智能体成功完成运行后自动播放。")}</span></div>
+            <div className="setting-section-head"><strong>{tr("运行结束音效")}</strong><span>{tr("支持 Windows 桌面网页端；格式：MP3、WAV、Ogg、WebM；运行成功完成或受限结束时自动播放。")}</span></div>
             <div className="setting-row completion-sound-row">
               <span className="setting-copy"><strong>{completionSoundQuery.data?.available ? tr('已启用') : tr('未设置')}</strong><span>{completionSoundQuery.data?.available ? `${completionSoundQuery.data.filename} · ${formatBytes(completionSoundQuery.data.size)} · ${formatDateTime(completionSoundQuery.data.updated_at)}` : tr('支持 MP3、WAV、Ogg 和 WebM 音频。')}</span></span>
               <div className="settings-inline-actions">
@@ -841,9 +847,21 @@ function SettingsForm() {
               {!globalDraft.memory.prompt_injection ? <p className="settings-injection-status" role="status">{tr('总开关已关闭，用户选择将在开启后生效。')}</p> : null}
               <div className="memory-injection-options" role="group" aria-label={tr('记忆注入')}>
                 <SettingRow title="注入层级记忆" description="周、月、半年及永久记忆。" source="user" control={<Toggle checked={userDraft.memory.tiered_prompt_injection} label="注入层级记忆" onChange={(value) => setUserDraft({ ...userDraft, memory: { ...userDraft.memory, tiered_prompt_injection: value } })} />} />
-                <SettingRow title="注入临时重要记忆" description="仅注入有效内容，失效时不注入。" source="user" control={<Toggle checked={userDraft.memory.important_prompt_injection} label="注入临时重要记忆" onChange={(value) => setUserDraft({ ...userDraft, memory: { ...userDraft.memory, important_prompt_injection: value } })} />} />
+                <SettingRow title="注入临时重要记忆" description="普通变化按段标记失效；遗忘、暂停使用或来源异常时阻止注入。" source="user" control={<Toggle checked={userDraft.memory.important_prompt_injection} label="注入临时重要记忆" onChange={(value) => setUserDraft({ ...userDraft, memory: { ...userDraft.memory, important_prompt_injection: value } })} />} />
               </div>
             </div>
+            <SettingRow title="热画像取材" description="与分层注入独立。永久层只取稳定的关系偏好，不会注入整层正文。" source="user" control={
+              <div role="group" aria-label={tr('热画像取材')} style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+                {Object.entries({ seven_days: '七日', one_month: '一月', half_year: '半年', permanent: '永久偏好' }).map(([tier, label]) => {
+                  const selected = userDraft.memory.portrait_sources ?? []
+                  return <label key={tier} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <input type="checkbox" checked={selected.includes(tier)} onChange={event => setUserDraft({ ...userDraft, memory: {
+                      ...userDraft.memory, portrait_sources: event.target.checked ? [...selected, tier] : selected.filter(t => t !== tier),
+                    } })} />{tr(label)}
+                  </label>
+                })}
+              </div>
+            } />
             <SettingRow title="周记忆上限" description="seven_days 层单次最多注入的文件数量" source="user" control={<NumberInput label={tr('周记忆上限')} value={userDraft.memory.temporary_injection_limits.seven_days} onChange={(value) => setUserDraft({ ...userDraft, memory: { ...userDraft.memory, temporary_injection_limits: { ...userDraft.memory.temporary_injection_limits, seven_days: value } } })} />} />
             <SettingRow title="月记忆上限" description="one_month 层单次最多注入的文件数量" source="user" control={<NumberInput label={tr('月记忆上限')} value={userDraft.memory.temporary_injection_limits.one_month} onChange={(value) => setUserDraft({ ...userDraft, memory: { ...userDraft.memory, temporary_injection_limits: { ...userDraft.memory.temporary_injection_limits, one_month: value } } })} />} />
             <SettingRow title="半年记忆上限" description="half_year 层单次最多注入的文件数量" source="user" control={<NumberInput label={tr('半年记忆上限')} value={userDraft.memory.temporary_injection_limits.half_year} onChange={(value) => setUserDraft({ ...userDraft, memory: { ...userDraft.memory, temporary_injection_limits: { ...userDraft.memory.temporary_injection_limits, half_year: value } } })} />} />
@@ -939,7 +957,7 @@ function SettingsForm() {
             onConfirm={() => void confirmRestart(restartState === 'confirming-force')} /> : null}
         </> : null}
 
-        {tab === 'advanced' && globalConfigQuery.data ? <AdvancedSettings key={user} config={globalConfigQuery.data.config} pending={savePending} saved={savedLabel === '保存高级配置'} onSave={submit} /> : null}
+        {globalConfigQuery.data ? <AdvancedSettings key={user} active={tab === 'advanced'} config={globalConfigQuery.data.config} pending={savePending} saved={savedLabel === '保存高级配置'} onSave={submit} /> : null}
 
         {tab === 'version' && versionQuery.data ? <>
           <article className="setting-section version-overview-section">

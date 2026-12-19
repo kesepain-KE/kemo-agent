@@ -162,7 +162,7 @@ def validate_settings_patch(config: dict[str, Any], changes: dict[str, Any], *, 
     from run.config import memory_review_times, validate_provider_security
     from run.memory import (
         memory_domain_rules, memory_extraction_candidate_limit,
-        memory_extraction_input_tokens, memory_extraction_mode, tier_rules,
+        memory_extraction_input_tokens, memory_extraction_mode, memory_maintenance_mode, tier_rules,
     )
 
     if global_scope:
@@ -173,13 +173,13 @@ def validate_settings_patch(config: dict[str, Any], changes: dict[str, Any], *, 
 
     boolean_fields = {
         "tools.enabled", "task_plan.auto_retry_on_fix", "task_plan.auto_accept_on_timeout", "cron.enabled",
-        "memory.history_read_enabled", "runtime_host.enable_background_scheduler",
+        "memory.history_read_enabled", "runtime_host.enable_background_scheduler", "web.sensitive_input_check",
         "memory.domain_rules.state.refresh_expiry_on_update",
     }
     # Bounds match the runtime consumers. Fractional seconds are accepted only
     # where the consumer uses a floating point duration.
     number_fields = {
-        "memory.important_memory_output_max_chars": (1, None, True),
+        "memory.important_memory_output_max_chars": (1, 24000, True),
         "agents.important_memory_review_hours": (1 / 60, None, False),
         "agent_runtime.default_timeout": (1, None, True),
         "agent_runtime.timeout_survival_seconds": (0, None, False),
@@ -202,6 +202,8 @@ def validate_settings_patch(config: dict[str, Any], changes: dict[str, Any], *, 
                 check(value, path)
             if path in boolean_fields and type(value) is not bool:
                 raise ValueError(f"{path} 必须是布尔值")
+            if path == "web.sensitive_input_check" and not global_scope:
+                raise ValueError(f"{path} 仅支持全局配置")
             if path in number_fields and value is not None:
                 minimum, maximum, integer = number_fields[path]
                 if (isinstance(value, bool) or not isinstance(value, (int, float))
@@ -233,6 +235,7 @@ def validate_settings_patch(config: dict[str, Any], changes: dict[str, Any], *, 
             state = rules.get("state") if isinstance(rules, dict) else None
             if isinstance(state, dict) and "upgrade_threshold" in state:
                 raise ValueError("状态记忆不晋升，不能设置晋升阈值")
+        memory_maintenance_mode(config)
         memory_domain_rules(config)
         memory_extraction_mode(config)
         memory_extraction_input_tokens(config)

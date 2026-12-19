@@ -119,32 +119,6 @@ const memorySourcesSchema = z.object({
 
 export type MemorySourcesResponse = z.infer<typeof memorySourcesSchema>
 
-const memoryReviewSideSchema = z.object({
-  memory_ref: z.string(), domain: z.string(), content: z.string(), active: z.boolean(),
-  evidence: z.array(z.object({ card_id: z.string(), created_at: z.string(), content: z.string() })),
-})
-const memoryComparisonSchema = z.object({
-  status: z.literal('needs_review'), snapshot: z.string().regex(/^[0-9a-f]{64}$/),
-  can_confirm: z.boolean(), can_merge: z.boolean(),
-  older: memoryReviewSideSchema, newer: memoryReviewSideSchema,
-})
-const memoryDuplicateReportSchema = z.object({
-  pairs: z.array(z.object({ keep_ref: z.string(), duplicate_ref: z.string() })),
-  more: z.boolean(), scanned_at: z.string().nullable(), archive_pending: z.number().int().nonnegative(),
-})
-const memoryMergeSchema = z.object({
-  status: z.literal('merged'), keep_ref: z.string(), duplicate_ref: z.string(),
-  archive_id: z.string(), archive_export: z.enum(['published', 'pending']),
-})
-const memoryReplacementSchema = z.object({
-  status: z.literal('confirmed'), older_ref: z.string(), newer_ref: z.string(),
-})
-
-export type MemoryComparisonResponse = z.infer<typeof memoryComparisonSchema>
-export type MemoryDuplicateReport = z.infer<typeof memoryDuplicateReportSchema>
-export type MemoryMergeResponse = z.infer<typeof memoryMergeSchema>
-export type MemoryReplacementResponse = z.infer<typeof memoryReplacementSchema>
-
 /** Endpoint contracts validate before a page can dereference response fields.
  * Unknown optional extension fields are preserved, never synthesized as data. */
 export function validateApiResponse(path: string, value: unknown): unknown {
@@ -154,10 +128,6 @@ export function validateApiResponse(path: string, value: unknown): unknown {
     : /\/users\/[^/]+\/knowledge$/.test(pathname) ? knowledgeSchema
     : pathname.endsWith('/memory/summary') ? memorySchema
     : pathname.endsWith('/memory/sources') ? memorySourcesSchema
-    : pathname.endsWith('/memory/replacements/preview') ? memoryComparisonSchema
-    : pathname.endsWith('/memory/replacements') ? memoryReplacementSchema
-    : pathname.endsWith('/memory/duplicates/merge') ? memoryMergeSchema
-    : /\/memory\/duplicates(?:\/scan)?$/.test(pathname) ? memoryDuplicateReportSchema
     : /\/sessions\/[^/]+\/decisions$/.test(pathname) ? decisionsSchema
     : /\/sessions\/[^/]+\/todo$/.test(pathname) ? todoResponseSchema
     : /\/sessions\/[^/]+\/summary-card$/.test(pathname) ? sessionSummarySchema

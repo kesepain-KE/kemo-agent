@@ -93,6 +93,7 @@ _CONFIG_SOURCE_PATHS = (
     "memory.prompt_injection",
     "memory.tiered_prompt_injection",
     "memory.important_prompt_injection",
+    "memory.portrait_sources",
     "memory.extraction_mode",
     "memory.history_read_enabled",
     "memory.temporary_injection_limits.half_year",
@@ -171,7 +172,7 @@ class SettingsServiceMixin:
                 and config_has_path(user_config, dotted)
                 else "global"
                 if (
-                    dotted not in {"memory.tiered_prompt_injection", "memory.important_prompt_injection"}
+                    dotted not in {"memory.tiered_prompt_injection", "memory.important_prompt_injection", "memory.portrait_sources"}
                     and dotted.split(".", 1)[0] not in USER_ONLY_SECTIONS
                     and config_has_path(global_config, dotted)
                 )
@@ -240,7 +241,7 @@ class SettingsServiceMixin:
             if isinstance(patch, dict) and keys.intersection(patch):
                 raise InvalidRequestError("CardStream 已移除旧轮级上下文配置；请使用卡片/Token 设置")
         if user is None and isinstance(changes.get("memory"), dict) and {
-            "tiered_prompt_injection", "important_prompt_injection",
+            "tiered_prompt_injection", "important_prompt_injection", "portrait_sources",
         }.intersection(changes["memory"]):
             raise InvalidRequestError("记忆分类注入开关仅支持用户配置")
         if "provider_security" in changes:

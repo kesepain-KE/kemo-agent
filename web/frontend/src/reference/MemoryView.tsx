@@ -1,13 +1,62 @@
 import { useEffect, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useSearchParams } from 'react-router-dom'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ReferenceIcon as Icon } from '../components/KemoIcon'
 import { t as tr } from '../i18n'
 import * as api from '../api/client'
 import type { MemorySummaryResponse, ImportantMemoryResponse } from '../types/api'
 import { fmtBytes, fmtRelative, mutate, Overlay, refreshPage, toast } from './shared.js'
 import { Doc, Empty, Meta, PageHead, Status, usePage } from './PageParts'
-import { openNewMemory, reviewMemory } from './memoryDialogs.js'
+import { openNewMemory } from './memoryDialogs.js'
 import { mountMemorySources } from './memorySources.js'
+
+type Fragment = MemorySummaryResponse['items'][number]
+const levels = ['low', 'medium', 'high']
+const levelLabels = ['低', '中', '高']
+const points = (value: string) => Array.from(value.replace(/\r\n?/g, '\n').trim()).length
+
+function MemoryCatalog({ user, item, items }: { user: string; item: Fragment; items: Fragment[] }) {
+  const [expanded, toggle] = useState(false)
+  const [tags, setTags] = useState((item.tags ?? []).join('，'))
+  const [priority, setPriority] = useState(item.importance ?? 'medium')
+  const [target, setTarget] = useState('')
+  const others = items.filter(row => row.id && row.id !== item.id && !row.paused)
+  const other = others.find(row => row.id === target)
+  const links = useQuery({ queryKey: ['memory', user, 'neighbors', item.id, item.revision],
+    enabled: expanded && !!item.id, retry: false,
+    queryFn: ({ signal }) => api.getMemoryNeighbors(user, item.id!, signal) })
+  const save = (change: Record<string, unknown>) => mutate(() => api.setMemoryCatalog(user, {
+    id: item.id, revision: item.revision, ...change,
+  }), tr('记忆整理已保存'), () => toggle(false))
+  return <div style={{ flexBasis: '100%' }}>
+    <button className="btn btn-ghost btn-sm" aria-expanded={expanded} onClick={() => toggle(!expanded)}>
+      {tr('标签与关联')} · {tr('重要度')} {tr(levelLabels[levels.indexOf(item.importance ?? 'medium')])}
+    </button>
+    {expanded && <div style={{ display: 'grid', gap: 8, paddingBlock: 8 }}>
+      <label>{tr('重要度')} <select className="select" value={priority} onChange={event => setPriority(event.target.value)}>
+        {levels.map((level, i) => <option key={level} value={level}>{tr(levelLabels[i])}</option>)}
+      </select></label>
+      <input className="input" aria-label={tr('记忆标签')} placeholder={tr('6～9 个真实标签，用逗号分隔')} value={tags} onChange={e => setTags(e.target.value)} />
+      <button className="btn btn-outline btn-sm" onClick={() => void save(tags.trim() === (item.tags ?? []).join('，')
+        ? { action: 'importance', importance: priority }
+        : { action: 'classify', importance: priority, tags: tags.split(/[,，]/).map(t => t.trim()) })}>{tr('保存分类')}</button>
+      <select className="select" aria-label={tr('关联目标')} value={target} onChange={e => setTarget(e.target.value)}>
+        <option value="">{tr('选择另一条记忆')}</option>
+        {others.map(row => <option key={row.id} value={row.id}>{row.filename}</option>)}
+      </select>
+      <button className="btn btn-outline btn-sm" disabled={!other} onClick={() => void save({
+        action: 'link', target, target_revision: other?.revision, kind: 'related',
+      })}>{tr('建立关联')}</button>
+      {links.isError && <p role="alert">{links.error.message}</p>}
+      {links.data?.matches.filter(edge => others.some(row => row.id === edge.id)).map(edge =>
+        <div key={edge.id} style={{ overflowWrap: 'anywhere' }}>{edge.memory_ref}
+          {edge.kind === 'related' && <button className="btn btn-ghost btn-sm" onClick={() => void save({
+            action: 'unlink', target: edge.id, target_revision: edge.revision, kind: edge.kind,
+          })}>{tr('解除关联')}</button>}
+        </div>)}
+    </div>}
+  </div>
+}
 
 const tiers = {
   seven_days: ['七日记忆', 'clock', '短期，易过期'], one_month: ['一月记忆', 'history', '中期'],
@@ -32,13 +81,57 @@ function Sources({ user, id }: { user: string; id: string }) {
   return <section ref={ref} className="memory-sources" aria-label={tr('溯源')} />
 }
 
-function Important({ memory }: { memory: Required<ImportantMemoryResponse> }) {
-  const state = memory.lifecycle
+function Important({ user }: { user: string }) {
+  const client = useQueryClient()
+  const queryKey = ['memory', user, 'important']
+  const query = useQuery({
+    queryKey, queryFn: ({ signal }) => api.getImportantMemory(user, signal),
+    retry: false, refetchOnWindowFocus: true,
+    refetchInterval: q => q.state.data?.lifecycle?.refresh_status === 'running' ? 1500 : false,
+  })
+  const refresh = useMutation({
+    mutationFn: () => api.refreshImportantMemory(user), retry: false,
+    onSuccess: async () => {
+      await client.cancelQueries({ queryKey })
+      client.setQueryData<ImportantMemoryResponse>(queryKey, old => old?.lifecycle
+        ? { ...old, lifecycle: { ...old.lifecycle, refresh_status: 'running' } } : old)
+      await client.invalidateQueries({ queryKey })
+    },
+    onError: () => { void client.invalidateQueries({ queryKey }) },
+  })
+  const memory = query.data
+  const state = memory?.lifecycle
+  const progress = state?.refresh_status
+  const busy = refresh.isPending || progress === 'running'
+  const warning = state?.warning_only
+  const label = warning ? '依据有变' : state?.status === 'valid' ? '有效' : state?.status === 'untracked' ? '未校验' : '待重建'
+  const injection = state?.injection_mode === 'disabled' ? '已关闭注入' : state?.injection_mode === 'budget' ? '注入预算不足'
+    : !state?.prompt_eligible ? '暂不注入' : warning ? '带提示注入' : '正常注入'
   return <section className="card important-memory-detail" aria-label={tr('临时重要记忆详情')}>
-    <div className="card-head"><div className="section-title">{tr('临时重要记忆')}</div><Status value={state.status} label={state.status === 'valid' ? tr('有效') : undefined} /></div>
-    <div className="card-body"><div className="important-memory-summary"><span title={memory.path}>{memory.path}</span><span>{fmtBytes(memory.size)}</span><span>{time(memory.updated_at, true)}</span></div>
-      <p className="important-memory-status">{state.reason} · {tr(state.prompt_eligible ? '可注入' : '暂不注入')}</p>
-      <div className="textarea memory-document-preview important-memory-preview"><Doc content={memory.content || tr('_暂无内容_')} /></div></div></section>
+    <div className="card-head">
+      <div className="section-title">{tr('临时重要记忆')}</div>
+      <div className="important-memory-actions">
+        <button className="btn btn-outline btn-sm" disabled={busy || !memory || query.isError}
+          title={tr('调用模型重建热画像，会产生模型用量。')} onClick={() => refresh.mutate()}>
+          <Icon name="refresh" small />{tr(busy ? '正在更新…' : '更新临时重要记忆')}
+        </button>
+        {state && !query.isError && <Status value={warning ? 'waiting' : state.status === 'valid' ? 'success' : state.status} label={tr(label)} />}
+      </div>
+    </div>
+    <div className="card-body">
+      {query.isError ? <div className="banner banner-danger" role="alert">{tr('状态读取失败')} <button className="btn btn-ghost btn-sm" onClick={() => void query.refetch()}>{tr('重新读取')}</button></div>
+        : refresh.isError && !busy ? <p role="alert">{tr('无法确认更新请求，请重新读取状态。')}</p>
+        : !busy && (progress === 'failed' || progress === 'interrupted') ? <p role="alert">{tr('更新未完成，已保留原内容。请重试。')}</p>
+        : null}
+      {memory && <>
+        <div className="important-memory-summary"><span title={memory.path}>{memory.path}</span><span>{fmtBytes(memory.size)}</span><span>{time(memory.updated_at, true)}</span>
+          {!busy && !query.isError && !refresh.isError && progress === 'completed' && <span role="status">{tr('上次更新已完成')}</span>}
+        </div>
+        {state && !query.isError && <p className="important-memory-status">{state.reason.split('；').map(part => tr(part.endsWith('。') ? part : part + '。')).join(' ')} · {tr(injection)}</p>}
+        <div className="textarea memory-document-preview important-memory-preview"><Doc content={memory.content || tr('_暂无内容_')} /></div>
+      </>}
+    </div>
+  </section>
 }
 
 function MemorySearch({ submit }: { submit: (q: string) => void }) {
@@ -55,9 +148,10 @@ function MemorySearch({ submit }: { submit: (q: string) => void }) {
     <button type="submit" className="memory-search-submit" aria-label={tr('搜索')}><Icon name="search" small /></button></form>
 }
 
-export function MemoryView({ user, initial, data, important }: {
-  user: string; initial: string; data: MemorySummaryResponse; important: Required<ImportantMemoryResponse>
+export function MemoryView({ user, initial, data }: {
+  user: string; initial: string; data: MemorySummaryResponse
 }) {
+  const [, setParams] = useSearchParams()
   const [tier, setTier] = useState<Tier>(Object.hasOwn(tiers, initial) ? initial as Tier : 'seven_days')
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState('updated_at')
@@ -65,60 +159,74 @@ export function MemoryView({ user, initial, data, important }: {
   const selection = useRef(0)
   const [mode, setMode] = useState('preview')
   const [draft, setDraft] = useState<string>()
-  const items = data.items.filter(m => m.tier === tier && (m.preview + m.filename).toLowerCase().includes(query))
-  const { visible, pager, reset } = usePage(items.sort((a, b) => sort === 'weight' ? b.weight - a.weight : sort === 'created_at'
+  const items = data.items.filter(m => m.tier === tier && (m.preview + m.filename + (m.tags ?? []).join(' ')).toLowerCase().includes(query))
+  const { visible, pager, reset } = usePage(items.sort((a, b) => sort === 'importance' ? levels.indexOf(b.importance ?? 'medium') - levels.indexOf(a.importance ?? 'medium') : sort === 'weight' ? b.weight - a.weight : sort === 'created_at'
     ? Date.parse(a.created_at) - Date.parse(b.created_at) : Date.parse(b.updated_at) - Date.parse(a.updated_at)))
   const selected = data.items.find(m => m.tier === tier && m.filename === filename)
-  const doc = useQuery({ queryKey: ['memory', user, tier, filename], enabled: !!selected, retry: false, refetchOnWindowFocus: false,
+  const doc = useQuery({ queryKey: ['memory', user, tier, filename], enabled: !!selected && !selected.paused, retry: false, refetchOnWindowFocus: false,
     queryFn: ({ signal }) => api.getMemoryItem(user, tier, filename, signal) })
-  const item = doc.data
+  const item = selected?.paused ? undefined : doc.data
   const content = draft ?? item?.content ?? ''
   const dirty = draft !== undefined && draft !== item?.content
   const choose = (name: string) => { selection.current++; select(name); setDraft(undefined); setMode('preview') }
   const isImportant = tier === 'important'
-  return <><PageHead title={tr('记忆')} desc="不同来源的会话共享当前用户的记忆。七日、一月、半年记忆按不同日期出现次数累计权重；编辑后 +1 且同日最多一次。永久记忆不加权；普通记忆不能降级。">
-    <button className="btn btn-outline" onClick={() => dirty ? toast(tr('请先保存或恢复当前编辑。'), { kind: 'warning' }) : reviewMemory(data.items)}><Icon name="layers" small />{tr('记忆整理')}</button>
+  return <><PageHead title={tr('记忆')} desc="不同会话共享当前档案的记忆。独立的新证据每天最多加权一次，查看和编辑不加分。">
     <button className="btn btn-outline" onClick={() => void refreshPage()}><Icon name="refresh" small />{tr('重新读取')}</button>
     <button className="btn btn-primary" onClick={() => openNewMemory(user)}><Icon name="plus" small />{tr('新建长期记忆')}</button></PageHead>
     <div className={'split-narrow memory-layout' + (isImportant ? ' is-important' : '')}>
       <div className="editor-panel" style={{ position: 'sticky', top: 'var(--s-4)' }}><div className="editor-head"><div className="editor-title">{tr('记忆分栏')}</div><span className="badge">{data.summary.total} {tr('片段')}</span></div>
         <div className="memory-tiers" style={{ padding: 'var(--s-2)' }}>{(Object.keys(tiers) as Tier[]).map(key => <button key={key} className="tier-item" aria-pressed={tier === key}
-          onClick={() => { if (key === tier) return; setTier(key); choose(''); reset(); if (!weighted(key) && sort === 'weight') setSort('updated_at') }}>
+          onClick={() => {
+            if (key === tier) return
+            if (key === 'important' || isImportant) {
+              setParams(params => { params.set('tier', key); return params }, { replace: true })
+            }
+            setTier(key); choose(''); reset()
+            if (!weighted(key) && sort === 'weight') setSort('updated_at')
+          }}>
           <span className="tier-glyph"><Icon name={tiers[key][1]} small /></span><span style={{ flex: 1, minWidth: 0 }}><span className="tier-name">{tr(tiers[key][0])}</span>
             <span className="faint" style={{ fontSize: 'var(--t-2xs)' }}>{tr(tiers[key][2])}</span></span>
           <span className={'tier-count' + (key === 'important' ? ' is-accent' : '')}>{key === 'important' ? tr('1 文件') : data.summary[key] ?? 0}</span></button>)}</div></div>
-      <div>{isImportant && <Important memory={important} />}<div hidden={isImportant} className="card" style={{ overflow: 'hidden' }}>
+      <div>{isImportant && <Important key={user} user={user} />}<div hidden={isImportant} className="card" style={{ overflow: 'hidden' }}>
         <div className="card-head memory-list-head"><div className="section-title">{tr(tiers[tier][0])}<span className="section-count">{items.length}</span></div>
           <div className="memory-list-controls"><MemorySearch submit={q => { setQuery(q); reset() }} />
             <select className="select filter-select" aria-label={tr('记忆排序')} value={sort} onChange={e => setSort(e.target.value)}>
-              <option value="updated_at">{tr('按更新时间')}</option><option value="created_at">{tr('按最早时间')}</option>{weighted(tier) && <option value="weight">{tr('按权重')}</option>}</select></div></div>
+              <option value="updated_at">{tr('按更新时间')}</option><option value="importance">{tr('按重要度')}</option><option value="created_at">{tr('按最早时间')}</option>{weighted(tier) && <option value="weight">{tr('按权重')}</option>}</select></div></div>
         {!visible.length && <Empty title={tr('当前记忆栏暂无内容')} desc="可以切换其他记忆栏或重新读取数据。" icon="memory" />}
         <div className="list memory-fragment-list" style={{ padding: 'var(--s-2)' }}>{visible.map(m => <div key={m.filename} className={'list-row' + (selected === m ? ' is-active' : '')}
           style={{ alignItems: 'flex-start', padding: '10px var(--s-3)' }} onClick={() => { if (m !== selected) choose(m.filename) }}>
-          <div style={{ flex: 1, minWidth: 0 }}><div style={{ display: 'flex', gap: 8 }}><span className="lr-title">{m.preview.slice(0, 34)}{m.preview.length > 34 && '…'}</span>
+          <div style={{ flex: 1, minWidth: 0 }}><div style={{ display: 'flex', gap: 8 }}><span className="lr-title">{m.paused ? tr('已暂停') : Array.from(m.preview).slice(0, 34).join('')}{Array.from(m.preview).length > 34 && '…'}</span>
             {weighted(tier) && m === selected && item?.weighted_today && <span className="badge badge-warning" title={tr('今日权重已锁定')}>{tr('权重锁')}</span>}</div>
             <div style={{ fontSize: 'var(--t-xs)', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{m.preview}</div>
             <div className="faint" style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 6, fontSize: 'var(--t-2xs)' }}><span className="mono">{m.filename}</span><div className="spacer" />
               {weighted(tier) && <><span>{tr('权重')}</span><span className="weight-bars">{[0,1,2,3,4].map(i => <span key={i} className={'weight-bar' + (i < Math.ceil(m.weight / 5) ? ' is-on' : '')} />)}</span><span>{m.weight}</span></>}
               <span>{fmtRelative(m.updated_at)}</span></div></div></div>)}</div>{pager}</div></div>
-      <div hidden={isImportant}>{!isImportant && <div className="editor-panel"><div className="editor-head"><div><div className="editor-title">{selected ? selected.preview.slice(0,24) || tr('记忆') : tr('记忆正文')}</div>
+      <div hidden={isImportant}>{!isImportant && <div className="editor-panel"><div className="editor-head"><div><div className="editor-title">{selected ? Array.from(selected.preview).slice(0, 24).join('') || tr('记忆') : tr('记忆正文')}</div>
         <div className="mono faint" style={{ fontSize: 'var(--t-2xs)' }}>{selected?.filename}</div></div></div>
         <div className="editor-body">{!selected ? <Empty title={tr('选择一条记忆')} icon="penLine" /> : <>
           {doc.error && <div className="banner banner-danger" role="alert">{doc.error.message}<button onClick={() => void doc.refetch()}>{tr('重新读取')}</button></div>}
+          {selected?.id && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
+            {!selected.paused && !dirty && <MemoryCatalog key={selected.id + ':' + selected.revision} user={user} item={selected} items={data.items} />}
+            {(selected.tags ?? []).map(label => <span className="badge" key={label}>{label}</span>)}
+            <button className="btn btn-outline btn-sm" disabled={dirty} onClick={() => void mutate(() => api.setMemoryCatalog(user, {
+              id: selected.id, revision: selected.revision, action: selected.paused ? 'resume' : 'pause',
+            }), tr(selected.paused ? '已恢复使用' : '已暂停使用'), () => choose(''))}>{tr(selected.paused ? '恢复使用' : '暂停使用')}</button>
+            {mode === 'edit' && <span className="faint">{points(content)} / 4000</span>}
+          </div>}
           {item && <Meta rows={[[ '记忆类型', tr(tiers[tier][0])], ...(weighted(tier) ? [['当前权重', String(item.weight) + (item.weighted_today ? tr(' · 今日已加权') : '')] as [string, string]] : []),
             ['创建时间', time(item.created_at)], ['内容更新', time(item.content_updated_at)], ['最近使用', time(item.last_used_at)], ['进入本层', time(item.tier_entered_at)], ['过期时间', item.expires_at ? time(item.expires_at) : tr('不过期')]]} />}
           <div style={{ display: 'flex', alignItems: 'center', marginBottom: 'var(--s-3)' }}><div className="segments">{[['preview','预览'],['edit','编辑'],['sources','溯源']].map(([key,label]) =>
             <button key={key} className={'segment' + (key === mode ? ' is-active' : '')} aria-pressed={key === mode} disabled={key === 'edit' && !item} onClick={() => setMode(key)}>{tr(label)}</button>)}</div>
             <div className="spacer" />{dirty && <span className="badge badge-warning">{tr('有未保存修改')}</span>}</div>
-          {mode === 'sources' ? <Sources user={user} id={tier + ':' + filename} /> : mode === 'edit' ? <textarea className="textarea mono editor-md memory-document-editor" spellCheck={false} value={content} onChange={e => { selection.current++; setDraft(e.target.value) }} /> :
+          {selected.paused ? <p role="status">{tr('此记忆已暂停使用，恢复前不参与检索和画像。')}</p> : mode === 'sources' ? <Sources user={user} id={tier + ':' + filename} /> : mode === 'edit' ? <textarea className="textarea mono editor-md memory-document-editor" spellCheck={false} value={content} onChange={e => { selection.current++; setDraft(e.target.value) }} /> :
             <div className="textarea memory-document-preview"><Doc content={content || tr('_暂无内容_')} /></div>}
         </>}</div>
         {selected && mode !== 'sources' && <div className="editor-foot"><button className="btn btn-danger btn-sm" onClick={async () => {
-          if (await Overlay.confirm({ title: tr('删除此记忆'), description: tr('记忆文件、索引行与元数据将被一并清理。'), detail: filename, confirmLabel: tr('删除记忆'), tone: 'danger' }))
+          if (await Overlay.confirm({ title: tr('删除此记忆'), description: tr('停止使用并清理该记忆及其索引，阻止已登记的旧证据重建。原对话和外部备份不会一并删除。'), detail: filename, confirmLabel: tr('删除记忆'), tone: 'danger' }))
             await mutate(() => api.deleteMemory(user, tier, filename), tr('记忆已删除'), () => choose(''))
         }}><Icon name="trash" small />{tr('删除')}</button><div className="spacer" />
-          <button className="btn btn-ghost btn-sm" disabled={doc.isFetching} onClick={async () => { const before = selection.current; if ((await doc.refetch()).isSuccess && before === selection.current) setDraft(undefined) }}>{tr('恢复')}</button>
-          <button className="btn btn-primary btn-sm" disabled={!item || doc.isFetching || doc.isError} onClick={() => {
+          <button className="btn btn-ghost btn-sm" disabled={selected.paused || doc.isFetching} onClick={async () => { const before = selection.current; if ((await doc.refetch()).isSuccess && before === selection.current) setDraft(undefined) }}>{tr('恢复')}</button>
+          <button className="btn btn-primary btn-sm" disabled={!item || doc.isFetching || doc.isError || !content.trim() || points(content) > 4000} onClick={() => {
             if (!content.trim()) return toast(tr('记忆内容不能为空'), { kind: 'error' })
             const before = selection.current
             void mutate(() => api.putMemory(user, filename, content, tier), tr('记忆已保存'), () => { if (before === selection.current) choose('') })

@@ -28,10 +28,11 @@ class MemoryApiContractTests(unittest.TestCase):
             history = CardStore(root, "alice")
             state = history.ensure_session("web", "qa")
             card = history.append("web", "qa", "round", "user_text", {"text": "仅历史读取原文"}, level="initial")
+            from run.memory import local_day
             MemoryStore(root, "alice", {}).upsert_candidates([
                 {"filename": "定位.md", "content": "记忆的正文", "evidence_rounds": [card.seq]},
-            ], history_sources=HistorySourceBatch(("web", "qa", state["generation"]), "2026-11-01", {
-                card.seq: (card.card_id, card.seq, "user_text", "initial", "2026-11-02"),
+            ], history_sources=HistorySourceBatch(("web", "qa", state["generation"]), local_day(), {
+                card.seq: (card.card_id, card.seq, "user_text", "initial", local_day()),
             }))
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=create_app(service=WebRunService(root)), raise_app_exceptions=False),
@@ -90,6 +91,10 @@ class MemoryApiContractTests(unittest.TestCase):
                         for field in ("weighted_today", "weight_locked_today", "weight_day", "weight_timezone"):
                             self.assertIn(field, detail.json())
                         await client.get(endpoint, params=params)
+                        for field, value in (("weight", 99), ("actor", "owner"), ("expires_at", None)):
+                            forged = await client.put(endpoint, params={"filename": filename},
+                                                      json={"tier": tier, "content": "伪造", field: value})
+                            self.assertIn(forged.status_code, (400, 422), forged.text)
                         self.assertEqual(store.get_entry(tier, filename), before)
                         other = await client.get("/api/users/bob/memory/item", params=params)
                         self.assertEqual(other.status_code, 404, other.text)

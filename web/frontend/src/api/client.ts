@@ -1,7 +1,5 @@
 import { nextLeaseSequence } from '../sessionClient'
-import type {
-  MemoryComparisonResponse, MemoryDuplicateReport, MemoryMergeResponse, MemoryReplacementResponse, MemorySourcesResponse,
-} from './contracts'
+import type { MemorySourcesResponse } from './contracts'
 import type {
   AgentDeleteResponse,
   AgentsResponse,
@@ -648,6 +646,20 @@ export async function patchPreferences(user: string, changes: Partial<Omit<Prefe
   })
 }
 
+export function getMemoryNeighbors(user: string, id: string, signal?: AbortSignal) {
+  return requestJson<{ matches: Array<{ id: string; revision: number; memory_ref: string; kind: string; from: string; to: string }> }>(
+    `/api/users/${encodeURIComponent(user)}/memory/query`, {
+      method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'neighbors', id, validity: ['active', 'historical', 'needs_review'] }),
+    })
+}
+
+export function setMemoryCatalog(user: string, change: Record<string, unknown>) {
+  return requestJson<{ status: string; revision: number }>(`/api/users/${encodeURIComponent(user)}/memory/catalog`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change),
+  })
+}
+
 export async function getMemorySummary(user: string, signal?: AbortSignal): Promise<MemorySummaryResponse> {
   return requestJson(`/api/users/${encodeURIComponent(user)}/memory/summary`, { signal })
 }
@@ -662,39 +674,6 @@ export function getMemorySources(user: string, memoryRef: string, { archiveId = 
   return requestJson(`/api/users/${encodeURIComponent(user)}/memory/sources?${query}`, { signal, cache: 'no-store' })
 }
 
-type MemoryPair = { older_ref: string; newer_ref: string; snapshot: string }
-
-export function getMemoryComparison(
-  user: string, older_ref: string, newer_ref: string, signal?: AbortSignal,
-): Promise<MemoryComparisonResponse> {
-  const query = new URLSearchParams({ older_ref, newer_ref })
-  return requestJson(`/api/users/${encodeURIComponent(user)}/memory/replacements/preview?${query}`, { signal, cache: 'no-store' })
-}
-
-export function getMemoryDuplicateReport(user: string, signal?: AbortSignal): Promise<MemoryDuplicateReport> {
-  return requestJson(`/api/users/${encodeURIComponent(user)}/memory/duplicates`, { signal, cache: 'no-store' })
-}
-
-export function scanMemoryDuplicates(user: string): Promise<MemoryDuplicateReport> {
-  return requestJson(`/api/users/${encodeURIComponent(user)}/memory/duplicates/scan`, { method: 'POST' })
-}
-
-export function mergeMemoryDuplicate(user: string, pair: MemoryPair): Promise<MemoryMergeResponse> {
-  return requestJson(`/api/users/${encodeURIComponent(user)}/memory/duplicates/merge`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...pair, confirmed: true }),
-  })
-}
-
-export function confirmMemoryReplacement(user: string, pair: MemoryPair & {
-  scope: string; older_text: string; newer_text: string; older_card: string; newer_card: string
-}): Promise<MemoryReplacementResponse> {
-  return requestJson(`/api/users/${encodeURIComponent(user)}/memory/replacements`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...pair, confirmed: true }),
-  })
-}
-
 export async function putMemory(user: string, filename: string, content: string, tier?: string): Promise<MemoryItemResponse> {
   return requestJson(`/api/users/${encodeURIComponent(user)}/memory/item?filename=${encodeURIComponent(filename)}`, {
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content, tier }),
@@ -706,7 +685,11 @@ export async function deleteMemory(user: string, tier: string, filename: string)
 }
 
 export async function getImportantMemory(user: string, signal?: AbortSignal): Promise<ImportantMemoryResponse> {
-  return requestJson(`/api/users/${encodeURIComponent(user)}/memory/important`, { signal })
+  return requestJson(`/api/users/${encodeURIComponent(user)}/memory/important`, { signal, cache: 'no-store' })
+}
+
+export async function refreshImportantMemory(user: string): Promise<{ status: 'running'; started: boolean }> {
+  return requestJson(`/api/users/${encodeURIComponent(user)}/memory/important/refresh`, { method: 'POST' })
 }
 
 export async function updateImportantMemory(user: string, content: string): Promise<ImportantMemoryResponse> {
@@ -762,6 +745,11 @@ export function getUserAttachmentThumbnailUrl(
 ): string {
   const query = path ? `?path=${encodeURIComponent(path)}${area === 'download' ? '&area=download' : ''}` : ''
   return `${apiBase}/api/users/${encodeURIComponent(user)}/attachment-thumbnails/${encodeURIComponent(checksum)}${query}`
+}
+
+export function getNativeMediaPreviewUrl(user: string, sessionId: string, callId: string, assetId: string) {
+  const query = new URLSearchParams({ session_id: sessionId, call_id: callId })
+  return `${apiBase}/api/users/${encodeURIComponent(user)}/native-media/${encodeURIComponent(assetId)}/preview?${query}`
 }
 
 export function getTmpFilePreviewUrl(path: string): string {

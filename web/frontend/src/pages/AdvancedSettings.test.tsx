@@ -3,6 +3,23 @@ import { describe, expect, it, vi } from 'vitest'
 import { AdvancedSettings } from './AdvancedSettings'
 
 describe('AdvancedSettings', () => {
+  it('敏感信息检查默认关闭，只提交用户主动修改的全局开关', () => {
+    const onSave = vi.fn()
+    const view = (config: Record<string, unknown>) =>
+      <AdvancedSettings config={config} pending={false} saved={false} onSave={onSave} />
+    const { rerender } = render(view({}))
+    const toggle = screen.getByRole('switch', { name: '敏感信息检查' })
+    expect(toggle).not.toBeChecked()
+    for (const enabled of [true, false]) {
+      fireEvent.click(toggle)
+      fireEvent.click(screen.getByRole('button', { name: '保存高级配置' }))
+      const globalChanges = { web: { sensitive_input_check: enabled } }
+      expect(onSave).toHaveBeenLastCalledWith({ label: '保存高级配置', globalChanges })
+      rerender(view(globalChanges))
+      expect(toggle).toHaveAttribute('aria-checked', String(enabled))
+    }
+  })
+
   it.each([{ extraction_mode: 'on_commit' }, { auto_extract_on_commit: true }])('shows legacy extraction as background without saving the alias: %o', memory => {
     const onSave = vi.fn()
     render(<AdvancedSettings config={{ memory }} pending={false} saved={false} onSave={onSave} />)
@@ -41,6 +58,19 @@ describe('AdvancedSettings', () => {
     fireEvent.change(screen.getByRole('spinbutton', { name: '消息工作线程数' }), { target: { value: '0' } })
     fireEvent.click(screen.getByRole('button', { name: '保存高级配置' }))
     expect(onSave).toHaveBeenCalledExactlyOnceWith({ label: '保存高级配置' }, expect.stringContaining('消息工作线程数'))
+  })
+
+  it('saves the maintenance policy without changing the schedule or extraction policy', () => {
+    const onSave = vi.fn()
+    render(<AdvancedSettings config={{}} pending={false} saved={false} onSave={onSave} />)
+    const mode = screen.getByRole('combobox', { name: '定时碎片整理模式' })
+    expect(mode).toHaveValue('auto')
+    expect(screen.getByRole('option', { name: '仅统计重复项' })).toHaveValue('preview')
+    fireEvent.change(mode, { target: { value: 'exact' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存高级配置' }))
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({ label: '保存高级配置', globalChanges: {
+      memory: { fragment_maintenance: 'exact' },
+    } })
   })
 
   it('validates Beijing times, then saves them in order without duplicates', () => {

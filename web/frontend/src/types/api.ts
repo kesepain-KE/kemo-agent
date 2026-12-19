@@ -852,6 +852,11 @@ export interface MemorySummaryResponse {
   user: string
   summary: { total: number; seven_days: number; one_month: number; half_year: number; permanent: number }
   items: Array<{
+    id?: string
+    revision?: number
+    paused?: boolean
+    tags?: string[]
+    importance?: string
     memory_ref: string
     filename: string
     tier: string
@@ -889,6 +894,9 @@ export interface MemoryItemResponse {
 }
 
 export interface ImportantMemoryLifecycle {
+  refresh_status?: 'idle' | 'running' | 'failed' | 'interrupted' | 'completed'
+  injection_mode?: 'normal' | 'warning' | 'blocked' | 'disabled' | 'budget'
+  warning_only?: boolean
   status: 'valid' | 'invalid' | 'untracked' | 'empty'
   is_current: boolean
   reason_codes: string[]

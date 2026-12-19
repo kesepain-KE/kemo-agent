@@ -1401,28 +1401,28 @@ class WebBackendTests(unittest.TestCase):
         plain = self.request(app, "GET", url)
         self.assertEqual(plain.status_code, 200, plain.text)
         self.assertNotIn("memory_storage", plain.json())
-        self.assertEqual(settings_status(), {"target_schema": 5, "current_schema": None, "state": "uninitialized"})
+        self.assertEqual(settings_status(), {"target_schema": 6, "current_schema": None, "state": "uninitialized"})
         self.assertFalse(path.parent.exists())
 
         path.mkdir(parents=True)
-        self.assertEqual(settings_status(), {"target_schema": 5, "current_schema": None, "state": "unavailable"})
+        self.assertEqual(settings_status(), {"target_schema": 6, "current_schema": None, "state": "unavailable"})
         path.rmdir()
         path.write_bytes(b"not a SQLite database")
-        self.assertEqual(settings_status(), {"target_schema": 5, "current_schema": None, "state": "unavailable"})
+        self.assertEqual(settings_status(), {"target_schema": 6, "current_schema": None, "state": "unavailable"})
         self.assertEqual(path.read_bytes(), b"not a SQLite database")
         path.unlink()
 
         with sqlite3.connect(path) as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("CREATE TABLE memory_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-            self.assertEqual(settings_status(), {"target_schema": 5, "current_schema": None, "state": "unavailable"})
+            self.assertEqual(settings_status(), {"target_schema": 6, "current_schema": None, "state": "unavailable"})
             db.execute("INSERT INTO memory_meta VALUES ('schema_version', 'many')")
             db.commit()
-            self.assertEqual(settings_status(), {"target_schema": 5, "current_schema": None, "state": "unavailable"})
+            self.assertEqual(settings_status(), {"target_schema": 6, "current_schema": None, "state": "unavailable"})
             db.execute("UPDATE memory_meta SET value='4' WHERE key='schema_version'")
             db.commit()
             before = path.read_bytes()
-            self.assertEqual(settings_status(), {"target_schema": 5, "current_schema": 4, "state": "ready"})
+            self.assertEqual(settings_status(), {"target_schema": 6, "current_schema": 4, "state": "ready"})
             self.assertEqual(path.read_bytes(), before)
             self.assertEqual(db.execute("SELECT value FROM memory_meta WHERE key='schema_version'").fetchone(), ("4",))
             self.assertEqual(db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall(), [("memory_meta",)])
@@ -1481,6 +1481,11 @@ class WebBackendTests(unittest.TestCase):
             (root / f"users/{user}/user_config.yaml").write_text("{}", "utf-8")
         (root / "users/alice/memory_temporary_important.md").write_text("HOT", "utf-8")
         service = WebRunService(root)
+        self.assertFalse(service.important_memory("alice")["lifecycle"]["prompt_eligible"])
+        from run.memory import MemoryStore
+        store = MemoryStore(root, "alice", {})
+        store.create_fragment("seven_days", "source", "HOT")
+        store.set_important_view_sources(["source.md"])
         app = create_app(service=service)
         for master in (False, True):
             response = self.request(app, "PATCH", "/api/global-config", json={
@@ -1512,6 +1517,29 @@ class WebBackendTests(unittest.TestCase):
                     self.assertEqual(bob["features"]["important_memory_injection"], master)
                     self.assertEqual(bob["provenance"]["memory.tiered_prompt_injection"], "default")
         self.assertEqual(yaml.safe_load(global_path.read_text("utf-8"))["memory"], {"prompt_injection": True})
+
+    def test_memory_portrait_sources_user_opt_in_and_empty_scope(self) -> None:
+        _, root = self.make_root()
+        (root / "config").mkdir()
+        (root / "config/global_config.yaml").write_text("{}", "utf-8")
+        path = root / "users/alice/user_config.yaml"
+        path.write_text("{}", "utf-8")
+        service = WebRunService(root)
+        app = create_app(service=service)
+
+        def save(url, value):
+            return self.request(app, "PATCH", url, json={"changes": {"memory": {"portrait_sources": value}}})
+
+        url = "/api/users/alice/config"
+        self.assertEqual(save("/api/global-config", ["permanent"]).status_code, 400)
+        for bad in ("permanent", ["unknown"], [False], None):
+            self.assertEqual(save(url, bad).status_code, 400)
+            self.assertEqual(path.read_text("utf-8"), "{}")
+        for valid in (["permanent"], []):
+            response = save(url, valid)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(yaml.safe_load(path.read_text("utf-8"))["memory"]["portrait_sources"], valid)
+            self.assertEqual(service.settings("alice")["provenance"]["memory.portrait_sources"], "user")
 
     def test_memory_category_api_rejects_wrong_scope_and_invalid_values(self) -> None:
         _, root = self.make_root()
@@ -5016,7 +5044,8 @@ class WebBackendTests(unittest.TestCase):
         response = self.request(app, "GET", endpoint)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["lifecycle"]["reason_codes"], ["source_changed"])
-        self.assertFalse(response.json()["lifecycle"]["prompt_eligible"])
+        self.assertTrue(response.json()["lifecycle"]["prompt_eligible"])
+        self.assertEqual(response.json()["lifecycle"]["injection_mode"], "warning")
         self.assertEqual(response.json()["content"], "old profile")
         updated = self.request(app, "PUT", endpoint, json={"content": "manual edit"})
         self.assertEqual(updated.status_code, 200, updated.text)
@@ -5024,6 +5053,75 @@ class WebBackendTests(unittest.TestCase):
         self.assertEqual(updated.json()["content"], "manual edit")
         store.set_important_view_sources(["source.md"])
         self.assertEqual(service.important_memory("alice")["lifecycle"]["status"], "valid")
+
+    def test_important_refresh_is_per_profile_and_requires_a_committed_view(self) -> None:
+        from cron.system_tasks import execute_memory_review
+        from types import SimpleNamespace
+        from plugins.memory_manage.important_view import apply_important_memory_view
+
+        _, root = self.make_root()
+        (root / "config").mkdir()
+        (root / "config/global_config.yaml").write_text("schema_version: 1", "utf-8")
+        service = WebRunService(root)
+        app = create_app(root=root, service=service)
+        endpoint = "/api/users/alice/memory/important"
+        store = MemoryStore(root, "alice", {})
+        store.create_fragment("seven_days", "source.md", "fact")
+        before = store.load_all()
+        service.update_important_memory("alice", "previous")
+        started, finish = threading.Event(), threading.Event()
+        calls = []
+
+        def run(agent, payload, **kwargs):
+            calls.append((agent, payload))
+            started.set()
+            assert finish.wait(5)
+            if len(calls) == 1:
+                raise RuntimeError("private provider error")
+            if len(calls) == 2:
+                update = {"featured": []}  # A receipt alone must not imply a commit.
+            else:
+                update = apply_important_memory_view(root, "alice", {}, "new profile", [
+                    {"tier": "seven_days", "filename": "source.md"},
+                ])
+            return SimpleNamespace(data={}, metadata={"important_memory_update": update})
+
+        def wait_for_finish():
+            for _ in range(250):
+                snapshot = service.important_memory("alice")
+                if snapshot["lifecycle"]["refresh_status"] != "running":
+                    return snapshot
+                time.sleep(0.02)
+            self.fail("refresh did not finish")
+
+        with patch("cron.system_tasks.AgentRunner", return_value=SimpleNamespace(run=run)):
+            response = self.request(app, "POST", endpoint + "/refresh")
+            self.assertEqual(response.status_code, 202, response.text)
+            self.assertTrue(started.wait(3))
+            try:
+                self.assertEqual(calls, [("memory_temporary_important", {"trigger": "periodic_scan"})])
+                old = self.request(app, "GET", endpoint).json()
+                self.assertEqual(old["content"], "previous")
+                self.assertEqual(old["lifecycle"]["refresh_status"], "running")
+                self.assertFalse(self.request(app, "POST", endpoint + "/refresh").json()["started"])
+                scheduled = execute_memory_review(root, "alice", trigger="periodic_scan", config={},
+                                                  provider_factory=lambda _: None, cancel_event=None, task_id="cron")
+                self.assertEqual(scheduled["status"], "skipped")
+                self.assertEqual(service.important_memory("bob")["lifecycle"]["refresh_status"], "idle")
+                self.assertEqual(len(calls), 1)
+            finally:
+                finish.set()
+            for _ in range(2):
+                failed = wait_for_finish()
+                self.assertEqual(failed["lifecycle"]["refresh_status"], "failed")
+                self.assertNotIn("private provider error", str(failed))
+                self.assertEqual(failed["content"], "previous")
+                self.assertTrue(service.refresh_important_memory("alice")["started"])
+            done = wait_for_finish()
+        self.assertEqual(done["lifecycle"]["refresh_status"], "completed")
+        self.assertEqual(done["content"].strip(), "new profile")
+        self.assertEqual(store.load_important_view_sources(), {"source.md"})
+        self.assertEqual(store.load_all(), before)
 
     def test_important_memory_lifecycle_distinguishes_empty_legacy_and_disabled(self) -> None:
         _, root = self.make_root()

@@ -29,7 +29,7 @@ export interface UserConfigDraft {
   agent_models: Record<AgentModelProfile, string>
   multimodal_models: Record<MultimodalKey, string>
   multimodal_routing: { vision: VisionRoutingMode }
-  memory: { profile?: string; tiered_prompt_injection: boolean; important_prompt_injection: boolean; temporary_injection_limits: { seven_days: number; one_month: number; half_year: number } }
+  memory: { profile?: string; portrait_sources?: string[]; tiered_prompt_injection: boolean; important_prompt_injection: boolean; temporary_injection_limits: { seven_days: number; one_month: number; half_year: number } }
   knowledge: { use_shared: boolean; use_global: boolean }
   skills: { shared_whitelist: string[] }
   expand: { shared_whitelist: string[]; global_whitelist: string[]; prompt_injection: boolean }
@@ -197,6 +197,9 @@ export function buildUserDraft(config: Record<string, unknown>, defaults: Record
     },
     memory: {
       profile: stringValue(memory.profile) || undefined,
+      portrait_sources: Array.isArray(memory.portrait_sources)
+        ? memory.portrait_sources.filter((t): t is string => typeof t === 'string')
+        : ['seven_days', 'one_month', 'half_year'],
       tiered_prompt_injection: booleanValue(memory.tiered_prompt_injection, true),
       important_prompt_injection: booleanValue(memory.important_prompt_injection, true),
       temporary_injection_limits: {

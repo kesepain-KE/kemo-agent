@@ -5,6 +5,7 @@ import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
 import userEvent from '@testing-library/user-event'
 import { server } from '../test/server'
+import { buildUserDraft } from '../pages/settingsSupport'
 import { ReferencePage } from './ReferencePage'
 import type { ShellOutletContext } from '../components/appShellTypes'
 
@@ -34,6 +35,68 @@ function mockSearchableMemory() {
 }
 
 describe('生产记忆页面与接口合同', () => {
+  it('画像范围与分层注入分别保存，明确空集合不回填默认层级', () => {
+    expect(buildUserDraft({}).memory.portrait_sources).toEqual(['seven_days', 'one_month', 'half_year'])
+    for (const portrait_sources of [[], ['permanent']]) {
+      const draft = buildUserDraft({ memory: { portrait_sources, tiered_prompt_injection: false } })
+      expect(draft.memory.portrait_sources).toEqual(portrait_sources)
+      expect(draft.memory.tiered_prompt_injection).toBe(false)
+    }
+  })
+
+  it('按码点计数；关联带双端修订；暂停清除预览，恢复后重新取正文', async () => {
+    const changes: unknown[] = []
+    let paused = false, revision = 1
+    const path = '/api/users/kesepain/memory'
+    const base = { tier: 'seven_days', weight: 0, updated_at: '2026-12-10T12:00:00Z', created_at: '2026-12-10T10:00:00Z' }
+    server.use(
+      http.get(path + '/summary', () => HttpResponse.json({
+        user: 'kesepain', summary: { total: 2, seven_days: 2 }, items: [
+          { ...base, id: 'f1', revision, filename: '甲.md', preview: paused ? '' : '正文甲', paused },
+          { ...base, id: 'f2', revision: 9, filename: '乙.md', preview: '正文乙' },
+        ],
+      })),
+      http.get(path + '/item', () => HttpResponse.json({ ...base, filename: '甲.md', content: '完整正文甲' })),
+      http.post(path + '/query', () => HttpResponse.json({ matches: [] })),
+      http.post(path + '/catalog', async ({ request }) => {
+        const change = await request.json() as { action: string }
+        changes.push(change)
+        paused = change.action === 'pause'
+        return HttpResponse.json({ status: 'applied', revision: ++revision })
+      }),
+    )
+    renderMemory()
+    fireEvent.click(await screen.findByText('甲.md'))
+    await screen.findByText('完整正文甲')
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+    const editor = document.querySelector('.memory-document-editor')!
+    const body = 'x\r\n' + '😀'.repeat(3998)
+    fireEvent.input(editor, { target: { value: body } })
+    expect(screen.getByText('4000 / 4000')).toBeVisible()
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled()
+    fireEvent.input(editor, { target: { value: body + 'x' } })
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+    fireEvent.input(editor, { target: { value: '完整正文甲' } })
+    fireEvent.click(screen.getByRole('button', { name: '预览' }))
+    fireEvent.click(screen.getByRole('button', { name: /标签与关联/ }))
+    fireEvent.change(screen.getByRole('combobox', { name: '关联目标' }), { target: { value: 'f2' } })
+    fireEvent.click(screen.getByRole('button', { name: '建立关联' }))
+    await waitFor(() => expect(changes).toEqual([{
+      action: 'link', id: 'f1', revision: 1, kind: 'related', target: 'f2', target_revision: 9,
+    }]))
+    await waitFor(() => expect(screen.queryByRole('button', { name: '建立关联' })).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: '暂停使用' }))
+    await screen.findByText('已暂停', { selector: '.lr-title' })
+    expect(document.body).not.toHaveTextContent('完整正文甲')
+    expect(changes[1]).toEqual({ action: 'pause', id: 'f1', revision: 2 })
+    fireEvent.click(screen.getByText('甲.md'))
+    fireEvent.click(await screen.findByRole('button', { name: '恢复使用' }))
+    await waitFor(() => expect(changes[2]).toEqual({ action: 'resume', id: 'f1', revision: 3 }))
+    await waitFor(() => expect(screen.queryByText('已暂停', { selector: '.lr-title' })).not.toBeInTheDocument())
+    fireEvent.click(screen.getByText('甲.md'))
+    await screen.findByText('完整正文甲')
+  })
+
   it('溯源按需加载和翻卡片，刷新可移除失效坐标，保留未保存草稿', async () => {
     mockSearchableMemory()
     const requests: Array<{ archiveId: string | null; offset: string | null }> = []
@@ -166,7 +229,8 @@ describe('生产记忆页面与接口合同', () => {
     expect(detail).toHaveTextContent('来源记忆已删除或清理。')
     expect(detail).toHaveTextContent('暂不注入')
     expect(detail).toHaveTextContent('2026-10-12 18:14（+08:00）')
-    expect(within(detail).queryByRole('button')).not.toBeInTheDocument()
+    expect(within(detail).getByRole('button', { name: '更新临时重要记忆' })).toHaveAttribute('title', expect.stringContaining('模型用量'))
+    expect(within(detail).getByText('待重建')).toBeInTheDocument()
     expect(screen.queryByText('打开编辑器')).not.toBeInTheDocument()
     expect(screen.queryByText('选择一条记忆')).not.toBeInTheDocument()
     expect(document.querySelector('.memory-layout')).toHaveClass('is-important')
@@ -174,6 +238,43 @@ describe('生产记忆页面与接口合同', () => {
     await act(() => client.invalidateQueries({ queryKey: ['reference-page'] }))
     expect(screen.getByRole('region', { name: '临时重要记忆详情' })).toBeInTheDocument()
     expect(writes).toBe(0)
+  })
+
+  it('更新时保留旧正文，重读恢复进度，失败后重试只展示已提交的新版本', async () => {
+    let status = 'idle'
+    let calls = 0
+    server.use(
+      http.get('/api/users/kesepain/memory/important', () => HttpResponse.json({
+        user: 'kesepain', path: 'profile.md', content: status === 'completed' ? '新版本' : '旧版本', size: 9,
+        lifecycle: { status: status === 'completed' ? 'valid' : 'invalid', warning_only: status !== 'completed',
+          prompt_eligible: true, reason: '来源记忆已到期。', refresh_status: status },
+      })),
+      http.post('/api/users/kesepain/memory/important/refresh', () => {
+        calls++; status = 'running'
+        return HttpResponse.json({ status, started: true }, { status: 202 })
+      }),
+    )
+    const client = renderMemory('/memory?tier=important')
+    const reload = () => act(() => client.invalidateQueries({ queryKey: ['memory', 'kesepain'] }))
+    const button = await screen.findByRole('button', { name: '更新临时重要记忆' })
+    expect(await screen.findByText('依据有变')).toBeInTheDocument()
+    expect(screen.getByText(/带提示注入/)).toBeInTheDocument()
+    fireEvent.click(button)
+    await waitFor(() => expect(calls).toBe(1))
+    await reload()
+    expect(screen.getByRole('button', { name: '正在更新…' })).toBeDisabled()
+    expect(screen.getByText('旧版本')).toBeInTheDocument()
+    status = 'failed'
+    await reload()
+    expect(await screen.findByRole('alert')).toHaveTextContent('已保留原内容')
+    expect(screen.getByText('旧版本')).toBeInTheDocument()
+    fireEvent.click(button)
+    await waitFor(() => expect(calls).toBe(2))
+    status = 'completed'
+    expect(await screen.findByText('新版本', {}, { timeout: 3500 })).toBeInTheDocument()
+    expect(screen.queryByText('旧版本')).not.toBeInTheDocument()
+    expect(screen.getByText(/正常注入/)).toBeInTheDocument()
+    expect(button).toBeEnabled()
   })
 
   it.each(tiers)('%s 读取、恢复、保存和删除使用正确层级与文件名', async (tier, label) => {
@@ -273,7 +374,10 @@ describe('生产记忆页面与接口合同', () => {
       return HttpResponse.json({ updated: true })
     }))
     renderMemory()
-    fireEvent.click(await screen.findByRole('button', { name: '新建长期记忆' }))
+    const create = await screen.findByRole('button', { name: '新建长期记忆' })
+    expect(screen.getByRole('button', { name: '重新读取' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: '记忆整理' })).not.toBeInTheDocument()
+    fireEvent.click(create)
     const dialog = screen.getByRole('dialog', { name: '新建长期记忆' })
     fireEvent.input(within(dialog).getByRole('textbox'), { target: { value: '明确长期保留的事实' } })
     fireEvent.click(within(dialog).getByRole('button', { name: '创建' }))

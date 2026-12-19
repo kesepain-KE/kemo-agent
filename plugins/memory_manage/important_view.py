@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from run.memory import (
-    TEMPORARY_TIERS,
+    permitted,
     MemoryError,
     MemoryStore,
     contains_sensitive_credential,
@@ -44,17 +44,23 @@ def _atomic_text(path: Path, content: str) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def _atomic_bytes(path: Path, content: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-    try:
-        with temporary.open("wb") as handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
+def export_portrait(store):
+    """Export a committed SQLite publication; serialize against replacement or revocation."""
+    from run.memory import connection
+    with connection(store.root, store.user, write=True) as db:
+        current = db.execute("""SELECT body FROM memory_portrait p JOIN memory_meta m
+                                ON m.key='portrait_export' AND p.revision=m.value""").fetchone()
+        if not current:
+            return "current"
+        if db.execute("""SELECT 1 FROM memory_important_sources s JOIN memory_fragments f
+                         ON f.id=s.fragment_id WHERE f.paused""").fetchone():
+            return "blocked"
+        try:
+            _atomic_text(important_path(store.root, store.user), current["body"])
+        except OSError:
+            return "pending"
+        db.execute("DELETE FROM memory_meta WHERE key='portrait_export'")
+        return "published"
 
 
 def write_important_memory(root: Path, user: str, content: str) -> None:
@@ -71,15 +77,15 @@ def apply_important_memory_view(
     config: dict[str, Any],
     content: str,
     featured: list[dict[str, Any]],
+    *, expected_revision: tuple | None = None, segments=None, manifest=None, proposals=(),
 ) -> dict[str, Any]:
     body = content.strip() or IMPORTANT_MEMORY_PLACEHOLDER
-    if contains_sensitive_credential(body):
-        raise MemoryError("临时重要记忆包含疑似敏感凭据")
+    if len(body) > 24000 or contains_sensitive_credential(body):
+        raise MemoryError("临时重要记忆过长或包含疑似敏感凭据")
     if not isinstance(featured, list):
         raise MemoryError("临时重要记忆来源必须是数组")
 
     store = MemoryStore(root, user, config)
-    view_path = important_path(root, user)
     featured_names: list[str] = []
     reference_corrections: list[dict[str, str]] = []
 
@@ -121,11 +127,13 @@ def apply_important_memory_view(
         return resolved
 
     with store._lock:
+        if expected_revision is not None and expected_revision != store.prompt_revision():
+            raise MemoryError("巡检期间记忆发生变化，请重新更新")
         for index, raw in enumerate(featured):
             if not isinstance(raw, dict):
                 raise MemoryError(f"featured[{index}] 必须是对象")
             tier = str(raw.get("tier") or "").strip()
-            if tier not in TEMPORARY_TIERS:
+            if tier not in permitted(config):
                 raise MemoryError(f"featured[{index}].tier 不是临时层")
             filename = normalize_memory_filename(raw.get("filename"))
             location = resolve_location(tier, filename, f"featured[{index}].filename")
@@ -133,19 +141,12 @@ def apply_important_memory_view(
                 raise MemoryError(f"临时重要记忆来源不存在：{tier}/{filename}")
             featured_names.append(location.filename)
 
-        previous = view_path.read_bytes() if view_path.is_file() else None
-        try:
-            _atomic_text(view_path, body)
-            featured_names = store.set_important_view_sources(featured_names)
-        except Exception:
-            if previous is None:
-                view_path.unlink(missing_ok=True)
-            else:
-                _atomic_bytes(view_path, previous)
-            raise
+        featured_names = store.set_important_view_sources(
+            featured_names, body=body, segments=segments, manifest=manifest, proposals=proposals)
+        delivery = export_portrait(store)
 
     return {
-        "featured": featured_names,
+        "featured": featured_names, "export": delivery, "changed": True,
         "reference_corrections": reference_corrections,
     }
 

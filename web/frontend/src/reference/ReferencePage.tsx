@@ -7,6 +7,7 @@ import * as api from '../api/client'
 import type { ShellOutletContext } from '../components/appShellTypes'
 import { CronEditorDialog } from '../components/CronEditorDialog'
 import { DocumentMarkdown } from '../components/DocumentMarkdown'
+import { DocumentLinksContext, type DocumentLinks } from '../components/workspace/workspaceFileLink'
 import { ModulePanel } from '../components/ModulePanel'
 import { AgentsView, SkillsView } from './CatalogView'
 import { MemoryView } from './MemoryView'
@@ -26,13 +27,7 @@ export async function loadReferenceData(route: string, user: string, sessionId: 
     case '/agents': return { agents: await api.getAgents(user, signal) }
     case '/skills': return { skills: await api.getSkills(user) }
     case '/knowledge': return { knowledge: await api.getKnowledge(user) }
-    case '/memory': {
-      const [memory, important] = await Promise.all([api.getMemorySummary(user), api.getImportantMemory(user)])
-      return { memory, important: {
-        ...important,
-        lifecycle: important.lifecycle ?? { status: 'untracked', reason: '服务端未提供来源追踪信息', reason_codes: [], is_current: false, prompt_eligible: false },
-      } }
-    }
+    case '/memory': return { memory: await api.getMemorySummary(user, signal) }
     case '/tasks': {
       const tasks = await api.getTasks(user, sessionId, signal)
       // 不把系统维护任务的执行记录混入用户任务记录。record_id 老数据可能为空。
@@ -179,10 +174,13 @@ export function ReferencePage() {
       }
       return node
     }
-    ctx.mountMarkdown = (content: string, options: { readOnly?: boolean } = {}) => mount(<DocumentMarkdown content={content} onWidgetAction={options.readOnly ? undefined : action => {
-      if (action.type === 'copy') void import('../utils/clipboard').then(({ copyText }) => copyText(action.text))
-      else ctx.navigate('/chat', { prompt: action.text }) // 业务文档动作只回填，不自动发起运行。
-    }} />)
+    ctx.mountMarkdown = (content: string, options: { readOnly?: boolean; links?: DocumentLinks } = {}) => mount(
+      <DocumentLinksContext.Provider value={options.links ?? null}>
+        <DocumentMarkdown content={content} onWidgetAction={options.readOnly ? undefined : action => {
+          if (action.type === 'copy') void import('../utils/clipboard').then(({ copyText }) => copyText(action.text))
+          else ctx.navigate('/chat', { prompt: action.text }) // 业务文档动作只回填，不自动发起运行。
+        }} />
+      </DocumentLinksContext.Provider>)
     ctx.mountPanel = (panel: ModulePanelDefinition | null, options: any) => {
       return mount(<EmbeddedPanel user={user} kind={options.kind || 'expand'} name={options.name}
         scope={options.scope || 'global'} initial={panel} panelError={options.panelError} refresh={ctx.refresh} />)
@@ -225,7 +223,7 @@ export function ReferencePage() {
         {pageQuery.data && route === '/agents' && <AgentsView user={user} data={pageQuery.data.agents} />}
         {pageQuery.data && route === '/skills' && <SkillsView user={user} data={pageQuery.data.skills} />}
         {pageQuery.data && route === '/knowledge' && <KnowledgeView user={user} data={pageQuery.data.knowledge} />}
-        {pageQuery.data && route === '/memory' && <MemoryView user={user} initial={params.tier} data={pageQuery.data.memory} important={pageQuery.data.important} />}
+        {pageQuery.data && route === '/memory' && <MemoryView user={user} initial={params.tier} data={pageQuery.data.memory} />}
         {pageQuery.data && route === '/tasks' && <TaskViews user={user} tasks={pageQuery.data.tasks} tab={tab} running={Boolean(chatRunning)}
           revision={cronDetailRevision} edit={(taskId, reenable = false) => setCronEditor({ viewState, taskId, reenable })}
           enter={plan => {
