@@ -11,6 +11,9 @@ from run.memory import (
     TEMPORARY_TIERS,
     TIERS,
     MemoryError,
+    MemoryInputError,
+    MemoryNameConflict,
+    MemoryNotFound,
     MemoryStore,
     contains_sensitive_credential,
     normalize_memory_filename,
@@ -36,7 +39,7 @@ def _memory_ref(tier: str, filename: str) -> str:
 
 def _validate_tier(tier: str) -> str:
     if tier not in MANAGED_TIERS:
-        raise ValueError(f"不支持的记忆层级：{tier}")
+        raise MemoryInputError(f"不支持的记忆层级：{tier}")
     return tier
 
 
@@ -54,17 +57,23 @@ def _important_entry(
     path = _important_path(root, user)
     if path.is_symlink():
         raise MemoryError("临时重要记忆文件不能是符号链接")
-    try:
-        content = path.read_text("utf-8").strip()
-    except FileNotFoundError:
-        return []
+    store = MemoryStore(root, user, config)
+    status, _, content = store.important_view(enabled=True, budget=24000)
+    # Standalone tool results have no dynamic validity tail. Omit invalid segments.
+    if content and status.get("invalid_memory"):
+        parts, offset = [], 0
+        for segment in status["segments"]:
+            end = offset + segment["length"]
+            if segment["id"] not in status["invalid_memory"]:
+                parts.append(content[offset:end])
+            offset = end + 2
+        content = "\n\n".join(parts)
     if not content:
         return []
-    store = MemoryStore(root, user, config)
     featured_sources = []
     for filename in sorted(store.load_important_view_sources(), key=str.casefold):
         location = store.locate(filename)
-        if location is not None and location.tier in TEMPORARY_TIERS:
+        if location is not None and location.tier in TIERS:
             featured_sources.append(
                 {"tier": location.tier, "filename": location.filename}
             )
@@ -74,7 +83,7 @@ def _important_entry(
             "tier": "important",
             "content": content,
             "weight": 0,
-            "updated_at": path.stat().st_mtime,
+            "updated_at": path.stat().st_mtime if path.is_file() else None,
             "expires_at": None,
             "featured_sources": featured_sources,
         }
@@ -87,12 +96,12 @@ def _tier_entries(
     _validate_tier(tier)
     if tier == "important":
         return _important_entry(root, user, config)
-    return MemoryStore(root, user, config).load_tier(tier)
+    return MemoryStore(root, user, config).load_tier(tier, snapshot=True)
 
 
 def _bounded_integer(value: int, *, field: str, minimum: int, maximum: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"{field} 必须是整数")
+        raise MemoryInputError(f"{field} 必须是整数")
     return min(max(minimum, value), maximum)
 
 
@@ -102,6 +111,7 @@ def _summary(item: dict[str, Any], tier: str) -> dict[str, Any]:
     return {
         **({"domain": item["domain"]} if item.get("domain", "fact") != "fact" else {}),
         "memory_ref": _memory_ref(tier, filename),
+        **({k: item[k] for k in ("id", "revision") if k in item}),
         "filename": filename,
         "weight": int(item.get("weight", 0)) if temporary else None,
         "created_at": item.get("created_at"),
@@ -130,9 +140,9 @@ def list_entries(
         maximum=1_000_000,
     )
     if not isinstance(compact, bool):
-        raise ValueError("compact 必须是布尔值")
+        raise MemoryInputError("compact 必须是布尔值")
     if not isinstance(include_content, bool):
-        raise ValueError("include_content 必须是布尔值")
+        raise MemoryInputError("include_content 必须是布尔值")
     normalized_page_char_limit = _bounded_integer(
         page_char_limit,
         field="page_char_limit",
@@ -146,6 +156,7 @@ def list_entries(
         temporary = current_tier in TEMPORARY_TIERS
         entry = {
             "memory_ref": _memory_ref(current_tier, filename),
+            **{k: item[k] for k in ("id", "revision") if k in item},
             "filename": filename,
             "weight": int(item.get("weight", 0)) if temporary else None,
         }
@@ -211,18 +222,18 @@ def get_fragment(
             not isinstance(filename, str)
             or filename.strip().casefold() != IMPORTANT_FILENAME.casefold()
         ):
-            raise FileNotFoundError(f"记忆不存在：{tier}/{filename}")
+            raise MemoryNotFound(f"记忆不存在：{tier}/{filename}")
         normalized = IMPORTANT_FILENAME
         entries = _important_entry(root, user, config)
         if not entries:
-            raise FileNotFoundError(f"记忆不存在：{tier}/{IMPORTANT_FILENAME}")
+            raise MemoryNotFound(f"记忆不存在：{tier}/{IMPORTANT_FILENAME}")
         item = entries[0]
     else:
         store = MemoryStore(root, user, config)
         normalized = normalize_memory_filename(filename)
-        item = store.get_entry(tier, normalized)
+        item = store.get_entry(tier, normalized, active_only=True, snapshot=True)
         if item is None:
-            raise FileNotFoundError(f"记忆不存在：{tier}/{normalized}")
+            raise MemoryNotFound(f"记忆不存在：{tier}/{normalized}")
         normalized = str(item["filename"])
     return {
         "ok": True, "action": "get",
@@ -230,6 +241,7 @@ def get_fragment(
         "memory_ref": _memory_ref(
             tier, normalized if tier != "important" else IMPORTANT_FILENAME
         ),
+        **({k: item[k] for k in ("id", "revision") if k in item}),
         "filename": normalized if tier != "important" else IMPORTANT_FILENAME,
         "content": str(item.get("content") or ""),
         "weight": int(item.get("weight", 0)) if tier in TEMPORARY_TIERS else None,
@@ -291,7 +303,7 @@ def _fulltext_results(root, user, tier, queries, limit, context_chars, include_c
 
     tiers = _read_tiers(tier)
     if tier == "important":
-        raise ValueError("fulltext 仅检索四个记忆碎片层；important 请使用 keywords 或文本匹配")
+        raise MemoryInputError("fulltext 仅检索四个记忆碎片层；important 请使用 keywords 或文本匹配")
     results = []
     for index, (total, rows) in enumerate(search_fulltext_batch(root, user, tiers, queries, limit)):
         matches = []
@@ -337,7 +349,7 @@ def search_by_title(
     regex: bool = False,
 ) -> dict[str, Any]:
     if not isinstance(query, str) or not query.strip():
-        raise ValueError("query 不能为空；列出全部记忆请使用 list action")
+        raise MemoryInputError("query 不能为空；列出全部记忆请使用 list action")
     validate_search_options(match_mode, regex, case_sensitive)
     needle = query.strip()
     pattern = compile_query(needle, match_mode, regex, case_sensitive=case_sensitive)
@@ -399,7 +411,7 @@ def search_by_content(
     regex: bool = False,
 ) -> dict[str, Any]:
     if not isinstance(query, str) or not query.strip():
-        raise ValueError("query 不能为空；列出全部记忆请使用 list action")
+        raise MemoryInputError("query 不能为空；列出全部记忆请使用 list action")
     validate_search_options(match_mode, regex, case_sensitive)
     needle = query.strip()
     pattern = compile_query(needle, match_mode, regex, case_sensitive=case_sensitive)
@@ -463,12 +475,12 @@ def search_many(
     """Search several candidates against one in-memory snapshot of all tiers."""
 
     if not isinstance(include_content, bool):
-        raise ValueError("include_content 必须是布尔值")
+        raise MemoryInputError("include_content 必须是布尔值")
     validate_search_options(match_mode, regex, case_sensitive)
     if not isinstance(queries, list) or not queries:
-        raise ValueError("search_many 需要非空 queries 数组")
+        raise MemoryInputError("search_many 需要非空 queries 数组")
     if len(queries) > 20:
-        raise ValueError("search_many 单次最多接收 20 个查询")
+        raise MemoryInputError("search_many 单次最多接收 20 个查询")
     normalized_limit = _bounded_integer(
         limit,
         field="limit",
@@ -481,11 +493,11 @@ def search_many(
     prepared_queries = []
     for index, raw_query in enumerate(queries):
         if not isinstance(raw_query, dict):
-            raise ValueError(f"queries[{index}] 必须是对象")
+            raise MemoryInputError(f"queries[{index}] 必须是对象")
         title = str(raw_query.get("title") or "").strip()
         content = str(raw_query.get("content") or "").strip()
         if not title and not content:
-            raise ValueError(f"queries[{index}] 至少需要 title 或 content")
+            raise MemoryInputError(f"queries[{index}] 至少需要 title 或 content")
         prepared_queries.append((
             title, content,
             compile_query(title, match_mode, regex, case_sensitive=case_sensitive) if title else None,
@@ -590,27 +602,28 @@ def delete_fragment(
     config: dict[str, Any],
     tier: str,
     filename: str,
+    *,
+    expected: tuple[str, int] | None = None,
+    require_snapshot: bool = False,
 ) -> dict[str, Any]:
     _validate_tier(tier)
     if tier == "important":
         raise MemoryError("临时重要记忆文件不可删除")
     store = MemoryStore(root, user, config)
     normalized = normalize_memory_filename(filename)
-    location = store.locate_in_tier(tier, normalized)
-    if location is None:
-        return {
-            "ok": True, "action": "delete",
-            "tier": tier,
-            "filename": normalized,
-            "deleted": False,
-        }
-    deleted = store.delete_fragment(tier, location.filename)
+    status = store.retire_fragment(tier, normalized, expected=expected, require_snapshot=require_snapshot)
+    deleted = status == "forgotten"
     return {
-        "ok": True, "action": "delete",
+        "ok": status != "tier_mismatch", "action": "delete", "status": status,
+        **({"error": {"category": "precondition_failed", "message": "记忆层级已变化，请重新查询"}}
+           if status == "tier_mismatch" else {}),
+        "retired": status in {"forgotten", "retired"},
         "tier": tier,
-        "memory_ref": _memory_ref(tier, location.filename),
-        "filename": location.filename,
+        "memory_ref": _memory_ref(tier, normalized),
+        "filename": normalized,
         "deleted": deleted,
+        "forgotten": deleted,
+        "archived": False,
         "row_removed": deleted,
         "index_removed": False,
         "file_removed": False,
@@ -631,13 +644,13 @@ def add_fragment(
     _validate_tier(tier)
     body = content.strip()
     if not body:
-        raise ValueError("记忆内容不能为空")
+        raise MemoryInputError("记忆内容不能为空")
     if contains_sensitive_credential(body):
-        raise ValueError("记忆内容包含疑似敏感凭据")
+        raise MemoryInputError("记忆内容包含疑似敏感凭据")
     if tier == "important":
         path = _important_path(root, user)
         if path.exists():
-            raise FileExistsError("临时重要记忆文件已存在，请使用 edit")
+            raise MemoryNameConflict("临时重要记忆文件已存在，请使用 edit")
         write_important_memory(root, user, body)
         return {
             "ok": True, "action": "add",
@@ -668,17 +681,18 @@ def edit_fragment(
     *,
     new_filename: str | None = None,
     memory_type: str | None = None,
+    expected: tuple[str, int] | None = None,
 ) -> dict[str, Any]:
     _validate_tier(tier)
     body = content.strip()
     if not body:
-        raise ValueError("记忆内容不能为空")
+        raise MemoryInputError("记忆内容不能为空")
     if contains_sensitive_credential(body):
-        raise ValueError("记忆内容包含疑似敏感凭据")
+        raise MemoryInputError("记忆内容包含疑似敏感凭据")
     if tier == "important":
         path = _important_path(root, user)
         if not path.is_file():
-            raise FileNotFoundError("临时重要记忆文件不存在")
+            raise MemoryNotFound("临时重要记忆文件不存在")
         write_important_memory(root, user, body)
         return {
             "ok": True, "action": "edit",
@@ -690,13 +704,14 @@ def edit_fragment(
     normalized = normalize_memory_filename(filename)
     location = store.locate_in_tier(tier, normalized)
     if location is None:
-        raise FileNotFoundError(f"记忆不存在：{tier}/{normalized}")
+        raise MemoryNotFound(f"记忆不存在：{tier}/{normalized}")
     source_name = location.filename
     target_name = store.edit_fragment(
         tier,
         source_name,
         body,
         new_filename=new_filename,
+        expected=expected,
         now=utc_now(),
     )
     return {

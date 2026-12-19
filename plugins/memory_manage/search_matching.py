@@ -7,6 +7,7 @@ import unicodedata
 from typing import Any, Pattern
 
 from run.infra import match_span
+from run.memory import MemoryInputError
 
 
 _SEARCH_PART_RE = re.compile(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]+")
@@ -51,13 +52,13 @@ def _search_segments(query: str, *, case_sensitive: bool) -> list[dict[str, Any]
 
 def validate_search_options(match_mode: str, regex: bool, case_sensitive: bool) -> None:
     if not isinstance(match_mode, str) or match_mode not in {"keywords", "substring", "word", "exact", "fulltext"}:
-        raise ValueError("match_mode 必须是 keywords/substring/word/exact/fulltext")
+        raise MemoryInputError("match_mode 必须是 keywords/substring/word/exact/fulltext")
     if not isinstance(regex, bool):
-        raise ValueError("regex 必须是布尔值")
+        raise MemoryInputError("regex 必须是布尔值")
     if not isinstance(case_sensitive, bool):
-        raise ValueError("case_sensitive 必须是布尔值")
+        raise MemoryInputError("case_sensitive 必须是布尔值")
     if match_mode == "fulltext" and not regex and case_sensitive:
-        raise ValueError("fulltext 不区分大小写；大小写敏感搜索请用其他 match_mode")
+        raise MemoryInputError("fulltext 不区分大小写；大小写敏感搜索请用其他 match_mode")
 
 
 def search_match(
