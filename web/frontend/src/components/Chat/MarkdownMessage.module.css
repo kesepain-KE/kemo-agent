@@ -60,7 +60,6 @@
   max-width: 100%;
   overflow-x: auto;
   padding-block: .25em;
-  scrollbar-width: thin;
 }
 
 .mathDisplay :global(.katex-display) {
@@ -97,49 +96,11 @@
 
 .alert > :last-child { margin-bottom: 0; }
 
-.mermaid,
-.mermaidLoading {
-  margin: 0.8em 0;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  background: var(--surface-2);
-  overflow-x: auto;
-}
-
-.mermaid :global(svg),
-.mermaid :global(iframe) {
-  display: block;
-  width: 100%;
-  max-width: 100%;
-  height: auto;
-  min-height: 140px;
-  border: 0;
-}
-
-.mermaidLoading {
-  color: var(--muted);
-  font-size: 0.75rem;
-  text-align: center;
-}
-
-.mermaidError {
-  margin: 0.8em 0;
-  padding: 11px 13px;
-  border: 1px solid color-mix(in srgb, var(--red) 35%, var(--line));
-  border-radius: var(--radius-control);
-  background: var(--red-soft);
-  color: var(--red);
-  font-size: 0.75rem;
-  white-space: pre-wrap;
-}
-
 .tableWrap {
   max-width: 100%;
   max-height: min(58vh, 32rem);
   margin: 0.7em 0;
   overflow: auto;
-  scrollbar-width: thin;
   border: 1px solid var(--line);
   border-radius: var(--radius-control);
 }

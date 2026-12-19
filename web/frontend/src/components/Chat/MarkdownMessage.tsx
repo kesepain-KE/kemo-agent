@@ -1,6 +1,7 @@
 import { t as tr, useLanguage } from '../../i18n'
 import { createContext, type HTMLAttributes, type ReactNode, memo, useContext, useEffect, useId, useRef, useState } from 'react'
 import { KemoIcon } from '../KemoIcon'
+import { WorkspaceAnchor, useWorkspaceLink } from '../workspace/WorkspaceLink'
 import ReactMarkdown, { type Components, type UrlTransform } from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
 import remarkMath from '@ziloen/remark-math'
@@ -14,29 +15,12 @@ import type { Element, Root } from 'hast'
 import type { PluggableList, Plugin } from 'unified'
 import { MathFormula } from './MathFormula'
 import { MarkdownAlert, rehypeFootnoteLinks, remarkMarkdownExtras, type AlertKind } from './markdownExtras'
-import { randomUUID } from '../../randomId'
+import { MermaidDiagram } from './MermaidDiagram'
 import { copyFeedbackDuration } from '../../utils/copyFeedback'
 import { StreamText, useLiveTextMotion, useStreamResize, useStreamTextStart } from './StreamText'
 import { InlineWidgetBlock, InlineWidgetPending } from './InlineWidget'
 import { splitInlineWidgets, type InlineWidgetAction, type InlineWidgetFence } from './inlineWidgetProtocol'
 import styles from './MarkdownMessage.module.css'
-
-let mermaidReady = false
-let mermaidModule: Promise<typeof import('mermaid')> | null = null
-
-async function getMermaid() {
-  mermaidModule ||= import('mermaid')
-  const instance = (await mermaidModule).default
-  if (!mermaidReady) {
-    instance.initialize({
-      startOnLoad: false,
-      theme: 'dark',
-      securityLevel: 'sandbox',
-    })
-    mermaidReady = true
-  }
-  return instance
-}
 
 const markdownSchema: Schema = {
   ...defaultSchema,
@@ -71,38 +55,6 @@ export const safeUrlTransform: UrlTransform = (url) => {
   const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(value)
   if (!hasScheme) return value
   return ''
-}
-
-function MermaidDiagram({ chart }: { chart: string }) {
-  const renderId = useRef(`mermaid-${randomUUID()}`)
-  const [svg, setSvg] = useState('')
-  const [error, setError] = useState('')
-
-  useEffect(() => {
-    let active = true
-    setSvg('')
-    setError('')
-    void getMermaid()
-      .then((instance) => instance.render(renderId.current, chart))
-      .then((result) => {
-        if (active) setSvg(result.svg)
-      })
-      .catch((reason: unknown) => {
-        if (!active) return
-        setError(reason instanceof Error ? reason.message : String(reason))
-      })
-    return () => {
-      active = false
-    }
-  }, [chart])
-
-  if (error) {
-    return <pre className={styles.mermaidError}>Mermaid 渲染失败：{error}</pre>
-  }
-  if (!svg) {
-    return <div className={styles.mermaidLoading}>正在渲染图表…</div>
-  }
-  return <div className={styles.mermaid} dangerouslySetInnerHTML={{ __html: svg }} />
 }
 
 type MarkdownTreeNode = {
@@ -290,20 +242,7 @@ const markdownComponents: Components = {
     return <StreamText key={part.offset} text={part.text}
       from={from === undefined ? undefined : Math.min(part.text.length, Math.max(0, from - part.offset))} />
   },
-  a({ node: _node, href, children, ...props }) {
-    if (!href) return <span>{children}</span>
-    const external = EXTERNAL_URL_RE.test(href)
-    return (
-      <a
-        {...props}
-        href={href}
-        target={external ? '_blank' : undefined}
-        rel={external ? 'noopener noreferrer' : undefined}
-      >
-        {children}
-      </a>
-    )
-  },
+  a: WorkspaceAnchor,
   table({ node: _node, children, ...props }) {
     return (
       <div className={styles.tableWrap} role="region" aria-label={tr('表格')} tabIndex={0}>
@@ -341,8 +280,13 @@ const markdownComponents: Components = {
     }
     return <pre {...props}>{children}</pre>
   },
-  img({ node: _node, src, alt, ...props }) {
-    if (!src) return null
+  img: function MarkdownImage({ node: _node, src, alt, ...props }) {
+    const link = useWorkspaceLink(src)
+    if (link === null || !src) return null
+    if (link) {
+      if (link.kind !== 'image') return <WorkspaceAnchor href={src}>{alt || link.name}</WorkspaceAnchor>
+      src = link.previewUrl
+    }
     if (!sameOriginImageUrl(src)) {
       return (
         <a href={src} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">

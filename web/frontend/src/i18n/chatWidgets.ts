@@ -1,4 +1,11 @@
 export const chatWidgetsMessages = `
+正在渲染图表…|Rendering diagram…|Generando diagrama…|Rendu du diagramme…|Diagramm wird gerendert…|Renderizando diagrama…|Отрисовка диаграммы…|図を描画中…|다이어그램 렌더링 중…
+Mermaid 渲染失败|Mermaid rendering failed|Error al renderizar Mermaid|Échec du rendu Mermaid|Mermaid-Darstellung fehlgeschlagen|Falha ao renderizar Mermaid|Ошибка отрисовки Mermaid|Mermaid の描画に失敗しました|Mermaid 렌더링 실패
+查看|View|Ver|Voir|Ansehen|Ver|Открыть|表示|보기
+放大图表|Zoom in|Acercar|Zoom avant|Vergrößern|Ampliar|Увеличить|拡大|확대
+缩小图表|Zoom out|Alejar|Zoom arrière|Verkleinern|Reduzir|Уменьшить|縮小|축소
+适应窗口|Fit to window|Ajustar a la ventana|Ajuster à la fenêtre|An Fenster anpassen|Ajustar à janela|По размеру окна|ウィンドウに合わせる|창에 맞추기
+原始大小|Actual size|Tamaño original|Taille réelle|Originalgröße|Tamanho original|Исходный размер|原寸|원래 크기
 对比卡片|Comparison cards|Tarjetas comparativas|Cartes comparatives|Vergleichskarten|Cartões comparativos|Сравнение|比較カード|비교 카드
 柱状图|Bar chart|Gráfico de barras|Histogramme|Balkendiagramm|Gráfico de barras|Столбчатая диаграмма|棒グラフ|막대 차트
 查看图表数据|View chart data|Ver datos|Voir les données|Diagrammdaten anzeigen|Ver dados|Показать данные|グラフデータを表示|차트 데이터 보기

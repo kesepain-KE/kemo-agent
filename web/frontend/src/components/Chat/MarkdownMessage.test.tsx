@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createElement } from 'react'
 import { MarkdownMessage } from './MarkdownMessage'
+import { WorkspaceUser, workspaceFileLink } from '../workspace/workspaceFileLink'
+import { useWorkspaceStore } from '../../store/workspace'
 
 const renderMermaid = vi.fn()
 const { markdownRenders } = vi.hoisted(() => ({ markdownRenders: vi.fn() }))
@@ -25,7 +27,8 @@ describe('MarkdownMessage', () => {
   beforeEach(() => {
     markdownRenders.mockClear()
     renderMermaid.mockReset()
-    renderMermaid.mockResolvedValue({ svg: '<svg aria-label="流程图"></svg>' })
+    const source = btoa('<body><svg viewBox="0 0 3200 400"></svg></body>')
+    renderMermaid.mockResolvedValue({ svg: '<iframe style="height:400px" src="data:text/html;charset=UTF-8;base64,' + source + '" sandbox=""></iframe>' })
     Object.defineProperty(window, 'isSecureContext', {
       configurable: true,
       value: false,
@@ -275,7 +278,68 @@ describe('MarkdownMessage', () => {
     )
 
     await waitFor(() => expect(renderMermaid).toHaveBeenCalled())
-    await waitFor(() => expect(container.querySelector('svg[aria-label="流程图"]')).toBeInTheDocument())
+    await waitFor(() => expect(container.querySelector('iframe[sandbox][title="Mermaid"]')).toBeInTheDocument())
+  })
+
+  it.each([false, true])('resolves managed chat documents and ZIP downloads without leaving the conversation (streaming=%s)', streaming => {
+    useWorkspaceStore.setState({ users: {} })
+    render(<WorkspaceUser.Provider value="alice">
+      <MarkdownMessage streaming={streaming} content={'[说明](users/alice/download/报告%20+%201.md) [压缩包](tmp/交付%20+%201.zip) [手册](/knowledge/share/docs/guide.pdf) [页面](/help)'} />
+    </WorkspaceUser.Provider>)
+    const link = screen.getByRole('link', { name: '说明' })
+    expect(link).toHaveAttribute('href', '/api/users/alice/files/download/preview?path=' + encodeURIComponent('报告 + 1.md'))
+    expect(screen.getByRole('link', { name: '压缩包' })).toHaveAttribute('href', '/api/tmp/download?path=' + encodeURIComponent('交付 + 1.zip'))
+    expect(screen.getByRole('link', { name: '压缩包' })).toHaveAttribute('download', '交付 + 1.zip')
+    expect(screen.getByRole('link', { name: '页面' })).toHaveAttribute('href', '/help')
+    // Cancel native navigation after React has handled the modified click.
+    document.addEventListener('click', event => event.preventDefault(), { once: true })
+    fireEvent.click(link, { ctrlKey: true })
+    expect(useWorkspaceStore.getState().users.alice).toBeUndefined()
+    fireEvent.click(link)
+    expect(useWorkspaceStore.getState().users.alice.activeId).toBe('file:download:报告 + 1.md')
+    fireEvent.click(screen.getByRole('link', { name: '手册' }))
+    expect(useWorkspaceStore.getState().users.alice.tabs[1]).toMatchObject({
+      source: { previewUrl: '/api/users/alice/knowledge/shared/preview?path=docs%2Fguide.pdf' },
+    })
+  })
+
+  it('keeps explicit download intent, routes only current-user files, and decodes once', () => {
+    const path = '嵌套/%20 + #.pdf'
+    const url = '/api/users/alice/files/file_upload/download?path=' + encodeURIComponent(path)
+    render(<WorkspaceUser.Provider value="alice">
+      <MarkdownMessage content={'[原件](' + location.origin + url + ') [网站](https://example.com/tmp/bundle.zip) [他人](/users/bob/download/a.md)'} />
+    </WorkspaceUser.Provider>)
+    expect(screen.getByRole('link', { name: '原件' })).toHaveAttribute('href', url)
+    expect(screen.getByRole('link', { name: '原件' })).toHaveAttribute('download', '%20 + #.pdf')
+    expect(screen.getByRole('link', { name: '网站' })).toHaveAttribute('target', '_blank')
+    expect(screen.queryByRole('link', { name: '他人' })).not.toBeInTheDocument()
+    const base = { area: 'tmp' as const, path: '子目录/index.md' }
+    expect(workspaceFileLink('alice', '../a.md#位置', base)).toMatchObject({ area: 'tmp', path: 'a.md', hash: '#位置' })
+    expect(workspaceFileLink('alice', '../%2e%2e/secret', base)).toBeNull()
+    expect(workspaceFileLink('alice', '/api/tmp/download?path=a.zip&path=b.zip')).toBeNull()
+    expect(workspaceFileLink('alice', '/api/tmp/download?path=..%5Ca.zip')).toBeNull()
+    expect(workspaceFileLink('alice', '/tmp/a%2Bb.zip')).toEqual({ area: 'tmp', path: 'a+b.zip' })
+  })
+
+  it('opens the exact widget file in the active workspace without duplicating tabs', async () => {
+    const url = '/api/users/alice/files/download/download?path=' + encodeURIComponent('交接包/文档 + 1.md')
+    const files = [{ name: '阅读说明', url }, { name: '链接', url: '/help' }, { name: '交付包', url: 'tmp/result.zip' }]
+    const widget = { schema_version: 1, id: 'docs', component: 'file-list', props: { files } }
+    useWorkspaceStore.setState({ users: {} })
+    render(<WorkspaceUser.Provider value="alice">
+      <MarkdownMessage content={'```kemo-widget\n' + JSON.stringify(widget) + '\n```'} />
+    </WorkspaceUser.Provider>)
+    const view = screen.getByRole('button', { name: '查看' })
+    await userEvent.click(view)
+    await userEvent.click(view)
+    expect(useWorkspaceStore.getState().users.alice).toMatchObject({
+      open: true, tabs: [{ title: '文档 + 1.md', area: 'download', file: { relative_path: '交接包/文档 + 1.md' } }],
+    })
+    expect(screen.getByRole('link', { name: '查看' })).toHaveAttribute('href', '/help')
+    expect(screen.getByRole('link', { name: '下载' })).toHaveAttribute('href', '/api/tmp/download?path=result.zip')
+    expect(workspaceFileLink('bob', url)).toBeNull()
+    expect(workspaceFileLink('alice', '/api/tmp/preview?path=../old.md')).toBeNull()
+    expect(workspaceFileLink('alice', '/api/users/alice/files/file_upload/preview?path=a.pdf')).toEqual({ area: 'file_upload', path: 'a.pdf' })
   })
 
   it('keeps streaming rendering lightweight', () => {
@@ -322,7 +386,7 @@ describe('MarkdownMessage', () => {
     expect(container.querySelector('code')).toHaveTextContent('flowchart LR')
     expect(renderMermaid).not.toHaveBeenCalled()
     rerender(<MarkdownMessage content={source + '\n```'} streaming />)
-    await waitFor(() => expect(container.querySelector('svg[aria-label="流程图"]')).toBeInTheDocument())
+    await waitFor(() => expect(container.querySelector('iframe[sandbox][title="Mermaid"]')).toBeInTheDocument())
     rerender(<MarkdownMessage content={source + '\n```\n\n后续说明'} />)
     expect(renderMermaid).toHaveBeenCalledTimes(1)
   })
