@@ -1,15 +1,15 @@
 name: todo
-description: "维护当前 Run 的清单。复杂任务未建清单时直接 apply 提交 goal 和新增步骤，不要先 get 查存在性。expected_revision 取动态尾部 run_todo.revision，未提供时填 0。已有清单就继续维护，不重复创建。仅在需要未展示的详情或分页时用 get。步骤变更写进 apply 的 changes，不用 steps。做完某一步时，用 op=request_complete 申请完成，不传 status。无需等待用户引导，可在用户要求的范围内改写目标表述、增改或重开步骤。替换步骤时同批新增或更新接替的步骤。 needs_review 为 true 时，用 apply 提交 goal：只补充执行方式就原样提交，用户改变目标才调整范围。 当前步骤全部完成且复核、验收通过后直接回复正文，不调用 end。跳过、取消、受阻都不算完成。反复提前收尾且无新进展会受限结束。 end 只用于确需提前停止，必须提交版本和理由，不算成功。 严格模式按 run_todo.checks 的宿主参数执行 shell，绑定真实验收回执；重开后执行新的检查。"
+description: "维护当前 Run 的 Todo。复杂任务在 run_todo.can_create 为 true 时直接 create，提交 goal 和 changes（全部为 add）。无需先 get 或传版本，历史 Run 不占用当前清单。已有清单用 apply 增改、重开、替换步骤或调整目标，不等用户引导，不重复创建。仅需未展示的详情或分页时用 get。变更放在 changes，不用 steps。完成一步用 op=request_complete，省略 status。替换时同批新增或更新接替步骤。needs_review 为 true 时，用 apply 提交 goal：只补充执行方式就原样提交，用户改变目标才调整范围。每次响应最多一次写入。收到冲突先核对新引导和动态尾部，不重放旧请求。跳过、取消、受阻不算完成。严格模式按 run_todo.checks 的参数运行 shell，绑定真实验收回执；重开后重新检查。全部完成、复核和验收通过后直接回复正文。反复提前收尾且无新进展会受限结束。end 只用于确需提前停止，单独调用并说明理由，不算成功。"
 input_schema:
   type: object
   properties:
     action:
       type: string
-      enum: ["get", "apply", "end"]
+      enum: ["create", "apply", "get", "end"]
     expected_revision:
       type: integer
       minimum: 0
-      description: apply 和 end 必填。用动态尾部 run_todo.revision；首次创建且动态尾部无版本时填 0。
+      description: 请省略，框架从本次请求快照自动绑定。仅兼容旧调用；已有清单的过期版本会被拒绝。
     reason:
       type: string
       maxLength: 240

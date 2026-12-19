@@ -22,6 +22,17 @@ def tool_at(path, name="probe", **kwargs):
     )
 
 
+def test_finished_tool_timeout_is_not_mistaken_for_a_poll_timeout(tmp_path):
+    error = TimeoutError("upstream read timeout")
+
+    def read():
+        raise error
+
+    with pytest.raises(TimeoutError) as raised:
+        execute_tool(tool_at(tmp_path, _callable=read), {}, context={}, timeout=1)
+    assert raised.value is error
+
+
 def test_eight_abandoned_threads_use_process_for_ninth_independent_call(tmp_path, monkeypatch):
     gate = tmp_path / "release"
     (tmp_path / "tool.py").write_text(
@@ -206,6 +217,29 @@ def test_capacity_limited_attempts_do_not_trip_same_run_failure_limit():
     assert not failures.is_unavailable("subagent_dispatch")
     assert failures.record("subagent_dispatch", succeeded=True) == 0
     assert not failures.is_unavailable("subagent_dispatch")
+
+
+def test_refusals_keep_failure_receipts_without_hiding_executor_faults():
+    tracker = ConsecutiveToolFailureTracker(limit=3)
+
+    def failed(**detail):
+        receipt = {"ok": False, "error": detail}
+        count = tracker.record_result("probe", receipt, oversized=False)
+        assert receipt["ok"] is False
+        return count
+
+    assert failed(exception_type="OperationalError") == 1
+    for kind in ("PermissionError", "ValidationError", "ToolValidationError"):
+        assert failed(exception_type=kind) == 0
+    for category in ("permission_denied", "validation_error", "precondition_failed"):
+        assert failed(category=category) == 0
+    assert tracker.count == 1 and not tracker.is_unavailable("probe")
+    assert failed(category="timeout", exception_type="ValidationError") == 2
+    assert tracker.record_result("probe", {"ok": True}, oversized=False) == 0
+    assert failed(exception_type="ValueError", message="PermissionError") == 1
+    assert failed(exception_type="MemoryIntegrityError") == 2
+    assert failed(category="tool_result_error") == 3
+    assert tracker.is_unavailable("probe")
 
 
 @pytest.mark.parametrize("loaded_callable", [False, True])

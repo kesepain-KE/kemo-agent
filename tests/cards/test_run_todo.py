@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
+from queue import Queue
 import threading
 
 from fastapi.testclient import TestClient
@@ -14,10 +16,11 @@ from provider.protocol.streaming import ProviderStreamEvent
 from provider.schema import ProviderError
 from run.cards import CardStore, IntegrationStore, compact, estimate_tokens, json_text
 from run.conversation import GuidanceMailbox
+from run.conversation.guidance import QueuedGuidance
 from run.conversation.main_orchestration import run_conversation
 from run.tasks import PlanStore, normalize_plan
 from run.conversation import TodoError, session_todo
-from run.conversation.todo import TodoPolicy, TodoStore
+from run.conversation.todo import TodoPolicy, TodoRequest, TodoStore
 from run.tools import ToolRegistry, discover_tools
 from tests.cards.test_runtime import call, definition, response, root, run
 from tests.cards.test_store import summary
@@ -83,7 +86,7 @@ def test_todo_exhausted_corrections_end_without_completing_open_steps(root):
             requests += 1
             state = tail(request)
             if requests == 1:
-                assert not state
+                assert state["state"] == "not_created" and state["can_create"] and state["revision"] == 0
                 return response(request, "", [patch(1, 0, add("build"), add("verify", required=False),
                                                     goal="生成产物")])
             if requests == 2:
@@ -386,14 +389,14 @@ def test_reopened_strict_step_needs_a_fresh_check_without_unblocking_other_shell
             elif n == 2:
                 calls = [call("shell", "callid_other", **side_effect), call("shell", "callid_first", **CHECK)]
             elif n == 3:
-                calls = [patch(2, state["revision"], complete("step", "smoke"))]
+                calls = [call("todo", "callid_todo_2", action="apply", changes=[complete("step", "smoke")])]
             elif n == 4:
                 assert state["open"] == 0
                 calls = [patch(3, state["revision"], {"op": "update", "id": "step", "title": "重新核对",
                                                       "status": "in_progress"})]
             elif n == 5:
                 assert state["open"] == 1 and state["checks_need_refresh"] == ["smoke"]
-                calls = [patch(4, state["revision"], complete("step", "smoke"))]
+                calls = [call("todo", "callid_todo_4", action="apply", changes=[complete("step", "smoke")])]
             elif n == 6:
                 return response(request, "用旧回执尝试提前收尾")
             elif n == 7:
@@ -401,7 +404,7 @@ def test_reopened_strict_step_needs_a_fresh_check_without_unblocking_other_shell
                 calls = [call("shell", "callid_blocked", **side_effect), call("shell", "callid_second", **CHECK)]
             elif n == 8:
                 assert not state["checks_need_refresh"]
-                calls = [patch(5, state["revision"], complete("step", "smoke"))]
+                calls = [call("todo", "callid_todo_5", action="apply", changes=[complete("step", "smoke")])]
             else:
                 assert n == 9 and state["open"] == 0
                 return response(request, "重新验收通过")
@@ -438,7 +441,9 @@ def test_relative_artifact_loss_and_duplicate_or_later_failed_receipts_do_not_pa
     settle_check(integration, "real_success")
     todo.apply("apply", cancel_event=cancel, expected_revision=1, changes=[complete("result", "smoke")])
     assert todo.gate()[1] == ""
+    assert todo.tail(20_000)["state"] == "ready_to_finish"
     artifact.write_bytes(b"")
+    assert todo.tail(20_000)["state"] == "active"
     assert todo.gate()[1] == "todo_verification_failed"
     artifact.write_text("new result", encoding="utf-8")
     settle_check(integration, "real_failure", status="failed", exit_code=1)
@@ -600,6 +605,7 @@ def test_execution_guidance_can_confirm_the_same_goal_and_complete_normally(root
                 assert mailbox.offer("有代理啊")[0]
                 return response(request, "按原目标继续")
             if n == 3:
+                assert state["state"] == "needs_review" and not state["can_create"]
                 assert state["needs_review"] and state["goal"] == goal
                 assert "原样提交 goal" in state["review_hint"]
                 return response(request, "", [patch(3, state["revision"], complete("check"), complete("update"))])
@@ -722,7 +728,7 @@ def test_create_and_continue_from_dynamic_tail_without_get(root, strict):
         assert initial["revision"] == 1 and not initial["total"]
         with pytest.raises(TodoError, match="版本冲突"):
             todo.apply("apply", cancel_event=cancel, expected_revision=0, goal="旧请求", changes=[add("old")])
-    with pytest.raises(TodoError, match="run_todo.revision") as missing:
+    with pytest.raises(TodoError, match="缺少宿主绑定") as missing:
         todo.apply("apply", cancel_event=cancel, goal="目标", changes=[add("a")])
     assert "get" not in str(missing.value)
     todo.apply("apply", cancel_event=cancel, expected_revision=initial.get("revision", 0),
@@ -782,3 +788,203 @@ def test_compaction_keeps_todo_and_pending_followup_in_the_same_run(root):
     assert reopened.tail(20_000) == {**before, "followup": pending}
     reopened.acknowledge(pending["id"])
     assert reopened.tail(20_000) == before
+
+
+def test_versionless_create_reopen_and_complete_reuses_intent_not_old_receipts(root):
+    configure(root)
+    create = {"action": "create", "goal": "核对", "changes": [add("a")]}
+    finish = {"action": "apply", "changes": [complete("a")]}
+    reopen = {"action": "apply", "changes": [{"op": "update", "id": "a", "status": "in_progress"}]}
+    actions = [create, finish, create, reopen, finish]
+    states = []
+
+    class Provider:
+        def create(self, request):
+            n = len(states)
+            states.append(tail(request))
+            if n == len(actions):
+                return response(request, "已复核")
+            return response(request, "", [call("todo", f"callid_step_{n}", **actions[n])])
+
+    events = list(run(root, Provider(), tools=[TOOLS.get("todo")]))
+    assert events[-1].metadata["status"] == "completed", events[-1]
+    assert [s["revision"] for s in states] == [0, 1, 2, 2, 3, 4]
+    assert [s["state"] for s in states] == [
+        "not_created", "active", "ready_to_finish", "ready_to_finish", "active", "ready_to_finish",
+    ]
+    assert [s["can_create"] for s in states] == [True, False, False, False, False, False]
+    receipts = [e.result for e in events if e.type == "tool_call_result"]
+    assert [r["ok"] for r in receipts] == [True, True, False, True, True]
+    error = receipts[2]["error"]
+    assert error["code"] == "todo_already_exists" and error["category"] == "todo_precondition"
+    assert error["current_revision"] == 2 and not error["can_create"] and error["suggested_action"] == "apply"
+    assert "已挂载" in error["message"] and "category" not in error["message"]
+    assert "error" not in receipts[2]["result"]
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_inflight_guidance_fences_empty_board_and_end_until_next_request(root, strict):
+    configure(root, strict=strict)
+    mailbox = GuidanceMailbox()
+    states = []
+
+    class Provider:
+        def create(self, request):
+            states.append(tail(request))
+            n = len(states)
+            if n == 1:
+                assert mailbox.offer("只检查，不部署")[0]
+                item = patch(1, 0, add("deploy"), goal="部署")
+            elif n == 2:
+                assert states[-1]["can_create"] and not states[-1]["items"]
+                assert states[-1]["revision"] == int(strict)
+                item = patch(2, 52, add("inspect"), goal="只检查")
+            elif n == 3:
+                assert mailbox.offer({"text": "保留清单", "mode": "background"})[0]
+                item = call("todo", "callid_stale_end", action="end", reason="旧要求")
+            else:
+                assert n == 4 and states[-1]["state"] == "needs_review"
+                item = call("todo", "callid_end", action="end", reason="缺少材料")
+            return response(request, "", [item])
+
+    events = list(run(root, Provider(), tools=[TOOLS.get("todo"), TOOLS.get("shell")], _guidance_queue=mailbox))
+    final = events[-1].metadata
+    assert final["status"] == "limited" and final["stop_reason"] == "todo_ended", events[-1]
+    assert final["guidance_count"] == 2 and final["todo_end_reason"] == "缺少材料"
+    receipts = [e.result for e in events if e.type == "tool_call_result"]
+    assert [r.get("error", {}).get("code") for r in receipts] == [
+        "todo_guidance_changed", None, "todo_guidance_changed", None,
+    ]
+    assert receipts[1]["result"]["revision_adjusted"]
+    board = session_todo(root, "alice", "web", "s1")
+    assert board["goal"] == "只检查" and [i["id"] for i in board["items"]] == ["inspect"]
+    assert board["goal_revision"] == 2 + int(strict)
+
+
+@pytest.mark.parametrize("status", ["completed", "limited", "failed", "cancelled", "partial"])
+def test_closed_run_does_not_occupy_the_next_board(root, status):
+    policy = configure(root)
+    store = CardStore(root, "alice")
+    previous = IntegrationStore(store, "web", "s1", "previous")
+    previous.start()
+    old = TodoStore(previous, "old", policy)
+    cancel = threading.Event()
+    old.apply("apply", expected_revision=0, goal="上轮", changes=[add("a")], cancel_event=cancel)
+    if status == "completed":
+        old.apply("apply", expected_revision=1, changes=[complete("a")], cancel_event=cancel)
+    previous.request_started()
+    previous.request_finished()
+    previous.finish(status)
+    history = session_todo(root, "alice", "web", "s1", integration_id="previous")
+    current = IntegrationStore(store, "web", "s1", "current")
+    current.start()
+    todo = TodoStore(current, "new", policy)
+    state = todo.tail(20_000)
+    assert state["can_create"] and state["revision"] == 0
+    request = TodoRequest(todo, state["revision"], state["can_create"], 0, None, 0)
+    result = request("apply", goal="本轮", changes=[add("a")], cancel_event=cancel)
+    assert result["revision"] == 1 and todo.tail(20_000)["goal"] == "本轮"
+    assert history["finished"] and history == session_todo(root, "alice", "web", "s1", integration_id="previous")
+
+
+def test_snapshot_is_not_rebased_on_a_concurrent_write_or_a_supplied_version(root):
+    policy = configure(root)
+    integration = IntegrationStore(CardStore(root, "alice"), "web", "s1", "i")
+    integration.start()
+    todo = TodoStore(integration, "run", policy)
+    cancel = threading.Event()
+    create = TodoRequest(todo, 0, True, 0, None, 0)
+    ready = threading.Barrier(2)
+
+    def attempt(key):
+        ready.wait(timeout=5)
+        try:
+            return create("create", goal="目标", changes=[add(key)], cancel_event=cancel)["revision"]
+        except TodoError as error:
+            return error.code
+
+    with ThreadPoolExecutor(2) as pool:
+        assert set(pool.map(attempt, ["a", "b"])) == {1, "todo_already_exists"}
+    assert todo.tail(20_000)["total"] == 1
+    edit = TodoRequest(todo, 1, False, 0, None, 0)
+    edit("apply", changes=[add("c")], cancel_event=cancel)
+    with pytest.raises(TodoError, match="版本冲突"):
+        edit("apply", changes=[add("d")], expected_revision=2, cancel_event=cancel)
+    with pytest.raises(TodoError, match="版本冲突"):
+        edit("end", reason="旧请求", cancel_event=cancel)
+    assert todo.tail(20_000)["total"] == 2 and not todo.end_request()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_guidance_fence_covers_dequeued_and_committed_but_unseen_input(root, legacy):
+    policy = configure(root)
+    store = CardStore(root, "alice")
+    integration = IntegrationStore(store, "web", "s1", "i")
+    integration.start()
+    todo = TodoStore(integration, "run", policy)
+    cancel = threading.Event()
+    if legacy:
+        queue = Queue()
+        mailbox = QueuedGuidance(queue)
+        queue.put("只核对")
+    else:
+        mailbox = GuidanceMailbox()
+        mailbox.offer("只核对")
+    queued = TodoRequest(todo, 0, True, 0, mailbox, 0)
+    assert len(mailbox.drain()) == 1
+    with pytest.raises(TodoError, match="用户已补充引导"):
+        queued("create", goal="部署", changes=[add("a")], cancel_event=cancel)
+    with store.db(write=True) as db:
+        card = store.append("web", "s1", "i", "user_text", {"text": "只核对"}, level="guidance", transaction=db)
+        todo.steer(card.seq, transaction=db)
+    assert todo.tail(20_000)["revision"] == 0  # No assisted board was materialized.
+    with pytest.raises(TodoError, match="用户已补充引导"):
+        TodoRequest(todo, 0, True, 0, None, 0)("apply", goal="部署", changes=[add("a")], cancel_event=cancel)
+    integration.request_finished(accepted_seq=card.seq)
+    fresh = TodoRequest(todo, 0, True, card.seq, mailbox, 1)
+    fresh("create", goal="核对", changes=[add("a")], cancel_event=cancel)
+    assert todo.tail(20_000)["goal"] == "核对"
+
+
+def test_empty_creation_correction_never_turns_bad_input_into_a_plan(root):
+    policy = configure(root)
+    integration = IntegrationStore(CardStore(root, "alice"), "web", "s1", "i")
+    integration.start()
+    todo = TodoStore(integration, "run", policy)
+    cancel = threading.Event()
+    create = TodoRequest(todo, 0, True, 0, None, 0)
+    for goal, changes in [("", [add("a")]), ("目标", []), ("目标", [add("a"), complete("b")]),
+                          ("目标", [add("a"), add("a")])]:
+        with pytest.raises(TodoError):
+            create("create", goal=goal, changes=changes, expected_revision=5, cancel_event=cancel)
+    for invalid in (True, -1, "1", 1.5):
+        with pytest.raises(TodoError, match="非负整数"):
+            create("create", goal="目标", changes=[add("a")], expected_revision=invalid, cancel_event=cancel)
+    assert todo.tail(20_000)["revision"] == 0 and not todo.engaged()
+    cancel.set()
+    with pytest.raises(TodoError, match="取消"):
+        create("create", goal="目标", changes=[add("a")], cancel_event=cancel)
+    assert not todo.engaged()
+
+
+def test_superseded_only_board_is_not_an_empty_creation_slot(root):
+    policy = configure(root)
+    store = CardStore(root, "alice")
+    integration = IntegrationStore(store, "web", "s1", "i")
+    integration.start()
+    todo = TodoStore(integration, "run", policy)
+    cancel = threading.Event()
+    todo.apply("create", goal="旧目标", changes=[add("a")], cancel_event=cancel, expected_revision=0)
+    with store.db(write=True) as db:
+        card = store.append("web", "s1", "i", "user_text", {"text": "换目标"}, level="guidance", transaction=db)
+        todo.steer(card.seq, transaction=db)
+    integration.request_finished(accepted_seq=card.seq)
+    todo.apply("apply", goal="新目标", expected_revision=2, cancel_event=cancel,
+               changes=[{"op": "supersede", "id": "a", "reason": "用户改变目标"}])
+    state = todo.tail(20_000)
+    assert not state["total"] and not state["can_create"] and state["state"] == "active"
+    request = TodoRequest(todo, state["revision"], False, card.seq, None, 0)
+    with pytest.raises(TodoError, match="已挂载"):
+        request("create", goal="覆盖", changes=[add("b")], cancel_event=cancel)
+    request("apply", changes=[add("b")], cancel_event=cancel)
+    assert [item["id"] for item in todo.apply("get", cancel_event=cancel)["board"]["items"]] == ["a", "b"]

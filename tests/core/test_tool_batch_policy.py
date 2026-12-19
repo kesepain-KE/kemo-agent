@@ -32,7 +32,7 @@ def turn(tmp_path):
 
 
 def run(turn, calls):
-    return _Conversation.dispatch_tool_batch(turn, calls, iteration=4, retry_recovery=False)
+    return _Conversation.dispatch_tool_batch(turn, calls, iteration=4, retry_recovery=False, todo_request=turn.todo_request)
 
 
 def receipt(turn, code, call_id):
@@ -47,6 +47,7 @@ def receipt(turn, code, call_id):
 
 
 @pytest.mark.parametrize("first, second, rejected", [
+    ("create", "apply", "b"), ("apply", "create", "b"), ("create", "create", "b"),
     ("apply", "apply", "b"), ("end", "apply", "a"), ("apply", "end", "b"),
 ])
 def test_todo_rejections_precede_dedup_and_leave_one_execution(turn, first, second, rejected):

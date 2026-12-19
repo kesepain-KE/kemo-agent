@@ -288,7 +288,7 @@ Provider 返回可执行工具调用后，运行时：
 | 条件 | 行为 |
 | --- | --- |
 | 用户已取消 | 抛出 `RetryCancelled`，不为当前调用新增批次拒绝回执 |
-| 同批再次变更 Todo，或非单独调用 `end` | `todo_batch_limit`；被拒绝的 `end` 不占用后续 `apply` 名额 |
+| 同批再次变更 Todo，或非单独调用 `end` | `todo_batch_limit`；被拒绝的 `end` 不占用后续 `create` 或 `apply` 名额 |
 | 同批生成对应 `time_plan` 草案（不论先后），或已有草案尚未成功交付 | 对应写入返回 `time_plan_required`；与 Todo 拒绝一样，状态为 `not_executed`，不记调用轮次 |
 | 同批相同签名 | 已记轮次，记录 `duplicate_blocked`，不重复启动 |
 | 受管工具权限撤销 | 去重后、启动前记录 `capability_tool_unavailable`，不计入已启动数 |

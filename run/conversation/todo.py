@@ -1,6 +1,7 @@
 """Run-owned Todo and completion evidence, stored with the CardStream integration."""
 from __future__ import annotations
 
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 import json
 from pathlib import PurePosixPath
@@ -9,6 +10,7 @@ from uuid import uuid4
 
 from run.cards import CardConflictError, IntegrationStore, card_read_connection, estimate_tokens, json_text, session_key
 from run.config import _contains_reparse_point, user_dir
+from run.conversation.guidance import GuidanceMailbox, QueuedGuidance
 
 
 _ID = re.compile(r"[a-zA-Z0-9_-]{1,40}")
@@ -19,7 +21,38 @@ _REASONED_CHANGES = {"block": "blocked", "skip": "skipped", "cancel": "cancelled
 
 
 class TodoError(ValueError):
-    pass
+    def __init__(self, message, *, code="todo_invalid_change", suggested_action="correct_arguments"):
+        super().__init__(message)
+        self.code = code
+        self.suggested_action = suggested_action
+        self.state = {}
+
+    def detail(self):
+        return {"category": "todo_precondition", "code": self.code, "message": str(self),
+                "suggested_action": self.suggested_action, **self.state}
+
+
+@dataclass(frozen=True)
+class TodoRequest:
+    """Only the host can bind writes to the request that produced the calls."""
+    store: TodoStore
+    revision: int
+    can_create: bool
+    last_seq: int
+    channel: GuidanceMailbox | QueuedGuidance | None
+    delivered: int
+
+    def __call__(self, action, **arguments):
+        return self.store.apply(action, request=self, **arguments)
+
+    def guard_delivery(self):
+        return self.channel.guard_delivery(self.delivered) if self.channel is not None else nullcontext(True)
+
+    def permits_repeat(self, action, prior):
+        if action == "create":
+            return not self.can_create  # Return the actual already-mounted precondition.
+        revision = prior.get("todo_revision")
+        return action == "apply" and type(revision) is int and revision < self.revision
 
 
 @dataclass(frozen=True)
@@ -197,29 +230,78 @@ class TodoStore:
                 break
         return proofs
 
-    def apply(self, action, *, cancel_event, expected_revision=None, goal=None, changes=None, offset=0, reason=None):
+    @contextmanager
+    def _write(self, request: TodoRequest | None, cancel_event):
+        # Take the database writer first. Release the offer guard only after commit/rollback.
+        with ExitStack() as guards, self.integration.store.db(write=True) as db:
+            row, record, board = self._load(db)
+            revision = board["revision"]
+            empty = not board["items"] and not board.get("end_reason")
+            try:
+                if cancel_event.is_set() or row["response_closed"]:
+                    raise TodoError("Run 已取消或结束，不能改写 Todo", code="todo_closed", suggested_action="stop")
+                if request is not None:
+                    if request.store is not self or request.last_seq != row["acknowledged_seq"]:
+                        raise TodoError("Todo 请求快照已失效，请根据最新上下文重新判断",
+                                        code="todo_stale_request", suggested_action="review_context")
+                    if (not guards.enter_context(request.guard_delivery())
+                            or board["evidence_after_seq"] > request.last_seq
+                            or db.execute(
+                                "SELECT 1 FROM context_cards WHERE session_key=? AND integration_id=? AND seq>? "
+                                "AND raw_kind='user_text' AND raw_level='guidance' LIMIT 1",
+                                (self.integration.key, self.integration.id, request.last_seq),
+                            ).fetchone()):
+                        raise TodoError("用户已补充引导，本次未写入。请先核对新要求，再决定如何调整清单",
+                                        code="todo_guidance_changed", suggested_action="review_guidance")
+                yield db, record, board, row["acknowledged_seq"]
+                if cancel_event.is_set():
+                    raise TodoError("Run 已取消，不能改写 Todo", code="todo_closed", suggested_action="stop")
+            except TodoError as error:
+                # Report the pre-transaction state, not a mutation being rolled back.
+                error.state.update(current_revision=revision, can_create=empty and error.code not in {
+                    "todo_closed", "todo_stale_request", "todo_guidance_changed",
+                })
+                raise
+
+    def apply(self, action, *, cancel_event, expected_revision=None, goal=None, changes=None, offset=0, reason=None,
+              request: TodoRequest | None = None):
         if action == "get":
             with self.integration.store.db() as db:
                 _, _, board = self._load(db)
                 return {"ok": True, "board": {**_public(board), **_counts(board["items"]),
                                               "items": board["items"][offset:offset + _PAGE]}}
-        if expected_revision is None:
-            raise TodoError("请提供 expected_revision，使用动态尾部 run_todo.revision；"
-                            "首次创建且无版本时填 0")
-        with self.integration.store.db(write=True) as db:
-            row, record, board = self._load(db)
-            if cancel_event.is_set():
-                raise TodoError("Run 已取消，不能改写 Todo")
-            if row["response_closed"]:
-                raise TodoError("Run 已结束，不能改写 Todo")
-            if expected_revision != board["revision"]:
-                if action == "apply" and expected_revision == 0 and board["items"]:
-                    raise TodoError(f"当前 Run 已挂载 Todo 清单，不能重复创建；当前 revision={board['revision']}。"
-                                    "请根据动态尾部 run_todo 继续维护原清单")
-                raise TodoError(f"Todo 版本冲突；当前 revision={board['revision']}。"
-                                "请核对最新动态尾部 run_todo 后再提交，勿直接重放旧请求")
+        if action not in {"create", "apply", "end"}:
+            raise TodoError("Todo 操作必须是 create、apply、get 或 end")
+        if expected_revision is not None and (type(expected_revision) is not int or expected_revision < 0):
+            raise TodoError("expected_revision 只能是非负整数，通常应省略")
+        if request is None and expected_revision is None:
+            raise TodoError("缺少宿主绑定的 Todo 请求快照，不能写入", code="todo_snapshot_missing",
+                            suggested_action="review_context")
+        with self._write(request, cancel_event) as (db, record, board, acknowledged_seq):
+            revision = board["revision"]
+            mounted = bool(board["items"])
             if board.get("end_reason"):
-                raise TodoError("Todo 已申请提前结束，等待 Run 收尾")
+                raise TodoError("Todo 已申请提前结束，等待 Run 收尾", code="todo_ending", suggested_action="stop")
+            pure_add = bool(goal and goal.strip() and changes and all(c["op"] == "add" for c in changes))
+            legacy_create = action == "apply" and pure_add and (
+                expected_revision == 0 or (request is not None and request.can_create)
+            )
+            if mounted and (action == "create" or legacy_create):
+                raise TodoError(f"当前 Run 已挂载 Todo 清单，不能重复创建；当前 revision={revision}。"
+                                "请根据动态尾部 run_todo 继续维护原清单",
+                                code="todo_already_exists", suggested_action="apply")
+            creating = not mounted and action in {"create", "apply"}
+            if creating and not pure_add:
+                raise TodoError("首次创建 Todo 需要非空 goal 和至少一个 add 步骤",
+                                code="todo_invalid_create", suggested_action="create")
+            # A legacy version hint is correctable only for a pure create on a still-empty,
+            # unchanged request. Never promote the live revision to the caller's expectation.
+            mismatch = expected_revision is not None and expected_revision != revision
+            stale = request is not None and (request.revision != revision or request.can_create == mounted)
+            if stale or (mismatch and not (request is not None and creating)):
+                raise TodoError(f"Todo 版本冲突；当前 revision={revision}。"
+                                "请核对最新动态尾部 run_todo 后再提交，勿直接重放旧请求",
+                                code="todo_revision_conflict", suggested_action="review_context")
             if action == "end":
                 if not board["items"] or not (reason and reason.strip()):
                     raise TodoError("end 需要已建立的 Todo 和非空的结束理由")
@@ -250,8 +332,6 @@ class TodoStore:
                     raise TodoError("Todo 目标不能为空")
                 goal_updated = goal != board["goal"] or review
                 board.update(goal=goal, needs_review=False)
-            if not board["goal"]:
-                raise TodoError("首次建立 Todo 时需要 goal")
             has_replacement = any(change["op"] in {"add", "update"} for change in changes)
             strict = board["mode"] == "strict"
             completed_ids = set(board.get("completed_ids", ()))
@@ -301,12 +381,10 @@ class TodoStore:
                     item.update(status=_REASONED_CHANGES[op], reason=reason, verification="unverified", evidence=[])
                 else:
                     raise TodoError(f"Todo {key} 的操作无效：{op}")
-            if not items:
-                raise TodoError("首次建立 Todo 时至少添加一个步骤")
             if len(items) > _MAX_ITEMS:
                 raise TodoError("Todo 最多 100 项")
 
-            proofs = self._proofs(db, board, through=row["acknowledged_seq"]) if strict and completions else {}
+            proofs = self._proofs(db, board, through=acknowledged_seq) if strict and completions else {}
             results, rejected = [], {}
             for change in completions:
                 key = change["id"]
@@ -339,11 +417,14 @@ class TodoStore:
                 self._save(db, record, board)
             elif rejected:
                 return {"ok": False, "revision": board["revision"], **outcome,
-                        "error": {**next(iter(rejected.values())), "category": "todo_precondition"}}
-            return {"ok": True, "revision": board["revision"], **outcome}
+                        "error": {**next(iter(rejected.values())), "category": "todo_precondition",
+                                  "current_revision": revision, "can_create": False, "suggested_action": "verify"}}
+            return {"ok": True, "revision": board["revision"], **outcome,
+                    **({"revision_adjusted": True} if mismatch else {})}
 
     def steer(self, seq, *, transaction):
         _, record, board = self._load(transaction)
+        # An empty assisted Run stays boardless. _write fences its RAW guidance independently.
         if (board["revision"] == 0 and board["mode"] != "strict") or seq <= board["evidence_after_seq"]:
             return
         board.update(goal_revision=board["goal_revision"] + 1, revision=board["revision"] + 1,
@@ -396,30 +477,34 @@ class TodoStore:
         """Pure exit decision over the durable board and execution facts."""
         with self.integration.store.db() as db:
             row, _, board = self._load(db)
-            active = [item for item in board["items"] if item["status"] != _SUPERSEDED]
             strict = board["mode"] == "strict"
             proofs = self._proofs(db, board, through=row["acknowledged_seq"]) if strict else {}
-            reason = ""
-            if board["needs_review"]:
-                reason = "todo_goal_review"
-            elif (board["items"] and not active) or any(item["status"] != "completed" for item in active):
-                reason = "todo_incomplete"
-            elif strict:
-                covered = set()
-                for item in active:
-                    evidence = item["evidence"]
-                    if (item["verification"] != "passed" or not evidence
-                            or any(entry["check"] not in proofs
-                                   or proofs[entry["check"]][0] <= item.get("evidence_after_seq", 0)
-                                   or proofs[entry["check"]][1]["seq"] < entry["seq"]
-                                   for entry in evidence)):
-                        reason = "todo_verification_failed"
-                        break
-                    covered.update(entry["check"] for entry in evidence)
-                if not active or covered != self.policy.checks.keys():
-                    reason = "todo_verification_failed"
+            reason = self._gate_reason(board, proofs)
             proof_seq = max((proof["seq"] for _, proof in proofs.values()), default=0)
             return board["revision"], reason, proof_seq
+
+    def _gate_reason(self, board, proofs):
+        active = [item for item in board["items"] if item["status"] != _SUPERSEDED]
+        reason = ""
+        if board["needs_review"]:
+            reason = "todo_goal_review"
+        elif (board["items"] and not active) or any(item["status"] != "completed" for item in active):
+            reason = "todo_incomplete"
+        elif board["mode"] == "strict":
+            covered = set()
+            for item in active:
+                evidence = item["evidence"]
+                if (item["verification"] != "passed" or not evidence
+                        or any(entry["check"] not in proofs
+                               or proofs[entry["check"]][0] <= item.get("evidence_after_seq", 0)
+                               or proofs[entry["check"]][1]["seq"] < entry["seq"]
+                               for entry in evidence)):
+                    reason = "todo_verification_failed"
+                    break
+                covered.update(entry["check"] for entry in evidence)
+            if not active or covered != self.policy.checks.keys():
+                reason = "todo_verification_failed"
+        return reason
 
     def correct(self, revision, reason, *, proof_seq=0):
         """Spend one correction; a newly acknowledged check resets the streak."""
@@ -445,10 +530,20 @@ class TodoStore:
 
     def tail(self, input_limit):
         with self.integration.store.db() as db:
-            _, _, board = self._load(db)
-            if board["revision"] == 0 and board["mode"] != "strict" and not board["followup"]:
-                return {}
-            data = {"mode": board["mode"], "goal_revision": board["goal_revision"], "revision": board["revision"],
+            row, _, board = self._load(db)
+            proofs = self._proofs(db, board) if board["mode"] == "strict" else {}
+            if row["response_closed"] or board.get("end_reason"):
+                state = "ending"
+            elif not board["items"]:
+                state = "not_created"
+            elif board["needs_review"]:
+                state = "needs_review"
+            elif self._gate_reason(board, {k: v for k, v in proofs.items() if v[1]["seq"] <= row["acknowledged_seq"]}):
+                state = "active"
+            else:
+                state = "ready_to_finish"
+            data = {"state": state, "can_create": state == "not_created",
+                    "mode": board["mode"], "goal_revision": board["goal_revision"], "revision": board["revision"],
                     **_counts(board["items"]), "needs_review": board["needs_review"], "items": []}
             if board["needs_review"]:
                 data["review_hint"] = (
@@ -468,7 +563,6 @@ class TodoStore:
                     + "全部步骤完成且通过适用的验收后，直接回复正文。todo end 只用于确需提前停止。",
                 }
             if board["mode"] == "strict":
-                proofs = self._proofs(db, board)
                 data["checks_passed"] = list(proofs)
                 data["checks_need_refresh"] = sorted({
                     key for key, (call_seq, _) in proofs.items()

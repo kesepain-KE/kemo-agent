@@ -8,4 +8,4 @@ def run(*, action, context, **arguments):
     try:
         return apply(action, **arguments, cancel_event=context["cancel_event"])
     except TodoError as error:
-        return {"ok": False, "error": {"category": "todo_precondition", "message": str(error)}}
+        return {"ok": False, "error": error.detail()}
