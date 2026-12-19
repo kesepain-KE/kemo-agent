@@ -16,11 +16,11 @@ def batch_admission(
     ready_time_writes: Set[str],
 ) -> tuple[bool, dict[str, str] | None]:
     """Return the next Todo slot state and an optional not-executed error."""
-    if name == "todo" and action in {"apply", "end"}:
+    if name == "todo" and action in {"create", "apply", "end"}:
         if todo_changed or (action == "end" and batch_size != 1):
             return todo_changed, {
                 "code": "todo_batch_limit",
-                "message": "每次响应最多执行一次 Todo apply；Todo end 必须单独调用",
+                "message": "每次响应最多执行一次 Todo 写入（create、apply 或 end）；Todo end 必须单独调用",
             }
         return True, None
     if name == "task_time" and isinstance(action, str) and (

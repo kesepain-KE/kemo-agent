@@ -4,7 +4,9 @@ schema_version: 1
 memory:
   # companion 让记忆覆盖事实偏好、关系语境和近期状态；work 仅保留事实。
   profile: companion
-  # 自动注入还需全局 memory.prompt_injection 开启；临时重要记忆失效时不注入。
+  # 取材不等于分层注入。永久层需主动允许，仅限稳定关系偏好。
+  portrait_sources: ["seven_days", "one_month", "half_year"]
+  # 自动注入还需全局 memory.prompt_injection 开启；普通失效由动态尾部标明。
   tiered_prompt_injection: true
   important_prompt_injection: true
 web_ui:

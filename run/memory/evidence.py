@@ -100,6 +100,9 @@ def narrative_record(card) -> dict | None:
     record = {"round": card.seq, "seq": card.seq, "card_id": card.card_id,
             "integration_id": card.integration_id, "level": card.raw_level,
             "committed_at": card.created_at, "messages": [{"role": role, "content": body}]}
+    metadata = payload.get("metadata")
+    if card.raw_kind == "user_text" and isinstance(metadata, dict) and metadata.get("managed_step"):
+        record["managed_step"] = True
     if card.raw_level == "interim":
         record["context_only"] = True
     return record
@@ -177,14 +180,12 @@ def assistant_backing(candidate: dict, rounds: list[dict]) -> list[int]:
     user_candidate = {k: v for k, v in candidate.items() if k != "evidence_rounds"}
     confirmed = set(quoted_rounds({**user_candidate, "evidence": backing}, rounds))
     assistant_records = quoted_rounds(candidate, rounds, role="assistant")
-    integrations = {
-        item["integration_id"] for item in rounds
-        if item.get("round") in confirmed and item.get("integration_id")
-    }
+    integrations = {r["integration_id"] for r in rounds
+                    if r.get("round") in assistant_records and r.get("integration_id")}
     return sorted({
-        item["round"] for item in rounds if item.get("round") in assistant_records
+        item["round"] for item in rounds if item.get("round") in confirmed
         and (item["integration_id"] in integrations if item.get("integration_id")
-             else item["round"] in confirmed)
+             else item["round"] in assistant_records)
     })
 
 
@@ -216,7 +217,8 @@ def bind_reference(candidate: dict[str, Any], receipts: dict[str, dict[str, Any]
     from run.memory import normalize_memory_filename
 
     result = dict(candidate)
-    result.pop("expected_content_hash", None)
+    for key in ("expected_content_hash", "expected_id", "expected_revision"):
+        result.pop(key, None)
     action = str(result.get("action") or "upsert").strip().casefold()
     result["action"] = action
     ref = result.get("memory_ref")
@@ -243,6 +245,8 @@ def bind_reference(candidate: dict[str, Any], receipts: dict[str, dict[str, Any]
         if action == "create":
             raise ValueError("create_conflicts_with_existing")
         result["memory_ref"] = ref
+        if "id" in hit and "revision" in hit:
+            result.update(expected_id=hit["id"], expected_revision=hit["revision"])
         result["expected_content_hash"] = sha256(hit["content"].encode("utf-8")).hexdigest()
         if action == "upsert":
             content = result.get("content")

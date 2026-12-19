@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from contextlib import nullcontext
 
 from typing import TYPE_CHECKING
 
@@ -17,9 +18,14 @@ import sqlite3
 from typing import Any
 
 import run.memory.clock as clock
+from run.memory.control import (
+    admissible, authorizes, explicit_grant, forget_row, matches_snapshot, retired, retire_pending, temporary_only,
+)
 import run.memory.rules as rules
 import run.memory.validation as validation
+from run.memory.scoring import apply_observations, observations, valid_at, latest_evidence
 from run.memory.sources import HistorySourceBatch, register_sources, registered_cards
+from run.memory.sqlite_important import mark_important_source
 from run.memory.store import connection, database_path, inspect_database
 from run.memory.sqlite_support import (
     content_hash as _hash,
@@ -89,83 +95,6 @@ class CandidateStoreMixin:
             (limit,),
         )
 
-    def _weight_evidence(self, database, row, candidate, source, current, *, created=False):
-        """Use only dates supplied by the history host, never model date fields."""
-        if row["tier"] == "permanent":
-            return [], [], []
-        if "evidence_dates" not in source:
-            if created:
-                return [], [], []
-            added = self._touch_row(database, row, current, reason="reference")
-            return ([clock.local_day(current)] if added else [],
-                    [] if added else [clock.local_day(current)], [])
-        mapping = source["evidence_dates"]
-        valid_dates = set()
-        day_sources = {}
-        missing_date = False
-        for number in candidate.get("evidence_rounds", []):
-            day = mapping.get(str(number)) if isinstance(mapping, dict) else None
-            try:
-                if isinstance(day, str) and date.fromisoformat(day).isoformat() == day and day <= clock.local_day(current):
-                    valid_dates.add(day)
-                    role = (candidate.get("evidence_sources") or {}).get(str(number),
-                            source.get("evidence_source") or candidate.get("evidence_source")
-                            or "historical_migration")
-                    if role not in {"user", "assistant", "manual", "historical_migration"}:
-                        role = "historical_migration"
-                    # User evidence wins when both roles share the same daily lock.
-                    if day not in day_sources or role == "user":
-                        day_sources[day] = role
-                else:
-                    missing_date = True
-            except ValueError:
-                missing_date = True
-        dates = sorted(valid_dates)
-        if not dates:
-            return [], [], ["missing_evidence_date"]
-        baseline = database.execute(
-            "SELECT evidence_date FROM memory_weight_events WHERE fragment_id=? AND reason='creation'",
-            (row["id"],),
-        ).fetchone()
-        if created:
-            # Initial observation creates the fragment at weight zero. Reserve
-            # its day so replay/another batch cannot turn creation into +1.
-            database.execute(
-                """
-                INSERT OR IGNORE INTO memory_weight_events(
-                    fragment_id, evidence_date, reason, source, created_at
-                ) VALUES(?, ?, 'creation', ?, ?)
-                """,
-                (
-                    row["id"],
-                    dates[0],
-                    day_sources.get(dates[0], "historical_migration"),
-                    clock.iso(current),
-                ),
-            )
-            floor = dates[0]
-        else:
-            floor = (baseline[0] if baseline else
-                     clock.local_day(clock.parse_time(row["tier_entered_at"]) or current))
-        weighted, locked = [], []
-        skipped = ["missing_evidence_date"] if missing_date else []
-        for day in dates:
-            if day < floor or day > clock.local_day(current):
-                skipped.append("outside_tier_evidence_window")
-                continue
-            if self._touch_row(
-                database,
-                row,
-                current,
-                reason="history_evidence",
-                evidence_date=day,
-                evidence_source=day_sources.get(day, "historical_migration"),
-            ):
-                weighted.append(day)
-            else:
-                locked.append(day)
-        return weighted, locked, skipped
-
     def upsert_candidates(
         self,
         candidates: list[dict[str, Any]],
@@ -173,6 +102,7 @@ class CandidateStoreMixin:
         source: dict[str, Any] | None = None,
         operation_id: str | None = None,
         history_sources: HistorySourceBatch | None = None,
+        transaction: sqlite3.Connection | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
         source = source or {}
@@ -191,7 +121,8 @@ class CandidateStoreMixin:
         normalized_operation_id = str(operation_id or "").strip()
         if len(normalized_operation_id) > 256:
             raise rules.MemoryError("记忆批次 operation_id 不能超过 256 个字符")
-        with self._lock, connection(self.root, self.user, write=True) as database:
+        with self._lock, (nullcontext(transaction) if transaction is not None
+                          else connection(self.root, self.user, write=True)) as database:
             if normalized_operation_id:
                 previous = self._load_operation(database, normalized_operation_id)
                 if previous is not None:
@@ -225,6 +156,11 @@ class CandidateStoreMixin:
                         if referenced is None or (raw_filename and validation.normalize_memory_filename(raw_filename) != ref_name):
                             raise ValueError("stale_memory_ref")
                         expected = candidate.get("expected_content_hash")
+                        if action == "revise" and not expected:
+                            raise ValueError("missing_content_hash")
+                        if ("expected_id" in candidate or "expected_revision" in candidate) and not matches_snapshot(
+                                referenced, candidate.get("expected_id"), candidate.get("expected_revision")):
+                            raise ValueError("stale_memory_revision")
                         if expected and expected != referenced["content_hash"]:
                             raise ValueError("stale_memory_content")
                     except (ValueError, rules.MemoryError) as exc:
@@ -238,9 +174,35 @@ class CandidateStoreMixin:
                     rejected += 1
                     rejection_reasons.append({"reason": "missing_memory_ref"})
                     continue
+                if history_sources is not None:
+                    seqs = candidate.get("evidence_rounds")
+                    if (not seqs or not isinstance(seqs, list)
+                            or any(type(n) is not int or n not in history_sources.cards
+                                   or history_sources.cards[n][2] != "user_text"
+                                   or not history_sources.cards[n][4] or history_sources.cards[n][4] > clock.local_day(current)
+                                   or (n in history_sources.statements and not admissible(history_sources.statements[n]))
+                                   for n in seqs)):
+                        rejected += 1
+                        rejection_reasons.append({"reason": "unsupported_source"})
+                        continue
+                    if (domain != "state" and action != "forget"
+                            and any(temporary_only(history_sources.statements.get(n, "")) for n in seqs)):
+                        rejected += 1
+                        rejection_reasons.append({"reason": "temporary_only"})
+                        continue
+                    if action != "forget" and (domain == "state" or candidate.get("explicit") is not True) and any(
+                            n in history_sources.requires_target and (
+                                action == "revise" or not authorizes(history_sources.statements.get(n), content)
+                            ) for n in seqs):
+                        rejected += 1
+                        rejection_reasons.append({"reason": "unverified_guidance_target"})
+                        continue
                 if action == "forget":
-                    if raw_filename is None:
-                        raw_filename = content
+                    raw_filename = raw_filename or content
+                    if not explicit_grant(history_sources, candidate, raw_filename, forget=True):
+                        rejected += 1
+                        rejection_reasons.append({"reason": "forget_requires_owner_request"})
+                        continue
                     try:
                         filename = validation.normalize_memory_filename(raw_filename)
                     except rules.MemoryError:
@@ -253,9 +215,9 @@ class CandidateStoreMixin:
                         continue
                     if row is not None:
                         forgotten.append(str(row["filename"]))
-                        database.execute(
-                            "DELETE FROM memory_fragments WHERE id=?", (int(row["id"]),)
-                        )
+                        forget_row(database, row)
+                    else:
+                        retire_pending(database, filename)
                     continue
                 if (
                     action not in {"upsert", "create", "reinforce", "revise"}
@@ -273,12 +235,55 @@ class CandidateStoreMixin:
                 except rules.MemoryError:
                     rejected += 1
                     continue
-                explicit = (candidate.get("explicit") is True
-                            and candidate.get("evidence_source") != "assistant")
                 row = self._row_by_filename(database, filename)
+                explicit = False
+                if history_sources is not None and candidate.get("explicit") is True and domain != "state":
+                    # Never seed a future promotion from a rejected permanent request.
+                    if row is not None and row["content"] != content:
+                        explicit = (
+                            action == "revise"
+                            and matches_snapshot(row, candidate.get("expected_id"), candidate.get("expected_revision"))
+                            and explicit_grant(history_sources, candidate, content, replace=filename,
+                                               upgrade=row["tier"] != "permanent")
+                        )
+                        reason = "unverified_replacement"
+                    else:
+                        explicit = explicit_grant(history_sources, candidate, content)
+                        reason = "unverified_long_term_intent"
+                    if not explicit:
+                        rejected += 1
+                        rejection_reasons.append({"reason": reason})
+                        continue
+                if retired(database, filename, content, history_sources, candidate):
+                    rejected += 1
+                    rejection_reasons.append({"reason": "retired_evidence"})
+                    continue
                 if row is not None and str(row["domain"]) != domain:
                     rejected += 1
                     rejection_reasons.append({"filename": filename, "reason": "memory_domain_mismatch"})
+                    continue
+                events = observations(history_sources, candidate, current)
+                stamp, order = latest_evidence(database, row, events, history_sources)
+                if row is not None and content != row["content"] and action != "reinforce":
+                    if action == "upsert" and row["tier"] != "permanent":
+                        rejected += 1
+                        rejection_reasons.append({"filename": filename, "reason": "revision_requires_reference"})
+                        continue
+                    if events and stamp is None:
+                        rejected += 1
+                        rejection_reasons.append({"filename": filename, "reason": "stale_evidence"})
+                        continue
+                if (row is not None and action == "revise" and events
+                        and all(database.execute("SELECT 1 FROM memory_consumed WHERE event=? AND fragment_id=?",
+                                                 (event, row["id"])).fetchone() for _, _, event in events)):
+                    rejected += 1
+                    rejection_reasons.append({"filename": filename, "reason": "replayed_revision"})
+                    continue
+                if row is not None and not clock.is_active(row, current) and not (
+                        events and action == "reinforce" and any(valid_at(row, day) for day, _, _ in events)):
+
+                    rejected += 1
+                    rejection_reasons.append({"filename": filename, "reason": "expired_memory"})
                     continue
                 if action == "create" and row is not None:
                     rejected += 1
@@ -292,12 +297,15 @@ class CandidateStoreMixin:
                 if row is None:
                     tier = "permanent" if explicit and domain != "state" else "seven_days"
                     inserted = self._insert_fragment(
-                        database, tier, filename, content, current, domain=domain
+                        database, tier, filename, content,
+                        clock.midnight(events[0][0]) if events and events[0][0] < clock.local_day(current) and not explicit else current, domain=domain
                     )
+                    if stamp:
+                        database.execute("UPDATE memory_fragments SET evidence_at=?, evidence_order=? WHERE id=?", (stamp, order, inserted["id"]))
                     register_sources(database, inserted["id"], history_sources, cards)
                     created.append(str(inserted["filename"]))
-                    added, locked, skipped = self._weight_evidence(
-                        database, inserted, candidate, source, current, created=True)
+                    added, locked, skipped = apply_observations(
+                        self, database, inserted, events, current, created=True)
                     if added:
                         weighted.append(filename)
                     if locked:
@@ -310,39 +318,32 @@ class CandidateStoreMixin:
                 if tier == "permanent" and not explicit:
                     skipped_permanent.append(filename)
                     continue
+                if stamp or changed:
+                    database.execute("UPDATE memory_fragments SET evidence_at=?, evidence_order=? WHERE id=?",
+                                     (stamp or clock.iso(current), order, row["id"]))
                 register_sources(database, row["id"], history_sources, cards)
                 if changed:
+                    if action == "revise":
+                        mark_important_source(database, row["id"], "corrected")
                     content_updated.append(filename)
                     database.execute(
                         """
                         UPDATE memory_fragments SET content=?, content_hash=?,
                             content_updated_at=?, revision=revision+1 WHERE id=?
                         """,
-                        (content, _hash(content), clock.iso(current), int(row["id"])),
+                        (content, _hash(content), stamp or clock.iso(current), int(row["id"])),
                     )
-                    self._refresh_state_expiry(database, row, current)
                 if explicit and tier != "permanent" and domain != "state":
                     refreshed = database.execute(
                         "SELECT * FROM memory_fragments WHERE id=?", (int(row["id"]),)
                     ).fetchone()
-                    if changed:
-                        self._touch_row(
-                            database,
-                            refreshed,
-                            current,
-                            reason="content_update",
-                        )
-                        refreshed = database.execute(
-                            "SELECT * FROM memory_fragments WHERE id=?",
-                            (int(row["id"]),),
-                        ).fetchone()
                     self._promote_row(database, refreshed, "permanent", current)
                 elif tier != "permanent":
                     refreshed = database.execute(
                         "SELECT * FROM memory_fragments WHERE id=?", (int(row["id"]),)
                     ).fetchone()
-                    added, locked, skipped = self._weight_evidence(
-                        database, refreshed, candidate, source, current)
+                    added, locked, skipped = apply_observations(
+                        self, database, refreshed, events, current, changed=changed)
                     if added:
                         weighted.append(filename)
                     if locked:
@@ -382,38 +383,47 @@ class CandidateStoreMixin:
         with self._lock, connection(self.root, self.user, write=True) as database:
             row = self._row_by_filename(database, filename)
             if row is None:
+                retire_pending(database, filename)
                 return []
-            database.execute(
-                "DELETE FROM memory_fragments WHERE id=?", (int(row["id"]),)
-            )
+            forget_row(database, row)
             return [str(row["filename"])]
 
-    def review_due(self, *, now: datetime | None = None) -> dict[str, list[str]]:
+    def review_due(self, *, now: datetime | None = None, errors=None, cancel_event=None) -> dict[str, list[str]]:
+        """Reconcile old rows and archive; no provider or extra semantic writer."""
         from run.memory.archive import archive_expired
         current = now or clock.current_time()
         upgraded: list[str] = []
         deleted: list[str] = []
         with self._lock, connection(self.root, self.user) as database:
             rows = database.execute(
-                """
-                SELECT * FROM memory_fragments
-                WHERE tier != 'permanent' AND expires_at <= ?
-                ORDER BY expires_at, filename_key
-                """,
-                (clock.iso(current),),
+                """SELECT * FROM memory_fragments WHERE paused=0 AND tier != 'permanent' AND expires_at <= ?
+                   ORDER BY expires_at, filename_key""", (clock.iso(current),),
             ).fetchall()
+            from run.memory.sources import awaiting_evidence
+            pending = awaiting_evidence(database, self) if rows else set()
         for row in rows:
-            tier = str(row["tier"])
-            filename = str(row["filename"])
-            rule = self.rules[tier]
-            threshold = rules.memory_upgrade_threshold(self.config, tier, str(row["domain"]))
-            if threshold is not None and int(row["weight"]) >= threshold:
-                if rule.next is None:
-                    raise rules.MemoryConfigError(f"临时记忆层缺少晋升目标：{tier}")
-                self._promote_location(rules.MemoryLocation(tier, filename), rule.next, current)
-                upgraded.append(filename)
-            elif archive_expired(self, tier, filename, current)["archived"]:
-                deleted.append(filename)
+            if row["id"] in pending:
+                continue
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            tier, filename = row["tier"], row["filename"]
+            threshold = rules.memory_upgrade_threshold(self.config, tier, row["domain"])
+            try:
+                if threshold and row["weight"] >= threshold:
+                    with self._lock, connection(self.root, self.user, write=True) as db:
+                        fresh = db.execute("SELECT * FROM memory_fragments WHERE id=? AND revision=?",
+                                           (row["id"], row["revision"])).fetchone()
+                        if fresh is None or clock.is_active(fresh, current):
+                            continue
+                        self._promote_row(db, fresh, self.rules[tier].next, current)
+                    upgraded.append(filename)
+                elif archive_expired(self, tier, filename, current)["archived"]:
+                    deleted.append(filename)
+            except Exception as exc:
+                if errors is None:
+                    raise
+                errors.append({"filename": filename, "stage": "review", "type": type(exc).__name__,
+                               "message": str(exc)})
         return {"upgraded": upgraded, "deleted": deleted}
 
     def search(self, query: str, *, limit: int = 20) -> list[dict[str, Any]]:
@@ -423,7 +433,10 @@ class CandidateStoreMixin:
         with connection(self.root, self.user) as database:
             rows = database.execute("SELECT * FROM memory_fragments").fetchall()
         scored: list[tuple[float, sqlite3.Row]] = []
+        now = clock.current_time()
         for row in rows:
+            if not clock.is_active(row, now):
+                continue
             title = Path(str(row["filename"])).stem
             title_key = validation._key(title)
             title_tokens = validation._tokens(title)
@@ -468,7 +481,6 @@ class CandidateStoreMixin:
         ):
             raise rules.MemoryConfigError(f"{tier} 记忆文件上限必须是非负整数或 null")
         with connection(self.root, self.user) as database:
-            database.execute("BEGIN")
             rows = database.execute(
                 """
                 SELECT * FROM memory_fragments WHERE tier=?
@@ -476,6 +488,8 @@ class CandidateStoreMixin:
                 """,
                 (tier,),
             ).fetchall()
+            now = clock.current_time()
+            rows = [row for row in rows if clock.is_active(row, now)]
             historical: dict[int, list[str]] = {}
             for row in database.execute(
                 """SELECT r.older_id, r.older_text FROM memory_fact_replacements r
@@ -530,21 +544,8 @@ class CandidateStoreMixin:
     def mark_used(
         self, filenames: list[str], *, now: datetime | None = None
     ) -> list[str]:
-        if not filenames:
-            return []
-        current = now or clock.current_time()
-        changed: list[str] = []
-        with self._lock, connection(self.root, self.user, write=True) as database:
-            for raw_filename in dict.fromkeys(filenames):
-                try:
-                    row = self._row_by_filename(database, raw_filename)
-                except rules.MemoryError:
-                    continue
-                if row is None or str(row["tier"]) == "permanent":
-                    continue
-                if self._touch_row(database, row, current, reason="history_reference"):
-                    changed.append(str(row["filename"]))
-        return changed
+        # A read is not evidence. Only the claim-backed writer may score.
+        return []
 
     def list_items(self) -> list[dict[str, Any]]:
         return self.load_all()
@@ -558,7 +559,7 @@ class CandidateStoreMixin:
                 "SELECT reason FROM memory_weight_events WHERE fragment_id=? AND evidence_date=?",
                 (row["id"], day),
             ).fetchone() if row is not None else None
-        return {"weighted_today": event is not None and event["reason"] != "creation",
+        return {"weighted_today": event is not None and event["reason"] == "history_evidence",
                 "weight_locked_today": event is not None, "weight_day": day,
                 "weight_timezone": "Asia/Shanghai"}
 
@@ -574,7 +575,7 @@ class CandidateStoreMixin:
         rows = database.execute(
             """SELECT f.filename, MAX(e.created_at) AS applied_at, COUNT(*) AS increments
                FROM memory_weight_events e JOIN memory_fragments f ON f.id=e.fragment_id
-               WHERE e.reason != 'creation' AND e.created_at >= ? AND e.created_at < ?
+               WHERE e.reason NOT IN ('creation','renewal','inherited') AND e.created_at >= ? AND e.created_at < ?
                GROUP BY f.id""", (clock.iso(start), clock.iso(end)),
         ).fetchall()
         return {row["filename"]: {"applied_at": row["applied_at"], "increments": row["increments"]}

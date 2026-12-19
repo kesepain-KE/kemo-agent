@@ -4,7 +4,7 @@ from __future__ import annotations
 from hashlib import sha256
 import json
 from typing import Any
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import timedelta
 import uuid
 
@@ -20,8 +20,8 @@ class WorkLedger:
     def __init__(self, root, user):
         self.root, self.user = root, user
 
-    def get(self, key: str) -> dict | None:
-        with connection(self.root, self.user) as db:
+    def get(self, key: str, *, transaction=None) -> dict | None:
+        with (nullcontext(transaction) if transaction is not None else connection(self.root, self.user)) as db:
             row = db.execute("SELECT * FROM memory_work_items WHERE work_key=?", (key,)).fetchone()
         if row is None:
             return None
@@ -49,15 +49,16 @@ class WorkLedger:
         return self.require(key)
 
     def save(self, key: str, payload: dict, *, completed: bool = False,
-             error: str | None = None, lease_token: str | None = None):
+             error: str | None = None, lease_token: str | None = None, transaction=None):
         from run.memory import iso, utc_now
-        with connection(self.root, self.user, write=True) as db:
+        now = iso(utc_now())
+        with (nullcontext(transaction) if transaction is not None else connection(self.root, self.user, write=True)) as db:
             result = db.execute(
                 """UPDATE memory_work_items SET payload_json=?, status=?, attempts=attempts+1,
                     last_error=?, updated_at=? WHERE work_key=?
-                    AND (? IS NULL OR lease_token=?)""",
+                    AND ((? IS NULL AND lease_token IS NULL) OR (lease_token=? AND lease_until>?))""",
                 (json.dumps(payload, ensure_ascii=False), "completed" if completed else "pending",
-                 error, iso(utc_now()), key, lease_token, lease_token))
+                 error, now, key, lease_token, lease_token, now))
             if result.rowcount != 1:
                 raise RuntimeError("记忆待办租约已变化，拒绝陈旧处理结果")
 

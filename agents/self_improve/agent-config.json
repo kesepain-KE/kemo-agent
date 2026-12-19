@@ -3,7 +3,7 @@
   "internal_mode": false,
   "allowed_callers": ["main_agent", "scheduler"],
   "tools": {
-    "plugins": {"allow": ["memory_manage", "skill_creater"]},
+    "plugins": {"allow": ["memory_manage"]},
     "shared_skills": {"allow": []},
     "max_iterations": 80
   },

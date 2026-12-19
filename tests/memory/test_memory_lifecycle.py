@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from hashlib import sha256
 from tests.type_assertions import require_present
 
 import tempfile
@@ -47,6 +48,10 @@ class MemoryLifecycleTests(unittest.TestCase):
         (self.root / "users" / "alice").mkdir(parents=True)
         self.store = MemoryStore(self.root, "alice", CONFIG)
         self.start = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
+        from unittest.mock import patch
+        frozen = patch("run.memory.utc_now", lambda: self.start)
+        frozen.start()
+        self.addCleanup(frozen.stop)
 
     def add(
         self,
@@ -56,6 +61,8 @@ class MemoryLifecycleTests(unittest.TestCase):
         explicit: bool = False,
         now: datetime | None = None,
     ) -> str:
+        if explicit:
+            return self.store.put_fragment(filename, content or filename, tier="permanent")["filename"]
         result = self.store.upsert_candidates(
             [
                 {
@@ -174,7 +181,7 @@ class MemoryLifecycleTests(unittest.TestCase):
         self.assertIsNone(require_present(entry)["last_used_at"])
         self.assertEqual(
             require_present(entry)["expires_at"],
-            (self.start + timedelta(days=7)).isoformat(),
+            (self.start + timedelta(days=6, hours=4)).isoformat(),
         )
         with closing(sqlite3.connect(self.store.database_path())) as database:
             self.assertEqual(
@@ -184,7 +191,7 @@ class MemoryLifecycleTests(unittest.TestCase):
                 "用户在成都上学。",
             )
 
-    def test_same_filename_updates_in_place_and_explicit_moves_to_permanent(
+    def test_same_filename_updates_in_place_and_owner_action_moves_to_permanent(
         self,
     ) -> None:
         filename = self.add("用户喜欢川菜", "用户喜欢川菜。")
@@ -194,13 +201,17 @@ class MemoryLifecycleTests(unittest.TestCase):
                     "filename": "用户喜欢川菜",
                     "content": "用户明确喜欢川菜。",
                     "explicit": True,
-                    "action": "upsert",
+                    "action": "revise", "memory_ref": f"seven_days:{filename}",
+                    "expected_content_hash": sha256("用户喜欢川菜。".encode()).hexdigest(),
                 }
             ],
             source={},
             now=self.start + timedelta(hours=1),
         )
         self.assertEqual(result["updated"], [filename])
+        self.assertIsNotNone(self.store.get_entry("seven_days", filename))
+        self.assertEqual(self.store.load_tier("permanent"), [])
+        self.store.put_fragment(filename, "用户明确喜欢川菜。", tier="permanent")
         self.assertEqual(self.store.load_tier("seven_days"), [])
         permanent = self.store.load_tier("permanent")
         self.assertEqual(
@@ -248,7 +259,7 @@ class MemoryLifecycleTests(unittest.TestCase):
         self.assertEqual(result["rejected"], 1)
         self.assertEqual(self.store.list_items(), [])
 
-    def test_modify_and_reference_share_one_daily_weight_lock_without_sliding_expiry(
+    def test_modify_and_reference_never_consume_weight_or_slide_expiry(
         self,
     ) -> None:
         filename = self.add("长期项目", "用户维护长期项目。")
@@ -258,55 +269,53 @@ class MemoryLifecycleTests(unittest.TestCase):
                 {
                     "filename": "长期项目",
                     "content": "用户持续维护长期项目。",
-                    "action": "upsert",
+                    "action": "revise", "memory_ref": f"seven_days:{filename}",
+                    "expected_content_hash": sha256("用户维护长期项目。".encode()).hexdigest(),
                 }
             ],
             source={},
             now=self.start + timedelta(hours=1),
         )
         after_modify = self.store.get_entry("seven_days", filename)
-        self.assertEqual(require_present(after_modify)["weight"], 1)
+        self.assertEqual(require_present(after_modify)["weight"], 0)
         self.assertEqual(require_present(after_modify)["expires_at"], before)
         self.assertEqual(
             self.store.mark_used([filename], now=self.start + timedelta(hours=2)), []
         )
         after_reference = self.store.get_entry("seven_days", filename)
-        self.assertEqual(require_present(after_reference)["weight"], 1)
+        self.assertEqual(require_present(after_reference)["weight"], 0)
         self.assertEqual(require_present(after_reference)["expires_at"], before)
         self.assertEqual(
             require_present(after_reference)["content_updated_at"],
             (self.start + timedelta(hours=1)).isoformat(),
         )
-        self.assertEqual(
-            require_present(after_reference)["last_used_at"],
-            (self.start + timedelta(hours=2)).isoformat(),
-        )
+        self.assertIsNone(require_present(after_reference)["last_used_at"])
         self.assertEqual(
             self.store.mark_used([filename], now=self.start + timedelta(days=1)),
-            [filename],
+            [],
         )
         after_next_day = self.store.get_entry("seven_days", filename)
-        self.assertEqual(require_present(after_next_day)["weight"], 2)
+        self.assertEqual(require_present(after_next_day)["weight"], 0)
         self.assertEqual(
             require_present(after_next_day)["content_updated_at"],
             (self.start + timedelta(hours=1)).isoformat(),
         )
 
-    def test_unchanged_match_weights_once_per_day(self) -> None:
+    def test_unverified_match_never_consumes_evidence(self) -> None:
         filename = self.add("稳定事实", "稳定事实。")
         self.store.upsert_candidates(
             [{"filename": "稳定事实", "content": "稳定事实。", "action": "upsert"}],
             source={},
             now=self.start + timedelta(hours=1),
         )
-        self.assertEqual(require_present(self.store.get_entry("seven_days", filename))["weight"], 1)
+        self.assertEqual(require_present(self.store.get_entry("seven_days", filename))["weight"], 0)
         self.store.mark_used([filename], now=self.start + timedelta(hours=2))
         with closing(sqlite3.connect(self.store.database_path())) as database:
             self.assertEqual(
                 database.execute(
                     "SELECT COUNT(*) FROM memory_weight_events"
                 ).fetchone()[0],
-                1,
+                0,
             )
 
     def test_operation_id_replay_does_not_repeat_update_or_weight(self) -> None:
@@ -361,7 +370,7 @@ class MemoryLifecycleTests(unittest.TestCase):
         self.assertEqual(item["filename"], upgraded)
         self.assertEqual(item["weight"], 0)
         self.assertEqual(
-            item["expires_at"], (self.start + timedelta(days=30)).isoformat()
+            item["expires_at"], (self.start + timedelta(days=29, hours=4)).isoformat()
         )
 
     def test_half_year_upgrades_to_unindexed_permanent(self) -> None:

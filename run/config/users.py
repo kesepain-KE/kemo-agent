@@ -62,7 +62,7 @@ def user_template_dir(root: Path) -> Path:
     return canonical
 
 
-def ensure_user(user: str, root: Path) -> Path:
+def ensure_user(user: str, root: Path, *, profile: str | None = None) -> Path:
     name = validate_user_name(user)
     destination = root / "users" / name
     if destination.exists():
@@ -79,7 +79,20 @@ def ensure_user(user: str, root: Path) -> Path:
     template = user_template_dir(root)
     if not template.is_dir():
         raise UserDataError(f"用户模板不存在：{template}")
+    if profile is not None and profile not in {"companion", "work"}:
+        raise UserDataError("记忆模式只能是 companion 或 work")
     shutil.copytree(template, destination)
+    if profile is not None:
+        import yaml
+        path = destination / "user_config.yaml"
+        raw = yaml.safe_load(path.read_text("utf-8")) if path.is_file() else {}
+        config = raw or {}
+        config.setdefault("memory", {})["profile"] = profile
+        path.write_text(yaml.safe_dump(config, allow_unicode=True, sort_keys=False), "utf-8")
+        if profile == "work":
+            (destination / "user_soul.md").write_text(
+                "# 工作模式\n\n先理解目标、约束与验收条件。只把跨会话仍有用的工作事实写成记忆；"
+                "不把玩笑、情绪或关系推断作为档案。意见不是授权，明确委托后直接执行。\n", "utf-8")
     issues = []
     ensure_user_skeleton(destination, issues=issues)
     if issues:

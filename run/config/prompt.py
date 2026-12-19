@@ -40,7 +40,7 @@ DEFAULT_TEMPORARY_MEMORY_LIMITS = {
     "one_month": 200,
     "seven_days": 100,
 }
-DEFAULT_IMPORTANT_MEMORY_MAX_CHARS = 20000
+DEFAULT_IMPORTANT_MEMORY_MAX_CHARS = 24000
 DEFAULT_CHAR_LIMITS = {
     "user_soul": 12000,
     "agents_manual": 26000,
@@ -523,12 +523,12 @@ def build_prompt_bundle(
 
     if inject_important_memory and settings.important_memory_max_chars > 0:
         important_path = root / "users" / user / "memory_temporary_important.md"
-        important = (
-            read_optional_text(important_path)
-            if store.important_view_is_current()
-            else ""
+        status, original, important = store.important_view(
+            enabled=True, budget=settings.important_memory_max_chars,
         )
         injected, truncated = truncate_chars(important, settings.important_memory_max_chars)
+        if status.get("segments") and len(original.strip()) > len(injected):
+            truncated = True
         if injected:
             memory_files.append("memory_temporary_important.md")
             sections.append(
@@ -536,7 +536,7 @@ def build_prompt_bundle(
                     "important_memory",
                     injected,
                     (relative_path(important_path, root),),
-                    original_chars=len(important),
+                    original_chars=len(original.strip()) if status.get("segments") else len(important),
                     injected_chars=len(injected),
                     original_items=1,
                     injected_items=1,

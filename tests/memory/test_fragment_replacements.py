@@ -9,7 +9,7 @@ from run.cards import CardStore, IntegrationStore
 from run.config.prompt import build_prompt_bundle
 from run.config.prompt_sources import read_dynamic_tail
 from run.memory import MemoryStore, local_day, utc_now
-from run.memory.replacements import confirm_replacement, preview_replacement, recall_replacements
+from run.memory.replacements import pair_snapshot, recall_replacements
 from run.memory.sources import HistorySourceBatch, register_sources
 from run.memory.store import connection, database_path
 from tests.cards.test_runtime import response, root, run
@@ -57,19 +57,30 @@ def pair(root, monkeypatch):
                 older_card=old, newer_card=new)
 
 
-def test_preview_is_read_only_and_confirmation_only_writes_relation(root, pair):
-    path = database_path(root, "alice")
-    before = path.read_bytes()
+def seed_replacement(root, *, older_ref, newer_ref, older_text, newer_text, older_card, newer_card, scope):
+    """Simulate a relation persisted before the manual comparison endpoint was removed."""
+    with connection(root, "alice", write=True) as db:
+        db.execute("""INSERT INTO memory_fact_replacements(
+                          older_id,older_text,older_card,newer_id,newer_text,newer_hash,newer_card,scope,confirmed_at)
+                      SELECT o.id,?,?,n.id,?,n.content_hash,?,?,?
+                      FROM memory_fragments o, memory_fragments n
+                      WHERE o.tier=? AND o.filename=? AND n.tier=? AND n.filename=?""",
+                   (older_text, older_card, newer_text, newer_card, scope, utc_now().isoformat(),
+                    *older_ref.split(":", 1), *newer_ref.split(":", 1)))
+        assert db.total_changes == 1
+
+
+def test_legacy_replacement_is_read_only_and_keeps_unrelated_facts(root, pair):
     store = MemoryStore(root, "alice", {})
     originals = store.load_all()
-    view = preview_replacement(root, "alice", OLD_REF, NEW_REF)
-    assert view["can_confirm"] and view["status"] == "needs_review"
-    assert view["newer"]["content"] == NEW
-    assert "整体迁到" in view["newer"]["evidence"][0]["content"]
     assert not recall_replacements(root, "alice")
+    seed_replacement(root, **pair)
+    path = database_path(root, "alice")
+    before = path.read_bytes()
+    assert recall_replacements(root, "alice")["facts"][0]["current"]["text"] == NEW
     assert path.read_bytes() == before
-    assert confirm_replacement(root, "alice", snapshot=view["snapshot"], **pair)["status"] == "confirmed"
-    assert store.load_all() == originals
+    from run.memory.portrait import freeze
+    assert [r["content"] for r in freeze(store)[0]] == [NEW]
     old_only = memory_manage("search_by_content", tier="permanent", query=OLD,
                              context={"root": root, "user": "alice"})
     fact, = old_only["fact_replacements"]["facts"]
@@ -83,8 +94,7 @@ def test_preview_is_read_only_and_confirmation_only_writes_relation(root, pair):
 
 
 def test_actual_conversation_requests_carry_current_and_history(root, pair):
-    view = preview_replacement(root, "alice", OLD_REF, NEW_REF)
-    confirm_replacement(root, "alice", snapshot=view["snapshot"], **pair)
+    seed_replacement(root, **pair)
 
     class FixtureProvider:
         def create(self, request):
@@ -105,8 +115,7 @@ def test_actual_conversation_requests_carry_current_and_history(root, pair):
 @pytest.mark.parametrize("loss", ["expiry", "deleted", "withdrawn", "changed"])
 def test_successor_loss_does_not_promote_history(root, pair, loss):
     store = MemoryStore(root, "alice", {})
-    view = preview_replacement(root, "alice", OLD_REF, NEW_REF)
-    confirm_replacement(root, "alice", snapshot=view["snapshot"], **pair)
+    seed_replacement(root, **pair)
     now = utc_now()
     if loss == "expiry":
         now += timedelta(days=8)
@@ -116,8 +125,8 @@ def test_successor_loss_does_not_promote_history(root, pair, loss):
         assert WebRunService(root).withdraw_integration(
             "alice", "项目新地址.md", 1, NEW_RAW, expected_integration_id="项目新地址.md",
         )["raw_preserved"]
-        withdrawn = preview_replacement(root, "alice", OLD_REF, NEW_REF)
-        assert not withdrawn["can_confirm"] and withdrawn["newer"]["evidence"] == []
+        from run.memory import read_memory_sources
+        assert not read_memory_sources(root, "alice", memory_ref=NEW_REF)["has_sources"]
     else:
         store.edit_fragment("seven_days", "项目新地址.md", "本周在测试机使用路径 B")
     result, = recall_replacements(root, "alice", now=now)["facts"]
@@ -126,48 +135,76 @@ def test_successor_loss_does_not_promote_history(root, pair, loss):
     assert EXTRA in store.load_tier("permanent")[0]["content"]
 
 
-def test_preview_does_not_infer_replacement_from_newer_temporary_text(root, pair, monkeypatch):
-    ref = "seven_days:临时测试.md"
-    tmp = "本周在另一台机器用路径 B 跑测试"
-    seed(root, monkeypatch, ref, tmp, tmp, utc_now())
-    view = preview_replacement(root, "alice", OLD_REF, ref)
-    assert view["status"] == "needs_review"
-    assert view["newer"]["evidence"][0]["content"] == tmp
+def test_scheduled_work_cannot_infer_replacements_from_newer_text(root, pair, monkeypatch):
+    from cron.system_tasks import execute_memory_defrag
+    text = "本周在另一台机器用路径 B 跑测试"
+    seed(root, monkeypatch, "seven_days:临时测试.md", text, text, utc_now())
+    seed(root, monkeypatch, "seven_days:测试状态.md", text, text, utc_now(), domain="state")
+    seed(root, monkeypatch, "seven_days:助手猜测.md", NEW, NEW, utc_now(), role="agent_text")
+    stats = execute_memory_defrag(root, "alice", config={"memory": {"fragment_maintenance": "exact"}}, cancel_event=None)
+    assert stats["status"] == "completed"
     assert not recall_replacements(root, "alice")
-    state = "seven_days:测试状态.md"
-    seed(root, monkeypatch, state, tmp, tmp, utc_now(), domain="state")
-    assert not preview_replacement(root, "alice", OLD_REF, state)["can_confirm"]
-    assistant = "seven_days:助手猜测.md"
-    seed(root, monkeypatch, assistant, NEW, NEW, utc_now(), role="agent_text")
-    assert not preview_replacement(root, "alice", OLD_REF, assistant)["can_confirm"]
 
 
-def test_confirmation_rechecks_exact_evidence_and_snapshot(root, pair):
-    view = preview_replacement(root, "alice", OLD_REF, NEW_REF)
-    with pytest.raises(ValueError, match="仍可读取"):
-        confirm_replacement(root, "alice", snapshot=view["snapshot"], **{**pair, "newer_card": "invented"})
-    MemoryStore(root, "alice", {}).edit_fragment("seven_days", "项目新地址.md", NEW + "。")
-    with pytest.raises(ValueError, match="已变化"):
-        confirm_replacement(root, "alice", snapshot=view["snapshot"], **pair)
-    assert recall_replacements(root, "alice") == {}
+@pytest.mark.parametrize("card", ["invented", "", "other-fragment"])
+def test_legacy_replacement_requires_exact_registered_evidence(root, pair, card):
+    seed_replacement(root, **{**pair, "newer_card": pair["older_card"] if card == "other-fragment" else card})
+    fact, = recall_replacements(root, "alice")["facts"]
+    assert fact["status"] == "needs_review" and fact["current"] is None
+    assert fact["historical"]["text"] == OLD
 
 
-def test_web_preview_and_confirmation_require_explicit_confirmation(root, pair):
-    asyncio.run(_check_web_preview_and_confirmation(root, pair))
+def test_retired_web_replacement_routes_cannot_compare_or_confirm(root, pair):
+    with connection(root, "alice") as db:
+        snapshot = pair_snapshot(*db.execute("SELECT * FROM memory_fragments ORDER BY id").fetchall())
+
+    async def check():
+        app = create_app(service=WebRunService(root))
+        path = "/api/users/alice/memory/replacements"
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+            preview = await client.get(path + "/preview", params={"older_ref": OLD_REF, "newer_ref": NEW_REF})
+            assert preview.status_code == 404 and NEW_RAW not in preview.text
+            response = await client.post(path, json={**pair, "snapshot": snapshot, "confirmed": True})
+            assert response.status_code in (404, 405)
+            link = {"action": "link", "id": "f2", "revision": 1,
+                    "target": "f1", "target_revision": 1, "kind": "supersedes"}
+            denied = await client.post("/api/users/alice/memory/catalog", json=link)
+            assert denied.status_code == 400 and "不能用关联登记事实替代" in denied.text
+
+    asyncio.run(check())
+    assert not recall_replacements(root, "alice")
 
 
-async def _check_web_preview_and_confirmation(root, pair):
-    backend = WebRunService(root)
-    path = "/api/users/alice/memory/replacements"
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(service=backend)),
-                                 base_url="http://localhost") as client:
-        preview = await client.get(path + "/preview", params={"older_ref": OLD_REF, "newer_ref": NEW_REF})
-        assert preview.status_code == 200, preview.text
-        assert preview.headers["Cache-Control"] == "private, no-store"
-        fields = {**pair, "snapshot": preview.json()["snapshot"]}
-        for body in (fields, {**fields, "confirmed": False}, {**fields, "confirmed": 1}):
-            assert (await client.post(path, json=body)).status_code == 400
-        assert not recall_replacements(root, "alice")
-        confirmed = await client.post(path, json={**fields, "confirmed": True})
-        assert confirmed.status_code == 200, confirmed.text
-        assert confirmed.json()["status"] == "confirmed"
+def test_more_than_twelve_real_replacements_survive_projection(root, monkeypatch):
+    now = utc_now()
+    for index in range(1, 14):
+        older = f"seven_days:旧{index}.md"
+        newer = f"seven_days:新{index}.md"
+        old_text, new_text = f"第{index}组在甲", f"第{index}组在乙"
+        old_card = seed(root, monkeypatch, older, old_text, old_text, now - timedelta(days=2))
+        new_card = seed(root, monkeypatch, newer, new_text, new_text + "，不再使用甲", now - timedelta(days=1))
+        seed_replacement(root, older_ref=older, newer_ref=newer, scope=f"项目{index}",
+                         older_text=old_text, newer_text=new_text, older_card=old_card, newer_card=new_card)
+    tail = read_dynamic_tail(root, "alice", {}, source="web", session_id="s1")
+    facts = tail["memory_fact_replacements"]["facts"]
+    assert len(facts) == 13
+    assert {v["current"]["text"] for v in facts} == {f"第{i}组在乙" for i in range(1, 14)}
+    assert {v["historical"]["text"] for v in facts} == {f"第{i}组在甲" for i in range(1, 14)}
+
+
+def test_paused_cannot_leak_through_recall_or_dynamic_tail(root, pair):
+    from run.memory import query_memory, update_catalog
+    seed_replacement(root, **pair)
+    item, = query_memory(root, "alice", tiers=["seven_days"])["matches"]
+    update_catalog(root, "alice", id=item["id"], revision=item["revision"], action="pause")
+    assert NEW not in str(recall_replacements(root, "alice"))
+    ctx = {"root": root, "user": "alice"}
+    for result in (memory_manage("get", tier="permanent", context=ctx, filename="项目旧地址.md"),
+                   memory_manage("search_by_content", tier="permanent", context=ctx, query=OLD)):
+        fact, = result["fact_replacements"]["facts"]
+        assert fact["historical"]["text"] == OLD and fact["status"] == "needs_review"
+        assert fact["current"] is fact["newer_ref"] is fact["unverified_text"] is None
+        assert NEW not in str(result) and NEW_REF not in str(result)
+    assert EXTRA in build_prompt_bundle(root, "alice", {}).text
+    assert NEW not in build_prompt_bundle(root, "alice", {}).text
+    assert NEW not in str(query_memory(root, "alice", validity=["active", "historical", "needs_review"]))

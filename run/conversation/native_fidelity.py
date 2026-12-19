@@ -6,6 +6,7 @@ accepted responses when their full visible tool receipts are available.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import hashlib
 import json
@@ -16,8 +17,10 @@ from pydantic import ValidationError
 
 from provider.adapters.context_fidelity import FEATURE, MAX_REPLAY_BYTES, invalid, turn_metadata
 from provider.protocol.models import Item, KemoResponse, ToolCallItem, ToolResultItem
+from provider.request_pool import RequestCancelled
+from provider.retry import RetryCancelled
 from run.cards import (
-    Card, DynamicTail, RequestSnapshot, append_native_batch, estimate_items_tokens,
+    Card, CardError, DynamicTail, RequestSnapshot, append_native_batch, estimate_items_tokens,
     json_text, load_native_checkpoint, protocol_items,
 )
 
@@ -44,7 +47,7 @@ class NativeFidelity:
         self.fixed: str | None = None
         self.replay_bytes = 0
 
-    def accept(self, response: KemoResponse) -> None:
+    def accept(self, response: KemoResponse, *, checkpoint: Callable[[], None] | None = None) -> None:
         raw = response.extensions.get(FEATURE)
         if not isinstance(raw, dict) or set(raw) != {"version", "scope", "turns"}:
             raise invalid("native_replay_handshake_missing")
@@ -79,6 +82,9 @@ class NativeFidelity:
         size = sum(len(item.model_dump_json(exclude_none=True).encode("utf-8")) for item in response.output)
         if self.replay_bytes + size > MAX_REPLAY_BYTES:
             raise invalid("native_replay_capacity_exceeded")
+        # Publish the validated batch only after the durable ACK succeeds.
+        if checkpoint is not None:
+            checkpoint()
         self.replay_bytes += size
         self.scope = scope
         self.response_model = response.model
@@ -95,7 +101,12 @@ class NativeFidelity:
         checkpoint = load_native_checkpoint(integration)
         if checkpoint is None:
             raise invalid("native_replay_checkpoint_missing")
-        state = checkpoint.state
+        return cls._from_checkpoint(integration.id, checkpoint.state, checkpoint.batches)
+
+    @classmethod
+    def _from_checkpoint(
+        cls, integration_id: str, state: dict[str, Any], batches: tuple[dict[str, Any], ...],
+    ) -> NativeFidelity:
         digest = state.get("fixed_digest")
         tails = state.get("tails")
         if (
@@ -105,7 +116,7 @@ class NativeFidelity:
             or not isinstance(tails, list)
         ):
             raise invalid("native_replay_checkpoint_invalid")
-        replay = cls(integration.id)
+        replay = cls(integration_id)
         replay.fixed = digest
         prior_seq = -1
         try:
@@ -123,7 +134,7 @@ class NativeFidelity:
                 replay.sent_tails[seq] = group
                 replay.last_tail = group[-1]
                 prior_seq = seq
-            for response in checkpoint.batches:
+            for response in batches:
                 replay.accept(KemoResponse.model_validate(response))
         except (ValidationError, ValueError, TypeError):
             raise invalid("native_replay_checkpoint_invalid") from None
@@ -131,22 +142,57 @@ class NativeFidelity:
 
     def accept_and_checkpoint(
         self, integration: IntegrationStore, response: KemoResponse, *,
-        accepted_seq: int, continuation_required: bool,
+        snapshot: RequestSnapshot, continuation_required: bool,
     ) -> None:
-        if integration.id != self.integration_id or self.fixed is None:
+        if integration.id != self.integration_id:
             raise invalid("native_replay_checkpoint_invalid")
-        self.accept(response)
-        state = {
-            "version": 1,
-            "fixed_digest": self.fixed,
-            "tails": [[seq, [tail.payload_json for tail in group]]
-                      for seq, group in self.sent_tails.items()],
-        }
-        append_native_batch(
-            integration, state=state, response=response.model_dump(mode="json", exclude_none=True),
-            ordinal=len(self.batches) - 1, accepted_seq=accepted_seq,
-            continuation_required=continuation_required,
-        )
+        fixed = self._fixed_digest(snapshot)
+        if self.fixed is not None and fixed != self.fixed:
+            raise invalid("prefix_incompatible")
+        seq = snapshot.history.last_seq
+        tail = snapshot.dynamic_tail
+        tails = self.sent_tails.copy()
+        if tail != self.last_tail:
+            tails[seq] = [*tails.get(seq, ()), tail]
+
+        ordinal = len(self.batches)
+        attempted = False
+
+        def state() -> dict[str, Any]:
+            return {
+                "version": 1,
+                "fixed_digest": fixed,
+                "tails": [[key, [part.payload_json for part in group]] for key, group in tails.items()],
+            }
+
+        def checkpoint() -> None:
+            nonlocal attempted
+            payload = response.model_dump(mode="json", exclude_none=True)
+            attempted = True
+            append_native_batch(
+                integration, state=state(), response=payload,
+                ordinal=ordinal, accepted_seq=seq, continuation_required=continuation_required,
+            )
+
+        try:
+            self.accept(response, checkpoint=checkpoint)
+            self.fixed, self.sent_tails, self.last_tail = fixed, tails, tail
+        except (CardError, RetryCancelled, RequestCancelled, MemoryError):
+            raise
+        except Exception:
+            if not attempted:
+                raise
+            # COMMIT may have succeeded even if append or local publication raised.
+            # Never retry the write or claim another response with the same ID.
+            saved = load_native_checkpoint(integration, expected_ack=(seq, continuation_required))
+            if saved is None or len(saved.batches) != ordinal + 1 or json_text(saved.state) != json_text(state()):
+                raise
+            prior = [batch.response for batch in self.batches.values()][:ordinal]
+            expected = [item.model_dump(mode="json", exclude_none=True) for item in [*prior, response]]
+            if json_text(saved.batches) != json_text(expected):
+                raise
+            restored = self._from_checkpoint(integration.id, saved.state, saved.batches)
+            self.__dict__.update(vars(restored))
 
     def _batch_for_card(self, card: Card) -> str | None:
         if card.integration_id != self.integration_id:
@@ -204,6 +250,14 @@ class NativeFidelity:
         if snapshot.virtual_items_json != "[]":
             raise invalid("native_virtual_input_unsupported")
         fixed = self._fixed_digest(snapshot)
+        if self.last_tail is not None and self.last_tail != snapshot.dynamic_tail:
+            old = json.loads(self.last_tail.payload_json)
+            new = json.loads(snapshot.dynamic_tail.payload_json)
+            if (old.get("memory_version") != new.get("memory_version")
+                    or (old.get("memory_fact_replacements") and old.get("memory_fact_replacements") != new.get("memory_fact_replacements"))
+                    or ("invalid_memory" in old and "invalid_memory" not in new)
+                    or set(old.get("invalid_memory") or ()) != set(new.get("invalid_memory") or ())):
+                raise invalid("memory_prefix_changed")
         if self.fixed is not None and fixed != self.fixed:
             raise invalid("prefix_incompatible")
         if not cards:
@@ -247,11 +301,6 @@ class NativeFidelity:
         return result, history_tokens
 
     def request_extensions(self, snapshot: RequestSnapshot) -> dict[str, Any]:
-        self.fixed = self._fixed_digest(snapshot)
-        if snapshot.dynamic_tail != self.last_tail:
-            tail = snapshot.dynamic_tail
-            self.sent_tails.setdefault(snapshot.history.last_seq, []).append(tail)
-            self.last_tail = tail
         extension: dict[str, Any] = {"version": 1, "turns": [batch.turn for batch in self.batches.values() if batch.turn]}
         if self.scope is not None:
             extension["scope"] = self.scope

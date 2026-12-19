@@ -208,9 +208,10 @@ def load_config(user: str, root: Path | None = None) -> dict[str, Any]:
             for key in keys:
                 merged[section].pop(key, None)
     merged["user"] = user
-    from run.memory import memory_domain_rules
+    from run.memory import memory_domain_rules, memory_maintenance_mode
 
     memory_domain_rules(merged)
+    memory_maintenance_mode(merged)
     configured_expand_update_interval(merged)
     try:
         validate_cardstream_settings(merged)

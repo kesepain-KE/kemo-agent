@@ -20,7 +20,8 @@ BODY = "用户喜欢简洁回答。"
 
 
 @pytest.fixture
-def store(tmp_path):
+def store(tmp_path, monkeypatch):
+    monkeypatch.setattr("run.memory.utc_now", lambda: NOW)
     (tmp_path / "users" / "alice").mkdir(parents=True)
     (tmp_path / "users" / "alice" / "user_config.yaml").write_text("{}", "utf-8")
     (tmp_path / "config").mkdir()
@@ -39,8 +40,16 @@ def rounds():
             for n in range(1, 5)]
 
 
+def batch(*dates):
+    from run.memory.sources import HistorySourceBatch
+    cards: dict[int, tuple[str, int, str, str | None, str]] = {n: (f"raw-{day}-{n}", n, "user_text", "initial", day)
+             for n, day in enumerate(dates, 1)}
+    return HistorySourceBatch(("web", "s", "g"), "2026-09-20", cards,
+                              {n: "我喜欢简洁回答" for n in cards})
+
+
 def seed(store):
-    store.upsert_candidates([candidate()], source={"evidence_dates": {"1": "2026-09-20"}}, now=NOW)
+    store.upsert_candidates([candidate()], history_sources=batch("2026-09-20"), now=NOW)
 
 
 def receipts():
@@ -65,30 +74,31 @@ def run_executor(store, candidates, hits=None, input_rounds=None):
 def test_delayed_four_days_create_zero_then_three_and_replay(store):
     source = {"evidence_dates": trusted_dates(rounds())}
     result = store.upsert_candidates([candidate(evidence_rounds=[1, 2, 3, 4])],
-                                     source=source, now=NOW, operation_id="four-days")
+                                     history_sources=batch(*source["evidence_dates"].values()), now=NOW, operation_id="four-days")
     assert len(result["weight_events"]) == 3
     assert result["weighted"] == ["style.md"]
-    assert store.get_entry("seven_days", "style.md")["weight"] == 3
+    assert store.get_entry("one_month", "style.md")["weight"] == 0
     assert store.upsert_candidates([], source=source, now=NOW, operation_id="four-days")["replayed"]
-    again = bind_reference(candidate(action="reinforce", evidence_rounds=[1, 2, 3, 4]), receipts(), store)
-    replay = store.upsert_candidates([again], source=source, now=NOW)
+    again = candidate(action="reinforce", evidence_rounds=[1, 2, 3, 4], memory_ref="one_month:style.md")
+    replay = store.upsert_candidates([again], history_sources=batch(*source["evidence_dates"].values()), now=NOW)
     assert replay["weighted"] == []
     assert replay["daily_locked"] == ["style.md"]
-    assert store.get_entry("seven_days", "style.md")["weight"] == 3
+    assert store.get_entry("one_month", "style.md")["weight"] == 0
 
 
 def test_union_duplicate_candidates_preserves_distinct_evidence_days(store):
     analysis = {"status": "completed", "source": {"evidence_dates": trusted_dates(rounds())},
                 "candidates": [candidate(evidence_rounds=[n]) for n in (1, 2, 3, 4)]}
-    result = persist_round_memory_analysis(root=store.root, user="alice", config={}, analysis=analysis)
+    result = persist_round_memory_analysis(root=store.root, user="alice", config={}, analysis=analysis,
+                                           history_sources=batch(*trusted_dates(rounds()).values()))
     assert result["status"] == "completed"
     assert result["persisted_candidate_count"] == 1
-    assert store.get_entry("seven_days", "style.md")["weight"] == 3
+    assert store.get_entry("one_month", "style.md")["weight"] == 0
 
 
 
 
-def test_extraction_through_executor_tool_receipt_and_transaction(store, monkeypatch):
+def test_legacy_round_extraction_without_raw_binding_cannot_confirm(store, monkeypatch):
     clock = [NOW]
     monkeypatch.setattr("run.memory.utc_now", lambda: clock[0])
 
@@ -116,8 +126,8 @@ def test_extraction_through_executor_tool_receipt_and_transaction(store, monkeyp
     assert extract(1)["persisted"]["replayed"] is True
     assert store.get_entry("seven_days", "style.md")["weight"] == 0
     clock[0] += timedelta(days=1)
-    assert extract(2)["persisted"]["weighted"] == ["style.md"]
-    assert store.get_entry("seven_days", "style.md")["weight"] == 1
+    assert extract(2)["persisted"]["weighted"] == []
+    assert store.get_entry("seven_days", "style.md")["weight"] == 0
 
 
 def test_reinforce_binds_full_receipt_and_cannot_rewrite(store):
@@ -128,7 +138,7 @@ def test_reinforce_binds_full_receipt_and_cannot_rewrite(store):
     assert bound["content"] == BODY
     assert bound["expected_content_hash"] != "forged"
     assert "evidence_dates" not in bound
-    outcome = store.upsert_candidates([bound], source={"evidence_dates": {"1": "2026-09-21"}}, now=NOW)
+    outcome = store.upsert_candidates([bound], history_sources=batch("2026-09-21"), now=NOW)
     assert outcome["weighted"] == ["style.md"]
     assert outcome["content_updated"] == []
     assert store.get_entry("seven_days", "style.md")["content"] == BODY
@@ -164,7 +174,7 @@ def test_out_of_order_days_do_not_regress_latest_date(store):
     seed(store)
     bound = bind_reference(candidate(action="reinforce"), receipts(), store)
     for day in ("2026-09-24", "2026-09-21"):
-        store.upsert_candidates([bound], source={"evidence_dates": {"1": day}}, now=NOW)
+        store.upsert_candidates([bound], history_sources=batch(day), now=NOW)
     item = store.get_entry("seven_days", "style.md")
     assert item["last_weight_date"] == "2026-09-24"
     assert item["weight"] == 2
@@ -174,7 +184,7 @@ def test_pre_promotion_evidence_cannot_reenter_new_stage(store):
     seed(store)
     store._promote_location(store.locate("style.md"), "one_month", NOW)
     result = store.upsert_candidates([candidate(action="reinforce", memory_ref="one_month:style.md")],
-                                    source={"evidence_dates": {"1": "2026-09-24"}}, now=NOW)
+                                    history_sources=batch("2026-09-24"), now=NOW)
     assert result["weight_skipped"][0]["reason"] == "outside_tier_evidence_window"
     assert store.get_entry("one_month", "style.md")["weight"] == 0
 
@@ -200,11 +210,13 @@ def test_quote_must_be_single_user_message_and_correct_round():
     assert quoted_rounds(c, rounds()) == [1, 2, 3, 4]
 
 
-def test_partial_missing_dates_are_reported_without_dropping_valid_evidence(store):
+def test_partial_missing_cards_reject_the_group_until_revalidated(store):
     seed(store)
     bound = bind_reference(candidate(action="reinforce", evidence_rounds=[1, 2]), receipts(), store)
-    result = store.upsert_candidates([bound], source={"evidence_dates": {"1": "2026-09-21"}}, now=NOW)
-    assert result["weight_skipped"] == [{"filename": "style.md", "reason": "missing_evidence_date"}]
+    result = store.upsert_candidates([bound], history_sources=batch("2026-09-21"), now=NOW)
+    assert result["rejected"] == 1 and not result["weight_events"]
+    bound["evidence_rounds"] = [1]
+    result = store.upsert_candidates([bound], history_sources=batch("2026-09-21"), now=NOW)
     assert result["weight_events"] == [{"filename": "style.md", "evidence_date": "2026-09-21"}]
 
 
@@ -249,7 +261,7 @@ def test_runtime_maintenance_includes_weight_only_update(store, monkeypatch):
     store.upsert_candidates([candidate()], now=seed_time)
     bound = bind_reference(candidate(action="reinforce"), receipts(), store)
     # Applied today, but backed by yesterday's conversation.
-    store.upsert_candidates([bound], source={"evidence_dates": {"1": "2026-09-24"}}, now=NOW)
+    store.upsert_candidates([bound], history_sources=batch("2026-09-24"), now=NOW)
     monkeypatch.setattr("web.services.runtime_status_aggregate.datetime", FixedDateTime)
     service = SimpleNamespace(
         root=store.root, require_user=lambda value: value, require_source=lambda value: value,
@@ -276,28 +288,28 @@ def test_valid_revision_changes_content_and_legacy_upsert_binds_reference(store)
     seed(store)
     bound = bind_reference(candidate(action="upsert", content="偏好短句"), receipts(), store)
     assert bound["action"] == "revise"
-    result = store.upsert_candidates([bound], source={"evidence_dates": {"1": "2026-09-21"}}, now=NOW)
+    result = store.upsert_candidates([bound], history_sources=batch("2026-09-21"), now=NOW)
     assert result["content_updated"] == ["style.md"]
     assert result["weighted"] == ["style.md"]
     assert store.get_entry("seven_days", "style.md")["content"] == "偏好短句"
 
 
-def test_shanghai_creation_lock_is_not_weight_and_pure_weight_activity_is_visible(store, monkeypatch):
-    mapping = {"evidence_dates": {"1": "2026-09-25"}}
-    store.upsert_candidates([candidate()], source=mapping, now=NOW)
+def test_shanghai_creation_is_not_weight_and_pure_weight_activity_is_visible(store, monkeypatch):
+    mapping = batch("2026-09-25")
+    store.upsert_candidates([candidate()], history_sources=mapping, now=NOW)
     status = store.weight_status("seven_days", "style.md", now=NOW)
     assert status["weight_day"] == "2026-09-25"  # UTC still Sep 24
-    assert status["weight_locked_today"] is True
+    assert status["weight_locked_today"] is False
     assert status["weighted_today"] is False
     assert store.weight_activity(NOW - timedelta(hours=1), NOW + timedelta(hours=1)) == {}
     monkeypatch.setattr("run.memory.utc_now", lambda: NOW)
     service = MemoryServiceMixin()
     service.root = store.root
     service.require_user = lambda user: user
-    assert service.memory_item("alice", "seven_days", "style.md")["weight_locked_today"] is True
+    assert service.memory_item("alice", "seven_days", "style.md")["weight_locked_today"] is False
     next_day = NOW + timedelta(days=1)
     bound = bind_reference(candidate(action="reinforce"), receipts(), store)
-    store.upsert_candidates([bound], source={"evidence_dates": {"1": "2026-09-26"}}, now=next_day)
+    store.upsert_candidates([bound], history_sources=batch("2026-09-26"), now=next_day)
     activity = store.weight_activity(next_day - timedelta(hours=1), next_day + timedelta(hours=1))
     assert activity["style.md"]["increments"] == 1
     assert store.weight_status("seven_days", "style.md", now=next_day)["weighted_today"] is True

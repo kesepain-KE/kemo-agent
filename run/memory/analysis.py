@@ -324,6 +324,15 @@ def persist_round_memory_analysis(
             if filename_key:
                 previous = deduplicated.get(key)
                 merged = dict(candidate)
+                if previous is not None and (
+                    previous.get("action") == "forget" or candidate.get("action") == "forget"
+                    or (previous.get("content") != candidate.get("content")
+                        and ("revise" in {previous.get("action"), candidate.get("action")}
+                             or "reinforce" not in {previous.get("action"), candidate.get("action")}))
+                ):
+                    # Same filename alone does not prove equivalence or delegate consent.
+                    unkeyed.append(candidate)
+                    continue
                 if previous is not None:
                     merged["evidence_rounds"] = sorted(set(
                         previous.get("evidence_rounds", []) + candidate.get("evidence_rounds", [])))
@@ -488,10 +497,17 @@ def extract_card_memory(*, root, user, source, session_id, config, agent_runner,
                         if row["integration_id"] in integrations and row["raw_kind"] == "user_text"
                         and (item := narrative_record(Card.from_row(row))) is not None]
             evidence = [{**item, "context_only": True} for item in previous] + evidence
+        from run.memory.control import no_capture, retired_cards
+        blocked = retired_cards(root, user, (source, session_id, claim["session_generation"]), evidence)
+        withheld = {item["integration_id"] for item in evidence if item["card_id"] in blocked
+                    or item.get("managed_step") or source.startswith("background:")
+                    or any(m["role"] == "user" and no_capture(m["content"]) for m in item["messages"])}
         evidence_source = {"source": "cardstream_raw", "channel": source,
             "session_id": session_id, "generation": claim["session_generation"],
             "seq_start": start, "seq_end": end, "evidence_unit": "raw_seq"}
         operation = memory_batch_operation_id(user, source, session_id, start, end, evidence)
+        operation += "_" + str(claim["session_generation"])
+        evidence = [item for item in evidence if item["integration_id"] not in withheld]
         from run.memory.work import WorkLedger
         candidate_work = WorkLedger(root, user).get("candidate:" + operation)
         if candidate_work is not None:

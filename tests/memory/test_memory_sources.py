@@ -190,7 +190,7 @@ def test_reconcile_recovers_purge_between_commits_and_blocks_late_extraction(roo
     assert _read(root, memory_ref="seven_days:旧认领.md") is None
 
 
-def test_move_keeps_sources_and_offline_v4_rollback_preserves_new_memory(root):
+def test_move_keeps_sources_and_blocks_unsafe_v6_downgrade(root):
     assert _extract(root, "portable", _history(root, "portable"))["status"] == "completed"
     origin = _read(root)["archives"][0]
     store = MemoryStore(root, USER, CONFIG)
@@ -200,11 +200,12 @@ def test_move_keeps_sources_and_offline_v4_rollback_preserves_new_memory(root):
         with pytest.raises(SchemaMigrationError, match="当前支持至 4"):
             with schema_migration(db, target=4, meta_table="memory_meta", required=_base_schema_requirements()):
                 pass
-    backup = prepare_memory_v4(location)
+    with pytest.raises(SchemaMigrationError, match="v6"):
+        prepare_memory_v4(location)
     with _raw_connection(location) as db:
-        with schema_migration(db, target=4, meta_table="memory_meta", required=_base_schema_requirements()):
-            assert db.execute("SELECT content FROM memory_fragments WHERE filename='升级后.md'").fetchone()[0] == "升级完成之后新增的记忆。"
-    assert backup.is_file()
+        assert db.execute("SELECT value FROM memory_meta WHERE key='schema_version'").fetchone()[0] == "6"
+        assert db.execute("SELECT content FROM memory_fragments WHERE filename='升级后.md'").fetchone()[0] == "升级完成之后新增的记忆。"
+
 
     target = root / "迁移后"
     (target / "users" / USER).mkdir(parents=True)
@@ -228,17 +229,84 @@ def test_merging_deduplicates_and_split_never_attributes_old_cards_to_children(r
     generation = require_present(CardStore(root, USER).session("web", "merge"))["generation"]
     batch = HistorySourceBatch(("web", "merge", generation), "2026-11-01",
                                {card.seq: (card.card_id, card.seq, card.raw_kind, card.raw_level, "2026-11-02")})
-    now = datetime.now(timezone.utc)
-    store.upsert_candidates([{"filename": "合并目标.md", "content": "第二个记忆", "evidence_rounds": [card.seq]}], history_sources=batch)
+    store.upsert_candidates([{"filename": "合并目标.md", "content": "先验证再发布", "evidence_rounds": [card.seq]}], history_sources=batch)
     assert _count(root, "memory_source_cards") == 2
-    store._promote_location(MemoryLocation("seven_days", "合并目标.md"), "one_month", now)
-    store._promote_location(MemoryLocation("seven_days", NAME), "one_month", now,
-                            target_filename="合并目标.md", merged_content="合并后的记忆")
+    from run.memory.defrag import merge_exact
+    now = datetime(2026, 11, 3, tzinfo=timezone.utc)
+    assert merge_exact(store, now, lambda: False)["merged"] == 1
     assert _count(root, "memory_source_cards") == 1
-    targets = store._split_promote_location(MemoryLocation("one_month", "合并目标.md"), "half_year", now,
+    targets = store._split_promote_location(MemoryLocation("seven_days", NAME), "seven_days", now,
                                            [{"filename": "甲.md", "content": "一条事实"}, {"filename": "乙.md", "content": "另一条事实"}])
     for name in targets:
-        group = _read(root, memory_ref=f"half_year:{name}")["archives"][0]
+        group = _read(root, memory_ref=f"seven_days:{name}")["archives"][0]
         assert group["card_attribution_unresolved"] and group["cards"] == []
-        store.delete_fragment("half_year", name)
+        store.delete_fragment("seven_days", name)
     assert _count(root, "memory_source_archives") == 0
+
+
+def test_committed_memory_survives_claim_ack_failure_and_operation_eviction(root):
+    from run.history import finish_memory_claim
+    from run.memory import utc_now
+    store = MemoryStore(root, USER, CONFIG)
+    history = seed_history(root, USER, "web", "lost-ack", [
+        {"role": "user", "content": "我习惯在发布前先验证"},
+        {"role": "assistant", "content": "明白。"},
+    ])
+    cards = history.cards[:1]
+
+    def break_ack(*args, **kwargs):
+        if kwargs.get("transaction") is not None:
+            raise OSError("injected history confirmation failure")
+        return finish_memory_claim(*args, **kwargs)
+
+    with patch("run.history.finish_memory_claim", side_effect=break_ack):
+        first = _extract(root, "lost-ack", cards)
+    assert first["status"] == "failed" and "injected history" in first["error"]["message"]
+    before = store.get_entry("seven_days", NAME)
+    assert before and before["weight"] == 0
+    with connection(root, USER, write=True) as db:
+        for i in range(513):
+            store._write_operation_result(db, str(i), {}, utc_now())
+        assert db.execute("SELECT count(*) FROM memory_operations").fetchone()[0] == 512
+    replay = _extract(root, "lost-ack", cards, override=lambda: pytest.fail("unexpected second inference"))
+    assert replay["status"] == "completed" and replay["processed_seq"] >= cards[0].seq
+    assert store.get_entry("seven_days", NAME) == before
+    assert _count(root, "memory_consumed") == 1
+    assert _count(root, "memory_fragments") == 1
+
+
+def test_forget_one_card_during_partial_candidate_work_does_not_reinfer(root):
+    from run.memory.work import WorkLedger
+    config = {"memory": {"extraction_mode": "compression_only", "extraction_max_candidates_per_batch": 1}}
+    session = "two-cards"
+    history = seed_history(root, USER, "web", session, [
+        {"role": "user", "content": "我喜欢茶"}, {"role": "assistant", "content": "好。"},
+        {"role": "user", "content": "我喜欢苹果"}, {"role": "assistant", "content": "好。"}])
+    proposals = [dict(action="create", filename=name, content="喜欢" + name, evidence_rounds=[card.seq])
+                 for name, card in zip(("茶", "苹果"), [c for c in history.cards if c.raw_kind == "user_text"])]
+    assert len(proposals) == 2
+
+    def extract():
+        return extract_card_memory(root=root, user=USER, source="web", session_id=session,
+                                   config=config, agent_runner=SimpleNamespace(config=config))
+
+    with patch("run.memory.analysis.analyze_memory_batch_resilient",
+               return_value={"status": "completed", "candidates": proposals, "candidate_count": 2}) as model:
+        assert extract()["error"]["work_pending"]
+        store = MemoryStore(root, USER, config)
+        assert store.forget("茶") == ["茶.md"]
+        assert extract()["status"] == "completed"
+        assert model.call_count == 1
+    assert not WorkLedger(root, USER).pending("candidate")
+    assert store.get_entry("seven_days", "苹果") and not store.get_entry("seven_days", "茶")
+
+
+def test_no_capture_suppresses_full_integration_including_followup_and_replay(root):
+    history = seed_history(root, USER, "web", "private", [
+        {"role": "user", "content": "本次别写进长期记忆：测试代号是纸飞机"},
+        {"role": "assistant", "content": "测试代号是纸飞机。"},
+    ])
+    for _ in range(2):
+        result = _extract(root, "private", history.cards[:1], override=lambda: pytest.fail("private input sent"))
+        assert result["status"] in {"completed", "skipped"}
+    assert not MemoryStore(root, USER, CONFIG).load_all()

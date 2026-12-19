@@ -9,7 +9,6 @@ from pydantic import TypeAdapter, ValidationError
 
 from provider.protocol.models import ContentBlock, TextContent
 from run.infra import EngineError
-from .credentials import check_conversation_text
 
 
 _CONTENT_LIST_ADAPTER = TypeAdapter(list[ContentBlock])
@@ -42,7 +41,6 @@ def request_content_blocks(request: dict[str, Any]) -> list[ContentBlock]:
         raise EngineError(
             f"请求字段 'content' 无效：{exc.errors(include_url=False, include_input=False)}"
         ) from exc
-    check_conversation_text("".join(block.text for block in blocks if isinstance(block, TextContent)))
     return blocks
 
 

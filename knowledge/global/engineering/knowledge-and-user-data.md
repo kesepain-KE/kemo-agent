@@ -160,14 +160,14 @@ users/<name>/
 |------|------------|----------|
 | `user_config.yaml` | 用户、配置界面 | 密钥可放用户配置，但不得写入知识或记忆 |
 | `user_soul.md` | 用户、人格编辑界面 | 只描述偏好，不能覆盖安全底线 |
-| `memory_temporary_important.md` | `memory_temporary_important` 子智能体 | 单文件重要记忆，不应删除 |
+| `memory_temporary_important.md` | 记忆发布器 | 画像导出镜像，与数据库中的分段来源、版本配合 |
 | `knowledge/` | 用户或明确授权的智能体 | 私有知识默认写这里，按主题使用真实子目录 |
 | `file_upload/` | Web/外部入口 | 同名上传自动防覆盖；不能当临时目录 |
 | `download/` | 智能体工具 | 只放需要交给用户的最终产物 |
 | `history/cards.sqlite3` | CardStream 与会话/工具运行时 | RAW 只追加、VIEW 压缩原子提交；运行中备份使用 SQLite backup，不只复制主文件 |
 | `history/` 中的旧历史 | 用户既有数据 | 当前引擎不读取、迁移、覆写或删除 |
 | `history/thumbnails/` | Web 文件服务 | 只保存由附件校验流程生成的缩略图，不作为用户上传原件目录 |
-| `improve/memory.sqlite3` | 记忆引擎与记忆子智能体 | 不手工改表；备份运行中数据库应使用 SQLite backup，而不是只复制主文件 |
+| `improve/memory.sqlite3` 与 `improve/memory.control` | 记忆引擎 | v6 库与独立控制水位必须一致，不手工改表或删除水位；在线使用 SQLite backup |
 | `task_plan/task_plans.sqlite3` | `PlanStore`、任务计划工具 | 使用状态机和 revision 事务，不直接编辑表或放置 JSON |
 | `task_cron/` | `CronStore`、`task_time` | 时间统一保存为北京时间 ISO 8601 |
 | `runtime/background_jobs/` | 受管理 Shell 运行时 | 由后台作业模块维护记录和日志；不放入模板，不手工改写 |
@@ -176,7 +176,7 @@ users/<name>/
 | `completion_sound.*` | Windows 网页端成功结束音效 API | 上传后写入用户根目录；不进入 `download/`、`file_upload/` 或文件列表；未设置时不存在 |
 | `failure_sound.*` | Windows 网页端最终失败音效 API | 上传后写入用户根目录；不进入 `download/`、`file_upload/` 或文件列表；未设置时不存在 |
 
-记忆溯源只查历史坐标，需原话时另用 `history_search`；注册、删除和 v5 回退见 `run/memory/lifecycle.md`。
+记忆溯源只查历史坐标，需原话时另用 `history_search`；注册、删除和 v6 恢复限制见 `run/memory/lifecycle.md`。
 
 历史标签是每用户 `history/cards.sqlite3` 的控制面数据，关联按来源、会话 ID 和代际存放；不读正文，
 不改变会话更新时间、收藏、置顶、摘要或记忆。隐藏或永久删除归档在同一事务解除关联，保留标签定义；

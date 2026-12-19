@@ -17,7 +17,7 @@ from run.memory import (
 from run.memory import assistant_backing, extraction_rounds
 
 
-TRIGGERS = frozenset({"context_compression", "memory_promotion", "manual_review"})
+TRIGGERS = frozenset({"context_compression", "manual_review"})
 
 
 def _user_only_rounds(rounds: list[Any]) -> list[dict[str, Any]]:
@@ -29,18 +29,13 @@ def execute(context, input_data: dict[str, Any]) -> AgentRunResult:
     trigger = input_data.get("trigger")
     if trigger not in TRIGGERS:
         raise AgentOutputError(
-            "self_improve trigger 必须是 context_compression、memory_promotion 或 manual_review"
+            "self_improve trigger 必须是 context_compression 或 manual_review"
         )
     if trigger == "context_compression" and not isinstance(
         input_data.get("rounds"),
         list,
     ):
         raise AgentOutputError("context_compression 输入缺少 rounds 数组")
-    if trigger == "memory_promotion" and not isinstance(
-        input_data.get("promotions"),
-        list,
-    ):
-        raise AgentOutputError("memory_promotion 输入缺少 promotions 数组")
     if trigger == "manual_review" and not str(input_data.get("request") or "").strip():
         raise AgentOutputError("manual_review 输入缺少 request 字符串")
 
@@ -61,7 +56,7 @@ def execute(context, input_data: dict[str, Any]) -> AgentRunResult:
         result = run_extraction_pages(context, model_input)
     else:
         result = context.run_model(model_input)
-    required = "promotions" if trigger == "memory_promotion" else "candidates"
+    required = "candidates"
     if not isinstance(result.data.get(required), list):
         raise AgentOutputError(f"self_improve 输出缺少 {required} 数组")
     if trigger == "context_compression":
@@ -89,6 +84,10 @@ def execute(context, input_data: dict[str, Any]) -> AgentRunResult:
             action = str(candidate.get("action") or "upsert").strip().casefold()
             original_rounds = candidate.get("evidence_rounds")
             evidence_rounds = quoted_rounds(candidate, user_rounds)
+            from run.memory import admissible
+            allowed = {r["round"] for r in user_rounds if "round" in r and all(
+                admissible(m["content"]) for m in r["messages"] if m["role"] == "user")}
+            evidence_rounds = [n for n in evidence_rounds if n in allowed]
             evidence_is_user_quote = bool(evidence_rounds)
             candidate = dict(candidate)
             candidate.pop("expected_content_hash", None)
@@ -112,7 +111,7 @@ def execute(context, input_data: dict[str, Any]) -> AgentRunResult:
                     user_rounds, role="assistant")
                 backing = assistant_backing(
                     {**candidate, "evidence_rounds": assistant_rounds}, user_rounds)
-                evidence_rounds = sorted(set(assistant_rounds) & set(backing))
+                evidence_rounds = sorted(allowed & set(backing))
                 candidate["evidence_rounds"] = evidence_rounds
                 candidate["evidence_source"] = "assistant"
                 candidate["explicit"] = False
@@ -170,11 +169,9 @@ def execute(context, input_data: dict[str, Any]) -> AgentRunResult:
             except (ValueError, RuntimeError) as exc:
                 rejections.append({"reason": str(exc)})
         result.data["candidates"] = bound
-        persisted = store.upsert_candidates(
-            bound,
-            source={"source": "manual_review", "request": input_data["request"]},
-        )
-        persisted["rejected"] += len(rejections)
-        persisted["rejection_reasons"].extend(rejections)
-        result.metadata["memory_update"] = persisted
+        # A model-supplied review request is not a new user statement.
+        result.metadata["memory_update"] = {
+            "proposals_only": True, "created": [], "updated": [], "forgotten": [],
+            "rejected": len(rejections), "rejection_reasons": rejections,
+        }
     return result

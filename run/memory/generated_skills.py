@@ -70,8 +70,9 @@ def record_sources(root, user, skill_name: str, references: list[str], *, merge=
             filename = ref.split(":", 1)[-1]
             row = db.execute("SELECT * FROM memory_fragments WHERE filename_key=?",
                              (filename.casefold(),)).fetchone()
-            if row is None:
-                raise ValueError("来源记忆不存在，不能伪造技能溯源")
+            from run.memory.clock import is_active
+            if not is_active(row, utc_now()):
+                raise ValueError("来源记忆不存在或不可用，不能伪造技能溯源")
             if not any(r["id"] == row["id"] for r in rows):
                 rows.append(row)
         db.execute("DELETE FROM memory_skill_sources WHERE skill_name=?", (skill_name,))
@@ -126,14 +127,14 @@ def reconcile(root: Path, user: str) -> dict[str, dict]:
         return {}
     with connection(root, user, write=True) as db:
         rows = db.execute(
-            """SELECT s.*, f.content_hash AS current_hash, f.expires_at, f.tier FROM memory_skill_sources s
+            """SELECT s.*, f.content_hash AS current_hash, f.expires_at, f.paused, f.tier FROM memory_skill_sources s
                LEFT JOIN memory_fragments f ON f.id=s.fragment_id""").fetchall()
         grouped = {}
         for row in rows:
             grouped.setdefault(row["skill_name"], []).append(row)
         result = {}
         for name, sources in grouped.items():
-            invalid = [r for r in sources if r["current_hash"] != r["content_hash"]
+            invalid = [r for r in sources if r["paused"] or r["current_hash"] != r["content_hash"]
                        or (r["tier"] != "permanent" and r["expires_at"]
                            and r["expires_at"] <= iso(utc_now()))]
             state = "stale" if invalid else "active"

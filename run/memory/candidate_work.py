@@ -1,6 +1,7 @@
 """Apply a bounded portion of candidates, retaining every remaining item."""
 from __future__ import annotations
 
+from run.memory.store import connection
 from run.memory.work import WorkLedger, digest
 
 
@@ -12,21 +13,39 @@ def apply_candidate_work(store, candidates, source, operation_id=None, *, histor
     safe_candidates = [c for c in candidates if not contains_sensitive_payload(c)]
     key = "candidate:" + (operation_id or digest([source, candidates]))
     ledger = WorkLedger(store.root, store.user)
-    job = ledger.enqueue("candidate", key, {"candidates": safe_candidates, "offset": 0,
+    bindings = {}
+    if history_sources:
+        from run.memory.control import card_key
+        for i, candidate in enumerate(safe_candidates):
+            if isinstance(candidate, dict) and isinstance(candidate.get("evidence_rounds"), list):
+                bindings[str(i)] = [card_key(history_sources.identity, history_sources.cards[n][0])
+                                    for n in candidate["evidence_rounds"]
+                                    if type(n) is int and n in history_sources.cards]
+    ledger.enqueue("candidate", key, {"candidates": safe_candidates, "offset": 0, "bindings": bindings,
                                          "rejected_sensitive": len(candidates) - len(safe_candidates),
                                          "results": []}, source)
-    state = job["payload"]
-    if job["status"] != "completed":
-        start = state["offset"]
-        stop = min(len(state["candidates"]),
-                   start + memory_extraction_candidate_limit(store.config, 1))
-        if start < stop:
-            result = store.upsert_candidates(
-                state["candidates"][start:stop], source=job["source"],
-                operation_id="work_" + digest([key, start, stop]), history_sources=history_sources)
-            state["results"].append(result)
-        state["offset"] = stop
-        ledger.save(key, state, completed=stop >= len(state["candidates"]))
+    # Re-read under the writer lock: two workers may have seen the same offset.
+    with store._lock, connection(store.root, store.user, write=True) as db:
+        job = ledger.get(key, transaction=db)
+        if job is None:
+            raise RuntimeError("记忆候选待办不存在")
+        state = job["payload"]
+        if job["status"] != "completed":
+            start = state["offset"]
+            stop = min(len(state["candidates"]),
+                       start + memory_extraction_candidate_limit(store.config, 1))
+            if start < stop:
+                result = store.upsert_candidates(
+                    state["candidates"][start:stop], source=job["source"],
+                    operation_id="work_" + digest([key, start, stop]), history_sources=history_sources, transaction=db)
+                state["results"].append(result)
+            state["offset"] = stop
+            done = stop >= len(state["candidates"])
+            if done:
+                state["candidates"] = []
+                state.pop("bindings", None)
+                state["offset"] = 0
+            ledger.save(key, state, completed=done, transaction=db)
     if state["offset"] < len(state["candidates"]):
         return {"status": "failed", "candidate_count": len(candidates),
                 "error": {"message": "候选待办已保存，后续批次继续，源历史游标尚未推进",

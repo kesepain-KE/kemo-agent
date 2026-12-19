@@ -32,9 +32,9 @@ class ImportantMemoryLifecycleTests(unittest.TestCase):
         self.assertEqual(self.store.get_entry("seven_days", "source.md"), before)
         other = MemoryStore(self.root, "bob", {})
         self.assertEqual(other.important_view_status()["status"], "untracked")
-        self.assertTrue(other.important_view_is_current())
+        self.assertFalse(other.important_view_is_current())
 
-    def test_changed_source_invalidates_prompt_until_provenance_is_rebuilt(self) -> None:
+    def test_changed_source_keeps_warning_without_restoring_strict_validity(self) -> None:
         config = {"memory": {
             "prompt_injection": True,
             "tiered_prompt_injection": True,
@@ -51,15 +51,16 @@ class ImportantMemoryLifecycleTests(unittest.TestCase):
             build_prompt_bundle(self.root, "alice", config, plugin_manifests=()),
             refresh_memory_prompt_bundle(original, self.root, "alice", config, memory_store=self.store),
         ):
-            self.assertNotIn("DERIVED_PROFILE", bundle.text)
+            self.assertIn("DERIVED_PROFILE", bundle.text)
+            self.assertIn("部分记忆依据已过期或发生变化", bundle.text)
             self.assertIn("updated fact", bundle.text)
-            self.assertNotIn("memory_temporary_important.md", bundle.memory_files)
+            self.assertIn("memory_temporary_important.md", bundle.memory_files)
         self.assertEqual(self.path.read_text("utf-8"), "DERIVED_PROFILE")
         self.store.set_important_view_sources(["source.md"])
         self.assertEqual(self.store.important_view_status()["status"], "valid")
         self.assertIn("DERIVED_PROFILE", build_prompt_bundle(self.root, "alice", config, plugin_manifests=()).text)
 
-    def test_expired_important_only_memory_is_not_injected(self) -> None:
+    def test_expired_important_only_memory_has_warning_including_runtime_refresh(self) -> None:
         config = {"memory": {
             "prompt_injection": True,
             "tiered_prompt_injection": False,
@@ -73,8 +74,9 @@ class ImportantMemoryLifecycleTests(unittest.TestCase):
                 build_prompt_bundle(self.root, "alice", config, plugin_manifests=()),
                 refresh_memory_prompt_bundle(original, self.root, "alice", config, memory_store=self.store),
             ):
-                self.assertNotIn("DERIVED_PROFILE", bundle.text)
-                self.assertEqual(bundle.memory_files, ())
+                self.assertIn("DERIVED_PROFILE", bundle.text)
+                self.assertIn("以最新信息为准", bundle.text)
+                self.assertEqual(bundle.memory_files, ("memory_temporary_important.md",))
         self.assertEqual(self.path.read_text("utf-8"), "DERIVED_PROFILE")
 
     def test_deleted_and_promoted_sources_have_honest_short_reasons(self) -> None:
@@ -82,10 +84,62 @@ class ImportantMemoryLifecycleTests(unittest.TestCase):
         status = self.store.important_view_status()
         self.assertEqual(status["reason_codes"], ["source_missing"])
         self.assertIn("已删除或清理", status["reason"])
+        self.assertNotIn("DERIVED_PROFILE", build_prompt_bundle(self.root, "alice", {}, plugin_manifests=()).text)
         self.store.create_fragment("seven_days", "new.md", "fact", now=self.now)
         self.store.set_important_view_sources(["new.md"])
         self.store._promote_location(self.store.locate("new.md"), "permanent", self.now)
         self.assertEqual(self.store.important_view_status()["reason_codes"], ["source_promoted"])
+
+        self.assertIn("注意甄别", build_prompt_bundle(self.root, "alice", {}, plugin_manifests=()).text)
+
+    def test_archive_is_distinguished_from_unexplained_loss_until_rebuild(self) -> None:
+        before = self.store.prompt_revision()
+        future = self.now + timedelta(days=8)
+        with patch("run.memory.utc_now", return_value=future):
+            self.assertNotEqual(before, self.store.prompt_revision())
+        self.store.create_fragment("one_month", "other.md", "other fact")
+        self.store.set_important_view_sources(["source.md", "other.md"])
+        self.assertEqual(self.store.review_due(now=future)["deleted"], ["source.md"])
+        status, _, candidate = self.store.important_view(enabled=True, budget=20000)
+        self.assertEqual(status["reason_codes"], ["source_archived"])
+        self.assertIn("DERIVED_PROFILE", candidate)
+        self.store.forget("other.md")
+        status, _, candidate = self.store.important_view(enabled=True, budget=20000)
+        self.assertIn("source_missing", status["reason_codes"])
+        self.assertEqual(candidate, "")
+        self.store.set_important_view_sources([])
+        self.assertEqual(self.store.important_view_status()["status"], "valid")
+
+    def test_explicit_revision_blocks_profile_even_after_archive(self) -> None:
+        from hashlib import sha256
+        self.store.upsert_candidates([{
+            "expected_content_hash": sha256(b"original fact").hexdigest(),
+            "action": "revise", "memory_ref": "seven_days:source.md", "content": "corrected fact",
+        }])
+        self.assertIn("source_corrected", self.store.important_view_status()["reason_codes"])
+        self.assertFalse(self.store.important_view(enabled=True, budget=20000)[2])
+        self.store.review_due(now=self.now + timedelta(days=9))
+        self.assertFalse(self.store.important_view(enabled=True, budget=20000)[2])
+
+    def test_warning_obeys_both_switches_and_shares_the_character_limit(self) -> None:
+        def prompt(**memory):
+            return build_prompt_bundle(self.root, "alice", {"memory": {
+                "tiered_prompt_injection": False, **memory,
+            }}, plugin_manifests=())
+
+        self.assertNotIn("注意甄别", prompt().text)
+        self.store.edit_fragment("seven_days", "source.md", "new fact")
+        for options in ({"prompt_injection": False}, {"important_prompt_injection": False},
+                        {"important_memory_max_chars": 0}, {"important_memory_max_chars": 4}):
+            self.assertNotIn("DERIVED_PROFILE", prompt(**options).text)
+            self.assertNotIn("注意甄别", prompt(**options).text)
+        section = next(x for x in prompt(important_memory_max_chars=55).sections if x.name == "important_memory")
+        self.assertEqual(len(section.content), 55)
+        self.assertTrue(section.truncated)
+        self.assertIn("注意甄别", section.content)
+        self.assertEqual(self.path.read_text("utf-8"), "DERIVED_PROFILE")
+        self.path.write_bytes(b"\xff")
+        self.assertNotIn("memory_temporary_important.md", prompt().memory_files)
 
     def test_expiry_is_checked_before_cleanup_and_never_deletes_old_content(self) -> None:
         expired_now = self.now + timedelta(days=8)
@@ -93,7 +147,7 @@ class ImportantMemoryLifecycleTests(unittest.TestCase):
             self.assertEqual(self.store.important_view_status()["reason_codes"], ["source_expired"])
             self.assertFalse(self.store.important_view_is_current())
             self.assertEqual(self.store.load_important_view_sources(), set())
-            self.assertNotIn("DERIVED_PROFILE", build_prompt_bundle(self.root, "alice", {}, plugin_manifests=()).text)
+            self.assertIn("注意甄别", build_prompt_bundle(self.root, "alice", {}, plugin_manifests=()).text)
         self.assertIsNotNone(self.store.get_entry("seven_days", "source.md"))
         self.assertEqual(self.path.read_text("utf-8"), "DERIVED_PROFILE")
 
@@ -103,5 +157,6 @@ class ImportantMemoryLifecycleTests(unittest.TestCase):
         status = self.store.important_view_status()
         self.assertEqual(status["reason_codes"], ["invalid_metadata"])
         self.assertFalse(status["is_current"])
+        self.assertFalse(self.store.important_view(enabled=True, budget=20000)[2])
         self.assertNotIn("source.md", str(status))
         self.assertNotIn("original fact", str(status))

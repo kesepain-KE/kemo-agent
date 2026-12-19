@@ -99,6 +99,10 @@ def merge_user_config(
     if not isinstance(memory, dict):
         raise ConfigError("memory 必须是对象")
     memory["prompt_injection"] = memory_prompt_injection(global_config)
+    sources = (user_config.get("memory") or {}).get("portrait_sources", ["seven_days", "one_month", "half_year"])
+    if not isinstance(sources, list) or any(t not in ("seven_days","one_month","half_year","permanent") for t in sources):
+        raise ConfigError("memory.portrait_sources 必须是有效档位数组")
+    memory["portrait_sources"] = list(dict.fromkeys(sources))
     # Category switches belong to the user; global copies never become defaults.
     for kind in ("tiered", "important"):
         field = f"{kind}_prompt_injection"

@@ -74,8 +74,10 @@ memory:
       upgrade_threshold: 1
     # 状态记忆规则。
     state:
-      # 状态记忆不晋升；更新时是否同时刷新过期时间。
+      # 状态记忆不晋升；仅新原话证实状态改变时可刷新期限。
       refresh_expiry_on_update: true
+  # 定时碎片整理：auto 本地合并并增量智能整理，exact 仅本地合并，preview 仅统计重复候选、不改写碎片。
+  fragment_maintenance: auto
   # 记忆提取模式：disabled=关闭，compression_only=压缩与归档，background=后台提取。
   extraction_mode: compression_only
   # 每次记忆提取输入给模型的最大 Token 数（512..64000）。
@@ -91,9 +93,9 @@ memory:
     # 七日记忆层最多注入条数。
     seven_days: 300
   # 临时重要记忆热画像注入提示词时的最大字符数；0 表示关闭注入。
-  important_memory_max_chars: 20000
-  # Web 接口输出临时重要记忆热画像时的最大字符数。
-  important_memory_output_max_chars: 20000
+  important_memory_max_chars: 24000
+  # 热画像发布硬上限，包含段号与换行。
+  important_memory_output_max_chars: 24000
   # 是否允许智能体通过历史检索工具读取过去的对话记录。
   history_read_enabled: true
   # 临时记忆层的保留天数与晋升规则。
@@ -203,6 +205,8 @@ message:
 
 # Web 聊天通道的并发与连接保活策略。
 web:
+  # 仅检查 Web 用户新提交的对话、引导和自定义决策文本，不检查智能体执行内容。
+  sensitive_input_check: false
   # 同时进行的对话数量上限。
   max_concurrent_chats: 3
   # 超过并发上限时，允许排队的对话数量。
@@ -229,4 +233,4 @@ agents:
   # 临时重要记忆热画像的定时巡检间隔，单位为小时。
   important_memory_review_hours: 3
   # 每日记忆整理时间，北京时间；多个时点用逗号分隔。
-  daily_memory_review_time: "02:00"
+  daily_memory_review_time: "07:30, 09:30, 11:30, 13:30, 15:30, 17:30, 19:30, 21:30, 23:30"

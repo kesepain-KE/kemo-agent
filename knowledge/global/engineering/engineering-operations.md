@@ -1,6 +1,6 @@
 # 工程操作与运行机制（按需查阅）
 
-> 当前稳定版本：`kemo-agent 2.3.2`（源码定档），配套 `kemo-adapter-api 2.3.0`，使用 Kemo 2.0。2.0.0 收敛插件权限与工具合同；版本与完整更新说明见 `knowledge/global/overview/project-introduction.md`，各项机制仍按下表进入专题文档。Release、npm 与 GHCR 产物须另行构建和发布。
+> 当前稳定版本：`kemo-agent 3.0.0`（源码定档），配套 `kemo-adapter-api 2.3.0`，使用 Kemo 2.0。2.0.0 收敛插件权限与工具合同；版本与完整更新说明见 `knowledge/global/overview/project-introduction.md`，各项机制仍按下表进入专题文档。Release、npm 与 GHCR 产物须另行构建和发布。
 
 ## 0. 本手册怎么用
 
@@ -140,28 +140,25 @@ continuation 标识，不把 reasoning 正文发给上游。
 
 ### 记忆与知识
 
-[入口 / L1] 全局 `memory.prompt_injection` 控制自动记忆注入总开关，用户 `memory.tiered_prompt_injection` / `memory.important_prompt_injection` 分别控制层级记忆和临时重要热画像；总开关与分类开关均开启才注入，热画像失效时始终不注入。关闭时通过工具按需检索；`memory_manage` 的 `match_mode` / `regex` 支持与历史搜索一致的文本匹配，默认保留关键词评分。`memory_manage` 用于明确的记住、检索、修订或忘记；系统提取不替代用户明确要求。`important` 是只读热画像，不得由主智能体增删改。临时重要记忆文件任何情况下不可删除、不可清空、不可写入空内容；无事实时保留占位文本。知识按用户→共享→全局检索，新知识默认写用户层；写共享/全局须有明确要求，不能搬入私人信息。
+[入口 / L1] memory.prompt_injection 是总开关，分层和画像分别有用户开关。取材由 portrait_sources 独立决定。动态 invalid_memory 中的段不能用；暂停、遗忘和来源撤权优先于注入。关闭注入仍可使用 `memory_manage`。主对话用结构化动作修改记忆，不匹配用户原文字句；`maintain` 可对四层碎片分类。临时片用 `delete` 归档，明确遗忘用独立的 `forget`。important 对主智能体只读。知识按用户→共享→全局检索，新知识默认写用户层；写共享/全局须有明确要求，不能搬入私人信息。
 
-[机制 / L2] `memory.profile` 决定开放的记忆域：`companion` 是个人智能默认形态，开放长期事实 fact、相处关系 relation 与近期状态 state；`work` 是收敛模式，只保留 fact。三域新建/改写/遗忘仍只接受用户原话。state 固定 seven_days、正文更新默认续期且不晋升，relation 默认晋升阈值1；临时层按状态、关系、事实优先选片，预算不变。字段与生命周期见配置、持久化专题。
+[机制 / L2] companion 提取事实、关系和状态；work 只提取事实。明确的新用户约定才可直接永久记录，状态仅七天。
 记忆提取使用完整执行上下文，分页始终由持久账本和租约保护，不提供缺字段时的无账本路径。
 
-[纪律 / L1] **主动记忆**：对话中出现关于用户的稳定信息——身份、职业、正在推进的事、明确偏好、讨厌的说法、
-纠正过你的地方——主动用 `memory_manage` 记录或确认，不等用户说「记住」。已经记住的直接使用，
-不重复询问。判断标准是「这条信息让下一次对话更省事吗」，不是「有多重要」。
+[纪律 / L1] 记忆为连续理解服务；明确委托要处理，转述、玩笑和一次性限制不能变成长期规则。被动提取时模型只提候选，避免主动复制敏感信息。热画像由宿主授权的子智能体维护，任何情况下不可删除、不可清空、不可写入空内容。
 
 <!-- rule:memory-tiers -->
 [机制] `memory.tiers` 配置基线：`seven_days` 7 天/权重≥3 → `one_month` 30 天/权重≥10 → `half_year` 180 天/权重≥60 → `permanent`。
-来源：`config/global_config.yaml` 的 memory.tiers；永久记忆不参与权重累计。晋升由启用且成功执行的 `memory_promotion` 驱动，不是主智能体手动搬运；自定义配置按有效值判定。
+来源：config/global_config.yaml 的 memory.tiers；事实达标由宿主事务晋升，`memory_promotion` 定时扫描补漏，不是主智能体手动搬运。关系习惯自动最多半年，合格新证据刷新期限；永久记忆不参与权重累计。
 <!-- /rule -->
 
 <!-- rule:memory-fragments -->
-[机制] 类型 A 正文硬上限 4000 字，类型 B 硬上限 600 字（`run/memory/rules.py` 的 `MEMORY_FRAGMENT_TYPE_LIMITS`）。
-提示词仍要求 A 类不超过 2000 字、B 类不超过 300 字，运行时的额外余量只用于容纳估算偏差。A 类按「同一主体、同一属性轴」合并；B 类保持最小独立事实。归类看内容性质而非字数：写一个人的整体样子是 A，写一件具体的事是 B。200 字是写作目标，不是 B 类硬上限。超过 B 上限须显式类型 A，不能用合并绕过上限，晋升超限才拆分。
+[机制] 类型 A 正文硬上限 4000 字，类型 B 硬上限 4000 字（`run/memory/rules.py` 的 `MEMORY_FRAGMENT_TYPE_LIMITS`）。A/B 与近期状态统一目标 3200 字；200 字是写作目标，不是 B 类硬上限。按有意义的完整主题组织，保留最小独立事实，不要机械切片。
 <!-- /rule -->
 
-[纪律] 权重按有证据的上海自然日计，每片每日最多 +1，创建首日为 0；查看、注入不加权。助手只能 reinforce 已检索的既有事实，不能据助手复述创建/改写记忆。fact/relation 正文修改不重置固定时效；state 按配置更新期限。过期归档成功才移出活跃库；不擅改库绕过粒度、日锁或敏感信息检查。实现见 `run/memory/lifecycle.md`。
+[纪律] 以证据所在上海自然日计，每片每日最多 +1。创建 W0，同日独立本人确认可得分，查看、摘要和编辑不计分。状态仅新原话确认实际变化时按配置续期。到期即退出普通读。详见 run/memory/lifecycle.md。
 
-**技能与记忆联动**：用户主动创建/修改/升级用户或共享技能，先按技能名与主题用 memory_manage search_many tier=all 查相关记忆；命中后提醒可融合，默认继续保留记忆，不自动删除，只有明确同意后才执行融合/整理。未表态不阻塞技能处理；self_improve 自动生成技能不等待确认，技能与来源记忆分别保留。
+**技能与记忆联动**：用户主动创建/修改/升级用户或共享技能，先按技能名与主题用 memory_manage search_many tier=all 查相关记忆；命中后提醒可融合，默认继续保留记忆，不自动删除，只有明确同意后才执行融合/整理。未表态不阻塞技能处理；前线不生成技能，后台仅处理经核验的工作事实转技能待办，技能与来源分别保留。
 
 ### 子代理、任务计划与定时任务
 
@@ -170,7 +167,7 @@ continuation 标识，不把 reasoning 正文发给上游。
 
 [机制 / L1] 子代理 call/resume 成功入队即返回回执；旧 wait=true 仍合法但不再等待。提交不解除主任务完成屏障，任务计划以真实落库结果进入审批。前端“等待提交”不代表已入队。call 的 invalid_input 返回有界字段提示，不入队或创建任务；取不到schema时交原执行链，详见协作专题。
 
-内置专项入口：`history_summary` 处理历史标题/摘要；`memory_temporary_important` 维护热画像；`self_improve` 提取记忆/技能；`task_plan` 子代理生成计划；`time_plan` 解析定时需求。CardStream 摘要由运行时使用 Provider 原生请求生成，不再调用上下文压缩子代理。
+内置专项入口：`history_summary` 处理历史标题/摘要；`memory_temporary_important` 维护热画像；`self_improve` 只提出记忆候选；`task_plan` 子代理生成计划；`time_plan` 解析定时需求。CardStream 摘要由运行时使用 Provider 原生请求生成，不再调用上下文压缩子代理。
 
 `task_plan` 工具维护当前 source+session_id 的执行步骤，不是计划中的执行步骤；手动执行后立即 step_done/step_fail。计划生成可与其他工具同批返回，提交到计划调用为止，后续调用记为 not_executed，不计真实失败或副作用去重；创建失败交回模型判断，成功则当前 Run 在本会话收束，不设用户级暂停。
 
@@ -302,7 +299,7 @@ Cron 遗留 running 在重启后进入 paused 待确认，不默认立刻重跑�
 <!-- rule:tool-dedup -->
 [机制] 查询工具对相同参数也重新执行，不复用旧结果；查询失败后的 Provider 恢复也重新查询。已知副作用成功后，或副作用失败后遇到 Provider 恢复，均按工具名和完整参数防重，重复调用返回 `duplicate_blocked` 且不带旧结果；同一推理轮次收到工具失败时允许模型按失败回执重试。未知工具默认按副作用保护。Shell 的 `read` 和 `status` 读取实时状态，`write` 和 `resize` 属于副作用。仅真实查询执行累计连续相同调用次数，默认上限 3；拦截不计执行。不能为绕过去重随意更改副作用参数。来源：`run/retry/tool_dedup.py` 与 `run/tools/runtime.py`。
 `user_decision.get` 属于实时查询，`ask` 与 `close` 按副作用去重，恢复时不重复创建问题或覆盖终态。
-`memory_manage.sources`、`store_manage.inspect` 和 `todo.get` 属于实时查询；`store_manage.apply`、`todo.apply` 和 `todo.end` 按副作用去重。`todo` 严格模式只在需要新回执且当前验收项允许时重跑已完成的可信 Shell 检查，不在 Provider 恢复时重放。
+`memory_manage` 的 `add`、`edit`、`delete`、`forget`、`maintain` 按副作用去重；`memory_manage.sources`、`store_manage.inspect` 和 `todo.get` 属于实时查询；`store_manage.apply`、`todo.apply` 和 `todo.end` 按副作用去重。`todo` 严格模式只在需要新回执且当前验收项允许时重跑已完成的可信 Shell 检查，不在 Provider 恢复时重放。
 <!-- /rule -->
 
 <!-- rule:invalid-arguments -->

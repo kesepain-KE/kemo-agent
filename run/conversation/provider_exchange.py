@@ -5,7 +5,7 @@ import threading
 import time
 from contextlib import closing
 from dataclasses import dataclass
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 from uuid import uuid4
 
 from events import RunEvent
@@ -100,10 +100,15 @@ def _response_from_tool_argument_error(
     )
 
 
+class StaleMemorySnapshot(Exception):
+    """No bytes of this attempt have been handed to the provider."""
+
+
 def exchange(
     provider, protocol_request: KemoRequest, config: dict[str, Any], *,
     root, user: str, retry: RetryManager, cancel_event: threading.Event | None,
     allow_interim: bool = False,
+    memory_current: Callable[[], bool] | None = None,
 ) -> Iterator[RunEvent]:
     """Return the full typed response, not a truncated diagnostic projection.
 
@@ -129,6 +134,9 @@ def exchange(
                 defer_tool_validation=True,
                 allow_output_truncated_retry=True,
             )) as stream:
+                # provider_events is lazy. Revalidate after waiting for a slot, even on retry.
+                if memory_current is not None and not memory_current():
+                    raise StaleMemorySnapshot
                 for event in stream:
                     if event.type in {"done", "error"}:
                         terminal = event
@@ -197,6 +205,8 @@ def exchange(
             ):
                 raise _missing_final_answer({"retryable": True})
             return AcceptedResponse(response, attempt + 1, int((time.monotonic() - started) * 1000), request, media_emitted)
+        except StaleMemorySnapshot:
+            raise
         except Exception as exc:
             error = (_missing_final_answer({
                 "category": "protocol_error", "exception_type": type(exc).__name__, "retryable": False,

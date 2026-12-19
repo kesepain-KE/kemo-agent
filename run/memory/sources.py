@@ -1,7 +1,7 @@
 """History coordinates of memory formation. No RAW or memory body in this read path."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 import logging
 
@@ -33,6 +33,12 @@ class HistorySourceBatch:
     identity: tuple[str, str, str]
     archive_date: str
     cards: dict[int, tuple[str, int, str, str | None, str]]
+    # Host-owned, transient. Never serialize RAW into the provenance table.
+    statements: dict[int, str] = field(default_factory=dict)
+    recorded: dict[int, str] = field(default_factory=dict)
+    # Only a host re-read of the RAW cards establishes a comparable sequence.
+    verified_order: bool = False
+    requires_target: frozenset[int] = frozenset()
 
 
 def _date(timestamp: str) -> str:
@@ -45,12 +51,24 @@ def capture_history_sources(db, session, evidence, candidates) -> HistorySourceB
     wanted = {seq for candidate in candidates if isinstance(candidate, dict)
               and isinstance(candidate.get("evidence_rounds"), list)
               for seq in candidate["evidence_rounds"] if type(seq) is int and seq > 0}
+    from run.memory.control import restricted_memory_context
+    restricted = set()
+    requires_target = set()
+    # Previous context-only user cards still constrain later guidance in this integration.
+    for item in evidence:
+        integration = item["integration_id"]
+        if integration in restricted and item["seq"] in wanted:
+            requires_target.add(item["seq"])
+        if restricted_memory_context(m["content"] for m in item["messages"] if m["role"] == "user"):
+            restricted.add(integration)
     submitted = {item["seq"]: item for item in evidence
                  if item["seq"] in wanted and not item.get("context_only")}
     cards = {}
+    statements = {}
+    recorded = {}
     if submitted:
         for row in db.execute(
-            "SELECT c.card_id,c.seq,c.raw_kind,c.raw_level,c.created_at FROM context_cards c "
+            "SELECT c.* FROM context_cards c "
             "LEFT JOIN card_integrations i ON i.integration_id=c.integration_id AND i.session_key=c.session_key "
             "WHERE c.session_key=? AND c.seq BETWEEN ? AND ? "
             "AND COALESCE(json_extract(i.record_json,'$.withdrawn'),0)!=1",
@@ -58,10 +76,26 @@ def capture_history_sources(db, session, evidence, candidates) -> HistorySourceB
         ):
             item = submitted.get(row["seq"])
             if item and row["card_id"] == item["card_id"]:
+                from run.cards import Card
+                from run.memory.evidence import narrative_record
+                actual = narrative_record(Card.from_row(row))
+                if not actual or actual.get("context_only") or actual["messages"] != item["messages"]:
+                    continue
+                from run.memory import clock
+                try:
+                    stamp = datetime.fromisoformat(row["created_at"])
+                except (ValueError, TypeError):
+                    continue
+                if stamp.tzinfo is None or stamp > clock.current_time():
+                    continue
+                recorded[row["seq"]] = clock.iso(stamp)
+                if row["raw_kind"] == "user_text":
+                    statements[row["seq"]] = actual["messages"][0]["content"]
                 cards[row["seq"]] = (row["card_id"], row["seq"], row["raw_kind"],
                                      row["raw_level"], _date(row["created_at"]))
     return HistorySourceBatch((session["source"], session["session_id"], session["generation"]),
-                              _date(session["created_at"]), cards)
+                              _date(session["created_at"]), cards, statements, recorded, verified_order=True,
+                              requires_target=frozenset(requires_target))
 
 
 def registered_cards(batch, candidate):
@@ -128,7 +162,8 @@ def _attach_history(db, root, user):
     path = card_database_path(root, user)
     if not path.is_file():
         return False
-    db.execute("ATTACH DATABASE ? AS history", (path.as_uri() + "?mode=ro",))
+    if not any(r[1] == "history" for r in db.execute("PRAGMA database_list")):
+        db.execute("ATTACH DATABASE ? AS history", (path.as_uri() + "?mode=ro",))
     if db.execute("PRAGMA history.user_version").fetchone()[0] != CARD_SCHEMA_VERSION:
         raise SchemaMigrationError("CardStream schema 需要由运行入口显式初始化或升级")
     return True
@@ -163,20 +198,18 @@ def _archive_page(db, row, limit, offset):
             for card in cards[:limit]], offset + limit if len(cards) > limit else None
 
 
-def replacement_evidence(db, fragment_id: int, card_id: str = "", *, include_text: bool = False):
-    """Use the same visibility and ownership rules as the provenance browser."""
-    columns = "m.card_id,c.created_at"
-    if include_text:
-        columns += ",substr(json_extract(c.raw_payload,'$.text'),1,4001) AS content"
+def replacement_evidence(db, fragment_id: int, card_id: str) -> bool:
+    """Check the exact registered user card without loading its text."""
+    if not card_id:
+        return False
     return db.execute(
-        f"SELECT {columns} FROM memory_source_archives a "
+        "SELECT 1 FROM memory_source_archives a "
         "JOIN history.card_sessions s USING (source,session_id,generation) "
         f"JOIN memory_source_cards m {_CARD_JOIN} "
         f"WHERE a.fragment_id=? AND s.lifecycle!='deleted' AND s.last_seq>0 AND {_CARD_MATCH} "
-        "AND m.raw_kind='user_text' AND (?='' OR m.card_id=?) "
-        "ORDER BY julianday(c.created_at) DESC,m.seq DESC,m.card_id LIMIT 6",
-        (fragment_id, card_id, card_id),
-    ).fetchall()
+        "AND m.raw_kind='user_text' AND m.card_id=? LIMIT 1",
+        (fragment_id, card_id),
+    ).fetchone() is not None
 
 
 def read_memory_sources(root, user, *, memory_ref="", tier="", filename="",
@@ -189,9 +222,8 @@ def read_memory_sources(root, user, *, memory_ref="", tier="", filename="",
     if not database_path(root, user).is_file():
         return None
     with connection(root, user) as db:
-        db.execute("BEGIN")
         registered = db.execute(
-            "SELECT id,filename FROM memory_fragments WHERE tier=? AND filename_key=?", (tier, filename.casefold()),
+            "SELECT id,filename FROM memory_fragments WHERE paused=0 AND tier=? AND filename_key=?", (tier, filename.casefold()),
         ).fetchone()
         if registered is None:
             return None
@@ -264,3 +296,22 @@ def reconcile_memory_sources(root, user):
             "WHERE s.generation!=a.generation OR (s.lifecycle='deleted' AND s.last_seq=0) LIMIT 200"
         ).fetchall()
     return _delete_archives(root, user, rows)
+
+
+def awaiting_evidence(db, store):
+    """Never force a new extraction. Protect only a queued window from this provenance."""
+    from run.memory.rules import memory_extraction_mode
+    if memory_extraction_mode(store.config) == "disabled" or not _attach_history(db, store.root, store.user):
+        return set()
+    return {r[0] for r in db.execute("""
+        SELECT DISTINCT a.fragment_id FROM memory_source_archives a
+        JOIN memory_fragments f ON a.fragment_id=f.id
+        JOIN history.card_sessions s USING(source,session_id,generation)
+        WHERE f.expires_at IS NOT NULL AND s.lifecycle!='deleted'
+          AND json_extract(s.record_json,'$.memory_status') IN ('queued','processing','failed')
+          AND EXISTS (SELECT 1 FROM history.context_cards c
+                      WHERE c.session_key=s.session_key AND c.raw_kind='user_text'
+                      AND c.seq>s.memory_processed_seq
+                      AND c.seq<=coalesce(json_extract(s.record_json,'$.memory_target_seq'),s.last_seq)
+                      AND c.created_at>=f.tier_entered_at AND c.created_at<f.expires_at)
+    """)}

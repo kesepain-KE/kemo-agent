@@ -85,6 +85,7 @@ class PromptPipelineTests(unittest.TestCase):
                 "## 4. 我对自己的了解",
                 "## 5. 我说话有人味，也懂分寸",
                 "## 6. 答应的事办妥帖，不越界自作主张",
+                "## 7. 连续理解",
             ],
         )
         self.assertIn("不改变宿主平台的系统/开发者指令层级", global_soul)
@@ -347,6 +348,7 @@ class PromptPipelineTests(unittest.TestCase):
         (root / "users" / "alice" / "memory_temporary_important.md").write_text(
             "IMPORTANT", "utf-8"
         )
+        MemoryStore(root, "alice", {}).set_important_view_sources(["s.md"])
         PlanStore(root, "alice").create(
             normalize_plan(
                 plan_id="plan_00000001",
@@ -627,7 +629,7 @@ class PromptPipelineTests(unittest.TestCase):
         defaults = parse_prompt_settings({})
         self.assertEqual(defaults.temporary_memory_limits["seven_days"], 100)
         self.assertEqual(defaults.char_limits["task_plan"], 6000)
-        self.assertEqual(defaults.important_memory_max_chars, 20000)
+        self.assertEqual(defaults.important_memory_max_chars, 24000)
         with self.assertRaisesRegex(PromptConfigError, "已移除"):
             parse_prompt_settings({"prompt": {"include_user_soul": False}})
         with self.assertRaises(PromptConfigError):
@@ -657,11 +659,14 @@ class PromptPipelineTests(unittest.TestCase):
         (root / "users" / "alice" / "memory_temporary_important.md").write_text(
             "HOT", "utf-8"
         )
+        self.write_memory(root, "seven_days", [{"id": "source", "content": "HOT"}])
+        MemoryStore(root, "alice", {}).set_important_view_sources(["source.md"])
         config["prompt"] = {"char_limits": {"perception": 200}}
         (root / "config" / "global_config.yaml").write_text(json.dumps(config), "utf-8")
         (root / "users" / "alice" / "user_config.yaml").write_text(
             json.dumps(
                 {
+                    "memory": {"tiered_prompt_injection": False},
                     "prompt": {
                         "char_limits": {"task_plan": 7},
                     }
@@ -983,6 +988,7 @@ class PromptPipelineTests(unittest.TestCase):
         config["prompt"] = {}
         config["memory"] = {}
         config["memory"]["temporary_injection_limits"] = {"seven_days": 2}
+        MemoryStore(root, "alice", {}).set_important_view_sources(["first.md"])
         config["memory"]["important_memory_max_chars"] = 4
         (root / "users" / "alice" / "memory_temporary_important.md").write_text(
             "IMPORTANT", "utf-8"
@@ -1100,9 +1106,11 @@ class PromptPipelineTests(unittest.TestCase):
                         not (master and (tiered or important)),
                     )
 
-    def test_default_important_memory_injection_budget_is_20000_chars(self) -> None:
+    def test_default_important_memory_injection_budget_is_24000_chars(self) -> None:
         _, root, config = self.make_root()
-        content = "x" * 20005
+        self.write_memory(root, "seven_days", [{"id": "source", "content": "budget"}])
+        MemoryStore(root, "alice", {}).set_important_view_sources(["source.md"])
+        content = "x" * 24005
         (root / "users" / "alice" / "memory_temporary_important.md").write_text(
             content,
             "utf-8",
@@ -1111,9 +1119,9 @@ class PromptPipelineTests(unittest.TestCase):
         bundle = build_prompt_bundle(root, "alice", config)
 
         important = next(s for s in bundle.sections if s.name == "important_memory")
-        self.assertEqual(important.original_chars, 20005)
-        self.assertEqual(important.injected_chars, 20000)
-        self.assertEqual(len(important.content), 20000)
+        self.assertEqual(important.original_chars, 24005)
+        self.assertEqual(important.injected_chars, 24000)
+        self.assertEqual(len(important.content), 24000)
         self.assertTrue(important.truncated)
 
     def test_important_view_reinforces_without_replacing_month_memory(self) -> None:

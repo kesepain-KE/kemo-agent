@@ -33,7 +33,7 @@ def test_sqlite_uses_typed_rules_and_validators():
         rules.memory_domain_rules({"memory": {"domain_rules": {"state": {"refresh_expiry_on_update": 1}}}})
     assert validation.validate_memory_fragment_size("字" * 4000, "A")[1] == "A"
     with pytest.raises(memory.MemoryError):
-        validation.validate_memory_fragment_size("字" * 601, "B")
+        validation.validate_memory_fragment_size("字" * 4001, "B")
     for file in Path(memory.__file__).parent.glob("sqlite*.py"):
         assert "memory_api" not in file.read_text("utf-8")
 

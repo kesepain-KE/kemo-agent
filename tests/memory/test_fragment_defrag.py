@@ -11,9 +11,9 @@ import pytest
 
 from cron.system_tasks import execute_memory_defrag
 from run.memory import DEFAULT_TIERS, MemoryStore, read_memory_sources, utc_now
-from run.memory.defrag import DefragBusyError, latest_duplicate_report, merge_duplicate, scan_duplicates
+from run.memory.defrag import DefragBusyError, memory_writer_lease
 from run.memory.generated_skills import reconcile, record_sources
-from run.memory.replacements import preview_replacement
+from run.memory.replacements import pair_snapshot
 from run.memory.store import connection
 from run.memory.work import WorkLedger
 from run.scheduler.runtime_state import SystemCronLease
@@ -29,11 +29,15 @@ DUP = "seven_days:重复.md"
 USER = "alice"
 
 
+def schedule(root, mode="exact"):
+    return execute_memory_defrag(root, USER, config={"memory": {"fragment_maintenance": mode}}, cancel_event=None)
+
+
 @pytest.fixture
 def duplicates(root, monkeypatch):
     now = utc_now()
-    left = seed(root, monkeypatch, KEEP, BODY, "先跑本地构建。", now)
-    right = seed(root, monkeypatch, DUP, BODY, "本地构建后跑回归。", now - timedelta(days=1))
+    left = seed(root, monkeypatch, KEEP, BODY, "先跑本地构建。", now - timedelta(days=1))
+    right = seed(root, monkeypatch, DUP, BODY, "本地构建后跑回归。", now)
     return left, right
 
 
@@ -43,32 +47,32 @@ def test_duplicate_merge_snapshots_and_transfers_sources_before_retrying_export(
     dup_before = store.get_entry("seven_days", "重复.md")
     record_sources(root, USER, "fixture-skill", [DUP])
     assert reconcile(root, USER)["fixture-skill"]["status"] == "active"
-    assert scan_duplicates(root, USER)["pairs"] == [{"keep_ref": KEEP, "duplicate_ref": DUP}]
+    stats = schedule(root, "preview")
+    assert stats["requested"] == 1 and not stats["data_changed"] and "pairs" not in stats
     assert store.get_entry("seven_days", "重复.md") == dup_before
-    preview = preview_replacement(root, USER, KEEP, DUP)
-    assert preview["can_merge"] and not preview["can_confirm"]
 
     with monkeypatch.context() as failure:
         def unavailable(*_):
             raise OSError("disk unavailable")
 
         failure.setattr("run.memory.defrag.publish_duplicate", unavailable)
-        merged = merge_duplicate(root, USER, KEEP, DUP, snapshot=preview["snapshot"])
-    assert merged["archive_export"] == "pending"
-    assert latest_duplicate_report(root, USER)["archive_pending"] == 1
+        merged = schedule(root)
+    assert (merged["merged"], merged["archive_pending"], merged["status"]) == (1, 1, "partial")
+    pending, = WorkLedger(root, USER).pending("archive")
+    assert pending["payload"]["keep_ref"] == KEEP and pending["payload"]["duplicate_ref"] == DUP
     assert store.get_entry("seven_days", "重复.md") is None
     assert store.get_entry("seven_days", "保留.md") == keep_before
     sources = read_memory_sources(root, USER, memory_ref=KEEP)
     assert {card["card_id"] for archive in sources["archives"] for card in archive["cards"]} == set(duplicates)
     skill = reconcile(root, USER)["fixture-skill"]
-    assert skill["status"] == "stale" and skill["sources"][0]["filename"] == "重复.md"
+    assert skill["status"] == "active" and skill["sources"][0]["filename"] == "保留.md"
 
-    assert scan_duplicates(root, USER)["archive_pending"] == 0
-    assert merge_duplicate(root, USER, KEEP, DUP, snapshot=preview["snapshot"])["archive_export"] == "published"
+    assert schedule(root, "preview")["archive_pending"] == 0
+    assert schedule(root)["merged"] == 0
     directory = root / "users" / USER / "improve" / "expired_memory" / "duplicates"
     archive, = directory.glob("*/*.md")
     assert archive.read_text("utf-8").endswith(BODY + "\n")
-    job = WorkLedger(root, USER).require(merged["archive_id"])
+    job = WorkLedger(root, USER).require(pending["work_key"])
     assert job["status"] == "completed" and job["attempts"] == 2
 
     # Reconstruct just the original rows in this disposable database.
@@ -87,13 +91,30 @@ def test_duplicate_merge_snapshots_and_transfers_sources_before_retrying_export(
     assert restored["archives"][0]["cards"][0]["card_id"] == duplicates[1]
 
 
+@pytest.mark.parametrize("both", [False, True])
+def test_merge_preserves_portrait_and_future_invalidation(root, duplicates, both):
+    from run.memory.portrait import freeze, render_segments
+    from plugins.memory_manage.important_view import apply_important_memory_view
+    store = MemoryStore(root, USER, {})
+    rows, manifest = freeze(store)
+    keep, duplicate = rows
+    ids = [keep["id"], duplicate["id"]] if both else [duplicate["id"]]
+    text, segments, featured = render_segments([{"text": BODY, "sources": ids}], rows)
+    apply_important_memory_view(root, USER, {}, text, featured, segments=segments, manifest=manifest)
+    assert schedule(root)["merged"] == 1
+    status, _, prompt = store.important_view(enabled=True, budget=24000)
+    assert status["is_current"] and prompt == text
+    assert status["segments"][0]["sources"] == [keep["id"]]
+    store.edit_fragment("seven_days", keep["filename"], "已经改变")
+    assert store.important_view(enabled=True, budget=24000)[0]["invalid_memory"] == ["M1"]
+
+
 def test_failed_merge_transaction_does_not_lose_fragment_or_provenance(root, duplicates):
-    preview = preview_replacement(root, USER, KEEP, DUP)
     with connection(root, USER, write=True) as db:
         db.execute("CREATE TRIGGER reject_delete BEFORE DELETE ON memory_fragments "
                    "BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END")
     with pytest.raises(sqlite3.IntegrityError, match="fixture rollback"):
-        merge_duplicate(root, USER, KEEP, DUP, snapshot=preview["snapshot"])
+        schedule(root)
     assert not WorkLedger(root, USER).pending("archive")
     for ref, card in zip((KEEP, DUP), duplicates):
         sources = read_memory_sources(root, USER, memory_ref=ref)
@@ -103,10 +124,9 @@ def test_failed_merge_transaction_does_not_lose_fragment_or_provenance(root, dup
 
 def test_stale_merge_is_rejected_after_promotion(root, duplicates):
     store = MemoryStore(root, USER, {})
-    preview = preview_replacement(root, USER, KEEP, DUP)
+    assert schedule(root, "preview")["requested"] == 1
     store._promote_location(require_present(store.locate("重复.md")), "one_month", utc_now())
-    with pytest.raises(ValueError, match="重新预览"):
-        merge_duplicate(root, USER, KEEP, DUP, snapshot=preview["snapshot"])
+    assert schedule(root)["merged"] == 0
     assert require_present(store.get_entry("one_month", "重复.md"))["content"] == BODY
     assert require_present(store.get_entry("seven_days", "保留.md"))["content"] == BODY
     assert not WorkLedger(root, USER).pending("archive")
@@ -121,8 +141,10 @@ def test_duplicate_scan_excludes_other_domains_tiers_and_expired_rows(root, dupl
     ):
         store.create_fragment(tier, name, BODY, domain=domain)
     store.create_fragment("seven_days", "已到期", BODY, now=utc_now() - timedelta(days=8))
-    assert scan_duplicates(root, USER)["pairs"] == [{"keep_ref": KEEP, "duplicate_ref": DUP}]
-    assert not preview_replacement(root, USER, "permanent:永久甲.md", "permanent:永久乙.md")["can_merge"]
+    assert schedule(root, "preview")["requested"] == 1
+    assert schedule(root)["merged"] == 1
+    assert store.locate("重复.md") is None and store.locate("保留.md")
+    assert store.locate("永久甲.md") and store.locate("永久乙.md")
 
 
 def test_no_expiration_uses_existing_temporary_tier_and_remains_eligible(root, duplicates):
@@ -133,13 +155,15 @@ def test_no_expiration_uses_existing_temporary_tier_and_remains_eligible(root, d
     assert new["expires_at"] is None and new["tier"] == "seven_days"
     store.set_important_view_sources(["无期限"])
     assert store.important_view_status()["is_current"] and not store.integrity_issues()
-    assert scan_duplicates(root, USER)["pairs"] == [
-        {"keep_ref": "seven_days:无期限.md", "duplicate_ref": KEEP},
-        {"keep_ref": "seven_days:无期限.md", "duplicate_ref": DUP},
-    ]
+    stats = execute_memory_defrag(root, USER, cancel_event=None, config={
+        "memory": {"tiers": tiers, "fragment_maintenance": "exact"},
+    })
+    assert stats["merged"] == 2 and stats["archive_pending"] == 0
+    assert store.locate("保留.md") and not store.locate("重复.md") and not store.locate("无期限.md")
+    assert store.important_view_status()["is_current"] and not store.integrity_issues()
 
 
-def test_two_processes_share_manual_and_scheduled_defrag_lease(root, duplicates):
+def test_two_processes_share_online_and_scheduled_defrag_lease(root, duplicates):
     key = sha256(USER.encode()).hexdigest()[:32]
     lease = SystemCronLease(root, namespace=f"memory-defrag-{key}")
     assert lease.try_acquire()
@@ -152,27 +176,36 @@ def test_two_processes_share_manual_and_scheduled_defrag_lease(root, duplicates)
         )
         subprocess.run([sys.executable, "-c", code, str(root)], check=True, timeout=15)
         with pytest.raises(DefragBusyError):
-            scan_duplicates(root, USER)
+            memory_writer_lease(root, USER)
     finally:
         lease.release()
     assert execute_memory_defrag(root, USER, cancel_event=None)["requested"] == 1
 
 
-def test_merge_requires_boolean_confirmation_over_http(root, duplicates):
+def test_forget_clears_old_report_that_may_contain_filenames(root, duplicates):
+    with connection(root, USER, write=True) as db:
+        db.execute("INSERT INTO memory_meta VALUES('defrag_duplicate_report',?)", (DUP,))
+    MemoryStore(root, USER, {}).delete_fragment("seven_days", "重复.md")
+    with connection(root, USER) as db:
+        assert not db.execute("SELECT 1 FROM memory_meta WHERE key='defrag_duplicate_report'").fetchone()
+
+
+def test_retired_duplicate_routes_cannot_scan_or_merge_even_with_valid_snapshot(root, duplicates):
+    with connection(root, USER) as db:
+        snapshot = pair_snapshot(*db.execute("SELECT * FROM memory_fragments ORDER BY id").fetchall())
+
     async def check():
-        path = "/api/users/alice/memory"
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(service=WebRunService(root))),
-                                     base_url="http://localhost") as client:
-            report = await client.post(path + "/duplicates/scan")
-            assert report.status_code == 200
-            assert report.json()["pairs"] == [{"keep_ref": KEEP, "duplicate_ref": DUP}]
-            preview = await client.get(path + "/replacements/preview", params={"older_ref": KEEP, "newer_ref": DUP})
-            assert preview.status_code == 200
-            fields = {"older_ref": KEEP, "newer_ref": DUP, "snapshot": preview.json()["snapshot"]}
-            for value in (False, 1, "true"):
-                assert (await client.post(path + "/duplicates/merge", json={**fields, "confirmed": value})).status_code == 400
-            assert MemoryStore(root, USER, {}).get_entry("seven_days", "重复.md") is not None
-            result = await client.post(path + "/duplicates/merge", json={**fields, "confirmed": True})
-            assert result.status_code == 200 and result.json()["archive_export"] == "published"
+        app = create_app(service=WebRunService(root))
+        path = "/api/users/alice/memory/duplicates"
+        fields = {"older_ref": KEEP, "newer_ref": DUP, "snapshot": snapshot, "confirmed": True}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+            assert (await client.get(path)).status_code == 404
+            assert (await client.post(path + "/scan")).status_code in (404, 405)
+            assert (await client.post(path + "/merge", json=fields)).status_code in (404, 405)
+            assert (await client.get("/api/users/alice/memory/summary")).status_code == 200
 
     asyncio.run(check())
+    with connection(root, USER) as db:
+        assert not db.execute("SELECT 1 FROM memory_meta WHERE key='defrag_duplicate_report'").fetchone()
+        assert db.execute("SELECT count(*) FROM memory_fragments").fetchone()[0] == 2
+    assert not WorkLedger(root, USER).pending("archive")

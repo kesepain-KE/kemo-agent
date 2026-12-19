@@ -45,7 +45,7 @@ def backup_database(source: Path, destination: Path, *, timeout: float = 30.0) -
     if source == destination or destination.exists():
         raise SchemaMigrationError(f"拒绝覆盖 SQLite 备份目标：{destination}")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    partial = destination.with_name(destination.name + f".{uuid4().hex}.partial")
+    partial = destination.with_name(f".{uuid4().hex}.partial")
     deadline = time.monotonic() + timeout
 
     def progress(status: int, remaining: int, total: int) -> None:

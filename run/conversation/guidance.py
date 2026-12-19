@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import itertools
 import queue
 import threading
 import time
 from dataclasses import dataclass, field, replace
-from typing import Any, Literal
-
-from .credentials import check_conversation_text
+from typing import Any, Literal, cast
 
 
 GuidanceMode = Literal["interrupt", "background"]
@@ -44,9 +43,6 @@ class GuidanceInput:
     mode: GuidanceMode = "interrupt"
     _offered_at: float = field(default=0.0, compare=False, repr=False)
     _offer_order: int = field(default=0, compare=False, repr=False)
-
-    def __post_init__(self) -> None:
-        check_conversation_text(self.text)
 
     @property
     def display_text(self) -> str:
@@ -100,6 +96,44 @@ def normalize_guidance(value: Any) -> GuidanceInput | None:
     return None
 
 
+def drain(channel, *, closing=False) -> list:
+    method = getattr(channel, "drain_or_close" if closing else "drain", None)
+    if callable(method):
+        return cast(list, method())
+    values = []
+    while channel is not None:
+        try:
+            values.append(channel.get_nowait())
+        except queue.Empty:
+            break
+    return values
+
+
+class QueuedGuidance:
+    """Delivery boundary for queue-compatible sources without GuidanceMailbox.offer."""
+
+    def __init__(self, channel):
+        self.channel = channel
+        self._lock = threading.Lock()
+        self._received = 0
+
+    def drain(self, *, closing=False):
+        with self._lock:
+            values = [item for raw in drain(self.channel, closing=closing)
+                      if (item := normalize_guidance(raw)) is not None]
+            self._received += len(values)
+            return values
+
+    def drain_or_close(self):
+        return self.drain(closing=True)
+
+    @contextmanager
+    def guard_delivery(self, delivered):
+        # Do not race a drain between the queue check and counting the removed inputs.
+        with self._lock:
+            yield self._received == delivered and (self.channel is None or not self.channel.qsize())
+
+
 class GuidanceMailbox:
     """Atomically assign guidance to the current run or the next turn."""
 
@@ -107,6 +141,7 @@ class GuidanceMailbox:
         self._queue: queue.Queue[Any] = queue.Queue(maxsize=max(1, int(maxsize)))
         self._lock = threading.Lock()
         self._open = True
+        self._accepted = 0
         self._handoff_choices: dict[tuple[str, str], tuple[HandoffAction, ...]] = {}
         self._handoff_answers: dict[tuple[str, str], HandoffAction] = {}
 
@@ -154,7 +189,14 @@ class GuidanceMailbox:
             if not isinstance(value, str):
                 value = replace(normalized, _offered_at=time.monotonic(), _offer_order=next_order())
             self._queue.put_nowait(value)
+            self._accepted += 1
             return True, self._queue.qsize()
+
+    @contextmanager
+    def guard_delivery(self, delivered: int):
+        """Serialize a short commit with offers, including dequeued but undelivered inputs."""
+        with self._lock:
+            yield self._accepted == delivered
 
     def drain(self) -> list[Any]:
         """Drain at a normal tool boundary without closing input."""

@@ -23,6 +23,7 @@ from run.memory.rules import (
     MemoryLocation as MemoryLocation,
     TierPromptSelection as TierPromptSelection,
     memory_extraction_mode as memory_extraction_mode,
+    memory_maintenance_mode as memory_maintenance_mode,
     memory_profile as memory_profile,
     memory_domains_for_profile as memory_domains_for_profile,
     memory_domain_rules as memory_domain_rules,
@@ -33,6 +34,9 @@ from run.memory.rules import (
     tier_rules as tier_rules,
 )
 from run.memory.validation import (
+    MemoryInputError as MemoryInputError,
+    MemoryNotFound as MemoryNotFound,
+    MemoryNameConflict as MemoryNameConflict,
     _normalise_text as _normalise_text,
     _key as _key,
     contains_sensitive_credential as contains_sensitive_credential,
@@ -60,6 +64,9 @@ _DOMAIN_MODULES = (
     "analysis",
     "archive",
     "candidate_work",
+    "control",
+    "catalog",
+    "portrait",
     "evidence",
     "extraction",
     "generated_skills",
@@ -69,6 +76,8 @@ _DOMAIN_MODULES = (
     "store",
     "work",
     "defrag",
+    "maintenance",
+    "online",
     "replacements",
 )
 

@@ -30,7 +30,8 @@ COMPANION = {"memory": {"profile": "companion"}}
 
 
 @pytest.fixture
-def personal(tmp_path):
+def personal(tmp_path, monkeypatch):
+    monkeypatch.setattr("run.memory.utc_now", lambda: NOW)
     (tmp_path / "users/alice").mkdir(parents=True)
     return MemoryStore(tmp_path, "alice", COMPANION)
 
@@ -64,9 +65,10 @@ def run_executor(store, candidates, user="这周正在准备考试。", assistan
 
 @pytest.mark.parametrize("domain,memory_type,limit", [
     ("fact", "A", 4000), ("relation", "A", 4000),
-    ("fact", "B", 600), ("state", "B", 600),
+    ("fact", "B", 4000), ("state", "B", 4000),
 ])
 def test_candidate_writes_accept_doubled_limits_and_reject_overflow(personal, domain, memory_type, limit):
+    from hashlib import sha256
     name = f"{domain}-{memory_type}"
     source = {"session_id": "limits", "round": 1}
     result = personal.upsert_candidates([
@@ -78,11 +80,13 @@ def test_candidate_writes_accept_doubled_limits_and_reject_overflow(personal, do
     ref = f"seven_days:{name}.md"
     revised = personal.upsert_candidates([
         candidate(name, domain, action="revise", memory_ref=ref,
+                  expected_content_hash=sha256(("甲" * limit).encode()).hexdigest(),
                   content="乙" * limit, memory_type=memory_type),
     ], source=source, now=NOW)
     assert revised["updated"] == [f"{name}.md"]
     overflow = personal.upsert_candidates([
         candidate(name, domain, action="revise", memory_ref=ref,
+                  expected_content_hash=sha256(("乙" * limit).encode()).hexdigest(),
                   content="丙" * (limit + 1), memory_type=memory_type),
     ], source=source, now=NOW)
     assert overflow["rejected"] == 1
@@ -213,21 +217,22 @@ def test_all_new_write_actions_reject_assistant_only_evidence(personal, domain, 
 
 @pytest.mark.parametrize("via_candidate", [False, True])
 @pytest.mark.parametrize("domain", ["fact", "relation", "state"])
-def test_only_state_content_revision_refreshes_expiry(personal, via_candidate, domain):
+def test_edits_without_verified_raw_do_not_refresh_expiry(personal, via_candidate, domain):
     original = personal.create_fragment("seven_days", "目标", "旧内容", domain=domain, now=NOW)
     later = NOW + timedelta(days=3)
     if via_candidate:
+        from hashlib import sha256
         outcome = personal.upsert_candidates([candidate(
             "目标", domain, action="revise", memory_ref="seven_days:目标.md",
+            expected_content_hash=sha256("旧内容".encode()).hexdigest(),
             content="新内容")], now=later)
         assert outcome["rejected"] == 0
     else:
         personal.edit_fragment("seven_days", "目标", "新内容", now=later)
     row = personal.get_entry("seven_days", "目标")
     assert row["created_at"] == original["created_at"]
-    assert row["expires_at"] == (
-        (later + timedelta(days=7)).isoformat() if domain == "state" else original["expires_at"])
-    assert row["tier_entered_at"] == (later.isoformat() if domain == "state" else original["tier_entered_at"])
+    assert row["expires_at"] == original["expires_at"]
+    assert row["tier_entered_at"] == original["tier_entered_at"]
     assert row.get("domain", "fact") == domain
 
 
@@ -248,28 +253,29 @@ def test_state_same_body_reinforcement_and_disabled_refresh_do_not_extend(person
 def test_state_remains_short_and_temporary_even_when_explicit(personal):
     result = personal.upsert_candidates([
         candidate("短近况", "state", explicit=True),
-        candidate("长近况", "state", content="字" * 601, memory_type="A"),
+        candidate("长近况", "state", content="字" * 4001, memory_type="A"),
     ], now=NOW)
     assert result["created"] == ["短近况.md"]
     assert result["rejected"] == 1
     assert personal.locate("短近况").tier == "seven_days"
     with pytest.raises(MemoryError):
         personal.create_fragment("permanent", "错层", "近况", domain="state")
-    personal.edit_fragment("seven_days", "短近况", "字" * 600)
+    personal.edit_fragment("seven_days", "短近况", "字" * 4000)
     with pytest.raises(MemoryError):
-        personal.edit_fragment("seven_days", "短近况", "字" * 601)
-    assert personal.get_entry("seven_days", "短近况")["content"] == "字" * 600
+        personal.edit_fragment("seven_days", "短近况", "字" * 4001)
+    assert personal.get_entry("seven_days", "短近况")["content"] == "字" * 4000
 
 
 def test_relation_promotes_after_second_evidence_day_state_always_archives(personal):
-    days = {"1": NOW.date().isoformat(), "2": (NOW + timedelta(days=1)).date().isoformat()}
-    personal.upsert_candidates([candidate("称呼", "relation", evidence_rounds=[1, 2])],
-                               source={"evidence_dates": days}, now=NOW + timedelta(days=1))
+    from tests.memory.test_memory_v3 import observe
+    observe(personal, NOW, 1, name="称呼", domain="relation")
+    observe(personal, NOW + timedelta(days=1), 2, name="称呼", domain="relation")
+    assert personal.locate("称呼").tier == "one_month"
     personal.create_fragment("seven_days", "近期", "近况", domain="state", now=NOW)
     with schema.connection(personal.root, personal.user, write=True) as db:
         db.execute("UPDATE memory_fragments SET weight=99 WHERE domain='state'")
     outcome = personal.review_due(now=NOW + timedelta(days=9))
-    assert outcome == {"upgraded": ["称呼.md"], "deleted": ["近期.md"]}
+    assert outcome == {"upgraded": [], "deleted": ["近期.md"]}
     assert personal.get_entry("one_month", "称呼")["domain"] == "relation"
     archive = next((personal.root / "users/alice/improve/expired_memory").rglob("*.md"))
     assert 'domain: "state"' in archive.read_text("utf-8")
@@ -277,7 +283,7 @@ def test_relation_promotes_after_second_evidence_day_state_always_archives(perso
 
 def test_cron_archives_state_without_calling_promotion_model(personal):
     personal.create_fragment("seven_days", "近况", "本周近况", domain="state", now=NOW)
-    with patch("cron.review_due.AgentRunner", side_effect=AssertionError("must not promote state")):
+    with patch("run.agents.AgentRunner.run", side_effect=AssertionError("must not promote state")):
         outcome = scan_and_promote(root=personal.root, user=personal.user,
                                   config=personal.config, now=NOW + timedelta(days=8))
     assert outcome["requested"] == 0
@@ -285,12 +291,13 @@ def test_cron_archives_state_without_calling_promotion_model(personal):
 
 
 def test_revision_cannot_change_domain_or_merge_domains(personal):
+    from hashlib import sha256
     personal.create_fragment("seven_days", "称呼", "用户称呼", domain="relation", now=NOW)
     outcome = personal.upsert_candidates([candidate("称呼", "fact", action="revise",
-        memory_ref="seven_days:称呼.md", content="改成事实")], now=NOW)
+        memory_ref="seven_days:称呼.md", expected_content_hash=sha256("用户称呼".encode()).hexdigest(), content="改成事实")], now=NOW)
     assert outcome["rejection_reasons"][0]["reason"] == "memory_domain_mismatch"
     personal.create_fragment("one_month", "目标", "另一事实", now=NOW)
-    with pytest.raises(MemoryError, match="不能融合"):
+    with pytest.raises(MemoryError, match="跨层不得融合"):
         personal._promote_location(MemoryLocation("seven_days", "称呼"), "one_month", NOW,
                                   target_filename="目标", merged_content="不能混合")
     assert personal.locate("称呼").tier == "seven_days"
@@ -299,11 +306,12 @@ def test_revision_cannot_change_domain_or_merge_domains(personal):
 def test_split_keeps_relation_domain(personal):
     personal.create_fragment("seven_days", "相处", "相处内容", domain="relation", now=NOW)
     children = personal._split_promote_location(
-        MemoryLocation("seven_days", "相处"), "one_month", NOW,
+        MemoryLocation("seven_days", "相处"), "seven_days", NOW,
         [{"filename": "称呼", "content": "用户称呼"},
          {"filename": "玩笑", "content": "用户玩笑"}])
     assert len(children) == 2
-    assert all(item["domain"] == "relation" for item in personal.load_tier("one_month"))
+    assert len(personal.load_tier("seven_days")) == 2
+    assert all(item["domain"] == "relation" for item in personal.load_tier("seven_days"))
 
 
 def test_companion_selects_domains_before_file_limit_work_keeps_old_order(personal):
@@ -371,11 +379,11 @@ def test_completed_narrative_job_replays_without_model(personal):
     assert result.model == "old_model"
 
 
-def test_fact_null_threshold_preserves_legacy_zero_threshold(personal):
+def test_fact_null_threshold_disables_auto_promotion(personal):
     from run.memory import DEFAULT_TIERS, memory_upgrade_threshold
     tiers = {name: dict(rule) for name, rule in DEFAULT_TIERS.items()}
     tiers["seven_days"]["upgrade_threshold"] = None
-    assert memory_upgrade_threshold({"memory": {"tiers": tiers}}, "seven_days", "fact") == 0
+    assert memory_upgrade_threshold({"memory": {"tiers": tiers}}, "seven_days", "fact") is None
 
 
 def old_memory_database(path=":memory:"):

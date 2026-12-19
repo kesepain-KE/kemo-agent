@@ -46,7 +46,8 @@ Verify an existing local deployment without inventing commands.
 
 
 @pytest.fixture
-def store(tmp_path):
+def store(tmp_path, monkeypatch):
+    monkeypatch.setattr("run.memory.utc_now", lambda: NOW)
     (tmp_path / "users/alice").mkdir(parents=True)
     return MemoryStore(tmp_path, "alice", {"memory": {"profile": "work"}})
 
@@ -118,12 +119,16 @@ def test_assistant_quote_reinforces_only_with_explicit_same_round_user_backing(s
     accepted = output.data["candidates"]
     assert len(accepted) == 1
     assert accepted[0]["evidence_source"] == "assistant"
-    outcome = store.upsert_candidates(accepted, source={"evidence_dates": {"1": "2026-10-15"}}, now=NOW)
+    from tests.memory.test_weight_evidence import batch
+    assert not store.upsert_candidates(accepted, source={"evidence_dates": {"1": "2026-10-15"}}, now=NOW)["weighted"]
+    verified = batch("2026-10-15")
+    verified.statements[1] = guided_candidate()["user_evidence"]
+    outcome = store.upsert_candidates(accepted, history_sources=verified, now=NOW)
     assert outcome["weighted"] == ["deploy.md"]
     assert store.get_entry("seven_days", "deploy")["content"] == BODY
     with connection(store.root, store.user) as db:
-        assert db.execute("SELECT source FROM memory_weight_events").fetchone()[0] == "assistant"
-    again = store.upsert_candidates(accepted, source={"evidence_dates": {"1": "2026-10-15"}}, now=NOW)
+        assert db.execute("SELECT source FROM memory_weight_events").fetchone()[0] == "user"
+    again = store.upsert_candidates(accepted, history_sources=verified, now=NOW)
     assert again["weighted"] == []
 
 
@@ -145,7 +150,7 @@ def test_raw_evidence_links_explicit_backing_by_host_integration(store, same_int
     output = execute(context(store, model), {"trigger": "context_compression", "rounds": data})
     assert all(item.get("integration_id") for item in seen)
     if same_integration:
-        assert output.data["candidates"][0]["evidence_rounds"] == [9]
+        assert output.data["candidates"][0]["evidence_rounds"] == [7]
         assert output.data["candidates"][0]["evidence_source"] == "assistant"
     else:
         assert output.data["candidates"] == []
@@ -168,7 +173,11 @@ def test_user_and_assistant_share_daily_lock_and_user_wins_merged_source(store):
     candidate["evidence_sources"] = {"1": "user"}
     candidate["evidence_source"] = "user"
     assistant = {**candidate, "evidence_sources": {"1": "assistant"}, "evidence_source": "assistant"}
-    outcome = persist_round_memory_analysis(
+    from tests.memory.test_weight_evidence import batch
+    verified = batch("2026-10-15")
+    verified.statements[1] = guided_candidate()["user_evidence"]
+    candidate["evidence"] = guided_candidate()["user_evidence"]
+    outcome = persist_round_memory_analysis(history_sources=verified,
         root=store.root, user=store.user, config={}, operation_id="mixed-evidence",
         analysis={"status": "completed", "source": {"evidence_dates": {"1": "2026-10-15"}},
                   "candidates": [candidate, assistant]})
@@ -307,7 +316,8 @@ def test_candidate_overflow_applies_batch_limit_and_replays_without_duplicates(s
     assert len(store.load_all()) == 5
 
 
-def test_real_history_cursor_waits_for_all_candidate_batches(store):
+def test_real_history_cursor_waits_for_all_candidate_batches(store, monkeypatch):
+    monkeypatch.setattr("run.memory.utc_now", lambda: datetime.now(timezone.utc))
     from run.history import queue_memory_extraction, find_record
     from tests.card_history_support import seed_history
     from run.scheduler.memory_recovery import recover_pending_memory
@@ -369,7 +379,7 @@ def test_archive_published_then_database_failure_reuses_same_file(store):
     with patch("run.memory.archive._publish", side_effect=publish_then_fail):
         with pytest.raises(OSError):
             archive_expired(store, "seven_days", "deploy", NOW)
-    assert store.load_all()
+    assert not store.load_all() and store.load_all(include_expired=True)
     first = list((store.root / "users/alice/improve/expired_memory").rglob("*.md"))
     assert len(first) == 1
     archive_expired(store, "seven_days", "deploy", NOW + timedelta(days=1))
@@ -405,7 +415,7 @@ def test_archive_does_not_publish_legacy_credentials(store, body):
         db.execute("UPDATE memory_fragments SET content=?", (body,))
     with pytest.raises(ValueError, match="敏感凭据"):
         archive_expired(store, "seven_days", "deploy", NOW)
-    assert store.load_all()
+    assert not store.load_all() and store.load_all(include_expired=True)
     assert not list((store.root / "users/alice/improve").rglob("*.md"))
 
 
@@ -429,7 +439,7 @@ def generated_skill(store, name="deploy-skill", content=SKILL):
     return skill_tool("create", "agent_create", name, content,
                       source_memories=["deploy.md"],
                       context={"root": str(store.root), "user": store.user,
-                               "agent": "self_improve", "agent_trigger": "memory_promotion"})
+                               "caller": "main_agent"})
 
 
 def test_generated_skill_quality_and_sources_are_mandatory(store):
@@ -439,7 +449,7 @@ def test_generated_skill_quality_and_sources_are_mandatory(store):
     with pytest.raises(ValueError, match="source_memories"):
         skill_tool("create", "agent_create", "no-source", SKILL,
                    context={"root": str(store.root), "user": store.user,
-                            "agent": "self_improve", "agent_trigger": "memory_promotion"})
+                            "agent": "memory_temporary_important", "agent_trigger": "skill_retry"})
     assert not (store.root / "users/alice/user_skills/agent_create/no-source").exists()
     with pytest.raises(ValueError, match="可执行步骤"):
         generated_skill(store, content=SKILL.replace(
@@ -508,7 +518,7 @@ def test_corrected_source_cannot_reactivate_old_skill_during_promotion(store, sp
     store.edit_fragment("seven_days", "deploy", "用户确认已经改用 Linux 部署项目。", now=NOW)
     assert reconcile(store.root, store.user)["deploy-skill"]["status"] == "stale"
     if split:
-        store._split_promote_location(store.locate("deploy"), "one_month", NOW, [
+        store._split_promote_location(store.locate("deploy"), "seven_days", NOW, [
             {"filename": "new-device", "content": "Linux 系统"},
             {"filename": "new-workflow", "content": "命令行部署项目"}])
     else:
@@ -522,10 +532,11 @@ def test_merging_valid_source_cannot_overwrite_stale_destination_binding(store):
     skill_tool("create", "agent_create", "deploy-skill", SKILL,
                source_memories=["deploy.md", "target.md"],
                context={"root": str(store.root), "user": store.user,
-                        "agent": "self_improve", "agent_trigger": "memory_promotion"})
+                        "caller": "main_agent"})
     store.edit_fragment("one_month", "target", "部署流程已变更，不再使用原检查命令。", now=NOW)
     assert reconcile(store.root, store.user)["deploy-skill"]["status"] == "stale"
-    store._promote_location(store.locate("deploy"), "one_month", NOW,
+    with pytest.raises(RuntimeError, match="不得融合"):
+        store._promote_location(store.locate("deploy"), "one_month", NOW,
                             target_filename="target", merged_content="新的命令行部署检查规则。")
     assert reconcile(store.root, store.user)["deploy-skill"]["status"] == "stale"
 
@@ -534,17 +545,18 @@ def test_split_and_merge_transfer_generated_skill_lineage(store, monkeypatch):
     monkeypatch.setattr("run.memory.utc_now", lambda: NOW)
     seed(store)
     generated_skill(store)
-    store._split_promote_location(store.locate("deploy"), "one_month", NOW, [
+    store._split_promote_location(store.locate("deploy"), "seven_days", NOW, [
         {"filename": "device", "content": "Windows 系统"},
         {"filename": "procedure", "content": "命令行部署项目"}])
     state = reconcile(store.root, store.user)["deploy-skill"]
     assert state["status"] == "active"
     assert {s["filename"] for s in state["sources"]} == {"device.md", "procedure.md"}
     store.create_fragment("half_year", "target", "目标部署规则。", now=NOW)
-    store._promote_location(store.locate("procedure"), "half_year", NOW,
+    with pytest.raises(RuntimeError, match="不得融合"):
+        store._promote_location(store.locate("procedure"), "half_year", NOW,
                             merged_content="目标部署规则采用命令行。", target_filename="target")
     assert reconcile(store.root, store.user)["deploy-skill"]["status"] == "active"
-    store.delete_fragment("one_month", "device")
+    store.delete_fragment("seven_days", "device")
     assert reconcile(store.root, store.user)["deploy-skill"]["status"] == "stale"
 
 
@@ -569,45 +581,54 @@ def test_conversion_pending_lineage_survives_split(store):
     requested = {"from_tier": "half_year", "to_tier": "permanent",
                  "filename": "deploy.md", "content": BODY}
     queue_conversion(store, requested)
-    store._split_promote_location(store.locate("deploy"), "permanent", NOW, [
+    store._split_promote_location(store.locate("deploy"), "half_year", NOW, [
         {"filename": "device", "content": "Windows 系统"},
         {"filename": "procedure", "content": "命令行部署项目"}])
+    for name in ("device", "procedure"):
+        store._promote_location(store.locate(name), "permanent", NOW)
+    assert len(WorkLedger(store.root, store.user).pending("skill")) == 1
     captured = []
     def model(_name, data, **kwargs):
         captured.append(data)
         skill_tool("create", "agent_create", "combined", SKILL,
                    source_memories=data["conversion_sources"],
                    context={"root": str(store.root), "user": store.user,
-                            "agent": "self_improve", "agent_trigger": "memory_promotion"})
+                            "agent": "memory_temporary_important", "agent_trigger": "skill_retry",
+                            "conversion_sources": data["conversion_sources"]})
         return result(promotions=[{"filename": "device.md", "skill_created": True}])
     assert retry_conversions(store, SimpleNamespace(run=model)) == []
     assert set(captured[0]["conversion_sources"]) == {"device.md", "procedure.md"}
     assert not WorkLedger(store.root, store.user).pending("skill")
 
 
-@pytest.mark.parametrize("split", [False, True])
-def test_due_permanent_promotion_settles_skill_after_source_transfer(store, split):
+@pytest.mark.parametrize("applicable", [False, True])
+def test_due_permanent_promotion_hands_off_to_background_only(store, applicable):
     from cron.review_due import scan_and_promote
     seed(store, tier="half_year")
     with connection(store.root, store.user, write=True) as db:
-        db.execute("UPDATE memory_fragments SET weight=60, expires_at=?",
-                   ((NOW - timedelta(days=1)).isoformat(),))
-    def model(_name, data, **kwargs):
-        generated_skill(store)
-        decision = {"from_tier": "half_year", "to_tier": "permanent",
-                    "filename": "deploy.md", "memory_type": "B", "skill_created": True}
-        if split:
-            decision["split_into"] = [
-                {"filename": "device", "content": "Windows 系统", "memory_type": "B"},
-                {"filename": "procedure", "content": "命令行部署项目", "memory_type": "B"}]
-        return result(promotions=[decision])
-    with patch("cron.review_due.AgentRunner", return_value=SimpleNamespace(run=model)):
-        promoted = scan_and_promote(root=store.root, user=store.user, config={}, now=NOW)
-    assert promoted["status"] == "completed"
-    assert promoted["applied"] == ["deploy.md"]
-    assert not promoted["errors"]
-    assert reconcile(store.root, store.user)["deploy-skill"]["status"] == "active"
+        db.execute("UPDATE memory_fragments SET weight=60, expires_at=?", (NOW.isoformat(),))
+    promoted = scan_and_promote(root=store.root, user=store.user, config={}, now=NOW)
+    assert promoted["status"] == "completed" and promoted["applied"] == ["deploy.md"]
+    assert not promoted["errors"] and store.locate("deploy").tier == "permanent"
+    assert len(WorkLedger(store.root, store.user).pending("skill")) == 1
+    called = []
+    def model(name, data, **kwargs):
+        called.append((name, data["trigger"]))
+        assert data["conversion_sources"] == ["deploy.md"]
+        if applicable:
+            skill_tool("create", "agent_create", "deploy-skill", SKILL,
+                       source_memories=data["conversion_sources"],
+                       context={"root": str(store.root), "user": store.user,
+                                "agent": name, "agent_trigger": data["trigger"],
+                                "conversion_sources": data["conversion_sources"]})
+        return result(promotions=[{"filename": "deploy.md", "skill_applicable": applicable,
+                                   "skill_skipped_reason": "" if applicable else "没有可复用步骤"}])
+    assert not retry_conversions(store, SimpleNamespace(run=model))
+    assert not retry_conversions(store, SimpleNamespace(run=model))
+    assert called == [("memory_temporary_important", "skill_retry")]
     assert not WorkLedger(store.root, store.user).pending("skill")
+    if applicable:
+        assert reconcile(store.root, store.user)["deploy-skill"]["status"] == "active"
 
 
 def test_prompt_excludes_stale_but_catalog_keeps_it_visible(store, monkeypatch):

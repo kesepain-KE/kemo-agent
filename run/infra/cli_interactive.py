@@ -130,19 +130,17 @@ def handle_interactive_command(
             print("用法：/remember <内容>", file=stdout)
             return True, session_id
         store = MemoryStore(root, user, load_config(user, root))
-        result = store.upsert_candidates(
-            [{
-                "content": argument,
-                "explicit": True,
-                "action": "upsert",
-            }],
-            source={"source": source, "session_id": session_id, "explicit": True},
-        )
-        if result["rejected"]:
-            print("记忆内容为空或包含敏感凭据，未保存。", file=stdout)
+        from run.memory import MemoryError as FragmentError
+
+        # A direct owner command is not a model-supplied "explicit" candidate.
+        try:
+            entry = store.create_fragment("permanent", argument, argument)
+        except FileExistsError:
+            print("同名记忆已存在，未覆盖。请在记忆页核对。", file=stdout)
+        except FragmentError:
+            print("内容无效、含敏感凭据或记忆已停用，未保存。", file=stdout)
         else:
-            filename = (result["created"] or result["updated"])[0]
-            print(f"已保存永久记忆：{filename}", file=stdout)
+            print(f"已保存永久记忆：{entry['filename']}", file=stdout)
         return True, session_id
     if command == "/forget":
         if not argument:

@@ -19,9 +19,10 @@ from typing import Any
 import run.memory.clock as clock
 import run.memory.rules as rules
 import run.memory.validation as validation
+from run.memory.sqlite_important import mark_important_source
 from run.memory.store import connection, database_path
 from run.memory.sources import (
-    had_history_sources, inherit_source_archives, merge_history_sources, split_source_archives,
+    had_history_sources, inherit_source_archives, split_source_archives,
 )
 from run.memory.generated_skills import transfer_sources
 from run.memory.sqlite_support import (
@@ -54,7 +55,8 @@ class PromotionStoreMixin:
         source_tier = str(row["tier"])
         if str(row["domain"]) == "state":
             raise rules.MemoryError("state 记忆不参与晋升")
-        if source_tier == "permanent" or target_tier not in rules.TIERS:
+        if (source_tier == "permanent" or target_tier not in rules.TIERS or row["paused"]
+                or rules.TIERS.index(target_tier) <= rules.TIERS.index(source_tier)):
             raise rules.MemoryError(f"无效记忆晋升：{source_tier}→{target_tier}")
         target_name = validation.normalize_memory_filename(target_filename or row["filename"])
         target = self._row_by_filename(database, target_name)
@@ -70,45 +72,11 @@ class PromotionStoreMixin:
             require_explicit_type=require_explicit_type,
         )
         if target is not None and int(target["id"]) != int(row["id"]):
-            if str(target["domain"]) != str(row["domain"]):
-                raise rules.MemoryError("不同记忆域不能融合")
-            if merged_content is None or str(target["tier"]) != target_tier:
-                raise rules.MemoryError(f"晋升目标已存在同名记忆：{target_name}")
-            target_meta = self._new_meta(
-                target_tier,
-                current,
-                source_meta=_row_meta(target),
-                content_changed=True,
-            )
-            database.execute(
-                """
-                UPDATE memory_fragments SET content=?, content_hash=?,
-                    weight=0, last_weight_date=NULL, tier_entered_at=?,
-                    expires_at=?, content_updated_at=?, revision=revision+1
-                WHERE id=?
-                """,
-                (
-                    content,
-                    _hash(content),
-                    target_meta["tier_entered_at"],
-                    target_meta["expires_at"],
-                    clock.iso(current),
-                    int(target["id"]),
-                ),
-            )
-            database.execute(
-                "DELETE FROM memory_weight_events WHERE fragment_id=?",
-                (int(target["id"]),),
-            )
-            destination = [(int(target["id"]), target_name, _hash(content))]
-            transfer_sources(database, int(target["id"]), target["content_hash"], destination)
-            transfer_sources(database, int(row["id"]), row["content_hash"], destination)
-            merge_history_sources(database, row["id"], target["id"])
-            database.execute(
-                "DELETE FROM memory_fragments WHERE id=?", (int(row["id"]),)
-            )
-            return
+            raise rules.MemoryError("晋升只允许原行换层，跨层不得融合；请使用关联")
         if target_tier == "permanent":
+            from run.memory.skill_work import enqueue_promoted
+            if row["domain"] == "fact":
+                enqueue_promoted(database, row, clock.iso(current))
             meta = {
                 "tier_entered_at": clock.iso(current),
                 "expires_at": None,
@@ -124,7 +92,7 @@ class PromotionStoreMixin:
             """
             UPDATE memory_fragments SET filename=?, filename_key=?, tier=?,
                 content=?, content_hash=?, weight=0, last_weight_date=NULL,
-                tier_entered_at=?, expires_at=?, content_updated_at=?,
+                tier_entered_at=?, expires_at=?, content_updated_at=?, evidence_at=?, evidence_order=?,
                 revision=revision+1 WHERE id=?
             """,
             (
@@ -138,11 +106,10 @@ class PromotionStoreMixin:
                 clock.iso(current)
                 if merged_content is not None
                 else row["content_updated_at"],
+                clock.iso(current) if merged_content is not None else row["evidence_at"],
+                None if merged_content is not None else row["evidence_order"],
                 int(row["id"]),
             ),
-        )
-        database.execute(
-            "DELETE FROM memory_weight_events WHERE fragment_id=?", (int(row["id"]),)
         )
         transfer_sources(database, int(row["id"]), row["content_hash"],
                          [(int(row["id"]), target_name, _hash(content))])
@@ -183,11 +150,11 @@ class PromotionStoreMixin:
         memory_type: str | None = None,
         require_explicit_type: bool = False,
     ) -> list[str]:
-        """Atomically replace one promoted fragment with several child rows.
+        """Atomically split a fragment in its current tier.
 
         A split is a structural rewrite of the same memory rather than a new
         lifecycle.  Child rows therefore inherit the source expiry and tier
-        entry timestamps, start at weight zero, and receive no weight events.
+        entry timestamps and daily locks. Only the primary child keeps the score.
         Every child is validated before the source row is removed; any later
         SQLite or validation failure rolls the whole write transaction back.
         """
@@ -202,84 +169,119 @@ class PromotionStoreMixin:
             )
             if row is None:
                 raise rules.MemoryError(f"晋升来源不存在：{location.filename}")
-            if str(row["tier"]) == "permanent":
-                raise rules.MemoryError("永久记忆不能继续晋升")
-            if str(row["domain"]) == "state":
-                raise rules.MemoryError("state 记忆不参与晋升")
+            targets = split_row(database, row, target_tier, current, split_into, memory_type=memory_type,
+                                require_explicit_type=require_explicit_type)
+            return [filename for _, filename, _ in targets]
 
-            source_id = int(row["id"])
-            reserved_keys = {
-                str(item["filename_key"])
-                for item in database.execute(
-                    "SELECT filename_key FROM memory_fragments WHERE id!=?",
-                    (source_id,),
-                ).fetchall()
-            }
-            prepared: list[tuple[str, str]] = []
 
-            def unique_name(raw_name: Any) -> str:
-                requested = validation.normalize_memory_filename(raw_name)
-                stem = requested[:-3]
-                candidate = requested
-                index = 2
-                while _filename_key(candidate) in reserved_keys:
-                    suffix = f"-{index}"
-                    candidate = validation.normalize_memory_filename(
-                        f"{stem[: max(1, rules.FILENAME_MAX_CHARS - len(suffix))]}{suffix}"
-                    )
-                    index += 1
-                reserved_keys.add(_filename_key(candidate))
-                return candidate
+def split_row(database, row, target_tier, current, split_into, *, memory_type=None,
+              require_explicit_type=False, rebind_portrait=False):
+    """The caller owns the write transaction and has already resolved the exact source revision."""
+    if row["paused"] or database.execute(
+            "SELECT 1 FROM memory_fact_replacements WHERE older_id=? OR newer_id=?",
+            (row["id"], row["id"])).fetchone():
+        raise rules.MemoryError("暂停或存在替代关系的记忆不能拆分")
+    if str(row["tier"]) == "permanent":
+        raise rules.MemoryError("永久记忆不能继续晋升")
+    if str(row["domain"]) == "state":
+        raise rules.MemoryError("state 记忆不参与晋升")
 
-            for child in split_into:
-                if not isinstance(child, dict):
-                    raise rules.MemoryError("拆分晋升的子碎片必须是对象")
-                filename = unique_name(child.get("filename"))
-                content = validation._normalise_text(child.get("content"))
-                if not content:
-                    raise rules.MemoryError("拆分晋升的子碎片内容不能为空")
-                if validation.contains_sensitive_credential(content):
-                    raise rules.MemoryError("拆分晋升的子碎片包含疑似敏感凭据")
-                content, _ = validation.validate_memory_fragment_size(
-                    content,
-                    child.get("memory_type", memory_type),
-                    operation="拆分晋升的子碎片",
-                    require_explicit_type=require_explicit_type,
-                )
-                prepared.append((filename, content))
+    source_id = int(row["id"])
+    reserved_keys = {
+        str(item["filename_key"])
+        for item in database.execute(
+            "SELECT filename_key FROM memory_fragments WHERE id!=?",
+            (source_id,),
+        ).fetchall()
+    }
+    prepared: list[tuple[str, str]] = []
 
-            # Delete only after every child has passed validation.  The
-            # foreign-key cascade also removes the source's old weight events.
-            archives = split_source_archives(database, source_id)
-            had_sources = had_history_sources(database, source_id)
-            database.execute("DELETE FROM memory_fragments WHERE id=?", (source_id,))
-            targets = []
-            for filename, content in prepared:
-                inserted = database.execute(
-                    """
-                    INSERT INTO memory_fragments(
-                        filename, filename_key, tier, content, content_hash,
-                        weight, created_at, content_updated_at, last_used_at,
-                        last_weight_date, tier_entered_at, expires_at, domain
-                    ) VALUES(?, ?, ?, ?, ?, 0, ?, ?, ?, NULL, ?, ?, ?)
-                    """,
-                    (
-                        filename,
-                        _filename_key(filename),
-                        target_tier,
-                        content,
-                        _hash(content),
-                        row["created_at"],
-                        clock.iso(current),
-                        row["last_used_at"],
-                        row["tier_entered_at"],
-                        row["expires_at"],
-                        row["domain"],
-                    ),
-                )
-                if inserted.lastrowid is None:
-                    raise RuntimeError("Memory promotion insert did not return an identifier")
-                inherit_source_archives(database, inserted.lastrowid, archives, had_sources=had_sources)
-                targets.append((inserted.lastrowid, filename, _hash(content)))
-            transfer_sources(database, source_id, row["content_hash"], targets)
-            return [filename for filename, _content in prepared]
+    def unique_name(raw_name: Any) -> str:
+        requested = validation.normalize_memory_filename(raw_name)
+        stem = requested[:-3]
+        candidate = requested
+        index = 2
+        while _filename_key(candidate) in reserved_keys:
+            suffix = f"-{index}"
+            candidate = validation.normalize_memory_filename(
+                f"{stem[: max(1, rules.FILENAME_MAX_CHARS - len(suffix))]}{suffix}"
+            )
+            index += 1
+        reserved_keys.add(_filename_key(candidate))
+        return candidate
+
+    for child in split_into:
+        if not isinstance(child, dict):
+            raise rules.MemoryError("拆分晋升的子碎片必须是对象")
+        filename = unique_name(child.get("filename"))
+        content = validation._normalise_text(child.get("content"))
+        if not content:
+            raise rules.MemoryError("拆分晋升的子碎片内容不能为空")
+        if validation.contains_sensitive_credential(content):
+            raise rules.MemoryError("拆分晋升的子碎片包含疑似敏感凭据")
+        content, _ = validation.validate_memory_fragment_size(
+            content,
+            child.get("memory_type", memory_type),
+            operation="拆分晋升的子碎片",
+            require_explicit_type=require_explicit_type,
+        )
+        prepared.append((filename, content))
+
+    # Delete only after every child has passed validation.  The
+    # foreign-key cascade also removes the source's old weight events.
+    if target_tier != row["tier"]:
+        raise rules.MemoryError("拆分不能跨层或借机延寿")
+    if database.execute("""SELECT 1 FROM memory_links WHERE origin=? OR target=?
+            UNION ALL SELECT 1 FROM memory_index WHERE fragment_id=? AND pinned""",
+            (source_id,) * 3).fetchone():
+        raise rules.MemoryError("原碎片有手动索引或关联，无法确定归属，请先人工核对后再拆分")
+    days = database.execute("SELECT evidence_date,reason,source,created_at FROM memory_weight_events "
+                            "WHERE fragment_id=?", (source_id,)).fetchall()
+    archives = split_source_archives(database, source_id)
+    had_sources = had_history_sources(database, source_id)
+    from run.memory.scoring import structural_floor
+    floor = structural_floor(database, row)
+    if not rebind_portrait:
+        mark_important_source(database, source_id, "promoted")
+    database.execute("DELETE FROM memory_fragments WHERE id=?", (source_id,))
+    targets = []
+    for index, (filename, content) in enumerate(prepared):
+        inserted = database.execute(
+            """
+            INSERT INTO memory_fragments(
+                filename, filename_key, tier, content, content_hash,
+                weight, created_at, content_updated_at, last_used_at,
+                last_weight_date, tier_entered_at, expires_at, domain
+            ) VALUES(?, ?, ?, ?, ?, 0, ?, ?, ?, NULL, ?, ?, ?)
+            """,
+            (
+                filename,
+                _filename_key(filename),
+                target_tier,
+                content,
+                _hash(content),
+                row["created_at"],
+                clock.iso(current),
+                row["last_used_at"],
+                row["tier_entered_at"],
+                row["expires_at"],
+                row["domain"],
+            ),
+        )
+        if inserted.lastrowid is None:
+            raise RuntimeError("Memory promotion insert did not return an identifier")
+        database.execute("UPDATE memory_fragments SET evidence_at=?,evidence_order=? WHERE id=?",
+                         (*floor, inserted.lastrowid))
+        inherit_source_archives(database, inserted.lastrowid, archives, had_sources=had_sources)
+        if index == 0:
+            database.execute("UPDATE memory_fragments SET weight=?,last_weight_date=? WHERE id=?",
+                             (row["weight"], row["last_weight_date"], inserted.lastrowid))
+        database.executemany("INSERT OR IGNORE INTO memory_weight_events "
+                             "(fragment_id,evidence_date,reason,source,created_at) VALUES(?,?,?,?,?)",
+                             [(inserted.lastrowid, d, r if index == 0 else "inherited", s, t)
+                              for d, r, s, t in days])
+        database.execute("INSERT OR IGNORE INTO memory_consumed SELECT event,?,evidence_day "
+                         "FROM memory_consumed WHERE fragment_id=?", (inserted.lastrowid, source_id))
+        targets.append((inserted.lastrowid, filename, _hash(content)))
+    transfer_sources(database, source_id, row["content_hash"], targets)
+    return targets

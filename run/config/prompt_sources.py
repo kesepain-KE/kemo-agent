@@ -47,6 +47,9 @@ def read_dynamic_tail(
     result: dict[str, Any] = {}
     if plans.text:
         result["task_plan"] = {"text": plans.text, "revisions": plans.revisions}
+    if memory_prompt_injection(config, kind="important"):
+        from run.memory import MemoryStore, memory_tail
+        result.update(memory_tail(MemoryStore(root, user, config), settings.important_memory_max_chars))
     if memory_prompt_injection(config, kind="tiered"):
         if facts := recall_replacements(root, user):
             result["memory_fact_replacements"] = facts

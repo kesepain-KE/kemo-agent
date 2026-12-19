@@ -81,7 +81,7 @@ web_ui:
 
 Web 的“配置”按作用域显示“全局”和“用户”标记。全局自动记忆注入总开关和上下文预算
 在“记忆与上下文”；同页的记忆模式、分类注入开关和各层注入数量保存到当前用户。
-记忆模式可选择继承全局；临时重要记忆失效时不会因开启开关重新获得注入资格。
+记忆模式可选择继承全局；临时重要记忆的来源校验与是否允许带提示注入分别判断。
 Provider 密钥环境变量在“模型与 Provider”，插件操作权限在“权限边界”。
 
 “高级配置”提供其余全局运行参数的编辑入口，包括媒体 asset_id 存活秒数。
@@ -366,8 +366,9 @@ Web 和本机 CLI 主会话的 `attach_media.paths` 与 `multimodal.paths` 可�
 | `extraction_mode` | string | `compression_only` | 记忆提取模式：`disabled` 关闭自动提取；`compression_only` 在会话关闭或 CardStream 压缩成功后登记 RAW seq 范围；`background` 允许 Maintenance 领取 pending RAW；旧 `on_commit` 或未指定模式时的 `auto_extract_on_commit: true` 读取时告警并映射为 `background`，不在请求线程同步提取；Web 不接受写入旧值 |
 | `extraction_input_tokens` | int | `12000` | 后台/手动共用的正文提取预算，512..64000；按同一整合组织用户、引导、最终正文，工具卡片不计入正文；超大正文再分页 |
 | `extraction_max_candidates_per_batch` | int | `60` | 每批实际处理的主题记忆候选，硬上限 80；其余持久待办续处理，满页继续提取未返回主题；不按每句话创建候选 |
-| `important_memory_max_chars` | int | `20000` | 临时重要热画像的 Prompt 注入字符预算。注入时由 `run/config/` 的 Prompt 门面按该值截断 |
-| `important_memory_output_max_chars` | int | `20000` | 临时重要热画像模型输出的防失控硬上限；与注入预算语义独立，超过后拒绝本次更新且不覆盖旧热画像 |
+| `important_memory_max_chars` | int | `24000` | 临时重要热画像的 Prompt 注入字符预算。分段画像按完整段选入，0 表示不注入 |
+| `fragment_maintenance` | str | `auto` | 定时碎片整理。`preview` 仅统计本批重复候选，不改写碎片；`exact` 仅本地合并完全重复的临时碎片；`auto` 另按需调用模型整理同主题碎片、拆分、精简、归档冗余、维护标签与关联。非遗忘，不改变永久授权和晋升规则 |
+| `important_memory_output_max_chars` | int | `24000` | 临时重要热画像模型输出的防失控硬上限；与注入预算语义独立，超过后拒绝本次更新且不覆盖旧热画像 |
 | `history_read_enabled` | bool | `true` | 是否允许智能体使用 `history_search` 工具读取历史对话 |
 
 全局配置示例：
@@ -377,7 +378,7 @@ memory:
   prompt_injection: false
 ```
 
-省略该字段时默认开启。用户通过 `memory.tiered_prompt_injection` 与 `memory.important_prompt_injection` 选择要注入的类型；实际注入要求总开关和对应用户开关同时开启。总开关关闭或两个用户开关都关闭时，固定记忆段只保留“当前记忆没有开启注入，可以通过工具进行记忆检索”，不加载记忆正文；`memory_manage` 仍可按需检索。临时重要热画像即使开关全部开启，也必须保持有效；来源过期、删除、晋升或内容改变导致失效时不注入。配置在下一次 Run 构建提示词时生效，不回改正在执行的请求。
+总开关与对应的用户分类开关同时开启才注入；都关时只提示仍可按授权检索。画像正文与动态失效集合绑定，过期、纠正标出对应段号；暂停、撤权和不明缺失禁止使用旧版。用户 memory.portrait_sources 独立于分层全文注入，缺省为三个临时层，[] 明确不取材；可另选永久层的关系偏好。
 
 #### temporary_injection_limits — 临时记忆注入上限
 
@@ -385,7 +386,7 @@ memory:
 各域内仍按权重降序与文件名排序；永久层排序保持原状。数量和字符预算不因 profile 改变。
 仅限制单次 Prompt 注入，不限制磁盘存储数量。Kemo Graph 外挂不读取或改写这些上限，也不会减少本地记忆注入。
 
-`memory_important_sources` 只记录热画像的来源关系和内容摘要，用于判断热画像是否仍然有效，不会改变普通临时记忆的 Prompt 注入资格。进入热画像的碎片仍按 `temporary_injection_limits` 在原层正常注入、加权、到期和晋升；热画像作为更高优先级的概括层额外强化这些事实，而不是替换权威碎片正文。任一来源正文或层级变化时旧热画像暂停注入，普通临时层始终保持正常注入，直到下次巡检重建热画像。
+画像段绑定来源行和正文摘要，不影响原片的权重和普通注入配额；画像本身不作为前线证据。
 
 | 字段 | 默认值 | 说明 |
 |------|--------|------|
@@ -399,28 +400,25 @@ fact 始终使用下表；companion 的非 fact 规则：
 
 | `memory.domain_rules` 字段 | 默认值 | 语义 |
 |---|---|---|
-| `relation.upgrade_threshold` | `1` | 到期后按不同自然日证实累计权重晋升；创建日为 0，第二个证据日为 1；null 表示不晋升 |
+| `relation.upgrade_threshold` | `1` | 独立本人证据可晋升，最多自动升至半年，之后滚动续期；0/null 不自动晋升 |
 | `state.upgrade_threshold` | `null` | 已停用。state 固定 seven_days，不晋升；旧非空值会告警并忽略，Web 不允许修改 |
-| `state.refresh_expiry_on_update` | `true` | companion 中 state 正文实际变化时，刷新进入时间及到期时间，保留创建时间；false 保持原期限 |
+| `state.refresh_expiry_on_update` | `true` | companion 中 state 有新本人原话且状态实际变化时，刷新进入时间及到期时间，保留创建时间；false 保持原期限 |
 
 阈值校验只接受 null 或非负整数（bool 不算整数），续期字段只接受 bool。
 work 不应用域规则，但仍检查配置拼写和类型。fact 或未知域名不能写进 domain_rules。
-state 正文限 B 类 150 字，同主题 revise；explicit 不会使 state 进入永久层。
+A/B 与 state 正文统一目标 3200 字，硬限 4000 码点。state 同主题 revise，explicit 不是永久授权。
 profile/domains 由宿主传给 self_improve，不放入参与幂等摘要的 source。
 
 | 层级 | `days` | `upgrade_threshold` | `next` | 说明 |
 |------|-------|---------------------|--------|------|
-| `seven_days` | 7 | 3 | `one_month` | 7 天到期，权重 ≥ 3 晋升到月层 |
-| `one_month` | 30 | 10 | `half_year` | 30 天到期，权重 ≥ 10 晋升到半年层 |
-| `half_year` | 180 | 60 | null | 180 天到期，权重 ≥ 60 晋升到永久记忆 |
+| `seven_days` | 7 | 3 | `one_month` | 基准 7 天，权重 ≥ 3 晋升到月层 |
+| `one_month` | 30 | 10 | `half_year` | 基准 30 天，权重 ≥ 10 晋升到半年层 |
+| `half_year` | 180 | 60 | null | 基准 180 天，权重 ≥ 60 晋升到永久记忆 |
 
 权重规则：
-- 仅在保存、手动压缩、Token 超限压缩等历史整理管线中，被 `self_improve` 依据用户原文或具同轮明确用户背书的助手正文命中时可加权；助手只 reinforce 已检索的既有事实，不改正文
-- Prompt 注入、用户查看和工具检索不加权；后台整理临时三层时不得读取 `important`
-- 同一记忆每天合计最多 `+1`（每日锁）
-- 晋升后新层级权重从 0 重新累计
-- 到期未达阈值的先写入 `improve/expired_memory/` Markdown 归档，成功后移出活跃库，失败不删，不降级保留
-- 永久记忆没有索引、权重或到期时间
+- 只认宿主核实的本人证据。创建 W0，当日另一份独立确认可 +1；每片每上海自然日最多 +1。查看、编辑、工具、画像、摘要和助手复述不加权。
+- 正阈值 P 下未达标：最后有效日 E=max(E,证据日+P)。达标立即晋升，W 归零并保留当日日锁。过期先退出正常检索，后台核对在途证据和补偿归档。
+- 永久记忆有索引和来源，不累计权重、没有到期时间。详见 run/memory/lifecycle.md。
 
 ---
 
@@ -532,6 +530,7 @@ Web、`task_time` 与 `time_plan` 采用同一策略；编辑时未提交的字�
 |------|------|--------|------|
 | `max_concurrent_chats` | int | `3` | 单用户最大并发聊天数。空闲闸门会自动采用新保存的 Web 限制 |
 | `max_pending_chats` | int | `5` | 单用户聊天等待队列上限。队列满或等待超时返回 HTTP 503 |
+| `sensitive_input_check` | bool | `false` | 仅全局。开启后仅在 Web 用户提交消息、引导或自定义决策回复时检查疑似凭据，不检查智能体执行内容。保存后立即生效。 |
 | `pending_chat_timeout` | float | `30.0` | 排队等待超时秒数 |
 | `sse_heartbeat_seconds` | float | `15.0` | 已建立的 `/api/chat` SSE 流在业务事件静默时发送注释心跳；全局与用户配置均支持。有效值钳制到 1～30 秒，布尔值、非数字、非有限值回退 15 秒 |
 
@@ -553,7 +552,7 @@ Web、`task_time` 与 `time_plan` 采用同一策略；编辑时未提交的字�
 | `output_reserve` | int | `10000` | 上下文计算的输出余量；与模型请求的生成上限分开，只有实际生成上限更小时才减少预留 |
 | `compression_timeout_seconds` | number | `1800` | 一次完整 CardStream 压缩的总时长上限（秒），所有片段与重试共享，不逐请求重置 |
 | `important_memory_review_hours` | int | `3` | 宿主级临时重要记忆巡检间隔（小时）。Cron 据此创建唯一系统 recurring 任务，到期后按用户分别执行；不支持用户级时间表 |
-| `daily_memory_review_time` | str | `"02:00"` | 宿主级每日记忆整理时点（北京时间 HH:MM，多项用逗号分隔，如 `"02:00, 14:30, 21:00"`）。Cron 去重、排序，在同一系统 daily 任务内按用户扫描；不支持用户级时间表 |
+| `daily_memory_review_time` | str | 源码 07:30 至 23:30 每两小时；缺省回退 `"02:00"` | 宿主级每日记忆整理时点（北京时间 HH:MM，多项用逗号分隔，如 `"02:00, 14:30, 21:00"`）。Cron 去重、排序，在同一系统 daily 任务内按用户扫描；不支持用户级时间表 |
 
 CardStream 将所有历史事件保存在 `users/<user>/history/cards.sqlite3`。RAW 在追加后不可变；VIEW 可写入续跑检查点。每次主 Provider 请求前统一计算固定 Prompt、有效历史、动态尾部和工具 Schema；自动压缩与手动压缩共用请求屏障。摘要失败或提交冲突时保留原 VIEW。旧轮数/window 配置已退出运行时，不应重新添加。
 
@@ -876,20 +875,21 @@ memory:
   important_prompt_injection: true
 ```
 
-仍需全局 `memory.prompt_injection: true`。两个用户开关都关闭时不自动注入任何记忆；全局总开关关闭时，即使两个用户开关均开启，也不自动注入。临时重要记忆失效时不注入，不自动恢复失效状态。
+仍需全局 `memory.prompt_injection: true`。两个用户开关都关闭时不自动注入任何记忆；全局总开关关闭时，即使两个用户开关均开启，也不自动注入。带时效提醒的画像仍受这两级开关和字符预算约束。
 
 | 字段 | 类型 | 全局默认值 | 说明 |
 |------|------|-----------|------|
 | `tiered_prompt_injection` | bool | `true`（用户默认值） | 控制永久记忆及周、月、半年记忆注入，还需全局总开关开启 |
-| `important_prompt_injection` | bool | `true`（用户默认值） | 独立控制临时重要热画像注入，还需全局总开关开启且热画像有效 |
+| `important_prompt_injection` | bool | `true`（用户默认值） | 独立控制临时重要热画像注入，还需全局总开关开启且有可用画像 |
+| `portrait_sources` | string[] | 三个临时层 | 用户取材范围，永久层仅关系偏好，不控制全文注入 |
 | `profile` | string | `companion` | 默认个人模式开放 fact/relation/state；选择 work 时仅保留 fact |
 | `domain_rules` | object | relation 阈值1；state 不晋升、正文更新续期 | 字段校验和生命周期边界见全局 memory 节 |
 | `extraction_mode` | string | `compression_only` | `disabled` 关闭自动提取；`compression_only` 在会话关闭或 CardStream 压缩成功后登记 RAW seq；`background` 允许 Maintenance 领取 pending RAW |
 | `extraction_input_tokens` | int | 12000 | 后台/手动共用正文 token 预算，512..64000；同一整合不按工具卡片数拆批，超大正文无损分页 |
 | `extraction_max_candidates_per_batch` | int | 60 | 每批实际入库主题候选上限，硬上限 80；超限排队不丢弃，全部完成才推进源游标 |
 | `temporary_injection_limits` | object | 100/200/300 | 三层临时记忆注入数量上限：`half_year`、`one_month`、`seven_days`。Kemo Graph 外挂不读取或改写这些上限，也不会减少本地记忆注入 |
-| `important_memory_max_chars` | int | 20000 | 临时重要热画像的 Prompt 注入字符预算；注入时按该值截断 |
-| `important_memory_output_max_chars` | int | 20000 | 临时重要热画像输出防失控硬上限；与注入预算语义独立，超过后拒绝且不覆盖旧热画像 |
+| `important_memory_max_chars` | int | 24000 | 临时重要热画像的 Prompt 注入字符预算；注入时按完整段选择 |
+| `important_memory_output_max_chars` | int | 24000 | 临时重要热画像输出防失控硬上限；与注入预算语义独立，超过后拒绝且不覆盖旧热画像 |
 | `history_read_enabled` | bool | true | 是否允许智能体使用 `history_search` 工具 |
 
 ---

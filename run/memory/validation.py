@@ -23,12 +23,30 @@ _WINDOWS_RESERVED = {
 }
 
 
+# Keep existing exception contracts for direct callers. Isolated tools transport
+# the category, not the Python class or a possibly localized message.
+class MemoryInputError(ValueError):
+    category = "validation_error"
+
+
+class FragmentValidationError(MemoryError):
+    category = "validation_error"
+
+
+class MemoryNotFound(FileNotFoundError):
+    category = "precondition_failed"
+
+
+class MemoryNameConflict(FileExistsError):
+    category = "precondition_failed"
+
+
 def _normalise_text(value: Any) -> str:
-    return unicodedata.normalize("NFKC", str(value or "")).strip()
+    return str(value or "").replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
 def _key(value: Any) -> str:
-    return re.sub(r"[^a-z0-9一-鿿]+", "", _normalise_text(value).casefold())
+    return re.sub(r"[^a-z0-9一-鿿]+", "", unicodedata.normalize("NFKC", _normalise_text(value)).casefold())
 
 
 def contains_sensitive_credential(text: str) -> bool:
@@ -51,7 +69,7 @@ def normalize_memory_type(value: Any) -> str | None:
     }
     memory_type = aliases.get(normalized)
     if memory_type is None:
-        raise MemoryError("memory_type 只允许 A 或 B")
+        raise FragmentValidationError("memory_type 只允许 A 或 B")
     return memory_type
 
 
@@ -62,29 +80,21 @@ def validate_memory_fragment_size(
     operation: str = "记忆晋升",
     require_explicit_type: bool = False,
 ) -> tuple[str, str | None]:
-    """Check the runtime ceiling; strict callers require an explicit A above the B limit."""
+    """Normalize line endings and enforce the same code-point limit across granularities."""
 
     normalized_content = _normalise_text(content)
     if not normalized_content:
-        raise MemoryError(f"{operation}内容不能为空")
+        raise FragmentValidationError(f"{operation}内容不能为空")
     normalized_type = normalize_memory_type(memory_type)
     if normalized_type is None:
-        if (
-            require_explicit_type
-            and len(normalized_content) > MEMORY_FRAGMENT_TYPE_LIMITS["B"]
-        ):
-            raise MemoryError(
-                f"{operation}内容超过 {MEMORY_FRAGMENT_TYPE_LIMITS['B']} 字，"
-                "必须声明 memory_type=A 或先拆分"
-            )
         if len(normalized_content) > MEMORY_FRAGMENT_TYPE_LIMITS["A"]:
-            raise MemoryError(
+            raise FragmentValidationError(
                 f"{operation}内容超过 {MEMORY_FRAGMENT_TYPE_LIMITS['A']} 字，必须先拆分"
             )
         return normalized_content, None
     limit = MEMORY_FRAGMENT_TYPE_LIMITS[normalized_type]
     if len(normalized_content) > limit:
-        raise MemoryError(
+        raise FragmentValidationError(
             f"{operation}的 {normalized_type} 类内容超过 {limit} 字，必须先拆分"
         )
     return normalized_content, normalized_type
@@ -110,7 +120,7 @@ def normalize_memory_filename(value: Any) -> str:
     title = _INVALID_FILENAME_RE.sub("", title)
     title = " ".join(title.split()).strip(" .")[:FILENAME_MAX_CHARS].strip(" .")
     if not title:
-        raise MemoryError("记忆文件名不能为空")
+        raise FragmentValidationError("记忆文件名不能为空")
     if title.casefold() in _WINDOWS_RESERVED:
         title = f"_{title}"[:FILENAME_MAX_CHARS]
     return f"{title}.md"

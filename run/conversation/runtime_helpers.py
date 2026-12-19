@@ -25,6 +25,7 @@ from provider.retry import RetryCancelled
 from provider.schema import ProviderError
 from run.retry import HOST_CONTROL_EXCEPTIONS, view_from_exception
 from run.tools import STOP_CLEANUP_SECONDS
+from run.conversation.guidance import drain
 from run.conversation.guidance_runtime import guidance_failure_details
 
 if TYPE_CHECKING:
@@ -71,8 +72,7 @@ def record_tool_result(
             live_signatures.pop(signature, None)
         if status not in synthetic_statuses and not capacity_limited:
             identical.record(event.tool_name, arguments)
-            if not (event.tool_name == "todo" and error.get("category") == "todo_precondition"):
-                failures.record_result(event.tool_name, payload, oversized=result_too_large)
+            failures.record_result(event.tool_name, payload, oversized=result_too_large)
             seen.remember(
                 event.tool_name, arguments, payload, iteration,
                 retain_failure_for_retry=(status == "failed"),
@@ -156,19 +156,6 @@ def positive(config: dict, name: str, default: int) -> int:
     if type(value) is not int or value < 1:
         raise EngineError(f"{name} 必须是正整数")
     return value
-
-
-def drain(channel, *, closing=False) -> list:
-    method = getattr(channel, "drain_or_close" if closing else "drain", None)
-    if callable(method):
-        return cast(list, method())
-    values = []
-    while channel is not None:
-        try:
-            values.append(channel.get_nowait())
-        except queue.Empty:
-            break
-    return values
 
 
 def close_mailbox(channel) -> list:

@@ -40,8 +40,9 @@ def row_meta(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def entry_from_row(row: sqlite3.Row) -> dict[str, Any]:
+def entry_from_row(row: sqlite3.Row, *, snapshot: bool = False) -> dict[str, Any]:
     return {
+        **({"id": f"f{row['id']}", "revision": row["revision"]} if snapshot else {}),
         "filename": str(row["filename"]),
         "content": str(row["content"]),
         "tier": str(row["tier"]),

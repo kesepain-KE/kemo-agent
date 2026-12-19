@@ -15,6 +15,7 @@ import threading
 from typing import Iterator
 
 from run.config import user_dir
+from run.memory import protection
 from run.infra import (
     SchemaMigrationError, backup_database, enable_wal, execute_schema, load_simple,
     schema_migration, schema_needs_repair,
@@ -22,7 +23,7 @@ from run.infra import (
 
 
 MEMORY_DB_FILENAME = "memory.sqlite3"
-MEMORY_DB_SCHEMA_VERSION = 5
+MEMORY_DB_SCHEMA_VERSION = 6
 _READY_DATABASES: set[str] = set()
 _READY_DATABASES_LOCK = threading.Lock()
 
@@ -55,6 +56,14 @@ def _base_schema_requirements() -> dict[str, tuple[str, ...]]:
 
 def _ensure_schema(database: sqlite3.Connection) -> None:
     required = {**_base_schema_requirements(),
+                "memory_fragments": ("domain", "paused", "evidence_at", "evidence_order"),
+                "memory_retired": ("token",),
+                "memory_consumed": ("event", "fragment_id"),
+                "memory_index": ("fragment_id", "tags", "priority", "trust", "semantic_hash", "pinned"),
+                "memory_links": ("origin", "target", "kind"),
+                "memory_auto_links": ("origin", "target", "kind"),
+                "memory_maintenance": ("fragment_id", "signature"),
+                "memory_portrait": ("revision", "body", "segments"),
                 "memory_source_state": ("fragment_id",),
                 "memory_source_archives": ("fragment_id", "generation", "unassigned"),
                 "memory_source_cards": ("fragment_id", "card_id", "seq", "raw_level"),
@@ -134,6 +143,38 @@ def _initialize_schema(database: sqlite3.Connection) -> None:
                 ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS memory_retired (
+            token TEXT PRIMARY KEY, retired_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS memory_consumed (
+            event TEXT NOT NULL, fragment_id INTEGER NOT NULL, evidence_day TEXT NOT NULL,
+            PRIMARY KEY (event, fragment_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_consumed_fragment ON memory_consumed(fragment_id);
+        CREATE TABLE IF NOT EXISTS memory_index (
+            fragment_id INTEGER PRIMARY KEY REFERENCES memory_fragments(id) ON DELETE CASCADE,
+            tags TEXT NOT NULL DEFAULT '[]', priority TEXT NOT NULL DEFAULT 'medium',
+            trust TEXT NOT NULL DEFAULT 'unknown', semantic_hash TEXT NOT NULL,
+            pinned INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS memory_links (
+            origin INTEGER NOT NULL REFERENCES memory_fragments(id) ON DELETE CASCADE,
+            target INTEGER NOT NULL REFERENCES memory_fragments(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL, PRIMARY KEY(origin,target,kind), CHECK(origin!=target)
+        );
+        CREATE TABLE IF NOT EXISTS memory_auto_links (
+            origin INTEGER NOT NULL, target INTEGER NOT NULL, kind TEXT NOT NULL,
+            PRIMARY KEY(origin,target,kind),
+            FOREIGN KEY(origin,target,kind) REFERENCES memory_links(origin,target,kind) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS memory_maintenance (
+            fragment_id INTEGER PRIMARY KEY REFERENCES memory_fragments(id) ON DELETE CASCADE,
+            signature TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS memory_portrait (
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision TEXT NOT NULL,
+            body TEXT NOT NULL, segments TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS memory_operations (
             operation_id TEXT PRIMARY KEY,
             completed_at TEXT NOT NULL,
@@ -233,6 +274,12 @@ def _initialize_schema(database: sqlite3.Connection) -> None:
     # The migration guard already serializes introspection and ALTER across processes.
     fragment_columns = {str(r["name"]) for r in database.execute(
         "PRAGMA table_info(memory_fragments)").fetchall()}
+    if "evidence_at" not in fragment_columns:
+        database.execute("ALTER TABLE memory_fragments ADD COLUMN evidence_at TEXT")
+    if "evidence_order" not in fragment_columns:
+        database.execute("ALTER TABLE memory_fragments ADD COLUMN evidence_order TEXT")
+    if "paused" not in fragment_columns:
+        database.execute("ALTER TABLE memory_fragments ADD COLUMN paused INTEGER NOT NULL DEFAULT 0")
     if "domain" not in fragment_columns:
         database.execute(
             "ALTER TABLE memory_fragments ADD COLUMN domain TEXT NOT NULL DEFAULT 'fact' "
@@ -259,6 +306,14 @@ def _ensure_database(path: Path) -> None:
         if key in _READY_DATABASES and path.is_file():
             return
         _READY_DATABASES.discard(key)
+        # A restored or missing database must be checked before SQLite can create
+        # a file, migrate a schema or generate a migration backup.
+        with protection.publication(path):
+            if path.is_file():
+                with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as existing:
+                    protection.check_anchor(existing, path)
+            else:
+                protection.require_absent_marker(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         database = sqlite3.connect(path, timeout=5.0)
         try:
@@ -285,11 +340,21 @@ def connection(
         _configure(database)
         if write:
             database.execute("BEGIN IMMEDIATE")
+            protection.check_anchor(database, path)
         else:
             database.execute("PRAGMA query_only=ON")
+            with protection.publication(path):
+                database.execute("BEGIN")
+                protection.check_anchor(database, path)
+        initial_epoch = protection.epoch(database) if write else None
         yield database
         if write:
-            database.commit()
+            if initial_epoch != protection.epoch(database):
+                with protection.publication(path):
+                    protection.advance(database, path)
+                    database.commit()
+            else:
+                database.commit()
     except BaseException:
         if write:
             database.rollback()
@@ -306,17 +371,21 @@ def inspect_database(root: Path, user: str, *, strict_path: bool = False) -> Ite
         try:
             mode = path.lstat().st_mode
         except FileNotFoundError:
+            protection.require_absent_marker(path)
             yield None
             return
         if not (S_ISREG(mode) or S_ISREG(path.stat().st_mode)):
             raise OSError("记忆库路径不是普通文件")
     elif not path.is_file():
+        protection.require_absent_marker(path)
         yield None
         return
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA query_only=ON")
-        db.execute("BEGIN")
+        with protection.publication(path):
+            db.execute("BEGIN")
+            protection.check_anchor(db, path)
         yield db
 
 
@@ -348,6 +417,8 @@ def prepare_memory_v4(path: Path) -> Path:
         with db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT value FROM memory_meta WHERE key='schema_version'").fetchone()
+            if row is not None and row[0] == "6":
+                raise SchemaMigrationError("v6 含撤回和消费约束，禁止降级到不支持这些约束的 v4")
             if row is None or row[0] != "5" or schema_needs_repair(db, _base_schema_requirements()):
                 raise SchemaMigrationError("只有基础结构完整的 v5 记忆库可以准备回退到 v4")
             stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")

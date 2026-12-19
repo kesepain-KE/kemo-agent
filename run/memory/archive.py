@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import uuid
 
+from run.memory.sqlite_important import mark_important_source
 from run.memory.store import connection
 from run.memory.work import WorkLedger, digest
 
@@ -18,7 +19,7 @@ def _safe_path(root: Path, target: Path) -> None:
 
 def _publish(path: Path, body: str) -> None:
     """Hard-link a complete fsynced temporary file, without overwriting a peer."""
-    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    temporary = path.with_name(f".{uuid.uuid4().hex}.tmp")
     try:
         with temporary.open("x", encoding="utf-8", newline="\n") as stream:
             stream.write(body)
@@ -36,7 +37,9 @@ def _publish(path: Path, body: str) -> None:
 def publish_duplicate(root, user, payload: dict) -> None:
     fragment = payload["fragment"]
     stamp = payload["archived_at"]
-    directory = root / "users" / user / "improve" / "expired_memory" / "duplicates"
+    action = payload.get("action", "duplicate")
+    folder = "duplicates" if action == "duplicate" else "maintenance"
+    directory = root / "users" / user / "improve" / "expired_memory" / folder
     path = directory / stamp[:7] / f"{fragment['id']}-{payload['archive_key'].split(':', 1)[1][:20]}.md"
     try:
         _safe_path(root, path)
@@ -46,6 +49,8 @@ def publish_duplicate(root, user, payload: dict) -> None:
     metadata = {key: fragment[key] for key in
                 ("filename", "tier", "domain", "weight", "created_at", "expires_at", "content_hash")}
     metadata.update(archived_at=stamp, archive_id=payload["archive_key"], merged_into=payload["keep_ref"])
+    if action != "duplicate":
+        metadata.update(action=action, target_ids=payload["target_ids"])
     body = "---\n" + "\n".join(f"{key}: {json.dumps(value, ensure_ascii=False)}"
                              for key, value in metadata.items()) + "\n---\n\n" + fragment["content"] + "\n"
     _publish(path, body)
@@ -60,10 +65,10 @@ def archive_expired(store, tier: str, filename: str, current) -> dict:
             if row is None:
                 return {"archived": False, "reason": "missing"}
             snapshot = dict(row)
-        if tier == "permanent" or not snapshot["expires_at"] or snapshot["expires_at"] > iso(current):
+        if snapshot["paused"] or tier == "permanent" or not snapshot["expires_at"] or snapshot["expires_at"] > iso(current):
             return {"archived": False, "reason": "not_expired"}
         threshold = memory_upgrade_threshold(store.config, tier, snapshot["domain"])
-        if threshold is not None and snapshot["weight"] >= threshold:
+        if threshold and snapshot["weight"] >= threshold:
             return {"archived": False, "reason": "promotion_due"}
         if contains_sensitive_credential(snapshot["content"]) or contains_sensitive_credential(filename):
             raise ValueError("过期记忆包含疑似敏感凭据，归档和删除均已阻止")
@@ -78,6 +83,8 @@ def archive_expired(store, tier: str, filename: str, current) -> dict:
             f"{stamp[:19].replace('-', '').replace(':', '').replace('T', '-')}"
             f"-{tier}-{Path(filename).stem}-{key[-12:]}.md")
         directory = store.root / "users" / store.user / "improve" / "expired_memory"
+        if len(str(directory / default_relative).encode("utf-16-le")) // 2 >= 250:
+            default_relative = Path(stamp[:7]) / f"{snapshot['id']}-{key[-20:]}.md"
         relative = Path(payload.get("archive_relative") or default_relative)
         path = directory / relative
         _safe_path(store.root, path)
@@ -106,9 +113,12 @@ def archive_expired(store, tier: str, filename: str, current) -> dict:
             with connection(store.root, store.user, write=True) as db:
                 # Concurrent edits/promotions must not be erased after writing a snapshot.
                 removed = db.execute(
-                    """DELETE FROM memory_fragments
+                    """SELECT 1 FROM memory_fragments
                        WHERE id=? AND revision=? AND content_hash=? AND tier=?""",
-                    (snapshot["id"], snapshot["revision"], snapshot["content_hash"], tier)).rowcount
+                    (snapshot["id"], snapshot["revision"], snapshot["content_hash"], tier)).fetchone()
+                if removed:
+                    mark_important_source(db, snapshot["id"], "archived")
+                    db.execute("DELETE FROM memory_fragments WHERE id=?", (snapshot["id"],))
                 db.execute(
                     """UPDATE memory_work_items SET status='completed', updated_at=?, last_error=NULL
                        WHERE work_key=?""", (iso(current), key))

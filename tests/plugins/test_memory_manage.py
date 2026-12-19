@@ -44,6 +44,11 @@ class MemoryManageTests(unittest.TestCase):
                 "utf-8",
             )
 
+    def bind_profile(self) -> None:
+        store = MemoryStore(self.root, "alice", self.config)
+        store.create_fragment("seven_days", "画像依据", "用户偏好简洁回复。")
+        store.set_important_view_sources(["画像依据.md"])
+
     def test_temporary_crud_keeps_index_in_sync(self) -> None:
         added = add_fragment(
             self.root,
@@ -152,6 +157,7 @@ class MemoryManageTests(unittest.TestCase):
             "ignored",
             "# Hot profile\n\n- Alice",
         )
+        self.bind_profile()
         important = get_fragment(
             self.root,
             "alice",
@@ -247,6 +253,7 @@ class MemoryManageTests(unittest.TestCase):
         important = self.root / "users" / "alice" / "memory_temporary_important.md"
         important.write_text("# 临时重要记忆\n\n- 用户偏好简洁回复。", "utf-8")
 
+        self.bind_profile()
         for trigger in ("context_compression", "memory_promotion"):
             with self.subTest(trigger=trigger):
                 with self.assertRaisesRegex(PermissionError, "禁止读取 important"):
@@ -293,7 +300,7 @@ class MemoryManageTests(unittest.TestCase):
             "用户明确偏好只读查看。",
         )
         filename = added["filename"]
-        context = {"root": str(self.root), "user": "alice", "caller": "main_agent"}
+        context = {"root": str(self.root), "user": "alice", "caller": "main_agent", "memory_intent_current": True}
 
         get_fragment(self.root, "alice", self.config, "seven_days", filename)
         run_memory_manage(
@@ -310,9 +317,9 @@ class MemoryManageTests(unittest.TestCase):
         self.assertIsNone(require_present(metadata)["last_weight_date"])
 
     def test_manual_writes_enforce_fragment_granularity_and_important_is_read_only(self) -> None:
-        context = {"root": str(self.root), "user": "alice", "caller": "main_agent"}
-        oversized_fact = "字" * 601
-        with self.assertRaisesRegex(RuntimeMemoryError, "memory_type=A"):
+        context = {"root": str(self.root), "user": "alice", "caller": "main_agent", "memory_intent_current": True}
+        oversized_fact = "字" * 4001
+        with self.assertRaisesRegex(RuntimeMemoryError, "超过 4000 字"):
             run_memory_manage(
                 "add",
                 "seven_days",
@@ -320,7 +327,7 @@ class MemoryManageTests(unittest.TestCase):
                 content=oversized_fact,
                 context=context,
             )
-        with self.assertRaisesRegex(RuntimeMemoryError, "B 类内容超过 600 字"):
+        with self.assertRaisesRegex(RuntimeMemoryError, "B 类内容超过 4000 字"):
             run_memory_manage(
                 "add",
                 "seven_days",
@@ -334,7 +341,7 @@ class MemoryManageTests(unittest.TestCase):
             "add",
             "seven_days",
             filename="profile-cluster",
-            content=oversized_fact,
+            content=oversized_fact[:3998],
             memory_type="A",
             context=context,
         )
@@ -343,7 +350,7 @@ class MemoryManageTests(unittest.TestCase):
             "edit",
             "seven_days",
             filename=created["filename"],
-            content=oversized_fact + "更新",
+            content=oversized_fact[:3998] + "更新",
             memory_type="A",
             context=context,
         )
@@ -361,8 +368,8 @@ class MemoryManageTests(unittest.TestCase):
                     run_memory_manage(action, "important", **arguments)
 
     def test_manual_writes_accept_doubled_limits_and_preserve_content_on_overflow(self) -> None:
-        context = {"root": str(self.root), "user": "alice", "caller": "main_agent"}
-        for memory_type, limit in (("A", 4000), ("B", 600)):
+        context = {"root": str(self.root), "user": "alice", "caller": "main_agent", "memory_intent_current": True}
+        for memory_type, limit in (("A", 4000), ("B", 4000)):
             with self.subTest(memory_type=memory_type):
                 created = run_memory_manage(
                     "add", "seven_days", filename=f"boundary-{memory_type}",
@@ -490,7 +497,7 @@ class MemoryManageTests(unittest.TestCase):
         )
         self.assertEqual(
             set(compact_permanent["entries"][0]),
-            {"memory_ref", "filename", "weight"},
+            {"memory_ref", "filename", "weight", "id", "revision"},
         )
         permanent_get = get_fragment(
             self.root,
@@ -532,7 +539,7 @@ class MemoryManageTests(unittest.TestCase):
         self.assertTrue(first["compact"])
         self.assertEqual(
             set(first["entries"][0]),
-            {"memory_ref", "filename", "weight"},
+            {"memory_ref", "filename", "weight", "id", "revision"},
         )
         self.assertFalse(first["include_content"])
 
@@ -633,6 +640,7 @@ class MemoryManageTests(unittest.TestCase):
             "ignored",
             "# 临时重要记忆\n\n- Batch view body",
         )
+        self.bind_profile()
         important_page = list_entries(
             self.root,
             "alice",
@@ -760,7 +768,11 @@ class MemoryManageTests(unittest.TestCase):
     def test_single_and_batch_search_share_snippet_budget(self) -> None:
         args = (self.root, "alice", self.config, "seven_days")
         body = "前" * 3200 + "needle" + "后" * 3200
-        add_fragment(*args, "long-document", body)
+        # A legacy oversized row may be read, but a new write must not create it.
+        from run.memory.store import connection
+        add_fragment(*args, "long-document", "needle")
+        with connection(self.root, "alice", write=True) as db:
+            db.execute("UPDATE memory_fragments SET content=? WHERE filename='long-document.md'", (body,))
         for size, expected in ((240, 240), (6000, 6000), (6001, 6000)):
             with self.subTest(size=size):
                 single = search_by_content(*args, "needle", context_chars=size)
@@ -946,7 +958,7 @@ class MemoryManageTests(unittest.TestCase):
             require_present(MemoryStore(self.root, "alice", self.config).get_entry(
                 "seven_days", related
             ))["weight"],
-            1,
+            0,
         )
 
     def test_title_search_ranks_exact_before_fuzzy_and_rejects_one_bigram(self) -> None:
@@ -1088,8 +1100,14 @@ class MemoryManageTests(unittest.TestCase):
 
     def test_manifest_exposes_batch_search_and_bounded_parameters(self) -> None:
         tool = discover_tools(PROJECT_ROOT, "kesepain").get("memory_manage")
-        self.assertEqual(tool.version, "1.9.0")
+        self.assertEqual(tool.version, "1.12.0")
         schema = tool.input_schema
+        change = schema["properties"]["changes"]["items"]["properties"]
+        self.assertEqual(set(change["op"]["enum"]), {
+            "repair", "merge", "archive", "compact", "split", "classify", "link", "unlink",
+        })
+        self.assertIn("new_filename", change)
+        self.assertNotIn("content", change)
         self.assertEqual(
             set(schema["properties"]["action"]["enum"]),
             {
@@ -1097,15 +1115,18 @@ class MemoryManageTests(unittest.TestCase):
                 "get",
                 "search_by_title",
                 "search_by_content",
-                "search_many",
+                "search_many", "query", "neighbors",
                 "sources",
                 "add",
                 "edit",
                 "delete",
+                "forget",
+                "maintain",
             },
         )
         for field in (
             "queries",
+            "changes",
             "memory_ref",
             "archive_id",
             "limit",

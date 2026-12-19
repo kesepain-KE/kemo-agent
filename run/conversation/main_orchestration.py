@@ -23,6 +23,7 @@ from provider.protocol.models import (
 )
 from provider.protocol.errors import CapabilityError
 from provider.retry import RetryCancelled
+from provider.tool_arguments import is_subagent_status
 from provider.token_usage import reported_token_fields
 from run.agents import TaskCoordinator, delivery
 from run.cards import CardCapacityError, CardConflictError, IntegrationStore, estimate_request_tokens, load_native_checkpoint
@@ -30,6 +31,7 @@ from run.config import (
     DEFAULT_AGENT_TIMEOUT_SECONDS,
     DEFAULT_COMPRESSION_TIMEOUT_SECONDS,
     build_prompt_bundle,
+    memory_prompt_injection,
     read_dynamic_tail,
     refresh_memory_prompt_bundle,
     task_plan_auto_accept_on_timeout,
@@ -37,7 +39,9 @@ from run.config import (
 from run.context import auto_threshold_bounds, decision_observation, decide_threshold, task_state
 from run.extensions import MediaInputHost, model_output_token_limit
 from run.infra import EngineError, new_usage_total, record_provider_request, usage_from_dict
-from run.memory import MemoryStore, memory_extraction_mode
+from run.memory import (
+    MEMORY_WRITE_ACTIONS, MemoryStore, memory_extraction_mode, memory_snapshots,
+)
 from run.tasks import (
     PlanStore, delivered_time_plan_writes, detect_task_plan_creation_boundary,
     task_plan_creation_batch, time_plan_writes,
@@ -56,18 +60,18 @@ from run.tools import (
     validate_tool_call_batch,
 )
 from run.conversation.batch_policy import batch_admission
-from run.conversation.guidance import GuidanceInput, GuidanceMailbox, next_order, normalize_guidance
+from run.conversation.guidance import GuidanceInput, GuidanceMailbox, QueuedGuidance, next_order, normalize_guidance
 from run.conversation.guidance_runtime import (
     InterruptGuidance, advance_queued_guidance, guidance_failure_details, prepare_guidance,
 )
-from run.conversation.provider_exchange import AcceptedResponse, ProviderResponseError, exchange
+from run.conversation.provider_exchange import AcceptedResponse, ProviderResponseError, StaleMemorySnapshot, exchange
 from run.conversation.provider_events import is_context_length_exceeded
 from run.conversation.request_input import content_display
 from run.conversation.request_diagnostics import provider_request_diagnostic, build_conversation_request
 from run.conversation.session_setup import prepare_session_runtime, restore_context_policy
+from run.conversation.todo import TodoRequest
 from run.conversation.runtime_helpers import (
     close_mailbox as _close,
-    drain as _drain,
     native_tools as _native_tools,
     positive as _positive,
     response_payloads,
@@ -159,13 +163,13 @@ def _init_native_fidelity(integration, runtime, *, enabled, resume_id, compress_
     return NativeFidelity.restore(integration) if resume_id else NativeFidelity(integration.id)
 
 
-def _acknowledge_model_response(integration, fidelity, response, accepted_seq, continuation_required):
+def _acknowledge_model_response(integration, fidelity, response, snapshot, continuation_required):
     if fidelity is not None:
         fidelity.accept_and_checkpoint(
-            integration, response, accepted_seq=accepted_seq, continuation_required=continuation_required,
+            integration, response, snapshot=snapshot, continuation_required=continuation_required,
         )
     else:
-        integration.request_finished(accepted_seq=accepted_seq, continuation_required=continuation_required)
+        integration.request_finished(accepted_seq=snapshot.history.last_seq, continuation_required=continuation_required)
 
 
 def _cancel_open_run(integration, tool_runtime, coordinator, cancel_event, *, request_inflight, final_payload, started):
@@ -212,6 +216,7 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
 class _Turn:
     plan_waiting: bool
     dependencies_pending: bool
+    children_pending: bool = False
 
 
 class _Conversation:
@@ -307,10 +312,13 @@ class _Conversation:
         self.seen, self.live_signatures, self.async_execution_ids, prior = restore_execution_facts(
             self.store, self.integration, self.resume_id, self.identical)
         self.memory = MemoryStore(self.root, self.user, self.config)
+        inject_memory = (memory_prompt_injection(self.config, kind="important")
+                         or memory_prompt_injection(self.config, kind="tiered"))
+        initial_revision = self.memory.prompt_revision() if inject_memory else None
         self.bundle = build_prompt_bundle(self.root, self.user, self.config, plugin_manifests=self.registry.plugin_manifests,
                                      memory_store=self.memory, source=self.source, session_id=self.session_id)
-        self.memory_revision = (self.memory.prompt_revision()
-                           if self.bundle.diagnostics["memory_prompt_injection"] else None)
+        self.memory_revision = initial_revision
+        self.memory_replans = 0
         self.request["_cardstream_integration_id"] = self.integration_id
         self.request["_cardstream_generation"] = self.integration.generation
         self.request["_cardstream_meter_key"] = self.store.meter.key
@@ -354,16 +362,19 @@ class _Conversation:
                                               for block in self.prepared.durable_user_content_blocks],
                 "attachments": self.prepared.history_attachments,
                 "metadata": {**copy.deepcopy(self.request.get("_user_metadata") or {}),
+                             **({"managed_step": True} if self.request.get("_task_plan_mode") == "executor_managed" else {}),
                              **({"task_plan_id": self.request["_task_plan_id"]} if self.request.get("_task_plan_id") else {})},
             }, level="initial", event_key=f"{self.integration_id}:initial",
                 expected_generation=self.integration.generation)
         self.initialized = True
         self.iteration = self.dispatched = self.invalid_batches = 0
+        self.status_wait = False
         self.time_plan_calls: dict[str, str] = {}
         self.ready_time_writes: set[str] = set()
         self.tool_batch = 0
         self.batch_dispatch_times: dict[str, int] = {}
         self.guidance_mailbox = self.channel if isinstance(self.channel, GuidanceMailbox) else None
+        self.guidance_source = self.guidance_mailbox or QueuedGuidance(self.channel)
         if self.resume_id:
             self.dispatched = len(prior)
             for execution in prior:
@@ -506,7 +517,8 @@ class _Conversation:
         self.coordinator.finish("limited")
         return outcome
 
-    def dispatch_tool_batch(self, calls: list[ToolCallItem], *, iteration: int, retry_recovery: bool) -> bool:
+    def dispatch_tool_batch(self, calls: list[ToolCallItem], *, iteration: int, retry_recovery: bool,
+                            todo_request: TodoRequest | None) -> bool:
         started_executions: dict[str, int] = {}
         batch_signatures: set[str] = set()
         continuation = False
@@ -533,6 +545,10 @@ class _Conversation:
                 call.name == "shell" and self.todo is not None and not retry_recovery
                 and signature in self.seen.entries and self.todo.can_repeat_check(call.arguments)
             )
+            if call.name == "todo" and todo_request is not None and not retry_recovery:
+                repeat_check = todo_request.permits_repeat(
+                    call.arguments.get("action"), self.seen.entries.get(signature, {}),
+                )
             if settle_tool_without_execution(
                 call, signature=signature, integration=self.integration, tool_runtime=self.tool_runtime,
                 batch_signatures=batch_signatures, live_signatures=self.live_signatures,
@@ -561,8 +577,16 @@ class _Conversation:
                 "task_plan_step_id": self.request.get("_task_plan_step_id"),
                 "task_plan_mode": self.request.get("_task_plan_mode"),
             }
-            if call.name == "todo" and self.todo is not None:
-                context["todo_apply"] = self.todo.apply
+            if call.name == "memory_manage" and call.arguments.get("action") in MEMORY_WRITE_ACTIONS:
+                # 用户意图由主智能体理解。宿主只核对调用来源、引导水位和读取版本，不传用户原文。
+                with self.guidance_source.guard_delivery(len(self.consumed_guidance)) as current:
+                    context["memory_intent_current"] = (
+                        current and not self.source.startswith("background:")
+                        and self.request.get("_task_plan_mode") != "executor_managed"
+                    )
+                context["memory_snapshots"] = memory_snapshots(self.tool_records, call.arguments)
+            if call.name == "todo" and todo_request is not None:
+                context["todo_apply"] = todo_request
             transform = configure_tool_call(
                 call, definition, context, request=self.request, integration=self.integration,
                 coordinator=self.coordinator, media=self.media, prompt=self.prompt, tool_records=self.tool_records,
@@ -665,7 +689,7 @@ class _Conversation:
                 yield RunEvent(type="done", metadata=outcome)
                 return
         yield from advance_queued_guidance(
-            _drain(self.channel), tool_batch=self.tool_batch, batch_dispatch_times=self.batch_dispatch_times,
+            self.guidance_source.drain(), tool_batch=self.tool_batch, batch_dispatch_times=self.batch_dispatch_times,
             async_execution_ids=self.async_execution_ids, integration=self.integration, runtime=self.tool_runtime,
             delayed=self.delayed_guidance, interrupts=self.interrupt_guidance, mailbox=self.guidance_mailbox,
             ensure_owner=self.coordinator.ensure_started,
@@ -722,7 +746,8 @@ class _Conversation:
             self.shell_notice = self.shell.take() if allow_notices and not plan_waiting else None
         dependencies_pending = bool(live or pending_handoffs or children or jobs or plan_waiting)
         needs_request = allow_notices and bool(
-            self.continuation or self.pending_guidance or self.child_notice or self.shell_notice or unseen
+            self.continuation or self.pending_guidance or self.child_notice or self.shell_notice
+            or (unseen and not (self.status_wait and children))
             or (self.final_payload is None and not dependencies_pending)
         )
         if plan_waiting:
@@ -730,7 +755,8 @@ class _Conversation:
         if end_request is not None:
             needs_request = False
         if needs_request:
-            return _Turn(plan_waiting, dependencies_pending)
+            self.status_wait = False
+            return _Turn(plan_waiting, dependencies_pending, bool(children))
         yield from self.wait_or_finish(dependencies_pending, jobs, pending_handoffs,
                                        allow_notifications, end_request, time_plan_pending)
         return None
@@ -776,7 +802,7 @@ class _Conversation:
             revision, end_reason = end_request
         # Atomic mailbox closure prevents acknowledged guidance from
         # landing between the final drain and terminal commit.
-        last_guidance = _drain(self.channel, closing=True)
+        last_guidance = self.guidance_source.drain_or_close()
         if last_guidance:
             self.append_guidance(last_guidance)
             self.continuation = True
@@ -808,6 +834,15 @@ class _Conversation:
         yield RunEvent(type="done", usage=self.usage_total, metadata=result)
         return
 
+    def _memory_current(self):
+        return self.memory_revision is None or self.memory.prompt_revision() == self.memory_revision
+
+    def _replan_memory(self):
+        self.memory_replans += 1
+        if self.memory_replans > 2:
+            raise EngineError("记忆版本持续变化，未发送旧快照，请稍后重试")
+        self.continuation = True
+
     def exchange(self, turn: _Turn):
         plan_waiting = turn.plan_waiting
         dependencies_pending = turn.dependencies_pending
@@ -818,11 +853,14 @@ class _Conversation:
         native_tools = [] if plan_waiting else _native_tools(self.registry, self.failures.unavailable)
         request_tools = list(native_tools)
         tool_wire = [item.model_dump(mode="json", exclude_none=True) for item in request_tools]
+        memory_changed = False
         if self.memory_revision is not None:
             revision = self.memory.prompt_revision()
             if revision != self.memory_revision:
+                previous_prompt = self.bundle.text
                 self.bundle = refresh_memory_prompt_bundle(self.bundle, self.root, self.user, self.config, memory_store=self.memory)
-                self.memory_revision = self.memory.prompt_revision()
+                memory_changed = self.bundle.text != previous_prompt
+                self.memory_revision = revision
 
         def dynamic_tail():
             tail = runtime_dynamic_tail(
@@ -871,6 +909,19 @@ class _Conversation:
         )
         barrier = None
         transition = None
+        if not self.native_capacity:
+            try:
+                barrier = yield from prepare_runtime_request(**prepare_args, fidelity=self.fidelity)
+            except CapabilityError as error:
+                if self.fidelity is None or not (str(error) == "memory_prefix_changed"
+                                                 or memory_changed and str(error) == "prefix_incompatible"):
+                    raise
+                self.native_capacity = "memory_prefix_changed"
+                transition = {"from": "native", "to": "ordinary", "reason": self.native_capacity}
+            except CardCapacityError as error:
+                if self.fidelity is None or str(error) != "native_compaction_required":
+                    raise
+                self.native_capacity = "native_" + compression_trigger
         if self.native_capacity and not self.cancel_event.is_set():
             from run.cards import switch_unstarted_native
             if switch_unstarted_native(self.integration):
@@ -878,13 +929,7 @@ class _Conversation:
                 self.context_stats["native_transition"] = transition
                 self.native_capacity = ""
                 self.fidelity = None
-        if not self.native_capacity:
-            try:
-                barrier = yield from prepare_runtime_request(**prepare_args, fidelity=self.fidelity)
-            except CardCapacityError as error:
-                if self.fidelity is None or str(error) != "native_compaction_required":
-                    raise
-                self.native_capacity = "native_" + compression_trigger
+                barrier = yield from prepare_runtime_request(**prepare_args, fidelity=None)
         if barrier is None:
             if self.integration.live_executions():
                 raise CardConflictError("原生工具仍在运行，暂不能切换摘要模式")
@@ -894,6 +939,8 @@ class _Conversation:
                 raise CardCapacityError("未提交决策摘要，原生续接状态保持不变")
             self.fidelity = None
             self.native_capacity = ""
+            if transition:
+                self.context_stats["native_transition"] = transition
         if barrier.compaction_error is not None or barrier.compaction is not None:
             self.preventative_retry_at = time.monotonic() + 60
         if self.overflow_error is not None:
@@ -917,8 +964,19 @@ class _Conversation:
             context_stats=self.context_stats, dynamic_tail=dynamic_tail, store=self.store, source=self.source,
             session_id=self.session_id, channel=self.channel, tool_runtime=self.tool_runtime,
         )
+        # Freeze one memory generation across prefix, dynamic tail and wire. The
+        # barrier may have awaited a summary; do not transmit a stale snapshot.
+        if not self._memory_current():
+            self._replan_memory()
+            return
         todo_tail = json.loads(barrier.snapshot.dynamic_tail.payload_json).get("run_todo") or {}
         followup_id = (todo_tail.get("followup") or {}).get("id") if not plan_waiting else None
+        todo_request = None
+        if self.todo is not None and not plan_waiting:
+            last_seq = barrier.snapshot.history.last_seq
+            delivered = len(self.consumed_guidance) + sum(seq <= last_seq for seq, _ in self.pending_guidance)
+            todo_request = TodoRequest(self.todo, todo_tail["revision"], todo_tail["can_create"],
+                                       last_seq, self.guidance_source, delivered)
         items = list(barrier.items)
         self.media.validate_items(items, request_system_prompt, native_tools)
         request_output_limit = model_output_token_limit(
@@ -947,7 +1005,8 @@ class _Conversation:
         context_window["runtime_model"] = self.context_model
         self.integration.request_started(context_window=context_window, context_recheck=self.context_policy.recheck)
         self.request_inflight = True
-        yield RunEvent(type="context_window", content=("首次原生响应超限，保留原始输入并改用普通模式。" if transition else ""),
+        yield RunEvent(type="context_window", content=("记忆前缀已变化，已重建普通请求。" if transition and transition["reason"] == "memory_prefix_changed"
+                else "首次原生响应超限，保留原始输入并改用普通模式。" if transition else ""),
                        metadata={"context_snapshot": context_window, **({"native_transition": transition} if transition else {})})
         if self.cancel_event.is_set():
             raise RetryCancelled("用户停止了当前整合")
@@ -956,13 +1015,20 @@ class _Conversation:
         try:
             accepted, provider_retry_recovery = yield from observed_exchange(
                 exchange(self.provider, native_request, self.config, root=self.root, user=self.user,
-                         retry=self.retry, cancel_event=self.cancel_event, allow_interim=dependencies_pending),
+                         retry=self.retry, cancel_event=self.cancel_event, allow_interim=dependencies_pending,
+                         memory_current=self._memory_current),
                 store=self.store, source=self.source, session_id=self.session_id, integration_id=self.integration_id,
                 integration=self.integration,
                 observed_text=self.observed_text, observed_reasoning=self.observed_reasoning,
                 usage_total=self.usage_total, request_diagnostics=self.request_diagnostics,
                 native_request=native_request, bundle=self.bundle, iteration=self.iteration, private_replay=self.fidelity is not None,
             )
+        except StaleMemorySnapshot:
+            self.integration.request_finished(continuation_required=True)
+            self.request_inflight = False
+            self.request_diagnostics.pop()  # The pending attempt was never sent.
+            self._replan_memory()
+            return
         except Exception as error:
             if (self.fidelity is not None and isinstance(error, CapabilityError)
                     and str(error) == "native_replay_capacity_exceeded"):
@@ -989,8 +1055,9 @@ class _Conversation:
             self.input_limit = max(1, min(self.input_limit - 1, int(self.overflow_wire * .7)))
             self.context_stats["recovery_input_limit"] = self.input_limit
             return
+        self.memory_replans = 0
         yield from self.accept(turn, accepted, provider_retry_recovery, barrier, items,
-                               request_tools, tool_wire, followup_id)
+                               request_tools, tool_wire, followup_id, todo_request)
 
     def _retry_after_native_capacity(self, reason):
         # The oversized response is not acknowledged and its calls must never execute.
@@ -1002,7 +1069,7 @@ class _Conversation:
         self.observed_reasoning.clear()
 
     def accept(self, turn: _Turn, accepted: AcceptedResponse, provider_retry_recovery: bool,
-               barrier, items, request_tools, tool_wire, followup_id):
+               barrier, items, request_tools, tool_wire, followup_id, todo_request):
         plan_waiting = turn.plan_waiting
         dependencies_pending = turn.dependencies_pending
         self.overflow_attempts = 0
@@ -1028,7 +1095,7 @@ class _Conversation:
         )
         try:
             _acknowledge_model_response(
-                self.integration, self.fidelity, response, barrier.snapshot.history.last_seq,
+                self.integration, self.fidelity, response, barrier.snapshot,
                 bool(calls or provider_argument_error),
             )
         except (CapabilityError, CardConflictError) as error:
@@ -1091,6 +1158,17 @@ class _Conversation:
                     "error": {"code": "invalid_tool_batch",
                               "message": "整批未执行。请按当前工具 Schema 修正参数后重新提出调用。"},
                 }, status="invalid_arguments")
+            # The supervisor already owns the wait. Never execute or replay a rejected
+            # batch; only a lone status query may fall back to child notifications.
+            if (turn.children_pending and not accepted.media_emitted and (
+                (len(calls) == 1 and not provider_argument_error and is_subagent_status(calls[0]))
+                or (not calls and (provider_argument_error or {}).get("subagent_status_only") is True)
+            )):
+                self.invalid_batches = 0
+                self.final_payload = None
+                self.continuation = False
+                self.status_wait = True
+                return
             self.invalid_batches += 1
             detail = provider_argument_error or invalid or {}
             if accepted.media_emitted or self.invalid_batches > self.argument_repairs:
@@ -1108,7 +1186,9 @@ class _Conversation:
             self.observed_reasoning.clear()
             return
         self.invalid_batches = 0
-        self.continuation = self.dispatch_tool_batch(calls, iteration=self.iteration, retry_recovery=provider_retry_recovery)
+        self.continuation = self.dispatch_tool_batch(
+            calls, iteration=self.iteration, retry_recovery=provider_retry_recovery, todo_request=todo_request,
+        )
         self.observed_text.clear()
         self.observed_reasoning.clear()
 

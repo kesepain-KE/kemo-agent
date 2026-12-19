@@ -37,15 +37,24 @@ class SqliteMemoryStore(
 
     def prompt_revision(self):
         """Content revisions, not access/weight writes or Provider polling."""
+        from run.memory.clock import current_time, iso
         from run.memory.store import connection
-        revision = (0, 0, "")
+        revision = (0, 0, "", 0, "", 0, None, None)
         if self.database_path().is_file():
             with connection(self.root, self.user) as db:
                 revision = tuple(db.execute(
                     "SELECT count(*),coalesce(sum(revision),0),coalesce(max(content_updated_at),''),"
                     "(SELECT count(*) FROM memory_fact_replacements),"
-                    "(SELECT coalesce(max(confirmed_at),'') FROM memory_fact_replacements) "
-                    "FROM memory_fragments").fetchone())
+                    "(SELECT coalesce(max(confirmed_at),'') FROM memory_fact_replacements),"
+                    "(SELECT count(*) FROM memory_fragments f "
+                    "WHERE f.expires_at<=?),"
+                    "(SELECT value FROM memory_meta WHERE key='important_view_revision'),"
+                    "(SELECT value FROM memory_meta WHERE key='control_anchor') "
+                    "FROM memory_fragments", (iso(current_time()),)).fetchone())
         important = self.root / "users" / self.user / "memory_temporary_important.md"
-        stamp = (important.stat().st_mtime_ns, important.stat().st_size) if important.is_file() else None
+        try:
+            stat = important.stat()
+            stamp = (stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            stamp = None
         return revision, stamp

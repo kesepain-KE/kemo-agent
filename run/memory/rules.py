@@ -25,8 +25,8 @@ DEFAULT_EXTRACTION_MAX_CANDIDATES_PER_BATCH = 60
 MAX_EXTRACTION_CANDIDATES_PER_BATCH = 80
 MEMORY_OPERATION_HISTORY_LIMIT = 512
 FILENAME_MAX_CHARS = 100
-# 运行时为模型字数估算偏差预留一倍余量；提示词仍按 A 类 2000 字、B 类 300 字约束写作。
-MEMORY_FRAGMENT_TYPE_LIMITS = {"A": 4000, "B": 600}
+# A/B 只区分写作粒度，统一按 3200 字目标、4000 码点硬限。
+MEMORY_FRAGMENT_TYPE_LIMITS = {"A": 4000, "B": 4000}
 DEFAULT_TIERS = {
     "seven_days": {"days": 7, "upgrade_threshold": 3, "next": "one_month"},
     "one_month": {"days": 30, "upgrade_threshold": 10, "next": "half_year"},
@@ -77,6 +77,13 @@ class TierPromptSelection:
     truncated: bool
     source_files: tuple[Path, ...]
     integrity_warnings: tuple[str, ...] = ()
+
+
+def memory_maintenance_mode(config: dict[str, Any]) -> str:
+    value = (config.get("memory") or {}).get("fragment_maintenance", "auto")
+    if value not in ("preview", "exact", "auto"):
+        raise MemoryConfigError("memory.fragment_maintenance 只允许 preview、exact 或 auto")
+    return value
 
 
 def memory_extraction_mode(config: dict[str, Any]) -> str:
@@ -149,12 +156,11 @@ def memory_upgrade_threshold(
 ) -> int | None:
     domain = normalize_memory_domain(domain)
     rules = memory_domain_rules(config)
-    if domain == "state":
+    if domain == "state" or (domain == "relation" and (tier == "half_year" or domain not in rules)):
         return None
     if domain in rules:
         return rules[domain]["upgrade_threshold"]
-    # Legacy fact rules treat a null threshold as zero; keep that behavior.
-    return int(tier_rules(config)[tier].upgrade_threshold or 0)
+    return tier_rules(config)[tier].upgrade_threshold or None
 
 
 def memory_extraction_input_tokens(config: dict[str, Any]) -> int:

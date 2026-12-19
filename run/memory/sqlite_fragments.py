@@ -19,6 +19,7 @@ from typing import Any
 import run.memory.clock as clock
 import run.memory.rules as rules
 import run.memory.validation as validation
+from run.memory.control import matches_snapshot, retired
 from run.memory.store import connection, database_path
 from run.memory.sqlite_support import (
     content_hash as _hash,
@@ -29,6 +30,7 @@ from run.memory.sqlite_support import (
 
 class FragmentStoreMixin:
     if TYPE_CHECKING:
+        _promote_row = SqliteMemoryStore._promote_row
         _lock: threading.RLock
         config: dict[str, Any]
         root: Path
@@ -88,7 +90,7 @@ class FragmentStoreMixin:
             "last_used_at": clock.iso(last_used_at) if last_used_at else None,
             "last_weight_date": None,
             "tier_entered_at": clock.iso(current),
-            "expires_at": clock.iso(current + timedelta(days=rule.days)) if rule.days is not None else None,
+            "expires_at": clock.deadline(clock.local_day(current), rule.days) if rule.days is not None else None,
         }
 
     def _insert_fragment(
@@ -113,12 +115,11 @@ class FragmentStoreMixin:
             raise rules.MemoryError("记忆内容不能为空")
         if validation.contains_sensitive_credential(body):
             raise rules.MemoryError("记忆内容包含疑似敏感凭据")
-        if domain == "state":
-            validation.validate_memory_fragment_size(body, "B", operation="近期状态")
+        validation.validate_memory_fragment_size(body, None, operation="记忆")
         if tier not in rules.TIERS:
             raise rules.MemoryError(f"未知记忆档位：{tier}")
         if self._row_by_filename(database, normalized) is not None:
-            raise FileExistsError(f"同名记忆已存在：{normalized}")
+            raise validation.MemoryNameConflict(f"同名记忆已存在：{normalized}")
         if tier == "permanent":
             timestamp = clock.iso(current)
             meta = {
@@ -137,8 +138,8 @@ class FragmentStoreMixin:
             INSERT INTO memory_fragments(
                 filename, filename_key, tier, content, content_hash, weight,
                 created_at, content_updated_at, last_used_at, last_weight_date,
-                tier_entered_at, expires_at, domain
-            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                tier_entered_at, expires_at, domain, evidence_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 normalized,
@@ -154,6 +155,7 @@ class FragmentStoreMixin:
                 meta["tier_entered_at"],
                 meta["expires_at"],
                 domain,
+                meta["content_updated_at"],
             ),
         )
         return self._row_by_filename(database, normalized, tier=tier)  # type: ignore[return-value]
@@ -169,6 +171,7 @@ class FragmentStoreMixin:
     ) -> dict[str, Any]:
         current = now or clock.current_time()
         with self._lock, connection(self.root, self.user, write=True) as database:
+            self._check_retirement(database, validation.normalize_memory_filename(filename), content)
             row = self._insert_fragment(database, tier, filename, content, current, domain=domain)
             return _entry_from_row(row)
 
@@ -180,7 +183,7 @@ class FragmentStoreMixin:
             return
         meta = self._new_meta("seven_days", current, source_meta=_row_meta(row))
         database.execute(
-            "UPDATE memory_fragments SET tier_entered_at=?, expires_at=? WHERE id=?",
+            "UPDATE memory_fragments SET tier_entered_at=?, expires_at=?, revision=revision+1 WHERE id=?",
             (meta["tier_entered_at"], meta["expires_at"], int(row["id"])),
         )
 
@@ -200,10 +203,12 @@ class FragmentStoreMixin:
             return None
         return rules.MemoryLocation(tier, str(row["filename"]))
 
-    def get_entry(self, tier: str, filename: str) -> dict[str, Any] | None:
+    def get_entry(self, tier: str, filename: str, *, active_only: bool = False, snapshot: bool = False) -> dict[str, Any] | None:
         with connection(self.root, self.user) as database:
             row = self._row_by_filename(database, filename, tier=tier)
-        return _entry_from_row(row) if row is not None else None
+        if active_only and not clock.is_active(row, clock.current_time()):
+            return None
+        return _entry_from_row(row, snapshot=snapshot) if row is not None else None
 
     def _entry(
         self, location: Any, meta: dict[str, Any] | None = None
@@ -218,9 +223,10 @@ class FragmentStoreMixin:
         return entry
 
     def load_tier(
-        self, tier: str, *, now: datetime | None = None
+        self, tier: str, *, now: datetime | None = None, include_expired: bool = False,
+        snapshot: bool = False,
     ) -> list[dict[str, Any]]:
-        del now
+        now = now or clock.current_time()
         if tier not in rules.TIERS:
             raise rules.MemoryError(f"未知记忆档位：{tier}")
         with connection(self.root, self.user) as database:
@@ -228,10 +234,11 @@ class FragmentStoreMixin:
                 "SELECT * FROM memory_fragments WHERE tier=? ORDER BY filename_key",
                 (tier,),
             ).fetchall()
-        return [_entry_from_row(row) for row in rows]
+        return [_entry_from_row(row, snapshot=snapshot) for row in rows
+                if include_expired or clock.is_active(row, now)]
 
-    def load_all(self, *, now: datetime | None = None) -> list[dict[str, Any]]:
-        del now
+    def load_all(self, *, now: datetime | None = None, include_expired: bool = False) -> list[dict[str, Any]]:
+        now = now or clock.current_time()
         with connection(self.root, self.user) as database:
             rows = database.execute(
                 """
@@ -242,7 +249,7 @@ class FragmentStoreMixin:
                     weight DESC, filename_key
                 """
             ).fetchall()
-        return [_entry_from_row(row) for row in rows]
+        return [_entry_from_row(row) for row in rows if include_expired or clock.is_active(row, now)]
 
     def list_file_references(self) -> list[dict[str, Any]]:
         with connection(self.root, self.user) as database:
@@ -274,7 +281,7 @@ class FragmentStoreMixin:
         evidence_date: str | None = None,
         evidence_source: str = "manual",
     ) -> bool:
-        if str(row["tier"]) == "permanent":
+        if str(row["tier"]) == "permanent" or reason != "history_evidence":
             return False
         day = evidence_date or clock.local_day(current)
         inserted = (
@@ -323,74 +330,82 @@ class FragmentStoreMixin:
             )
 
     def _delete_location(self, location: Any) -> None:
-        with self._lock, connection(self.root, self.user, write=True) as database:
-            database.execute(
-                "DELETE FROM memory_fragments WHERE filename_key=? AND tier=?",
-                (_filename_key(location.filename), location.tier),
-            )
+        self.delete_fragment(location.tier, location.filename)
 
     def delete_fragment(self, tier: str, filename: str) -> bool:
-        filename = validation.normalize_memory_filename(filename)
-        with self._lock, connection(self.root, self.user, write=True) as database:
-            return (
-                database.execute(
-                    "DELETE FROM memory_fragments WHERE filename_key=? AND tier=?",
-                    (_filename_key(filename), tier),
-                ).rowcount
-                > 0
-            )
+        return self.retire_fragment(tier, filename) == "forgotten"
 
-    def edit_fragment(
-        self,
-        tier: str,
-        filename: str,
-        content: str,
-        *,
-        new_filename: str | None = None,
-        now: datetime | None = None,
-    ) -> str:
-        current = now or clock.current_time()
-        body = validation._normalise_text(content)
-        if not body:
-            raise rules.MemoryError("记忆内容不能为空")
+    def retire_fragment(self, tier: str, filename: str, *, expected: tuple[str, int] | None = None,
+                        require_snapshot: bool = False) -> str:
+        from run.memory.control import forget_row, retire_pending
+        with self._lock, connection(self.root, self.user, write=True) as database:
+            row = self._row_by_filename(database, filename, tier=tier)
+            if require_snapshot and row is not None and expected is None:
+                raise validation.MemoryInputError("遗忘现有碎片需要读取版本或成对的 id、revision")
+            if expected is not None and (row is None or not matches_snapshot(row, *expected)):
+                raise PermissionError("记忆已变化，请重新读取后确认目标")
+            if row is None:
+                if self._row_by_filename(database, filename) is not None:
+                    return "tier_mismatch"
+                retire_pending(database, validation.normalize_memory_filename(filename))
+                return "retired"
+            forget_row(database, row)
+            return "forgotten"
+
+    def _edit(self, db, row, body, name, current):
+        if not clock.is_active(row, current):
+            raise validation.FragmentValidationError("记忆已到期，不能通过编辑重新启用")
+        body, _ = validation.validate_memory_fragment_size(body, None, operation="记忆")
         if validation.contains_sensitive_credential(body):
             raise rules.MemoryError("记忆内容包含疑似敏感凭据")
-        source_name = validation.normalize_memory_filename(filename)
-        target_name = validation.normalize_memory_filename(new_filename or source_name)
-        with self._lock, connection(self.root, self.user, write=True) as database:
-            row = self._row_by_filename(database, source_name, tier=tier)
+        conflict = self._row_by_filename(db, name)
+        if conflict is not None and conflict["id"] != row["id"]:
+            raise validation.MemoryNameConflict(f"目标记忆已存在：{name}")
+        if body == row["content"] and name == row["filename"]:
+            return row
+        db.execute(
+            """UPDATE memory_fragments SET filename=?, filename_key=?, content=?,
+               content_hash=?, content_updated_at=?, evidence_at=?, evidence_order=NULL, revision=revision+1 WHERE id=?""",
+            (name, _filename_key(name), body, _hash(body), clock.iso(current), clock.iso(current), row["id"]),
+        )
+        return db.execute("SELECT * FROM memory_fragments WHERE id=?", (row["id"],)).fetchone()
+
+    @staticmethod
+    def _check_retirement(db, name, content):
+        # Interactive saves use put_fragment; tools cannot revive a revoked value by renaming it.
+        if retired(db, name, validation._normalise_text(content)):
+            raise PermissionError("记忆已暂停或遗忘，请由本人在记忆页确认恢复")
+
+    def edit_fragment(self, tier: str, filename: str, content: str, *,
+                      new_filename: str | None = None, now: datetime | None = None,
+                      expected: tuple[str, int] | None = None) -> str:
+        name = validation.normalize_memory_filename(new_filename or filename)
+        with self._lock, connection(self.root, self.user, write=True) as db:
+            row = self._row_by_filename(db, filename, tier=tier)
             if row is None:
-                raise FileNotFoundError(f"记忆不存在：{tier}/{source_name}")
-            if row["domain"] == "state":
-                validation.validate_memory_fragment_size(body, "B", operation="近期状态")
-            conflict = self._row_by_filename(database, target_name)
-            if conflict is not None and int(conflict["id"]) != int(row["id"]):
-                raise FileExistsError(f"目标记忆已存在：{target_name}")
-            database.execute(
-                """
-                UPDATE memory_fragments SET filename=?, filename_key=?, content=?,
-                    content_hash=?, content_updated_at=?, revision=revision+1
-                WHERE id=?
-                """,
-                (
-                    target_name,
-                    _filename_key(target_name),
-                    body,
-                    _hash(body),
-                    clock.iso(current),
-                    int(row["id"]),
-                ),
-            )
-            if body != str(row["content"]):
-                self._refresh_state_expiry(database, row, current)
-            if tier != "permanent":
-                refreshed = database.execute(
-                    "SELECT * FROM memory_fragments WHERE id=?", (int(row["id"]),)
-                ).fetchone()
-                self._touch_row(
-                    database,
-                    refreshed,
-                    current,
-                    reason="content_update",
-                )
-        return target_name
+                raise validation.MemoryNotFound(f"记忆不存在：{tier}/{filename}")
+            if expected is not None and not matches_snapshot(row, *expected):
+                raise PermissionError("记忆已变化，请重新读取后确认目标")
+            self._check_retirement(db, name, content)
+            self._edit(db, row, content, name, now or clock.current_time())
+        return name
+
+    def put_fragment(self, filename: str, content: str, *, tier: str | None = None) -> dict[str, Any]:
+        """An interactive save, including an optional tier change, is one write."""
+        name = validation.normalize_memory_filename(filename)
+        with self._lock, connection(self.root, self.user, write=True) as db:
+            current = clock.current_time()
+            row = self._row_by_filename(db, name)
+            if row is None:
+                return _entry_from_row(self._insert_fragment(db, tier or "seven_days", name, content, current))
+            if tier and tier not in rules.TIERS:
+                raise rules.MemoryError("未知记忆档位")
+            row = self._edit(db, row, content, name, current)
+            if tier and tier != row["tier"]:
+                if row["tier"] == "permanent":
+                    raise rules.MemoryError("永久记忆不能降级到临时层")
+                if rules.TIERS.index(tier) < rules.TIERS.index(row["tier"]):
+                    raise rules.MemoryError("临时记忆只能向更长期层级晋升")
+                self._promote_row(db, row, tier, current)
+                row = db.execute("SELECT * FROM memory_fragments WHERE id=?", (row["id"],)).fetchone()
+            return _entry_from_row(row)
