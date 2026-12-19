@@ -34,20 +34,72 @@ def execute_memory_promotion(
     return result
 
 
-def execute_memory_defrag(root: Path, user: str, *, cancel_event: threading.Event | None) -> dict[str, Any]:
-    from run.memory import DefragBusyError, scan_duplicates
+def execute_memory_defrag(
+    root: Path, user: str, *, cancel_event: threading.Event | None,
+    config: dict[str, Any] | None = None, provider_factory=None, task_id="memory_daily_consolidate",
+) -> dict[str, Any]:
+    from run.agents import AgentCancelledError, AgentRunError
+    from run.memory import (
+        DefragBusyError, MaintenanceCancelled, MemoryStore, apply_maintenance,
+        memory_maintenance_mode, memory_writer_lease, merge_exact, prepare_maintenance,
+        retry_pending_archives, utc_now,
+    )
 
-    if cancel_event is not None and cancel_event.is_set():
+    def cancelled():
+        return cancel_event is not None and cancel_event.is_set()
+
+    if cancelled():
         return {"status": "cancelled", "data_changed": False}
+    store = MemoryStore(root, user, config or {})
+    mode = memory_maintenance_mode(store.config)
     try:
-        result = scan_duplicates(root, user)
+        lease = memory_writer_lease(root, user)
     except DefragBusyError:
         return {"status": "skipped", "reason": "memory_defrag_busy", "data_changed": False}
-    return {
-        "status": "partial" if result["archive_pending"] else "completed",
-        "requested": len(result["pairs"]), "archive_pending": result["archive_pending"],
-        "data_changed": bool(result["pairs"] or result["archive_pending"]),
-    }
+    try:
+        stats: dict[str, Any] = {"status": "completed", "mode": mode, "data_changed": False,
+                                 "requested": 0, "archive_pending": 0}
+        if store.database_path().is_file():
+            stats.update(merge_exact(store, utc_now(), cancelled, preview=mode == "preview"))
+            stats["data_changed"] = bool(stats["merged"])
+            if mode == "auto" and not cancelled():
+                batch = prepare_maintenance(store)
+                if batch and provider_factory is None:
+                    stats.update(status="partial", reason="provider_unavailable")
+                elif batch and not cancelled():
+                    try:
+                        runner = AgentRunner(root, user, config=store.config, provider_factory=provider_factory)
+                        runner.memory_review_leased = True
+                        result = runner.run("memory_temporary_important", batch.request(),
+                                            cancel_event=cancel_event, task_id=task_id)
+                        update = apply_maintenance(store, batch, result.data, cancelled)
+                        update["data_changed"] |= stats["data_changed"]
+                        update["more"] |= stats["more"]
+                        stats.update(update)
+                    except (MaintenanceCancelled, AgentCancelledError):
+                        stats["status"] = "cancelled"
+                    except (AgentRunError, ValueError) as exc:
+                        stats.update(status="partial" if stats["data_changed"] else "failed",
+                                     reason=type(exc).__name__)
+            stats["archive_pending"] = retry_pending_archives(store, cancelled)
+        if cancelled():
+            stats["status"] = "cancelled"
+        elif stats["status"] == "completed" and any(stats.get(k) for k in ("archive_pending", "stale", "rejected", "deferred")):
+            stats["status"] = "partial"
+        return stats
+    finally:
+        lease.release()
+
+
+def start_important_review(root: Path, user: str, config: dict[str, Any]) -> dict[str, Any]:
+    from provider.factory import create_provider
+    from uuid import uuid4
+
+    result = execute_memory_review(
+        root, user, config=config, trigger="periodic_scan", provider_factory=create_provider,
+        cancel_event=None, task_id="important-manual-" + uuid4().hex, background=True,
+    )
+    return {"status": "running", "started": result["status"] == "running"}
 
 
 def execute_memory_review(
@@ -59,15 +111,41 @@ def execute_memory_review(
     provider_factory: Callable[[dict[str, Any]], Any],
     cancel_event: threading.Event | None,
     task_id: str,
+    background: bool = False,
+) -> dict[str, Any]:
+    from cron.important_review import ImportantReview
+
+    def review():
+        return _run_memory_review(root, user, trigger, config, provider_factory, cancel_event, task_id)
+
+    return ImportantReview(root, user).run(review, background=background)
+
+
+def _run_memory_review(
+    root: Path, user: str, trigger: str, config: dict[str, Any],
+    provider_factory: Callable[[dict[str, Any]], Any], cancel_event: threading.Event | None, task_id: str,
 ) -> dict[str, Any]:
     if cancel_event is not None and cancel_event.is_set():
         return {"status": "cancelled", "action": trigger, "user": user}
-    result = AgentRunner(
-        root,
-        user,
-        config=config,
-        provider_factory=provider_factory,
-    ).run(
+    from run.memory import MemoryStore, connection, freeze, retry_conversions
+    store = MemoryStore(root, user, config)
+    runner = AgentRunner(root, user, config=config, provider_factory=provider_factory)
+    from plugins.memory_manage.important_view import export_portrait
+    delivery = export_portrait(store)
+    if delivery == "pending":
+        return {"status": "failed", "action": trigger, "user": user,
+                "memory_update": {"export": delivery}, "data_changed": False}
+    # A blocked export requires a new authorized selection, not another write of the old body.
+    runner.memory_review_leased = True
+    errors = retry_conversions(store, runner, cancel_event)
+    if not task_id.startswith("important-manual-"):
+        _, version = freeze(store)
+        with connection(root, user) as db:
+            prior = db.execute("SELECT value FROM memory_meta WHERE key='portrait_watermark'").fetchone()
+        if (prior and prior[0] == version and store.important_view(
+                enabled=True, budget=24000)[0]["status"] == "valid"):
+            return {"status": "unchanged", "action": trigger, "data_changed": False, "errors": errors}
+    result = runner.run(
         "memory_temporary_important",
         {"trigger": trigger},
         cancel_event=cancel_event,
@@ -76,6 +154,7 @@ def execute_memory_review(
     response = {
         "status": "completed",
         "action": trigger,
+        "errors": errors,
         "user": user,
         "data": result.data if isinstance(getattr(result, "data", None), dict) else {},
     }

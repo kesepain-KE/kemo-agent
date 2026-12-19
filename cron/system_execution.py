@@ -68,7 +68,8 @@ def _system_result_summary(result: Any) -> dict[str, Any]:
     summary: dict[str, Any] = {}
     for key in (
         "status", "action", "category", "scope", "user", "model", "requested", "reason", "data_changed",
-        "archive_pending",
+        "archive_pending", "merged", "deferred", "reviewed", "merge", "compact", "split",
+        "archive", "classify", "link", "unlink", "stale", "rejected", "more", "mode",
     ):
         value = result.get(key)
         if key in result and (isinstance(value, (str, int, float, bool)) or value is None):

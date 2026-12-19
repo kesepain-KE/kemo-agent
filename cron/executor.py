@@ -670,7 +670,10 @@ def _execute_system_task(
     if action == "memory_fragment_defrag":
         from cron.system_tasks import execute_memory_defrag
 
-        return execute_memory_defrag(root, user, cancel_event=cancel_event)
+        return execute_memory_defrag(
+            root, user, config=config, provider_factory=provider_factory, cancel_event=cancel_event,
+            task_id=str(task.get("task_id") or action),
+        )
     if action in {"periodic_scan", "daily_consolidate"}:
         return execute_memory_review(
             root,

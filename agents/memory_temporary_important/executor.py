@@ -3,11 +3,11 @@ from __future__ import annotations
 from typing import Any
 
 from plugins.memory_manage.memory_ops import apply_important_memory_view
-from run.agents import AgentOutputError, AgentRunResult
-from run.memory import contains_sensitive_credential
+from run.agents import AgentRunError, AgentCancelledError, AgentOutputError, AgentRunResult
+from run.memory import MemoryStore, contains_sensitive_credential
 
 
-DEFAULT_IMPORTANT_MEMORY_OUTPUT_MAX_CHARS = 20000
+DEFAULT_IMPORTANT_MEMORY_OUTPUT_MAX_CHARS = 24000
 TRIGGERS = frozenset({"periodic_scan", "daily_consolidate"})
 
 
@@ -18,46 +18,115 @@ def _important_output_limit(config: dict[str, Any]) -> int:
     )
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         return DEFAULT_IMPORTANT_MEMORY_OUTPUT_MAX_CHARS
-    return value
+    return min(value, DEFAULT_IMPORTANT_MEMORY_OUTPUT_MAX_CHARS)
 
 
 def execute(context, input_data: dict[str, Any]) -> AgentRunResult:
-    trigger = input_data.get("trigger")
-    if trigger not in TRIGGERS:
-        raise AgentOutputError(
-            "memory_temporary_important trigger 必须是 periodic_scan 或 daily_consolidate"
-        )
-
-    result = context.run_model(input_data)
-    limit = _important_output_limit(context.runner.config)
-    content = result.data.get("content")
-    if not isinstance(content, str):
-        raise AgentOutputError("memory_temporary_important 输出缺少 content 字符串")
-    body = content.strip()
-    if contains_sensitive_credential(body):
-        raise AgentOutputError("临时重要记忆包含疑似敏感凭据，已拒绝持久化")
-
-    featured = result.data.get("featured")
-    if not isinstance(featured, list):
-        raise AgentOutputError("memory_temporary_important 输出缺少 featured 数组")
-    if result.data.keys() - {"content", "featured"}:
-        raise AgentOutputError("热画像只允许更新视图，不能协调或删除记忆碎片")
-
-    if len(body) > limit:
-        raise AgentOutputError(
-            f"临时重要记忆超过输出上限：{len(body)} > {limit}；"
-            "请精简合并后重试。正文超过 Prompt 注入预算不会影响完整落盘"
-        )
-
+    from run.memory import memory_writer_lease
+    runner = context.runner
+    if getattr(runner, "memory_review_leased", False):
+        return _execute(context, input_data)
+    if input_data.get("trigger") == "fragment_maintenance":
+        raise AgentOutputError("碎片整理只能由后台维护任务领取")
+    if input_data.get("trigger") == "skill_retry":
+        raise AgentOutputError("技能转化只能由后台维护任务领取")
+    lease = memory_writer_lease(runner.root, runner.user)
     try:
+        return _execute(context, input_data)
+    finally:
+        lease.release()
+
+
+def _execute(context, input_data: dict[str, Any]) -> AgentRunResult:
+    from run.memory import (freeze, pages, render_segments, portrait_progress, reconcile_proposals,
+                            contains_sensitive_payload, digest)
+    from run.infra import new_usage_total, record_provider_request, usage_from_dict
+    trigger = input_data.get("trigger")
+    if trigger == "fragment_maintenance":
+        # Only the lease owner has the frozen revision map and can apply proposals.
+        return context.run_model(input_data)
+    if trigger == "skill_retry" and input_data.get("skill_retry_only") is True:
+        return context.run_model(input_data)
+    if trigger not in TRIGGERS:
+        raise AgentOutputError("memory_temporary_important trigger 必须是 periodic_scan 或 daily_consolidate")
+    store = MemoryStore(context.runner.root, context.runner.user, context.runner.config)
+    revision = store.prompt_revision()
+    rows, manifest = freeze(store)
+    limit = _important_output_limit(context.runner.config)
+    cancelled = getattr(context, "cancel_event", None)
+    groups = list(pages(rows))
+    proposals, segments, featured, body = [], [], [], ""
+    checkpoint = digest([manifest, trigger, limit, [len(page) for page in groups]])
+    saved = portrait_progress(store, checkpoint) if len(groups) > 1 else []
+    resumed = len(saved)
+    usage = new_usage_total()
+    result = None
+    try:
+        for index, page in enumerate(groups):
+            if cancelled is not None and cancelled.is_set():
+                raise AgentCancelledError("临时重要记忆更新已取消")
+            if revision != store.prompt_revision():
+                raise ValueError("巡检期间记忆发生变化，请重新更新")
+            if index < resumed:
+                data = saved[index]
+            else:
+                result = context.run_model({"trigger": trigger, "page": index + 1, "pages": len(groups),
+                                            "sources": page, "target_chars": int(limit * 0.8) // len(groups)})
+                record_provider_request(usage, usage_from_dict(result.usage))
+                data = result.data
+            if not isinstance(data, dict) or contains_sensitive_payload(data):
+                raise ValueError("临时重要记忆格式错误或包含疑似敏感凭据")
+            if "segments" in data:
+                if (data.keys() - {"segments", "proposals"} or not isinstance(data["segments"], list)
+                        or not isinstance(data.get("proposals", []), list)):
+                    raise ValueError("画像只接受分段和受控提案")
+                render_segments(data["segments"], page)
+                if any(not isinstance(p, dict) or type(p.get("id")) is not int or
+                       p["id"] not in {r["id"] for r in page} for p in data.get("proposals", [])):
+                    raise ValueError("提案来源不属于本页")
+                segments.extend(data["segments"])
+                proposals.extend(data.get("proposals", []))
+                if cancelled is not None and cancelled.is_set():
+                    raise AgentCancelledError("临时重要记忆更新已取消")
+                if revision != store.prompt_revision():
+                    if proposals:
+                        reconcile_proposals(store, rows, proposals)
+                    raise ValueError("巡检期间记忆发生变化，请重新更新")
+                if resumed <= index < len(groups) - 1:
+                    saved.append(data)
+                    portrait_progress(store, checkpoint, result=saved, manifest=manifest)
+            else:
+                if len(groups) > 1 or data.keys() - {"content", "featured"}:
+                    raise ValueError("热画像只允许更新视图，不能协调或删除记忆碎片")
+                if not isinstance(data.get("content"), str) or not isinstance(data.get("featured"), list):
+                    raise ValueError("输出缺少 content 字符串或 featured 数组")
+                body, featured = data["content"].strip(), data["featured"]
+        if result is None:
+            raise ValueError("缺少画像页")
+        mapping = []
+        if segments:
+            body, mapping, featured = render_segments(segments, rows)
+        if contains_sensitive_credential(body):
+            raise ValueError("临时重要记忆包含疑似敏感凭据")
+        if len(body) > limit:
+            raise ValueError(f"临时重要记忆超过输出上限：{len(body)} > {limit}；请精简合并后重试")
+        if revision != store.prompt_revision():
+            raise ValueError("巡检期间记忆发生变化，请重新更新")
+        if body and not featured:
+            raise ValueError("非空画像必须绑定来源")
+        if cancelled is not None and cancelled.is_set():
+            raise AgentCancelledError("临时重要记忆更新已取消")
         update = apply_important_memory_view(
-            context.runner.root,
-            context.runner.user,
-            context.runner.config,
-            body,
-            featured,
+            store.root, store.user, store.config, body, featured, expected_revision=revision,
+            segments=mapping, proposals=proposals, manifest=manifest,
         )
+    except AgentRunError:
+        raise
     except (ValueError, RuntimeError) as exc:
+        if saved and revision == store.prompt_revision():
+            portrait_progress(store, checkpoint, result=[], manifest=manifest)
         raise AgentOutputError(f"临时重要记忆更新失败：{exc}") from exc
-    result.metadata["important_memory_update"] = update
+    result.metadata["important_memory_update"] = {**update, "pages": len(groups), "covered": len(rows), "resumed_pages": resumed}
+    if len(groups) > 1:
+        result.usage = usage
     return result

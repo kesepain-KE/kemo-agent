@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from hashlib import sha256
 from tests.type_assertions import require_present
 
 import tempfile
@@ -71,8 +72,9 @@ class ImportantMemoryExecutorTests(unittest.TestCase):
     def test_nonempty_output_is_written_and_empty_output_restores_placeholder(
         self,
     ) -> None:
+        self._store().create_fragment("seven_days", "profile", "concise")
         execute(
-            _Context(self.root, "# Profile\n\n- concise"), {"trigger": "periodic_scan"}
+            _Context(self.root, "# Profile\n\n- concise", featured=[{"tier": "seven_days", "filename": "profile.md"}]), {"trigger": "periodic_scan"}
         )
         self.assertEqual(self.path.read_text("utf-8").strip(), "# Profile\n\n- concise")
 
@@ -81,12 +83,13 @@ class ImportantMemoryExecutorTests(unittest.TestCase):
         self.assertIn("暂无可提取的重要记忆", self.path.read_text("utf-8"))
 
     def test_output_above_prompt_budget_is_written_without_repair(self) -> None:
+        self._store().create_fragment("seven_days", "example", "source")
         content = "x" * 20000
         context = _Context(
             self.root,
             content,
             injection_limit=5000,
-            output_limit=20000,
+            output_limit=20000, featured=[{"tier": "seven_days", "filename": "example.md"}],
         )
         result = execute(context, {"trigger": "daily_consolidate"})
         self.assertEqual(self.path.read_text("utf-8").rstrip("\n"), content)
@@ -110,21 +113,21 @@ class ImportantMemoryExecutorTests(unittest.TestCase):
         self.assertEqual(len(context.calls), 1)
 
     def test_output_limit_defaults_and_invalid_values(self) -> None:
-        self.assertEqual(_important_output_limit({}), 20000)
-        self.assertEqual(_important_output_limit({"memory": {}}), 20000)
+        self.assertEqual(_important_output_limit({}), 24000)
+        self.assertEqual(_important_output_limit({"memory": {}}), 24000)
         self.assertEqual(
             _important_output_limit(
                 {"memory": {"important_memory_output_max_chars": 12345}}
             ),
             12345,
         )
-        for invalid in (0, -1, True, "20000"):
+        for invalid in (0, -1, True, "24000"):
             with self.subTest(invalid=invalid):
                 self.assertEqual(
                     _important_output_limit(
                         {"memory": {"important_memory_output_max_chars": invalid}}
                     ),
-                    20000,
+                    24000,
                 )
 
     def test_periodic_view_keeps_source_in_regular_prompt_as_reinforcement(
@@ -155,7 +158,8 @@ class ImportantMemoryExecutorTests(unittest.TestCase):
         self.assertEqual(selection.injected_items, 1)
 
         store.upsert_candidates(
-            [{"filename": filename, "content": "用户偏好非常简洁的回复。"}],
+            [{"action": "revise", "memory_ref": f"seven_days:{filename}", "content": "用户偏好非常简洁的回复。",
+              "expected_content_hash": sha256("用户偏好简洁回复。".encode()).hexdigest()}],
         )
         self.assertEqual(store.load_important_view_sources(), set())
         self.assertFalse(store.important_view_is_current())
@@ -260,7 +264,8 @@ class ImportantMemoryExecutorTests(unittest.TestCase):
         self.assertEqual(set(selected.selected_ids), set(created))
 
         store.upsert_candidates(
-            [{"filename": created[1], "content": "项目必须兼容 Windows 和 Linux。"}],
+            [{"action": "revise", "memory_ref": f"seven_days:{created[1]}", "content": "项目必须兼容 Windows 和 Linux。",
+              "expected_content_hash": sha256("项目必须兼容 Linux。".encode()).hexdigest()}],
         )
 
         self.assertFalse(store.important_view_is_current())
@@ -288,6 +293,37 @@ class ImportantMemoryExecutorTests(unittest.TestCase):
         self.assertEqual(store.load_important_view_sources(), frozenset({"副本.md"}))
         with connection(self.root, "alice") as db:
             self.assertEqual(db.execute("SELECT count(*) FROM memory_source_state").fetchone()[0], 1)
+
+    def test_expired_featured_reference_rolls_back_the_file_and_source_metadata(self) -> None:
+        from datetime import timedelta
+        from run.memory import utc_now
+
+        store = self._store()
+        store.create_fragment("seven_days", "old.md", "old", now=utc_now() - timedelta(days=9))
+        store.create_fragment("seven_days", "current.md", "current")
+        store.set_important_view_sources(["current.md"])
+        self.path.write_text("previous", "utf-8")
+        context = _Context(self.root, "invalid", featured=[{"tier": "seven_days", "filename": "old.md"}])
+        with self.assertRaisesRegex(AgentOutputError, "到期"):
+            execute(context, {"trigger": "periodic_scan"})
+        self.assertEqual(self.path.read_text("utf-8"), "previous")
+        self.assertEqual(store.load_important_view_sources(), {"current.md"})
+
+    def test_forgetting_during_generation_rejects_late_output(self) -> None:
+        store = self._store()
+        store.create_fragment("seven_days", "source.md", "private")
+        store.set_important_view_sources(["source.md"])
+        self.path.write_text("previous", "utf-8")
+
+        class ForgetDuringScan(_Context):
+            def run_model(self, input_data):
+                store.forget("source.md")
+                return super().run_model(input_data)
+
+        with self.assertRaisesRegex(AgentOutputError, "巡检期间记忆发生变化"):
+            execute(ForgetDuringScan(self.root, "private"), {"trigger": "periodic_scan"})
+        self.assertEqual(self.path.read_text("utf-8"), "previous")
+        self.assertFalse(store.important_view(enabled=True, budget=20000)[2])
 
     def test_invalid_or_sensitive_output_is_rejected(self) -> None:
         with self.assertRaisesRegex(AgentOutputError, "content 字符串"):

@@ -43,7 +43,7 @@ MEMORY_DAILY_SYSTEM_KEY = MEMORY_DAILY_TASK_ID
 MEMORY_PROMOTION_SYSTEM_KEY = MEMORY_PROMOTION_TASK_ID
 
 _PERIODIC_TITLE = "临时重要记忆定时巡检"
-_DAILY_TITLE = "记忆碎片整理预览"
+_DAILY_TITLE = "记忆碎片自主整理"
 _PROMOTION_TITLE = "记忆碎片到期晋升检查"
 _PERCEPTION_TITLE = "全局感知模块数据采集"
 _EXPAND_TITLE = "拓展模块数据采集"
@@ -238,7 +238,7 @@ def ensure_memory_maintenance_tasks(
     root: Path,
     config: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    """校准热画像巡检和记忆碎片整理预览。"""
+    """校准热画像巡检和记忆碎片自主整理。"""
     store = CronStore(root, "__system__", system=True)
     tasks = store.list_tasks()
     by_id = {task.get("task_id"): task for task in tasks}

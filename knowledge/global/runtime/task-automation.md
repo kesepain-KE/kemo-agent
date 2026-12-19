@@ -10,8 +10,8 @@
 |---|---|---|
 | `expand_update.json` | 按适用配置刷新拓展 | 未授权、未激活或关闭采集的连接不因定时器获得访问权 |
 | `perception_update.json` | 刷新感知出口 | 文件重读不等于重新采集；失败不能伪造更新时间 |
-| `memory_periodic_scan.json` | 重建临时重要记忆视图 | 只写热画像正文与来源，不删改分层碎片 |
-| `memory_daily_consolidate.json` | 扫描同层重复候选，重试已确认的 Markdown 导出 | 保留原任务 ID；不自动合并或确认事实替代 |
+| `memory_periodic_scan.json` | 重建临时重要记忆视图 | 基于当前获准来源重建热画像，可补标签与关联，不改分层正文 |
+| `memory_daily_consolidate.json` | 按 `memory.fragment_maintenance` 执行本地查重、增量智能整理与归档补导 | 保留原任务 ID；只重组临时碎片，不确认替代、不执行遗忘 |
 | `memory_promotion.json` | 审阅到期/达到条件的临时记忆并推进晋升、归档 | 阈值来自有效 memory.tiers；按实际存储与审阅规则，不由主智能体手动搬库 |
 | `session_lifecycle_sweep.json` | 空闲会话、空会话、租约与遗留状态巡检 | 活跃执行与租约受保护，不能只按时间删状态 |
 
@@ -19,7 +19,7 @@
 定义存在、状态 enabled 或已到 next_run_at 都不等于动作已完成，应核对实际日志与结果；任务重启、
 deadline 和失败退避仍按下文状态机约束。频率来自有效配置与系统任务定义，不在手册另造固定周期。
 
-记忆碎片整理按 `agents.daily_memory_review_time` 中的北京时间时点执行。恢复时跨过多个到期时点至多补一次，再推进到下一未来时点。定时扫描、网页扫描和确认合并共用同一用户的跨进程租约。
+记忆碎片整理按 `agents.daily_memory_review_time` 中的北京时间时点执行。恢复时跨过多个到期时点至多补一次，再推进到下一未来时点。定时整理、热画像巡检和在线整理共用同一档案的跨进程租约。自主模式无需逐项确认，无新候选不调用模型。`preview` 只在任务结果中统计本批重复候选（`requested`、`more`），不保存候选清单、不改写碎片，已提交的归档仍会补导。`merged` 为本地合并数，`merge` 为语义合并移出的片数，`split`、`compact`、`archive`、`classify`、`link`、`unlink` 分别统计对应操作。`more` 表示后续还有批次；`archive_pending`、`deferred`、`stale` 或 `rejected` 非零不能视为全部落地。
 
 仓库 `cron.session_idle_close_seconds` 为 5400 秒，实际用户配置可覆盖；Web 空会话清理宽限由
 `run/history/web_lifecycle.py::WEB_EMPTY_GRACE_SECONDS` 定义为 90 秒。空闲归档与 Web 空会话

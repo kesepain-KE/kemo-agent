@@ -579,9 +579,40 @@ class ExecutorTests(unittest.TestCase):
         handled.assert_not_called()
         self.assertEqual(result["status"], "enabled")
 
+    def test_review_lease_waits_for_worker_exit_and_recovers_orphan_status(self) -> None:
+        from concurrent.futures import Future
+        from cron.important_review import ImportantReview
+        from run.memory import connection
+
+        class PendingTimeout(TimeoutError):
+            completion_future: Future[None] = Future()
+
+        def timeout():
+            raise PendingTimeout()
+
+        for user in ("alice", "bob"):
+            (self.root / "users" / user).mkdir(parents=True, exist_ok=True)
+        with self.assertRaises(PendingTimeout):
+            ImportantReview(self.root, "alice").run(timeout)
+        try:
+            self.assertEqual(ImportantReview(self.root, "alice").run(timeout)["status"], "skipped")
+            self.assertEqual(ImportantReview(self.root, "bob").run(lambda: {"status": "cancelled"})["status"],
+                             "cancelled")
+        finally:
+            PendingTimeout.completion_future.set_result(None)
+        self.assertEqual(ImportantReview(self.root, "alice").status(), "failed")
+        with connection(self.root, "alice", write=True) as db:
+            db.execute("UPDATE memory_meta SET value='running' WHERE key='important_review'")
+        self.assertEqual(ImportantReview(self.root, "alice").status(), "interrupted")
+
     def test_system_memory_review_exposes_persisted_update_metadata(self) -> None:
+        from run.memory import MemoryStore
+        from plugins.memory_manage.important_view import apply_important_memory_view
+
+        (self.root / "users/alice").mkdir(parents=True, exist_ok=True)
+        MemoryStore(self.root, "alice", {}).create_fragment("seven_days", "important.md", "fact")
         update = {
-            "featured": ["important.md"],
+            "featured": ["important.md"], "export": "published",
         }
         runner = SimpleNamespace(
             run=MagicMock(
@@ -591,6 +622,12 @@ class ExecutorTests(unittest.TestCase):
                 )
             )
         )
+        def publish(*args, **kwargs):
+            update.update(apply_important_memory_view(self.root, "alice", {}, "private model output",
+                                                       [{"tier": "seven_days", "filename": "important.md"}]))
+            return runner.run.return_value
+
+        runner.run.side_effect = publish
         with patch("cron.system_tasks.AgentRunner", return_value=runner):
             result = execute_cron_task(
                 root=self.root,
@@ -980,7 +1017,6 @@ class SchedulerTests(unittest.TestCase):
     def test_defrag_schedule_migrates_legacy_time_and_coalesces_missed_slots(self) -> None:
         from run.config import memory_review_times
         from run.memory import MemoryStore
-        from run.memory.defrag import latest_duplicate_report
 
         user_dir = self.root / "users" / "alice"
         user_dir.mkdir(parents=True)
@@ -1021,7 +1057,8 @@ class SchedulerTests(unittest.TestCase):
             self.assertEqual(errors, [])
             self.assertEqual([(user, ident, r["status"]) for user, ident, r in completed],
                              [("alice", task_id, "completed")])
-            self.assertIsNotNone(latest_duplicate_report(self.root, "alice")["scanned_at"])
+            self.assertEqual(completed[0][2]["requested"], 0)
+            self.assertEqual(completed[0][2]["archive_pending"], 0)
             path = self.root / "cron" / "task_cron_system" / f"{task_id}.json"
             self.assertEqual(json.loads(path.read_text("utf-8"))["next_run_at"],
                              (start + timedelta(days=1, hours=14)).isoformat())

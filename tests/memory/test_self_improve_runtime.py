@@ -75,373 +75,101 @@ class SelfImproveRuntimeTests(unittest.TestCase):
         return filename
 
 
-    def test_due_scan_deletes_low_weight_and_dispatches_eligible_batch(self) -> None:
-        now = datetime(2026, 7, 19, tzinfo=timezone.utc)
-        high = self._seed(
-            "seven_days", "high", content="high content", weight=3, expires_at=now
-        )
-        low = self._seed(
-            "seven_days", "low", content="low content", weight=2, expires_at=now
-        )
-        calls = []
+    instant = datetime(2026, 9, 16, tzinfo=timezone.utc)
 
-        class Runner:
-            def __init__(self, *args, **kwargs):
-                pass
+    def scan(self, **kwargs):
+        with patch("run.agents.AgentRunner.run", side_effect=AssertionError("no promotion model")):
+            return scan_and_promote(root=self.root, user="alice", config=CONFIG, now=self.instant, **kwargs)
 
-            def run(self, name, input_data, **kwargs):
-                calls.append((name, input_data))
-                return _result(
-                    promotions=[
-                        {
-                            "from_tier": "seven_days",
-                            "to_tier": "one_month",
-                            "filename": high,
-                            "merged_with": None,
-                            "skill_created": False,
-                        }
-                    ]
-                )
-
-        with patch("cron.review_due.AgentRunner", Runner):
-            result = scan_and_promote(
-                root=self.root,
-                user="alice",
-                config=CONFIG,
-                now=now,
-            )
-
+    def test_due_scan_archives_low_without_model_and_resets_high(self):
+        low = self._seed("seven_days", "low", content="archive me", weight=2, expires_at=self.instant)
+        high = self._seed("seven_days", "high", content="keep", weight=3, expires_at=self.instant)
+        result = self.scan()
         self.assertEqual(result["requested"], 1)
         self.assertEqual(result["deleted"], [low])
-        self.assertEqual(calls[0][0], "self_improve")
-        self.assertEqual(calls[0][1]["trigger"], "memory_promotion")
-        self.assertEqual(calls[0][1]["promotions"][0]["content"], "high content")
+        self.assertEqual(result["applied"], [high])
         store = MemoryStore(self.root, "alice", CONFIG)
+        self.assertIsNone(store.locate(low))
         self.assertIsNone(store.get_entry("seven_days", high))
-        self.assertIsNone(store.get_entry("seven_days", low))
-        self.assertIsNotNone(store.get_entry("one_month", high))
+        item = require_present(store.get_entry("one_month", high))
+        self.assertEqual((item["weight"], item["content"]), (0, "keep"))
+        self.assertEqual(item["expires_at"], "2026-10-15T16:00:00+00:00")
+        self.assertEqual(len(list((self.root / "users/alice/improve/expired_memory").rglob("*.md"))), 1)
+        self.assertEqual(self.scan()["requested"], 0)
 
-    def test_due_scan_promotes_every_eligible_fragment_across_all_batches(
-        self,
-    ) -> None:
-        now = datetime(2026, 7, 19, tzinfo=timezone.utc)
-        filenames = [
-            self._seed(
-                "seven_days",
-                f"batch-{index:02d}",
-                content=f"batch content {index}",
-                weight=3,
-                expires_at=now,
-            )
-            for index in range(45)
-        ]
-        calls: list[list[dict[str, object]]] = []
-
-        class Runner:
-            def __init__(self, *args, **kwargs):
-                pass
-
-            def run(self, name, input_data, **kwargs):
-                batch = input_data["promotions"]
-                calls.append(batch)
-                return _result(
-                    promotions=[
-                        {
-                            "from_tier": item["from_tier"],
-                            "to_tier": item["to_tier"],
-                            "filename": item["filename"],
-                            "merged_with": None,
-                            "skill_created": False,
-                        }
-                        for item in batch
-                    ]
-                )
-
-        with patch("cron.review_due.AgentRunner", Runner):
-            result = scan_and_promote(
-                root=self.root,
-                user="alice",
-                config=CONFIG,
-                now=now,
-            )
-
-        self.assertEqual([len(batch) for batch in calls], [20, 20, 5])
+    def _bulk(self, tier, next_tier, weight, count):
+        filenames = [self._seed(tier, f"bulk-{i:02}", content=f"body-{i}", weight=weight,
+                               expires_at=self.instant) for i in range(count)]
+        result = self.scan()
         self.assertEqual(result["status"], "completed")
-        self.assertEqual(result["requested"], 45)
+        self.assertEqual(result["requested"], count)
         self.assertEqual(result["applied"], filenames)
-        self.assertEqual(result["pending"], [])
-        self.assertEqual(result["total_batches"], 3)
         store = MemoryStore(self.root, "alice", CONFIG)
-        self.assertEqual(store.load_tier("seven_days"), [])
-        self.assertEqual(
-            [item["filename"] for item in store.load_tier("one_month")],
-            filenames,
-        )
+        self.assertEqual(store.load_tier(tier, include_expired=True), [])
+        self.assertEqual([e["filename"] for e in store.load_tier(next_tier, now=self.instant)], filenames)
+        self.assertEqual(self.scan()["applied"], [])
 
-    def test_permanent_promotions_use_smaller_batches_without_total_cap(self) -> None:
-        now = datetime(2026, 7, 19, tzinfo=timezone.utc)
-        filenames = [
-            self._seed(
-                "half_year",
-                f"permanent-batch-{index:02d}",
-                content=f"stable work memory {index}",
-                weight=60,
-                expires_at=now,
-            )
-            for index in range(18)
-        ]
-        calls: list[list[dict[str, object]]] = []
+    def test_due_scan_has_no_model_batch_limit(self):
+        self._bulk("seven_days", "one_month", 3, 45)
 
-        class Runner:
-            def __init__(self, *args, **kwargs):
-                pass
+    def test_permanent_promotions_have_no_total_cap(self):
+        self._bulk("half_year", "permanent", 60, 18)
 
-            def run(self, name, input_data, **kwargs):
-                batch = input_data["promotions"]
-                calls.append(batch)
-                return _result(
-                    promotions=[
-                        {
-                            "from_tier": item["from_tier"],
-                            "to_tier": item["to_tier"],
-                            "filename": item["filename"],
-                            "merged_with": None,
-                            "skill_created": True,
-                        }
-                        for item in batch
-                    ]
-                )
-
-        with patch("cron.review_due.AgentRunner", Runner):
-            result = scan_and_promote(
-                root=self.root,
-                user="alice",
-                config=CONFIG,
-                now=now,
-            )
-
-        self.assertEqual([len(batch) for batch in calls], [8, 8, 2])
-        self.assertEqual(result["status"], "completed")
-        self.assertEqual(result["applied"], filenames)
-        self.assertEqual(result["pending"], [])
+    def test_one_failed_promotion_isolated_and_retryable(self):
+        names = [self._seed("seven_days", f"f-{i}", content=str(i), weight=3,
+                            expires_at=self.instant) for i in range(4)]
         store = MemoryStore(self.root, "alice", CONFIG)
-        self.assertEqual(store.load_tier("half_year"), [])
-        self.assertEqual(
-            [item["filename"] for item in store.load_tier("permanent")],
-            filenames,
-        )
-
-    def test_missing_batch_decision_remains_due_and_is_promoted_on_next_scan(
-        self,
-    ) -> None:
-        now = datetime(2026, 7, 19, tzinfo=timezone.utc)
-        filenames = [
-            self._seed(
-                "seven_days",
-                f"retry-{index}",
-                content=f"retry content {index}",
-                weight=3,
-                expires_at=now,
-            )
-            for index in range(3)
-        ]
-        run_count = 0
-
-        class Runner:
-            def __init__(self, *args, **kwargs):
-                pass
-
-            def run(self, name, input_data, **kwargs):
-                nonlocal run_count
-                run_count += 1
-                batch = input_data["promotions"]
-                selected = batch[:2] if run_count == 1 else batch
-                return _result(
-                    promotions=[
-                        {
-                            "from_tier": item["from_tier"],
-                            "to_tier": item["to_tier"],
-                            "filename": item["filename"],
-                            "merged_with": None,
-                            "skill_created": False,
-                        }
-                        for item in selected
-                    ]
-                )
-
-        with patch("cron.review_due.AgentRunner", Runner):
-            first = scan_and_promote(
-                root=self.root,
-                user="alice",
-                config=CONFIG,
-                now=now,
-            )
-            second = scan_and_promote(
-                root=self.root,
-                user="alice",
-                config=CONFIG,
-                now=now,
-            )
-
+        with memory_connection(self.root, "alice", write=True) as db:
+            db.execute("""CREATE TRIGGER simulate_failure BEFORE UPDATE OF tier ON memory_fragments
+                          WHEN OLD.filename='f-1.md'
+                          BEGIN SELECT RAISE(ABORT,'fault'); END""")
+        first = self.scan()
         self.assertEqual(first["status"], "partial")
-        self.assertEqual(first["pending"], [filenames[2]])
-        self.assertEqual(second["status"], "completed")
-        self.assertEqual(second["applied"], [filenames[2]])
+        self.assertEqual(first["applied"], [names[0], names[2], names[3]])
+        self.assertEqual(first["errors"][0]["filename"], names[1])
+        self.assertEqual(require_present(store.get_entry("seven_days", names[1]))["weight"], 3)
+        with memory_connection(self.root, "alice", write=True) as db:
+            db.execute("DROP TRIGGER simulate_failure")
+        self.assertEqual(self.scan()["applied"], [names[1]])
+        self.assertEqual(self.scan()["applied"], [])
+
+    def test_cancelled_scan_does_not_touch_rows(self):
+        import threading
+        source = self._seed("seven_days", "keep", content="body", weight=4, expires_at=self.instant)
+        stop = threading.Event()
+        stop.set()
+        self.assertEqual(self.scan(cancel_event=stop)["status"], "cancelled")
+        self.assertEqual(self.scan()["applied"], [source])
+
+    def test_automatic_promotion_never_rewrites_other_tiers(self):
+        source = self._seed("seven_days", "first", content="shared", weight=3, expires_at=self.instant)
+        target = self._seed("one_month", "second", content="shared", weight=6,
+                            expires_at=self.instant + timedelta(days=2))
         store = MemoryStore(self.root, "alice", CONFIG)
-        self.assertEqual(store.load_tier("seven_days"), [])
-        self.assertEqual(
-            [item["filename"] for item in store.load_tier("one_month")],
-            filenames,
-        )
+        before = store.get_entry("one_month", target)
+        self.assertEqual(self.scan()["applied"], [source])
+        self.assertEqual(store.get_entry("one_month", target), before)
+        self.assertEqual(require_present(store.get_entry("one_month", source))["weight"], 0)
 
-    def test_merged_promotion_overwrites_target_and_resets_lifecycle(self) -> None:
-        now = datetime(2026, 7, 19, tzinfo=timezone.utc)
-        filename = self._seed(
-            "seven_days", "same", content="source", weight=3, expires_at=now
-        )
+    def test_oversized_legacy_promotion_waits_for_same_tier_split(self):
+        source = self._seed("one_month", "legacy", content="short", weight=10, expires_at=self.instant)
         store = MemoryStore(self.root, "alice", CONFIG)
-        location = store.locate_in_tier("seven_days", filename)
-        self.assertIsNotNone(location)
-        store._promote_location(
-            location,
-            "one_month",
-            now,
-            merged_content="merged content",
-        )
-
-        self.assertIsNone(store.get_entry("seven_days", filename))
-        target = store.get_entry("one_month", filename)
-        self.assertEqual(require_present(target)["weight"], 0)
-        self.assertEqual(
-            require_present(target)["expires_at"],
-            (now + timedelta(days=30)).isoformat(),
-        )
-        self.assertEqual(
-            require_present(store.get_entry("one_month", filename))["content"],
-            "merged content",
-        )
-
-    def test_due_scan_applies_semantic_merge_decision_to_existing_target(self) -> None:
-        now = datetime(2026, 7, 19, tzinfo=timezone.utc)
-        source = self._seed(
-            "seven_days", "source", content="source fact", weight=3, expires_at=now
-        )
-        target = self._seed(
-            "one_month",
-            "target",
-            content="target fact",
-            weight=7,
-            expires_at=now + timedelta(days=1),
-        )
-
-        class Runner:
-            def __init__(self, *args, **kwargs):
-                pass
-
-            def run(self, name, input_data, **kwargs):
-                return _result(
-                    promotions=[
-                        {
-                            "from_tier": "seven_days",
-                            "to_tier": "one_month",
-                            "filename": source,
-                            "merged_with": target,
-                            "content": "merged semantic fact",
-                            "skill_created": False,
-                        }
-                    ]
-                )
-
-        with patch("cron.review_due.AgentRunner", Runner):
-            result = scan_and_promote(
-                root=self.root,
-                user="alice",
-                config=CONFIG,
-                now=now,
-            )
-
-        store = MemoryStore(self.root, "alice", CONFIG)
-        self.assertEqual(result["applied"], [source])
-        self.assertIsNone(store.get_entry("seven_days", source))
-        self.assertEqual(require_present(store.get_entry("one_month", target))["weight"], 0)
-        self.assertEqual(
-            require_present(store.get_entry("one_month", target))["content"],
-            "merged semantic fact",
-        )
-
-    def test_due_scan_atomically_splits_oversized_promotion(self) -> None:
-        now = datetime(2026, 9, 16, tzinfo=timezone.utc)
-        source = self._seed(
-            "one_month",
-            "oversized-profile",
-            content="甲" * 5000,
-            weight=10,
-            expires_at=now,
-        )
-        store = MemoryStore(self.root, "alice", CONFIG)
-        before = store.get_entry("one_month", source)
-        with memory_connection(self.root, "alice", write=True) as database:
-            source_row = database.execute(
-                "SELECT id FROM memory_fragments WHERE filename_key=?",
-                (source.casefold(),),
-            ).fetchone()
-            database.execute(
-                "INSERT INTO memory_weight_events(fragment_id, evidence_date, reason, created_at) "
-                "VALUES(?, ?, ?, ?)",
-                (int(source_row["id"]), "2026-09-16", "test", now.isoformat()),
-            )
-
-        class Runner:
-            def __init__(self, *args, **kwargs):
-                pass
-
-            def run(self, name, input_data, **kwargs):
-                return _result(
-                    promotions=[
-                        {
-                            "from_tier": "one_month",
-                            "to_tier": "half_year",
-                            "filename": source,
-                            "memory_type": "A",
-                            "merged_with": "ignored-because-split.md",
-                            "split_into": [
-                                {"filename": "用户身份与背景", "content": "甲" * 2600},
-                                {"filename": "用户审美与偏好", "content": "乙" * 2400},
-                            ],
-                        }
-                    ]
-                )
-
-        with patch("cron.review_due.AgentRunner", Runner), self.assertLogs(
-            "cron.review_due", level="WARNING"
-        ):
-            result = scan_and_promote(
-                root=self.root,
-                user="alice",
-                config=CONFIG,
-                now=now,
-            )
-
-        self.assertEqual(result["applied"], [source])
-        self.assertEqual(result["promotions"][0]["split_count"], 2)
-        self.assertIsNone(store.get_entry("one_month", source))
-        children = store.load_tier("half_year")
-        self.assertEqual(len(children), 2)
-        self.assertTrue(all(item["weight"] == 0 for item in children))
-        self.assertTrue(
-            all(item["expires_at"] == require_present(before)["expires_at"] for item in children)
-        )
-        self.assertTrue(
-            all(
-                item["tier_entered_at"] == require_present(before)["tier_entered_at"]
-                for item in children
-            )
-        )
-        with memory_connection(self.root, "alice") as database:
-            self.assertEqual(
-                database.execute("SELECT COUNT(*) FROM memory_weight_events").fetchone()[0],
-                0,
-            )
+        with memory_connection(self.root, "alice", write=True) as db:
+            db.execute("UPDATE memory_fragments SET content=?", ("甲" * 4001,))
+        before = require_present(store.get_entry("one_month", source))
+        result = self.scan()
+        self.assertEqual(result["status"], "partial")
+        self.assertIn("4000", result["errors"][0]["message"])
+        self.assertEqual(result["applied"], [])
+        self.assertEqual(store.get_entry("one_month", source), before)
+        names = store._split_promote_location(store.locate(source), "one_month", self.instant, [
+            {"filename": "part1", "content": "甲" * 4000}, {"filename": "part2", "content": "甲"}])
+        children = [require_present(store.get_entry("one_month", name)) for name in names]
+        self.assertEqual([c["weight"] for c in children], [10, 0])
+        self.assertTrue(all(c["expires_at"] == before["expires_at"] for c in children))
+        result = self.scan()
+        self.assertEqual(result["applied"], [names[0]])
+        self.assertEqual(result["deleted"], [names[1]])
 
     def test_split_promotion_suffixes_conflicts_without_overwrite(self) -> None:
         now = datetime(2026, 9, 16, tzinfo=timezone.utc)
@@ -457,7 +185,7 @@ class SelfImproveRuntimeTests(unittest.TestCase):
 
         created = store._split_promote_location(
             location,
-            "half_year",
+            "one_month",
             now,
             [
                 {"filename": "用户身份与背景", "content": "new identity"},
@@ -484,7 +212,7 @@ class SelfImproveRuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(Exception, "内容不能为空"):
             store._split_promote_location(
                 location,
-                "half_year",
+                "one_month",
                 now,
                 [
                     {"filename": "valid-child", "content": "valid"},
@@ -495,50 +223,15 @@ class SelfImproveRuntimeTests(unittest.TestCase):
         self.assertEqual(store.get_entry("one_month", source), before)
         self.assertEqual(store.load_tier("half_year"), [])
 
-    def test_due_scan_rejects_oversized_unsplit_promotion_and_keeps_source(self) -> None:
-        now = datetime(2026, 9, 25, tzinfo=timezone.utc)
-        source = self._seed(
-            "one_month",
-            "oversized-unsplit",
-            content="甲" * 601,
-            weight=10,
-            expires_at=now,
-        )
-
-        class Runner:
-            def __init__(self, *args, **kwargs):
-                pass
-
-            def run(self, name, input_data, **kwargs):
-                return _result(
-                    promotions=[
-                        {
-                            "from_tier": "one_month",
-                            "to_tier": "half_year",
-                            "filename": source,
-                            "merged_with": None,
-                        }
-                    ]
-                )
-
-        with patch("cron.review_due.AgentRunner", Runner), self.assertLogs(
-            "cron.review_due", level="WARNING"
-        ):
-            result = scan_and_promote(
-                root=self.root,
-                user="alice",
-                config=CONFIG,
-                now=now,
-            )
-
+    def test_cross_tier_split_rejected_without_side_effects(self):
+        name = self._seed("one_month", "split", content="original", weight=10, expires_at=self.instant)
         store = MemoryStore(self.root, "alice", CONFIG)
-        self.assertEqual(result["status"], "partial")
-        self.assertEqual(result["applied"], [])
-        self.assertEqual(result["pending"], [source])
-        self.assertEqual(result["errors"][0]["stage"], "apply")
-        self.assertIn("必须声明 memory_type=A 或先拆分", result["errors"][0]["message"])
-        self.assertIsNotNone(store.get_entry("one_month", source))
-        self.assertEqual(store.load_tier("half_year"), [])
+        before = store.get_entry("one_month", name)
+        with self.assertRaisesRegex(RuntimeError, "拆分不能跨层"):
+            store._split_promote_location(store.locate(name), "half_year", self.instant,
+                                         [{"filename": "part", "content": "short"}])
+        self.assertEqual(store.get_entry("one_month", name), before)
+        self.assertIsNone(store.locate("part"))
 
     def test_split_promotion_rejects_oversized_typed_child_atomically(self) -> None:
         now = datetime(2026, 9, 25, tzinfo=timezone.utc)
@@ -550,7 +243,7 @@ class SelfImproveRuntimeTests(unittest.TestCase):
         location = store.locate_in_tier("one_month", source)
 
         for memory_type, length, expected in (
-            ("B", 601, "B 类内容超过 600 字"),
+            ("B", 4001, "B 类内容超过 4000 字"),
             ("A", 4001, "A 类内容超过 4000 字"),
         ):
             with self.subTest(memory_type=memory_type), self.assertRaisesRegex(
@@ -558,7 +251,7 @@ class SelfImproveRuntimeTests(unittest.TestCase):
             ):
                 store._split_promote_location(
                     location,
-                    "half_year",
+                    "one_month",
                     now,
                     [
                         {"filename": "valid-child", "content": "valid"},
@@ -572,7 +265,7 @@ class SelfImproveRuntimeTests(unittest.TestCase):
 
     def test_merged_promotion_enforces_declared_type_limit(self) -> None:
         now = datetime(2026, 9, 25, tzinfo=timezone.utc)
-        for memory_type, limit in (("A", 4000), ("B", 600)):
+        for memory_type, limit in (("A", 4000), ("B", 4000)):
             with self.subTest(memory_type=memory_type):
                 source = self._seed(
                     "seven_days", f"merge-source-{memory_type}", content="source", weight=3, expires_at=now
@@ -594,14 +287,11 @@ class SelfImproveRuntimeTests(unittest.TestCase):
                 self.assertEqual(store.get_entry("seven_days", source), source_before)
                 self.assertEqual(store.get_entry("one_month", target), target_before)
 
-                store._promote_location(
-                    location, "one_month", now, merged_content="丁" * limit,
-                    target_filename=target, memory_type=memory_type,
-                )
-                self.assertIsNone(store.get_entry("seven_days", source))
-                self.assertEqual(
-                    require_present(store.get_entry("one_month", target))["content"], "丁" * limit
-                )
+                with self.assertRaisesRegex(RuntimeError, "跨层不得融合"):
+                    store._promote_location(location, "one_month", now, merged_content="丁" * limit,
+                                            target_filename=target, memory_type=memory_type)
+                self.assertEqual(store.get_entry("seven_days", source), source_before)
+                self.assertEqual(store.get_entry("one_month", target), target_before)
 
     def test_promotion_system_task_registration_is_idempotent(self) -> None:
         first = ensure_memory_promotion_task(self.root)
@@ -629,7 +319,7 @@ class SelfImproveRuntimeTests(unittest.TestCase):
             Context(_result(candidates=[])),
             {"trigger": "context_compression", "rounds": []},
         )
-        with self.assertRaisesRegex(AgentOutputError, "promotions"):
+        with self.assertRaisesRegex(AgentOutputError, "trigger"):
             execute_self_improve(
                 Context(_result(candidates=[])),
                 {"trigger": "memory_promotion", "promotions": []},
@@ -848,7 +538,7 @@ class SelfImproveRuntimeTests(unittest.TestCase):
         self.assertEqual(result.metadata["candidate_filter"]["rejected"], 0)
         self.assertEqual(result.metadata["candidate_filter"]["limit"], 30)
 
-    def test_manual_review_persists_candidates_for_main_agent_call(self) -> None:
+    def test_manual_review_returns_proposals_only_for_main_agent_call(self) -> None:
         class Context:
             runner = SimpleNamespace(root=self.root, user="alice", config=CONFIG)
 
@@ -871,11 +561,10 @@ class SelfImproveRuntimeTests(unittest.TestCase):
             {"trigger": "manual_review", "request": "请整理：用户偏好简洁的技术说明"},
         )
         location = MemoryStore(self.root, "alice", CONFIG).locate("manual-review")
-        self.assertIsNotNone(location)
-        self.assertEqual(require_present(location).tier, "seven_days")
-        self.assertEqual(
-            result.metadata["memory_update"]["created"], ["manual-review.md"]
-        )
+        self.assertIsNone(location)
+        self.assertTrue(result.metadata["memory_update"]["proposals_only"])
+        self.assertEqual(result.metadata["memory_update"]["created"], [])
+        self.assertEqual(result.data["candidates"][0]["filename"].removesuffix(".md"), "manual-review")
 
         with self.assertRaisesRegex(AgentOutputError, "request"):
             execute_self_improve(Context(), {"trigger": "manual_review"})

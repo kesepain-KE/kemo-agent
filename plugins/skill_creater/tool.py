@@ -266,11 +266,13 @@ def run(
         raise ValueError(f"未知 skill_creater scope：{scope}")
     if not isinstance(context, dict) or not context.get("root") or not context.get("user"):
         raise ValueError("工具上下文缺少 root 或 user")
-    if context.get("agent") == "self_improve" and scope != "agent_create":
-        raise PermissionError("self_improve 只能写入 agent_create 技能目录")
-    if (context.get("agent") == "self_improve" and action in {"create", "update", "delete"}
-            and context.get("agent_trigger") != "memory_promotion"):
-        raise PermissionError("self_improve 仅在 memory_promotion 模式生成技能，不能在提取时写技能")
+    if context.get("agent") == "self_improve":
+        raise PermissionError("self_improve 只提取记忆候选，不再生成技能")
+    if context.get("agent") == "memory_temporary_important":
+        if (context.get("agent_trigger") != "skill_retry" or scope != "agent_create" or action == "delete"):
+            raise PermissionError("仅允许受控技能重试写入 agent_create")
+        if action in {"create", "update"} and set(source_memories or []) != set(context.get("conversion_sources") or []):
+            raise PermissionError("技能必须绑定待办的全部且仅允许的来源")
 
     root = Path(str(context["root"])).resolve()
     try:
@@ -300,7 +302,7 @@ def run(
         return {"ok": True, "action": action, "scope": scope, "name": skill_name, "deleted": True}
 
     body = _prepare_content(action, content, title, description, instruction, tool_schema)
-    generated = context.get("agent") == "self_improve" or source_memories is not None
+    generated = context.get("agent") == "memory_temporary_important" or source_memories is not None
     resolution = None
     provenance = None
     if generated:
@@ -318,6 +320,10 @@ def run(
         # old skill active until the new content has actually been published.
         from run.memory import MemoryStore
         store = MemoryStore(root, user, {})
+        if context.get("agent") == "memory_temporary_important":
+            from run.memory import verify_conversion
+            if not verify_conversion(store, source_memories):
+                raise PermissionError("仅允许处理当前有效的永久记忆转技能待办")
         for ref in source_memories:
             if (not isinstance(ref, str) or contains_sensitive_credential(ref)
                     or store.locate(ref.split(":", 1)[-1]) is None):

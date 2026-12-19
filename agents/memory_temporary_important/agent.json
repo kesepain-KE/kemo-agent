@@ -1,6 +1,6 @@
 {
   "name": "memory_temporary_important",
   "version": "1.1.2",
-  "description": "用只读记忆来源维护可重建的临时重要记忆热画像。",
+  "description": "维护可重建的热画像，并在定时整理时提交可追溯的碎片重组、分类与关联提案。",
   "trigger": "trigger.md"
 }
