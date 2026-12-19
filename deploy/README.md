@@ -2,10 +2,10 @@
 
 此目录包含部署器、测试、打包工具和四种渠道入口。**不导入主框架，不改动主框架文件；只有部署器本身零第三方依赖，应用运行依赖仍须安装。**
 
-> 当前主框架稳定版本 **2.3.2（源码定档）**，配套网关为 **2.3.0**，知识图谱基线为 **1.6.0**。本页远程命令仅在
+> 当前主框架稳定版本 **3.0.0（源码定档）**，配套网关为 **2.3.0**，知识图谱基线为 **1.6.0**。本页远程命令仅在
 > 安装脚本及对应 Release/npm/GHCR 产物发布后可用；Git push 不会自动发布这些资产。
 > 中英文快速开始分别见 `../readme.md`、`../README_EN.md`，日常命令与渠道选择见
-> `../knowledge/global/release/deployment-and-release.md`。旧版的本地验收包不能改名充当 2.3.2，须重新构建打包。
+> `../knowledge/global/release/deployment-and-release.md`。旧版的本地验收包不能改名充当 3.0.0，须重新构建打包。
 
 ## 1. 发布合同：一个版本、一份应用包
 
@@ -110,7 +110,7 @@ ARM64 至少 GLIBC 2.38 / GLIBCXX 3.4.32；随包 Dockerfile 安装 libstdc++6�
 macOS 需允许 SQLite 扩展加载的 Python 构建。目标平台尚须各自验收，不能把本机测试当成跨平台通过。
 Windows 词典路径按本地代码页及可用短路径传递；若路径无法表示且文件系统无可用短名称，会在进入原生分词器前明确报错，避免上游库直接终止进程。
 缺依赖明确报错，不静默改用其他分词器。升级后由正常存储初始化入口备份并迁移历史 schema v5、
-记忆 schema v4，一次性回填旧数据的全文索引；只读归档入口不自行升级库。
+记忆 schema v6。旧库迁移前备份，不可用旧版本直接打开 v6。独立水位 improve/memory.control 必须随库一起核验，禁止单独覆盖旧库。只读归档不自行升级库。
 
 默认输出均在本目录内：
 
@@ -152,8 +152,8 @@ npm 命名空间、GHCR 权限、镜像标签和 Release 资产由发布者管�
 需要 Python 3.10+；Linux 发行版还须提供可用的 `venv`/`ensurepip`。
 
 ```powershell
-python deploy/deploy.py install windows --source "D:\packages\kemo-agent-release-2.3.2.zip" --install-root "D:\apps\kemo-agent" --yes
-python deploy/deploy.py update --platform windows --source "D:\packages\kemo-agent-release-2.3.2.zip" --install-root "D:\apps\kemo-agent" --dry-run
+python deploy/deploy.py install windows --source "D:\packages\kemo-agent-release-3.0.0.zip" --install-root "D:\apps\kemo-agent" --yes
+python deploy/deploy.py update --platform windows --source "D:\packages\kemo-agent-release-3.0.0.zip" --install-root "D:\apps\kemo-agent" --dry-run
 ```
 
 Windows 默认安装根为 `%USERPROFILE%\.kemo-agent`；Linux 和 npm 为
@@ -167,8 +167,10 @@ python "D:\apps\kemo-agent\deploy\deploy.py" start windows --install-root "D:\ap
 ```
 
 首次 `start` 通过子进程调用现有 `setup.py --skip-deps --skip-web`，初始化 `kemo.yaml`
-和用户；之后调用原有 `start_web.py`。加 `--yes` 使用原向导的默认用户设置，
-未加时走交互。`init` 可以仅完成初始化，不启动服务。
+和用户；之后调用原有 start_web.py。首次非交互新建必须在 init 或 start 传入
+`--yes --profile companion` 或 `--yes --profile work`，已有档案不重选。未加 --yes 时走交互。
+Docker 初次建档由操作者设置 `KEMO_MEMORY_PROFILE=companion` 或 `KEMO_MEMORY_PROFILE=work`（Compose 也读取此变量）；不指定时不自动替用户选择。
+`init` 可以仅完成初始化，不启动服务。
 Windows 渠道的 `deploy start` 会在后台启动 Web，命令返回后可以关闭 PowerShell。
 就绪后命令打印实际监听地址（含端口回退）和 Web 进程 PID；Web 的启动错误和后台终端输出见本机 `.kemo-deploy/web.log`。
 日志最多 10 MiB，到达上限时保留较新的约一半内容并继续写入，无需重启。
@@ -339,12 +341,12 @@ requirements 存在版本范围，因此这不是依赖可复现锁定方案。
 
 ## 7. 验证
 
-2.3.2 定档的当前版本、四个组件、CLI、前端 package/lock 和文档需同时通过版本门禁。
+3.0.0 定档的当前版本、四个组件、CLI、前端 package/lock 和文档需同时通过版本门禁。
 `deploy/npm/package.json` 仍为无独立版本的 private 模板；实际 npm、Release 和 Docker 构建上下文
 由 `pack.py` 从根版本生成，不手工改模板号、不重命名旧包。
 
 ```sh
-python .github/scripts/check_versions.py --tag v2.3.2
+python .github/scripts/check_versions.py --tag v3.0.0
 python -m pytest tests/deploy -q
 # 兼容仅在 deploy 子系统中运行的旧入口：
 python -B -m unittest discover -s deploy/tests -v

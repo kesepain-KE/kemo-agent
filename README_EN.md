@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kesepain-KE/kemo-agent"><img src="https://img.shields.io/badge/version-2.3.2-blue" alt="version"></a>
+  <a href="https://github.com/kesepain-KE/kemo-agent"><img src="https://img.shields.io/badge/version-3.0.0-blue" alt="version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-green.svg" alt="license"></a>
   <a href="https://kesepain-ke.github.io/kemo-agent-doc/"><img src="https://img.shields.io/badge/docs-online-5966d9?logo=readthedocs&logoColor=white" alt="online documentation"></a>
 </p>
@@ -174,7 +174,9 @@ A genuinely long-term intelligent relationship should not depend on one impressi
 
 Official releases come only from `main` or its matching version tag. Development builds may share the version number; check the channel, branch and commit SHA in the build manifest.
 
-Current version: `2.3.2`, compatible with Kemo gateway `2.3.0`.
+Current version: `3.0.0`, compatible with Kemo gateway `2.3.0`.
+
+Choose companion or work at first use. For unattended initialization supply `--yes --profile companion` or `--yes --profile work` (Docker: set `KEMO_MEMORY_PROFILE`). Stop writers and back up profiles before upgrading. Do not downgrade a v6 database or restore it separately from its control marker.
 
 2.0.0 is a breaking update: CardStream, YAML configuration and module hot loading, and path-based knowledge libraries.
 See [Releases](https://github.com/kesepain-KE/kemo-agent/releases)
@@ -213,16 +215,15 @@ kemo-agent is not an island. Around it, several independently maintained project
 
 ## Contributing
 
-kemo-agent is still at a very early stage. Bug reports, usability feedback, documentation improvements, and code contributions are all welcome.
+What would you most like Kemo to take off your hands? If it already gets you halfway there, where do you still have to step in?
 
-If you are trying an early release, reports about problems, usability feedback, and the work you genuinely want an agent to take on are all welcome.
+Start with something you've tried. You don't need to write code to contribute:
 
-Recommended workflow:
+- **Report a problem or suggest an improvement.** Tell us on [GitHub Issues](https://github.com/kesepain-KE/kemo-agent/issues) what you were trying to do, what happened, and what you wanted Kemo to do instead. For bugs, include your version, environment, and steps to reproduce if you can. Remove personal information and secrets from screenshots and logs before sharing them.
+- **Share a skill or capability package.** If you've turned a routine task into a skill or connected Kemo to a new tool or service, show us what it does, how to use it, and which permissions it needs.
+- **Improve the docs or code.** Pull requests are welcome, whether you're clarifying a confusing instruction or adding a new capability to the framework.
 
-1. Fork this repository.
-2. Create a feature branch.
-3. Make the change and perform the necessary verification.
-4. Open a Pull Request explaining what changed and why.
+To submit a pull request, fork the repository, create a branch, and verify your changes. In the pull request, explain what changed, why, and how you tested it.
 
 ---
 

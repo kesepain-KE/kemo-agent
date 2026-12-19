@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kesepain-KE/kemo-agent"><img src="https://img.shields.io/badge/version-2.3.2-blue" alt="version"></a>
+  <a href="https://github.com/kesepain-KE/kemo-agent"><img src="https://img.shields.io/badge/version-3.0.0-blue" alt="version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-green.svg" alt="license"></a>
   <a href="https://kesepain-ke.github.io/kemo-agent-doc/"><img src="https://img.shields.io/badge/docs-online-5966d9?logo=readthedocs&logoColor=white" alt="在线文档"></a>
 </p>
@@ -179,7 +179,9 @@ kemo-agent 并不试图成为一个无所不能、替用户做出所有决定的
 
 只有 `main` 及其对应的版本标签用于正式发布。开发分支可以同版本，判断来源请核对构建清单中的渠道、分支及提交 SHA。
 
-当前版本 `2.3.2`，兼容 Kemo 网关 `2.3.0`。
+当前版本 `3.0.0`，兼容 Kemo 网关 `2.3.0`。
+
+首次建档选择陪伴或工作模式；非交互初始化使用 `--yes --profile companion` 或 `--yes --profile work`，Docker 首次建档设置 `KEMO_MEMORY_PROFILE`。升级前请停写、备份档案并阅读[记忆恢复限制](run/memory/lifecycle.md)。
 
 2.0.0 是破坏性更新：CardStream、YAML 配置与模块热加载、真实路径知识库。
 完整变更与功能清单见 [Releases](https://github.com/kesepain-KE/kemo-agent/releases)
@@ -218,16 +220,15 @@ kemo-agent 不是一座孤岛。围绕它，还有几个独立维护、通过稳
 
 ## 参与贡献
 
-kemo-agent 仍处在非常早期的阶段。无论是问题报告、体验建议、文档改进还是功能贡献，都很欢迎。
+你最希望 Kemo 替你接手哪件事？如果它已经能做一半，剩下哪一步还得你亲自来？
 
-如果你正在试用早期版本，欢迎提交遇到的问题、使用感受，以及你真正希望智能体替你承担的事情。
+欢迎从自己的使用经历说起。即使不写代码，也有很多方式参与：
 
-推荐流程：
+- **反馈问题或建议**：在 [GitHub Issues](https://github.com/kesepain-KE/kemo-agent/issues) 里说说你想做什么、实际发生了什么，以及你希望 Kemo 怎么做。如果遇到报错，请尽量附上版本、运行环境和复现步骤。分享截图或日志前，记得隐去个人信息和密钥。
+- **分享技能或能力包**：如果你把一件常做的事整理成了技能，或为 Kemo 接入了新的工具和服务，欢迎分享它的用途、使用示例和所需权限。
+- **改进文档或代码**：从修正一处容易误解的说明，到为框架增加新能力，都欢迎提交 Pull Request。
 
-1. Fork 本仓库；
-2. 创建自己的功能分支；
-3. 完成修改并进行必要验证；
-4. 提交 Pull Request，说明改变了什么以及为什么。
+提交 Pull Request 时，请先 Fork 本仓库并创建分支，完成修改和相应验证，再说明改了什么、为什么改，以及如何验证。
 
 ---
 
