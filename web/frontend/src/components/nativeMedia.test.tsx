@@ -95,6 +95,24 @@ describe('native media descriptors and state', () => {
 })
 
 describe('native media links', () => {
+  it('opens an external local receipt without trusting any client file path', () => {
+    const asset = { ...media, scope: 'external' as const, relative_path: '', asset_id: 'asset_' + '1'.repeat(32) }
+    const item = tool({ mediaInputs: [asset] })
+    const view = render(<NativeMediaLinks user="alice" sessionId="s1" item={item} />)
+    expect(useWorkspaceStore.getState().users.alice).toBeUndefined()
+    fireEvent.click(screen.getByRole('button', { name: '在工作面板打开 screen.png' }))
+    const tab = useWorkspaceStore.getState().users.alice.tabs[0]
+    expect(tab.type).toBe('file')
+    if (tab.type !== 'file') throw new Error('missing preview tab')
+    expect(tab.source?.nativeMedia).toBe(true)
+    expect(tab.source?.previewUrl).toContain(`/api/users/alice/native-media/${asset.asset_id}/preview?session_id=s1&call_id=attach-one`)
+    expect(tab.source?.downloadUrl).toBe(tab.source?.previewUrl + '&download=true')
+    expect(tab.source?.previewUrl).not.toContain('path=')
+    view.rerender(<NativeMediaLinks user="alice" sessionId="s1"
+      item={tool({ mediaInputs: [{ ...asset, relative_path: 'D:/other.png' }] })} />)
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+
   it('previews only on explicit click, updates status, and shows failures without unsafe links', () => {
     const view = render(<NativeMediaLinks user="alice" item={tool()} />)
     expect(screen.getByText('媒体已排队')).toBeInTheDocument()
@@ -108,6 +126,21 @@ describe('native media links', () => {
     view.rerender(<NativeMediaLinks user="alice" item={tool({ mediaInputs: [{ ...media, status: 'failed', available: false, error: 'file changed' }] })} />)
     expect(screen.getByText('file changed')).toBeInTheDocument()
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  it('keeps a usable external receipt when a later projection has no location', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    clients.push(client)
+    const asset = { ...media, scope: 'external' as const, relative_path: '', asset_id: 'asset_' + '2'.repeat(32) }
+    const live: ChatRunSnapshot = { phase: 'streaming', runId: 'r1', historyUserMessages: 1, nextTurnQueue: [],
+      items: [tool({ mediaInputs: [asset] }), tool({ id: 'second', callId: 'second', mediaInputs: [{ ...asset, available: false }] })] }
+    render(<QueryClientProvider client={client}>
+      <ConversationFilesPopover user="alice" sessionId="s1" liveRun={live} />
+    </QueryClientProvider>)
+    fireEvent.click(screen.getByRole('button', { name: '当前对话文件历史' }))
+    fireEvent.click(await screen.findByRole('button', { name: '在工作面板打开 screen.png' }))
+    const tab = useWorkspaceStore.getState().users.alice.tabs[0]
+    expect(tab.type === 'file' && tab.source?.previewUrl).toContain('call_id=attach-one')
   })
 
   it('links live media immediately, deduplicates saved files, refreshes history and isolates users', async () => {

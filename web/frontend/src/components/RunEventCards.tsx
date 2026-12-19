@@ -262,7 +262,7 @@ export const ToolCallCard = memo(function ToolCallCard({ item, user = '', sessio
         </span>
       </button>
       <ShellJobLink user={user} sessionId={sessionId} name={item.name} result={item.result} resultText={item.resultText} handedOff={item.status === 'handed_off'} />
-      <NativeMediaLinks user={user} item={item} />
+      <NativeMediaLinks user={user} sessionId={sessionId} item={item} />
       <div className="tool-call-collapse" inert={!open} aria-hidden={!open}><div>
       {body && <div className="tool-call-body">
         {item.status === 'still_running' && <p role="status">{tr('超时后未确认退出，执行结果尚未确认，请先核对状态，勿重复执行。')}</p>}

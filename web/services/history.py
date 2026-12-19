@@ -11,7 +11,7 @@ from run.tasks import PLAN_ID_RE
 from run.tools import stop_snapshot_arguments
 from web.errors import NotFoundError, WebServiceError
 from web.services._paths import _reject_link_path, _safe_relative_target
-from web.services.native_media import media_inputs
+from web.services.native_media import MediaSources, media_inputs
 
 
 def _plan_execution_id(text):
@@ -245,6 +245,7 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
             executions = {row["execution_id"]: dict(row) for row in db.execute(
                 "SELECT t.* FROM card_tool_executions t JOIN card_integrations i USING(integration_id) "
                 f"WHERE i.session_key=? AND t.tool_call_id IN ({placeholders})", (key, *ids))}
+    sources = MediaSources(service.root, name, identity) if source == "web" else None
     messages, metrics, traces, cards = [], {}, {}, []
     for row in rows:
         payload, integration = json.loads(row["raw_payload"]), integrations.get(row["integration_id"])
@@ -377,15 +378,28 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
                     else result if isinstance(result, dict) else {})
             attached = []
             if original["name"] == "attach_media":
+                arguments = original.get("arguments", {})
                 attached = media_inputs(
                     service.root, name, body.get("assets") if isinstance(body, dict) else [],
-                    paths=original.get("arguments", {}).get("paths"), call_id=call_id,
+                    paths=arguments.get("paths") if not metric["withdrawn"] else None, call_id=call_id,
+                    sources=sources if not metric["withdrawn"] else None,
                     final=bool(integration.get("response_closed")))
                 # Accepted model-request delivery evidence wins over the queued
                 # receipt; no argument or tool success can fabricate inclusion.
                 saved_media = {item["asset_id"]: item for item in metric["media_inputs"]
                                if item.get("tool_call_id") == call_id}
-                attached = [saved_media.get(item["asset_id"], item) for item in attached]
+                for item in attached:
+                    saved_item = saved_media.get(item["asset_id"])
+                    if saved_item is None and isinstance(body, dict):
+                        # Older queues shared one attachment across calls with equal bytes.
+                        saved_item = next((row for row in metric["media_inputs"]
+                                           if row["asset_id"] == item["asset_id"] and row["attachment_id"]
+                                           and row["attachment_id"] == body.get("attachment_id")), None)
+                    if saved_item is not None:
+                        # Delivery status is durable; location is re-evaluated from this receipt.
+                        if item["scope"] == "external" and item["available"]:
+                            saved_item["available"] = True
+                        item.update(saved_item, tool_call_id=call_id)
             visible_original = stop_snapshot_arguments(original)
             tool = {
                 "call_id": call_id, "execution_id": displayed_eid, "name": original["name"], "status": status,
@@ -399,6 +413,12 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
             }
             card["tool"] = tool
             trace["tools"][displayed_eid] = tool
+    # A page can contain the delivery audit without the tool card itself.
+    for metric in metrics.values():
+        if sources and not metric["withdrawn"]:
+            for asset in metric["media_inputs"]:
+                if asset["scope"] == "external" and not asset["available"] and asset["asset_id"]:
+                    asset["available"] = sources.resolve(asset, []) is not None
     for trace in traces.values():
         trace["tools"] = list(trace["tools"].values())
     first, last = (rows[0]["seq"], rows[-1]["seq"]) if rows else (0, 0)

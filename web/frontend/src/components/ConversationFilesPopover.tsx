@@ -11,7 +11,7 @@ import type { ChatRunSnapshot } from './appShellTypes'
 import styles from './ConversationFilesPopover.module.css'
 import { openWorkspacePath } from '../store/workspace'
 import { t, useLanguage } from '../i18n'
-import { nativeMediaStatus, parseNativeInputs, toolNativeInputs } from './nativeMedia'
+import { nativeMediaStatus, nativePreviewAction, parseNativeInputs, toolNativeInputs } from './nativeMedia'
 import { ConversationTaskRecords } from './ConversationTaskRecords'
 import { KemoIcon } from './KemoIcon'
 
@@ -94,7 +94,7 @@ function artifactEntry(user: string, artifact: MediaArtifact): FileEntry {
   }
 }
 
-function nativeEntry(user: string, input: NativeMediaInput): FileEntry {
+function nativeEntry(user: string, sessionId: string, input: NativeMediaInput): FileEntry {
   const managed = input.available && input.scope !== 'external'
   return {
     id: `native:${input.asset_id}`, resourceKey: input.scope === 'external' ? `external:${input.asset_id}` : `${input.scope}:${input.relative_path}`,
@@ -106,18 +106,29 @@ function nativeEntry(user: string, input: NativeMediaInput): FileEntry {
     downloadName: input.name,
     reference: managed && input.scope === 'file_upload'
       ? { path: input.relative_path, name: input.name, size: input.size, mimeType: input.mime_type, mediaKind: input.media_kind, checksumSha256: input.checksum_sha256 } : undefined,
-    onPreview: managed ? () => openWorkspacePath(user, input.scope as 'download' | 'file_upload', input.relative_path, input.name, input.size) : undefined,
+    onPreview: nativePreviewAction(user, sessionId, input),
   }
 }
 
-function collectHistoryFiles(user: string, history: HistoryResponse | undefined) {
+function addNativeEntry(files: Map<string, FileEntry>, entry: FileEntry) {
+  const key = entry.resourceKey!
+  const previous = files.get(key)
+  // 同一外部资产的后续回执可能缺失定位信息，不要遮住仍可打开的原件。
+  if (key.startsWith('external:') && !entry.onPreview && previous?.onPreview) {
+    files.set(key, { ...entry, onPreview: previous.onPreview })
+  } else {
+    files.set(key, entry)
+  }
+}
+
+function collectHistoryFiles(user: string, sessionId: string, history: HistoryResponse | undefined) {
   const sources = new Map<string, FileEntry>()
   const outputs = new Map<string, FileEntry>()
   const native = new Map<string, FileEntry>()
   const addNative = (values: unknown) => {
     for (const input of parseNativeInputs(values)) {
-      const entry = nativeEntry(user, input)
-      native.set(entry.resourceKey!, entry)
+      const entry = nativeEntry(user, sessionId, input)
+      addNativeEntry(native, entry)
     }
   }
   for (const message of history?.messages ?? []) {
@@ -149,15 +160,15 @@ function collectHistoryFiles(user: string, history: HistoryResponse | undefined)
   return { sources: [...sources.values()], outputs: [...outputs.values()], native: [...native.values()] }
 }
 
-function collectLiveFiles(user: string, liveRun: ChatRunSnapshot | undefined) {
+function collectLiveFiles(user: string, sessionId: string, liveRun: ChatRunSnapshot | undefined) {
   const sources = new Map<string, FileEntry>()
   const outputs = new Map<string, FileEntry>()
   const native = new Map<string, FileEntry>()
   const addItem = (item: ChatItem) => {
     if (item.kind === 'tool') {
       for (const input of toolNativeInputs(item)) {
-        const entry = nativeEntry(user, input)
-        native.set(entry.resourceKey!, entry)
+        const entry = nativeEntry(user, sessionId, input)
+        addNativeEntry(native, entry)
       }
     } else if (item.kind === 'media') {
       const entry = artifactEntry(user, item.artifact)
@@ -284,21 +295,21 @@ function ScopedConversationFilesPopover({ user, sessionId, liveRun }: Conversati
   }, [open, sessionId, liveRun?.phase, liveRun?.runId])
 
   const files = useMemo(() => {
-    const history = collectHistoryFiles(user, historyQuery.data)
-    const live = collectLiveFiles(user, liveRun)
+    const history = collectHistoryFiles(user, sessionId, historyQuery.data)
+    const live = collectLiveFiles(user, sessionId, liveRun)
     const sources = new Map(history.sources.map((entry) => [entry.id, entry]))
     const outputs = new Map(history.outputs.map((entry) => [entry.id, entry]))
-    const native = new Map(history.native.map(entry => [entry.resourceKey, entry]))
+    const native = new Map(history.native.map(entry => [entry.resourceKey!, entry]))
     for (const entry of live.sources) sources.set(entry.id, entry)
     for (const entry of live.outputs) outputs.set(entry.id, entry)
-    for (const entry of live.native) native.set(entry.resourceKey, entry)
+    for (const entry of live.native) addNativeEntry(native, entry)
     for (const file of pendingUploads) {
       const entry = pendingEntry(user, file)
       sources.set(entry.id, entry)
     }
-    return { sources: [...sources.values()].filter(entry => !native.has(entry.resourceKey)),
-      outputs: [...outputs.values()].filter(entry => !native.has(entry.resourceKey)), native: [...native.values()] }
-  }, [historyQuery.data, liveRun, pendingUploads, user])
+    return { sources: [...sources.values()].filter(entry => !entry.resourceKey || !native.has(entry.resourceKey)),
+      outputs: [...outputs.values()].filter(entry => !entry.resourceKey || !native.has(entry.resourceKey)), native: [...native.values()] }
+  }, [historyQuery.data, liveRun, pendingUploads, user, sessionId])
   const count = files.sources.length + files.outputs.length + files.native.length
   const referenceFile = (file: PendingUploadedFile) => {
     setPendingUploads(draftKey, (current) => current.some((item) => item.path === file.path) ? current : [...current, file])

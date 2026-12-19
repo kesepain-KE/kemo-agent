@@ -168,6 +168,29 @@ def register_file_routes(app: FastAPI, backend: WebRunService) -> None:
         target, media_type, _ = await run_in_threadpool(backend.file_preview, user, scope, path)
         return _preview_response(target, media_type)
 
+    @app.get("/api/users/{user}/native-media/{asset_id}/preview")
+    def preview_native_media(
+        user: str, asset_id: str, session_id: str = Query(..., min_length=1),
+        call_id: str = Query(..., min_length=1, max_length=512), download: bool = False,
+    ) -> _AnnotationFileResponse:
+        from run.extensions import native_preview_mime
+        from web.services.native_media import native_original
+
+        snapshot = native_original(backend, user, session_id, call_id, asset_id)
+        path = snapshot.path
+        if download:
+            return FileResponse(snapshot, filename=path.name, media_type="application/octet-stream",
+                                headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+        media_type = native_preview_mime(path)
+        target = path
+        if not media_type:
+            target, media_type, _ = backend._media_preview(path.parent, path.name)
+        response = _preview_response(target, media_type)
+        if target == path:
+            response.path = snapshot
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
     @app.get("/api/users/{user}/attachment-thumbnails/{checksum}")
     async def attachment_thumbnail(
         user: str,

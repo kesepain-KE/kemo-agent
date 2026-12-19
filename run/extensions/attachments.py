@@ -476,15 +476,19 @@ def describe_message_asset(
     }
 
 
+def local_asset_id(user: str, path: Path, checksum: str) -> str:
+    return "asset_" + hashlib.sha256(
+        f"local\0{user}\0{path}\0{checksum}".encode("utf-8")
+    ).hexdigest()[:32]
+
+
 def describe_local_asset(root: Path, user: str, value: dict[str, Any]) -> dict[str, Any]:
     """Validate an explicit local path for direct use by the multimodal tool."""
 
     path, display_path = _safe_local_path(root, value.get("path"))
     size = path.stat().st_size
     checksum = _sha256(path)
-    asset_id = "asset_" + hashlib.sha256(
-        f"local\0{user}\0{path}\0{checksum}".encode("utf-8")
-    ).hexdigest()[:32]
+    asset_id = local_asset_id(user, path, checksum)
     media_kind, mime_type = _media_kind_and_mime(path)
     return {
         "asset_id": asset_id,

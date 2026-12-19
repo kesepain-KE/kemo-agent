@@ -2,8 +2,35 @@
 from pathlib import Path
 from typing import Any
 
-from run.extensions.attachments import history_attachment_descriptors, _is_link_or_junction
+from run.extensions.attachments import (
+    AttachmentError, history_attachment_descriptors, local_asset_id, _is_link_or_junction, _media_kind_and_mime,
+)
+from run.extensions.media_input_request import checked_media_path
 from run.extensions.media_input_request import MAX_RUN_MEDIA_ITEMS
+
+
+def native_preview_mime(path: Path) -> str | None:
+    """Use the same media formats as native input; documents use the Web viewer."""
+    kind, mime = _media_kind_and_mime(path)
+    return mime if kind in {"audio", "video", "image"} else None
+
+
+def local_preview_path(root: Path, user: str, item: dict[str, Any], paths: list[str]) -> Path | None:
+    """Match the original local asset, not just a filename. Hash bytes only on open."""
+    checksum = item.get("checksum_sha256")
+    if not isinstance(checksum, str) or len(checksum) != 64:
+        return None
+    for raw_path in paths:
+        try:
+            path = checked_media_path(root, user, raw_path)
+            if item.get("asset_id") != local_asset_id(user, path, checksum):
+                continue
+            info = path.stat()
+            if info.st_nlink == 1 and info.st_size == item.get("size"):
+                return path
+        except (AttachmentError, OSError, ValueError, RuntimeError):
+            continue
+    return None
 
 
 def public_media_assets(values: list[dict[str, Any]], *, root: Path, user: str) -> list[dict[str, Any]]:
@@ -41,8 +68,8 @@ def public_media_assets(values: list[dict[str, Any]], *, root: Path, user: str) 
                     break
             except (OSError, ValueError):
                 pass
-        # External/message/private paths stay descriptive only, not downloadable.
-        if item["scope"] not in {"download", "file_upload"}:
-            item.update(scope="external", relative_path="", available=False)
+        # The Web preview resolves a successful receipt, never a browser-supplied path.
+        if item["scope"] == "external" and isinstance(raw_path, str) and raw_path:
+            item["available"] = local_preview_path(root, user, item, [raw_path]) is not None
         result.append(item)
     return result

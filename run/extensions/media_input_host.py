@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,7 @@ class MediaInputHost:
             state["media_input_queue"] = queue
         if not isinstance(queue, MediaInputQueue) or queue.scope != scope:
             raise AttachmentError("媒体队列不属于当前 Run/用户")
+        self._accept_lock = threading.Lock()
         self.queue = queue
         self.root, self.user, self.session_id = root, user, session_id
         self.config, self.runtime_provider, self.provider = config, runtime_provider, provider
@@ -68,6 +70,13 @@ class MediaInputHost:
             raise AttachmentError("只有内置 attach_media 入口可以装载请求媒体")
         if result != request_media_attachment(**arguments):
             raise AttachmentError("attach_media 返回了无效装载意图")
+        # Parallel tool completions share the run's queue, known assets and audit.
+        # Commit them together so two enqueues cannot publish stale copies.
+        with self._accept_lock:
+            return self._enqueue(arguments, call_id, tool_records)
+
+    def _enqueue(self, arguments: dict[str, Any], call_id: str,
+                 tool_records: list[dict[str, Any]]) -> dict[str, Any]:
         try:
             asset_ids, retained = resolve_retained_media(
                 self.root, self.user, arguments.get("asset_ids") or [],

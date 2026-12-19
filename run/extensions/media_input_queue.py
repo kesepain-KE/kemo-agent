@@ -37,6 +37,10 @@ class MediaInputEntry:
     status: str = "queued"
     error: str = ""
 
+    @property
+    def content_key(self) -> tuple[str, str]:
+        return self.descriptor["checksum_sha256"], self.descriptor["mime_type"]
+
 
 @dataclass(slots=True)
 class MediaInputQueue:
@@ -45,6 +49,13 @@ class MediaInputQueue:
     scope: tuple[str, ...]
     entries: dict[str, MediaInputEntry] = field(default_factory=dict)
     transport: NativeMediaTransport = field(default_factory=NativeMediaTransport)
+
+    @staticmethod
+    def _distinct(entries: Iterable[MediaInputEntry]) -> list[MediaInputEntry]:
+        unique = {}
+        for entry in entries:
+            unique.setdefault(entry.content_key, entry)
+        return list(unique.values())
 
     def enqueue(
         self,
@@ -88,43 +99,31 @@ class MediaInputQueue:
         descriptors.extend(local_by_id.values())
         candidates = dict(self.entries)
         attachment_id = f"attachment_{uuid.uuid4().hex}"
-        canonical_ids: list[str] = []
+        # 回执和历史按原件保留，只有发往模型的内容按摘要去重。
+        selected_ids = list(dict.fromkeys(str(item["asset_id"]) for item in descriptors))
         for descriptor in descriptors:
-            asset_id = str(descriptor["asset_id"])
-            # A path and an already registered asset for the same bytes share
-            # one visual input, without changing existing source provenance.
-            existing = next(
-                (
-                    key for key, entry in candidates.items()
-                    if entry.descriptor["checksum_sha256"] == descriptor["checksum_sha256"]
-                    and entry.descriptor["mime_type"] == descriptor["mime_type"]
-                ),
-                None,
-            )
-            key = existing or asset_id
-            if existing is None or candidates[existing].status == "included":
+            key = str(descriptor["asset_id"])
+            if key not in candidates or candidates[key].status == "included":
                 candidates[key] = MediaInputEntry(
                     copy.deepcopy(descriptor), attachment_id, call_id,
                     intent["note"], intent["detail"],
                 )
-            canonical_ids.append(key)
         if len(candidates) > MAX_RUN_MEDIA_ITEMS:
             raise AttachmentError(f"当前 Run 最多装载 {MAX_RUN_MEDIA_ITEMS} 个不同媒体")
-        if sum(int(item.descriptor["size"]) for item in candidates.values()) > MAX_RUN_MEDIA_BYTES:
+        if sum(int(item.descriptor["size"]) for item in self._distinct(candidates.values())) > MAX_RUN_MEDIA_BYTES:
             raise AttachmentError("当前 Run 媒体总大小超过 1 GiB")
         self.transport.validate(
-            (entry for entry in candidates.values() if entry.status != "included"),
+            self._distinct(entry for entry in candidates.values() if entry.status != "included"),
             config=config, runtime_provider=runtime_provider,
             provider=provider, cancel_event=cancel_event, input_limit=input_limit,
         )
         self.entries = candidates
-        canonical_ids = list(dict.fromkeys(canonical_ids))
-        selected = [self.entries[key] for key in canonical_ids]
+        selected = [self.entries[key] for key in selected_ids]
         return {
             "ok": True,
             "status": "queued",
             "attachment_id": selected[0].attachment_id,
-            "asset_ids": canonical_ids,
+            "asset_ids": selected_ids,
             "assets": public_media_assets([entry.descriptor for entry in selected], root=root, user=user),
             "effective_from": "next_provider_request",
             "delivery": "native_main",
@@ -144,7 +143,7 @@ class MediaInputQueue:
             return []
         try:
             self.transport.validate(
-                pending, config=config, runtime_provider=runtime_provider,
+                self._distinct(pending), config=config, runtime_provider=runtime_provider,
                 provider=provider, cancel_event=cancel_event,
             )
         except AttachmentError as exc:
@@ -152,6 +151,8 @@ class MediaInputQueue:
                 entry.status, entry.error = "failed", str(exc)
             raise
         messages = []
+        projected = {entry.content_key for entry in pending
+                     if visible_asset_ids and entry.descriptor["asset_id"] in visible_asset_ids}
         for entry in pending:
             try:
                 resolver = None
@@ -160,10 +161,11 @@ class MediaInputQueue:
                     checked_media_path(root, user, str(entry.descriptor["path"]))
                     resolver = RunAssetResolver(root, user, [entry.descriptor])
                     _, verified = resolver.local_asset(str(entry.descriptor["asset_id"]))
-                if visible_asset_ids and verified["asset_id"] in visible_asset_ids:
+                if entry.content_key in projected:
                     if entry.status != "included":
                         entry.status = "prepared"
                     continue
+                projected.add(entry.content_key)
                 block = self.transport.content(
                     entry, resolver=resolver, verified=verified, config=config,
                     runtime_provider=runtime_provider, provider=provider,

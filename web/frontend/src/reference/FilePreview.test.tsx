@@ -4,6 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Blob as NodeBlob } from 'node:buffer'
 import { server } from '../test/server'
 import { FilePreview, fileKind } from './FilePreview'
+import { KnowledgeFilePreview } from './KnowledgeFilePreview'
+import { useWorkspaceStore } from '../store/workspace'
+import { workspaceFileSource } from '../components/workspace/workspaceFileLink'
 import type { FileListEntry } from '../types/api'
 
 vi.mock('./PdfDocumentPreview', () => ({
@@ -28,6 +31,15 @@ describe('文件空间右侧及放大预览', () => {
     expect(fileKind(file(`sample.${ext}`))).not.toBe('file')
   })
 
+  it.each([['png', 20], ['mp4', 1024], ['mkv', 1024], ['avi', 1024]] as const)(
+    '已登记的 %s 原件可按装载上限预览', (ext, mib) => {
+      const source = { previewUrl: '/preview', downloadUrl: '/download', workspacePath: '', nativeMedia: true }
+      const view = render(<FilePreview file={{ ...file(`sample.${ext}`), size: mib * 1024 * 1024 }}
+        source={source} user="alice" onClose={() => {}} />)
+      expect(view.container.querySelector(ext === 'png' ? 'img' : 'video')).toHaveAttribute('src', '/preview')
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+
   it('Markdown 完整渲染，放大与内联内容相同，Escape 关闭并恢复焦点', async () => {
     let reads = 0
     server.use(http.get('/api/users/kesepain/files/file_upload/preview', () => {
@@ -48,6 +60,36 @@ describe('文件空间右侧及放大预览', () => {
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(button).toHaveFocus()
+  })
+
+  it('知识正文和放大预览按文档目录解析上级、同级和子目录，不把站点首页当成文件', async () => {
+    const path = '前端设计/05-组件与页面模式/README.md'
+    const prefix = '/api/users/kesepain/knowledge/user/'
+    const apiPath = (file: string) => prefix + 'preview?path=' + encodeURIComponent('前端设计/' + file)
+    server.use(http.get(prefix + 'preview', () => HttpResponse.text(
+      '[入口](../README.md) [检索](../交互式知识库.html) [片段](./clips/示例.mp4) [压缩包](../素材.zip) [越界](../../../notes.md) ![缩图](./图片/示例.png)',
+    )))
+    render(<KnowledgeFilePreview document={{ scope: 'user', relative_path: path, size: 100, title: '页面模式', updated_at: 2, active_for_main_agent: true }}
+      user="kesepain" onClose={() => {}} />)
+    expect(await screen.findByRole('link', { name: '入口' })).toHaveAttribute('href', apiPath('README.md'))
+    expect(screen.getByRole('link', { name: '检索' })).toHaveAttribute('href', apiPath('交互式知识库.html'))
+    expect(screen.getByRole('link', { name: '压缩包' })).toHaveAttribute('href', prefix + 'download?path=' + encodeURIComponent('前端设计/素材.zip'))
+    expect(screen.queryByRole('link', { name: '越界' })).not.toBeInTheDocument()
+    expect(screen.getByAltText('缩图')).toHaveAttribute('src', apiPath('05-组件与页面模式/图片/示例.png'))
+    fireEvent.click(screen.getByRole('button', { name: '放大预览' }))
+    const clip = within(screen.getByRole('dialog')).getByRole('link', { name: '片段' })
+    expect(clip).toHaveAttribute('href', apiPath('05-组件与页面模式/clips/示例.mp4'))
+    fireEvent.click(clip)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(useWorkspaceStore.getState().users.kesepain.tabs.at(-1)).toMatchObject({ title: '示例.mp4' })
+  })
+
+  it('消息附件中的相对文档不串到用户上传目录', async () => {
+    const prefix = '/api/users/kesepain/message/modules/onebot/files/preview'
+    server.use(http.get(prefix, () => HttpResponse.text('[同级](./other.md)')))
+    const source = workspaceFileSource('kesepain', { area: 'message', module: 'onebot', root: 'attachments', path: 'docs/a.md' })
+    render(<FilePreview file={file('a.md')} user="kesepain" source={source} onClose={() => {}} />)
+    expect(await screen.findByRole('link', { name: '同级' })).toHaveAttribute('href', prefix + '?path=docs%2Fother.md')
   })
 
   it('读取中等价文件不打断请求，修改时间、大小或来源变化才重新读取', async () => {

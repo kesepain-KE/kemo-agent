@@ -146,6 +146,7 @@ def retain_media_assets(
 
 def resolve_retained_media(
     root: Path, user: str, asset_ids: list[str], *, source: str, session_id: str,
+    read_only: bool = False,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """Resolve recent references in this exact installation/user/source/session."""
     database = root / "users" / user / "runtime" / "media_assets.sqlite3"
@@ -153,13 +154,16 @@ def resolve_retained_media(
         return asset_ids, []
     _reject_linked_path(database, root.resolve())
     now = time()
-    with _registry(database) as connection:
-        _delete_expired(connection, now)
+    registry = (closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0))
+                if read_only else _registry(database))
+    with registry as connection:
+        if not read_only:
+            _delete_expired(connection, now)
         rows = connection.execute(
             "SELECT asset_id, descriptor, expires_at FROM media_assets "
-            "WHERE source = ? AND session_id = ? AND asset_id IN ("
+            "WHERE source = ? AND session_id = ? AND expires_at > ? AND asset_id IN ("
             + ",".join("?" for _ in asset_ids) + ")",
-            (source, session_id, *asset_ids),
+            (source, session_id, now, *asset_ids),
         ).fetchall()
     descriptors = {
         asset_id: {**json.loads(value), "reference_expires_at": datetime.fromtimestamp(expires, timezone.utc).isoformat()}

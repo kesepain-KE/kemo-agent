@@ -1,5 +1,7 @@
 import type { ChatItem, NativeMediaInput, RunEvent } from '../types/api'
 import { t } from '../i18n'
+import { getNativeMediaPreviewUrl } from '../api/client'
+import { openWorkspacePath, useWorkspaceStore } from '../store/workspace'
 
 const MAX_RUN_MEDIA_ITEMS = 256
 
@@ -16,19 +18,37 @@ export function parseNativeInputs(value: unknown, callId = '', status = 'queued'
     const managed = ['download', 'file_upload'].includes(String(item.scope))
       && Boolean(path) && !/^[\\/]|[:\\\x00]/.test(path)
       && !path.split('/').some(part => !part || part === '.' || part === '..')
+    const external = item.scope === 'external' && !path && /^asset_[a-f0-9]{32}$/.test(item.asset_id)
+      && typeof item.checksum_sha256 === 'string' && /^[a-f0-9]{64}$/.test(item.checksum_sha256)
     return [{
       asset_id: item.asset_id, name: item.name, media_kind: ['image', 'audio', 'video', 'file'].includes(String(item.media_kind)) ? item.media_kind : 'file',
       mime_type: typeof item.mime_type === 'string' ? item.mime_type : 'application/octet-stream',
       size: typeof item.size === 'number' && Number.isFinite(item.size) ? Math.max(0, item.size) : 0,
       checksum_sha256: typeof item.checksum_sha256 === 'string' ? item.checksum_sha256 : '',
       scope: managed ? item.scope : 'external', relative_path: managed ? path : '',
-      available: managed && item.available === true,
+      available: (managed || external) && item.available === true,
       status: ['queued', 'prepared', 'included', 'failed', 'not_sent', 'unconfirmed'].includes(String(item.status)) ? item.status : status,
       tool_call_id: callId || (typeof item.tool_call_id === 'string' ? item.tool_call_id : ''),
       attachment_id: typeof item.attachment_id === 'string' ? item.attachment_id : '',
       error: typeof item.error === 'string' ? item.error : undefined,
     } as NativeMediaInput]
   })
+}
+
+export function nativePreviewAction(user: string, sessionId: string, input: NativeMediaInput) {
+  if (!input.available) return
+  const { scope, name, size, asset_id, tool_call_id } = input
+  if (scope !== 'external') return () => openWorkspacePath(user, scope, input.relative_path, name, size)
+  if (!sessionId || !tool_call_id) return
+  return () => {
+    const previewUrl = getNativeMediaPreviewUrl(user, sessionId, tool_call_id, asset_id)
+    useWorkspaceStore.getState().openTab(user, {
+      type: 'file', id: `native:${sessionId}:${asset_id}`, title: name,
+      file: { type: 'file', name, size, relative_path: '', parent_path: '', extension: name.split('.').pop() || '',
+        child_count: 0, updated_at: 0 },
+      source: { nativeMedia: true, previewUrl, downloadUrl: `${previewUrl}&download=true`, workspacePath: '' },
+    })
+  }
 }
 
 export function toolNativeInputs(item: Extract<ChatItem, { kind: 'tool' }>): NativeMediaInput[] {
