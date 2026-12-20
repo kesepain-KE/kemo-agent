@@ -169,6 +169,29 @@ def test_same_day_lock_transfers_without_adding_the_duplicate_weight(store):
     assert store.get_entry("seven_days", "甲")["weight"] == 2
 
 
+def test_catalog_overlap_and_chunked_snapshot_preserve_existing_query_results():
+    import re
+    import unicodedata
+    from run.memory.catalog import _page_snapshot
+    from run.memory.work import digest
+    from run.memory.validation import _tokens, token_overlap
+
+    def baseline(text):
+        words = re.findall(r"[A-Za-z0-9_-]+|[一-鿿]", unicodedata.normalize("NFKC", text).casefold())
+        han = "".join(w for w in words if "一" <= w <= "鿿")
+        return set(words) | {a + b for a, b in zip(han, han[1:])}
+
+    samples = ["", "标签", "标，X-y 签", "a", "Aa_2-Ｂ", "中文１２ mixed ß", "🌊", "汉" * 80,
+               "一个长查询，覆盖多种情形，包括日期、标点和英文单词 ABC-123 以及零散符号"]
+    for query in samples:
+        assert _tokens(query) == baseline(query)
+        for text in samples:
+            assert token_overlap(_tokens(query), text) == baseline(query) & baseline(text)
+    items = [{"id": i, "snippet": samples[i % len(samples)], "matched": ["中", '"', "🌊"]} for i in range(237)]
+    filters = digest(["user", "标签"])
+    assert _page_snapshot(filters, items) == digest([filters, items])
+
+
 def test_catalog_paging_link_scope_and_pause(store):
     from run.memory import query_memory, update_catalog
     root, user = store.root, store.user

@@ -369,14 +369,55 @@ def test_legacy_ledger_migrates_once_and_refuses_newer_versions(tmp_path):
     assert existing is not None and existing["status"] == "completed"
     for _ in range(2):
         with ledger.db() as db:
-            assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+            assert db.execute("PRAGMA user_version").fetchone()[0] == 2
     backup, = list(ledger.path.parent.glob("*.bak.v0.*"))
     with closing(sqlite3.connect(backup)) as db:
         assert db.execute("SELECT id FROM agent_tasks").fetchone()[0] == "existing"
     with closing(sqlite3.connect(ledger.path)) as db:
-        db.execute("PRAGMA user_version=2")
+        db.execute("PRAGMA user_version=3")
     with pytest.raises(SchemaMigrationError):
         ledger.records()
+
+
+def test_event_ledger_migrates_lazily_and_commits_event_and_head_together(tmp_path, monkeypatch):
+    from contextlib import closing
+    (tmp_path / "users/alice/runtime").mkdir(parents=True)
+    ledger = TaskLedger(tmp_path, "alice")
+    legacy = [{"at": "old", "iteration": n} for n in range(160)]
+    with closing(sqlite3.connect(ledger.path)) as db, db:
+        db.execute("CREATE TABLE agent_tasks(id TEXT PRIMARY KEY,parent TEXT,source TEXT,session TEXT,updated TEXT,record TEXT)")
+        db.execute("PRAGMA user_version=1")
+        ledger.put(db, {"id": "task", "source": "web", "session_id": "s", "updated_at": "old",
+                        "status": "completed", "events": legacy})
+    original = ledger.peek("task", "web", "s")
+    assert original is not None and original["events"] == legacy
+    assert not list(ledger.path.parent.glob("*.bak.*"))
+    assert ledger.get("task", "web", "s")["events"] == legacy
+    with ledger.db() as db:
+        assert db.execute("SELECT count(*) FROM agent_task_events").fetchone()[0] == 0
+    with monkeypatch.context() as mp:
+        def fault(*args):
+            raise RuntimeError("head update failed")
+        mp.setattr(ledger, "put", fault)
+        with pytest.raises(RuntimeError, match="head update failed"):
+            ledger.event("task", {"iteration": 160})
+    assert ledger.peek("task", "web", "s") == original
+    assert ledger.event("task", {"iteration": 160})
+    assert ledger.event("task", {"iteration": 161})
+    assert not ledger.event("task", {"iteration": 162, "run_count": 2})
+    ledger.update("task", handled=True)
+    reopened = TaskLedger(tmp_path, "alice")
+    assert [e["iteration"] for e in reopened.get("task", "web", "s")["events"]] == list(range(2, 162))
+    assert reopened.peek("task", "web", "other") is None
+    assert "events" not in reopened.records(include_events=False)[0][0]
+    with reopened.db() as db:
+        assert db.execute("SELECT count(*) FROM agent_task_events").fetchone()[0] == 160
+        assert "events" not in json.loads(db.execute("SELECT record FROM agent_tasks").fetchone()[0])
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    backup, = list(ledger.path.parent.glob("*.bak.v1.*"))
+    with closing(sqlite3.connect(backup)) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert json.loads(db.execute("SELECT record FROM agent_tasks").fetchone()[0])["events"] == legacy
 
 
 def test_damaged_ledger_is_not_marked_migrated(tmp_path):

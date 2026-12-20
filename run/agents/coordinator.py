@@ -78,7 +78,8 @@ class TaskCoordinator:
         if not self.started:
             return []
         # Per-run tool ceiling is bounded; never silently truncate dependencies.
-        records, total = self.ledger.records(self.source, self.session_id, parent=self.id, limit=10000)
+        records, total = self.ledger.records(self.source, self.session_id, parent=self.id, limit=10000,
+                                             include_events=False)
         if total > 10000:
             raise RuntimeError("子任务数量超过安全上限")
         for record in records:

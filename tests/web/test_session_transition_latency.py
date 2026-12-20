@@ -34,6 +34,46 @@ def archive(root):
         {"role": "assistant", "content": "Fixture response " + "y" * 20000})])
 
 
+def test_empty_history_attachments_skip_upload_directory_resolution():
+    from web.services.history import _attachments
+
+    service = Mock()
+    for values in (None, [], {}):
+        assert _attachments(service, "alice", values) == []
+    assert not service.mock_calls
+
+
+def test_history_ordinals_keep_creation_ties_and_real_anchors_across_pages(root):
+    from run.cards import IntegrationStore
+
+    reserve_session(root, "alice", "web", "ties")
+    store = CardStore(root, "alice")
+    for iid in ("z", "a", "b"):
+        job = IntegrationStore(store, "web", "ties", iid)
+        job.start()
+        card = store.append("web", "ties", iid, "user_text", {"text": iid}, level="initial")
+        job.request_started()
+        job.request_finished(accepted_seq=card.seq)
+        metadata = {"detail": "x" * 100000, "todo_board": {"revision": 1} if iid == "b" else None}
+        job.finish("completed", final_payload={"text": "ok"}, metadata=metadata)
+    with store.db(write=True) as db:
+        db.execute("UPDATE card_integrations SET created_at='2026-01-01T00:00:00+00:00'")
+    service = WebRunService(root)
+    page = service.history("alice", "ties", limit=1)
+    assert [(m["content"], m["integration_number"]) for m in page["user_messages"]] == [
+        ("z", 3), ("a", 1), ("b", 2),
+    ]
+    assert page["integrations"][0]["initial_card"]["message"]["content"] == "b"
+    assert page["integrations"][0]["has_todo"]
+    older = service.history("alice", "ties", limit=1, before=5)
+    assert older["integrations"][0]["integration_number"] == 1
+    assert older["integrations"][0]["initial_card"]["message"]["content"] == "a"
+    assert not older["integrations"][0]["has_todo"]
+    with store.db(write=True) as db:
+        db.execute("UPDATE card_integrations SET record_json=json_set(record_json,'$.withdrawn',1) WHERE integration_id='b'")
+    assert not service.history("alice", "ties", limit=1)["integrations"][0]["has_todo"]
+
+
 def test_close_and_summary_only_touch_target_metadata(root):
     for n in range(30):
         reserve_session(root, "alice", "web", f"fixture_{n}", future_marker=f"keep-{n}")

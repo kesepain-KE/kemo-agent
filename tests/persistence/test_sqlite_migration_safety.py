@@ -1,7 +1,6 @@
 """Migration contracts use isolated databases, never a live installation."""
 
 from contextlib import closing, contextmanager
-import json
 from pathlib import Path
 import sqlite3
 from unittest.mock import patch
@@ -11,6 +10,7 @@ import pytest
 from run.cards import CardStore
 from run.cards import schema as cards
 from run.infra import log_store as logs
+from run.infra import sqlite_migrations
 from run.infra.sqlite_migrations import SchemaMigrationError, enable_wal
 from run.memory import store as memory
 from run.tasks import store as tasks
@@ -22,6 +22,22 @@ VERSIONS = {"cards": cards.SCHEMA_VERSION, "tasks": tasks.TASK_PLAN_DB_SCHEMA_VE
 META = {
     "tasks": "task_plan_meta", "memory": "memory_meta",
 }
+
+
+def test_backup_budget_counts_wal_and_preserves_explicit_deadline(tmp_path):
+    path = tmp_path / "active.sqlite3"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA wal_autocheckpoint=0")
+        db.execute("CREATE TABLE active(id INTEGER PRIMARY KEY, value BLOB)")
+        db.execute("INSERT INTO active(value) VALUES(zeroblob(65536))")
+        db.commit()
+        wal_size = (tmp_path / "active.sqlite3-wal").stat().st_size
+        assert wal_size > path.stat().st_size
+        assert sqlite_migrations._backup_timeout(path) == 30 + (path.stat().st_size + wal_size) / (16 * 1024 ** 2)
+        with patch.object(sqlite_migrations, "_backup_timeout", side_effect=AssertionError):
+            sqlite_migrations.backup_database(path, tmp_path / "copy.sqlite3", timeout=30)
+    assert sqlite_migrations._backup_timeout(path) == 30 + path.stat().st_size / (16 * 1024 ** 2)
 
 
 def db_path(root: Path, kind: str) -> Path:
@@ -85,12 +101,13 @@ def stored_version(path: Path, kind: str) -> int:
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_future_schema_is_rejected_before_ddl_or_journal_changes(tmp_path, kind):
-    path = seed_version(tmp_path, kind, 9)
+    future = VERSIONS[kind] + 1
+    path = seed_version(tmp_path, kind, future)
     before = snapshot(path)
     with pytest.raises(RuntimeError, match="schema"):
         open_store(tmp_path, kind)
     assert snapshot(path) == before
-    assert stored_version(path, kind) == 9
+    assert stored_version(path, kind) == future
     assert not list(path.parent.glob(path.name + ".bak.*"))
 
 

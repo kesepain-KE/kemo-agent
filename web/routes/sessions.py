@@ -345,7 +345,7 @@ def register_session_routes(app: FastAPI, backend: WebRunService) -> None:
         return await asyncio.to_thread(backend.runtime_logs, user, category=category,
                                        page=page, page_size=page_size, refresh=refresh)
 
-    @app.get("/api/users/{user}/runtime/status", response_model=RuntimeResponse)
+    @app.get("/api/users/{user}/runtime/status", response_model=RuntimeResponse, response_model_exclude_unset=True)
     async def runtime_status(
         user: str,
         session_id: str = Query(default=""),

@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import json
 import unicodedata
+from hashlib import sha256
 
 from run.memory import clock, rules
 from run.memory.replacements import fragment_ref
 from run.memory.sources import _attach_history, replacement_evidence
 from run.memory.store import connection
-from run.memory.validation import MemoryInputError, contains_sensitive_credential, _tokens
+from run.memory.validation import MemoryInputError, contains_sensitive_credential, token_overlap, _tokens
 from run.memory.work import digest
 
 
@@ -174,6 +175,20 @@ def _selection(values, allowed):
     return set(values)
 
 
+def _page_snapshot(filters, items):
+    """Hash the same JSON as digest([filters, items]) without two full-size buffers."""
+    if len(items) <= 100:
+        return digest([filters, items])
+    state = sha256(f'["{filters}", ['.encode())
+    for start in range(0, len(items), 100):
+        if start:
+            state.update(b", ")
+        block = json.dumps(items[start:start + 100], ensure_ascii=False, sort_keys=True, default=str)
+        state.update(block[1:-1].encode())
+    state.update(b"]]")
+    return state.hexdigest()
+
+
 def query_memory(root, user, *, action="query", query="", tiers=None, domains=None, tags=None,
                  tag_mode="any", validity=None, importance=None, confidence=None,
                  sort=None, cursor="", limit=20, as_of=None, id=None, depth=1, kinds=None):
@@ -193,53 +208,57 @@ def query_memory(root, user, *, action="query", query="", tiers=None, domains=No
                       confidence, sort, as_of, id, depth, kinds])
     with connection(root, user) as db:
         old, uncertain, edges = _retired_text(db, root, user, at)
-        edges.extend(tuple(r) for r in db.execute("SELECT * FROM memory_links"))
-        rows = db.execute("""SELECT f.*,i.tags,i.priority,
+        if action == "neighbors":
+            edges.extend(tuple(r) for r in db.execute("SELECT * FROM memory_links"))
+        rows = db.execute("""SELECT f.id,f.tier,f.domain,f.filename,f.content,f.created_at,f.content_updated_at,
+            f.expires_at,f.last_weight_date,f.weight,f.revision,i.tags,i.priority,
             EXISTS(SELECT 1 FROM memory_weight_events w WHERE w.fragment_id=f.id AND w.source='user') AS weighted,
             (SELECT max(evidence_day) FROM memory_consumed WHERE fragment_id=f.id) AS confirmed_at,
             EXISTS(SELECT 1 FROM memory_source_cards s WHERE s.fragment_id=f.id AND raw_kind='user_text') AS sourced
             FROM memory_fragments f LEFT JOIN memory_index i ON f.id=i.fragment_id
-              AND f.content_hash=i.semantic_hash WHERE NOT f.paused ORDER BY f.id""").fetchall()
-    matches = {}
-    for row in rows:
-        key = row["id"]
-        if row["tier"] not in layers or row["domain"] not in groups or (clock.parse_time(row["created_at"]) or at) > at:
-            continue
-        if as_of and (clock.parse_time(row["content_updated_at"]) or at) > at:
-            continue  # The pre-edit body is not available; never back-date the new text.
-        body = row["content"]
-        history = [t for t in old.get(key, []) if t and t in body]
-        disputed = [t for t in uncertain.get(key, []) if t and t in body]
-        category = "active" if clock.is_active(row, at) else "expired"
-        for label, texts in (("historical", history), ("needs_review", disputed)):
-            if texts and label in want and category != "expired":
-                category = label
-            else:
-                for text in texts:
-                    body = body.replace(text, "")
-        if category not in want or not body.strip(" ，。；;：\n"):
-            continue
-        labels = json.loads(row["tags"] or "[]") if body == row["content"] else []
-        hits = selected.intersection(labels)
-        if selected and (not hits or (tag_mode == "all" and hits != selected)):
-            continue
-        priority = row["priority"] or ("high" if row["tier"] == "permanent" else "medium")
-        certainty = "uncertain" if disputed or not row["sourced"] else (
-            "confirmed" if row["last_weight_date"] or row["weighted"] else "supported")
-        if priority not in priorities or certainty not in trust:
-            continue
-        text = " ".join([row["filename"], body, *labels])
-        overlap = terms.intersection(_tokens(text))
-        if query and not overlap and query.casefold() not in text.casefold():
-            continue
-        matches[key] = {"id": f"f{key}", "memory_ref": fragment_ref(row), "revision": row["revision"],
-                        "tier": row["tier"], "domain": row["domain"], "tags": labels,
-                        "validity": category, "confidence": certainty, "importance": priority,
-                        "weight": None if row["tier"] == "permanent" else row["weight"],
-                        "created_at": row["created_at"], "updated_at": row["content_updated_at"],
-                        "confirmed_at": row["confirmed_at"], "expires_at": row["expires_at"],
-                        "relevance": len(overlap), "tag_match": len(hits), "snippet": body[:240],
-                        "truncated": len(body) > 240, "matched": sorted(hits | overlap)[:12]}
+              AND f.content_hash=i.semantic_hash WHERE NOT f.paused ORDER BY f.id""")
+        matches = {}
+        for row in rows:
+            key = row["id"]
+            if row["tier"] not in layers or row["domain"] not in groups or (clock.parse_time(row["created_at"]) or at) > at:
+                continue
+            if as_of and (clock.parse_time(row["content_updated_at"]) or at) > at:
+                continue  # The pre-edit body is not available; never back-date the new text.
+            body = row["content"]
+            history = [t for t in old.get(key, []) if t and t in body]
+            disputed = [t for t in uncertain.get(key, []) if t and t in body]
+            category = "active" if clock.is_active(row, at) else "expired"
+            for label, texts in (("historical", history), ("needs_review", disputed)):
+                if texts and label in want and category != "expired":
+                    category = label
+                else:
+                    for text in texts:
+                        body = body.replace(text, "")
+            if category not in want or not body.strip(" ，。；;：\n"):
+                continue
+            labels = json.loads(row["tags"] or "[]") if body == row["content"] else []
+            hits = selected.intersection(labels)
+            if selected and (not hits or (tag_mode == "all" and hits != selected)):
+                continue
+            priority = row["priority"] or ("high" if row["tier"] == "permanent" else "medium")
+            certainty = "uncertain" if disputed or not row["sourced"] else (
+                "confirmed" if row["last_weight_date"] or row["weighted"] else "supported")
+            if priority not in priorities or certainty not in trust:
+                continue
+            overlap = set()
+            if query:
+                text = " ".join([row["filename"], body, *labels])
+                overlap = token_overlap(terms, text)
+                if not overlap and query.casefold() not in text.casefold():
+                    continue
+            matches[key] = {"id": f"f{key}", "memory_ref": fragment_ref(row), "revision": row["revision"],
+                            "tier": row["tier"], "domain": row["domain"], "tags": labels,
+                            "validity": category, "confidence": certainty, "importance": priority,
+                            "weight": None if row["tier"] == "permanent" else row["weight"],
+                            "created_at": row["created_at"], "updated_at": row["content_updated_at"],
+                            "confirmed_at": row["confirmed_at"], "expires_at": row["expires_at"],
+                            "relevance": len(overlap), "tag_match": len(hits), "snippet": body[:240],
+                            "truncated": len(body) > 240, "matched": sorted(hits | overlap)[:12]}
     if action == "neighbors":
         if type(depth) is not int or not 1 <= depth <= 2:
             raise MemoryInputError("关联深度仅支持 1～2")
@@ -273,7 +292,8 @@ def query_memory(root, user, *, action="query", query="", tiers=None, domains=No
         values = [x for x in items if x[field] is not None]
         values.sort(key=lambda x: enum.index(x[field]) if enum else x[field], reverse=spec["order"] == "desc")
         items = values + [x for x in items if x[field] is None]
-    snapshot = digest([filters, items])
+    end = min(limit, 30 if action == "neighbors" else 100)
+    snapshot = _page_snapshot(filters, items) if cursor or end < len(items) else ""
     offset = 0
     if cursor:
         token, _, number = str(cursor).partition(":")
@@ -281,12 +301,16 @@ def query_memory(root, user, *, action="query", query="", tiers=None, domains=No
                 or len(number) > 10 or int(number) >= len(items) or token != digest([snapshot, int(number)])):
             raise MemoryInputError("查询快照已变化，请从第一页重取")
         offset = int(number)
-    end = offset + min(limit, 30 if action == "neighbors" else 100)
+    end += offset
     return {"ok": True, "action": action, "matches": items[offset:end], "total": len(items),
             "next_cursor": f"{digest([snapshot, end])}:{end}" if end < len(items) else None, "truncated": end < len(items)}
 
 
 def management_items(root, user):
+    return list(iter_management_items(root, user))
+
+
+def iter_management_items(root, user):
     """Owner-only list: paused records retain a handle, not a preview."""
     from run.memory.sqlite_support import entry_from_row
     now = clock.current_time()
@@ -294,8 +318,9 @@ def management_items(root, user):
         rows = db.execute("""SELECT f.*,i.tags,i.priority FROM memory_fragments f
             LEFT JOIN memory_index i ON i.fragment_id=f.id AND i.semantic_hash=f.content_hash
             ORDER BY f.content_updated_at DESC, f.id""")
-        return [{**entry_from_row(r), "id": f"f{r['id']}", "revision": r["revision"],
-                 "paused": bool(r["paused"]), "content": "" if r["paused"] else r["content"],
-                 "tags": [] if r["paused"] else json.loads(r["tags"] or "[]"),
-                 "importance": r["priority"] or ("high" if r["tier"] == "permanent" else "medium")}
-                for r in rows if r["paused"] or clock.is_active(r, now)]
+        for r in rows:
+            if r["paused"] or clock.is_active(r, now):
+                yield {**entry_from_row(r, snapshot=True), "paused": bool(r["paused"]),
+                       "content": "" if r["paused"] else r["content"],
+                       "tags": [] if r["paused"] else json.loads(r["tags"] or "[]"),
+                       "importance": r["priority"] or ("high" if r["tier"] == "permanent" else "medium")}

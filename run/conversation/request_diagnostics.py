@@ -8,6 +8,7 @@ import json
 from typing import Any
 
 from provider.protocol.models import KemoRequest, ModelCapabilities
+from run.cards import matching_input_count
 from run.config import PromptBundle
 
 
@@ -105,14 +106,24 @@ def provider_request_diagnostic(
     }
 
 
+def append_request_diagnostic(records, request, bundle, *, iteration, attempt):
+    """Intern unchanged, write-once fingerprints within this run, never across users."""
+    row = provider_request_diagnostic(request, bundle, iteration=iteration, attempt=attempt)
+    if records:
+        previous = records[-1]
+        count = matching_input_count(previous["inputs"], row["inputs"])
+        row["inputs"][:count] = previous["inputs"][:count]
+        if row["sections"] == previous["sections"]:
+            row["sections"] = previous["sections"]
+    records.append(row)
+
+
 def record_provider_request_diagnostic(
     state: Any, request: KemoRequest, bundle: PromptBundle, iteration: int, attempt: int
 ) -> None:
-    diagnostic = provider_request_diagnostic(
-        request, bundle, iteration=iteration, attempt=attempt
-    )
-    state.provider_request_diagnostics.append(diagnostic)
-    request.metadata["prompt_hash"] = diagnostic["system_prompt_sha256"]
+    records = state.provider_request_diagnostics
+    append_request_diagnostic(records, request, bundle, iteration=iteration, attempt=attempt)
+    request.metadata["prompt_hash"] = records[-1]["system_prompt_sha256"]
 
 
 def build_conversation_request(*, runtime, system_prompt, items, tools, max_output_tokens,

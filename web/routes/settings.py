@@ -7,7 +7,7 @@ from web.api_contracts import MemoryResponse, MemorySourcesResponse
 import asyncio
 from typing import Any
 
-from fastapi import FastAPI, Query
+from fastapi import Body, FastAPI, Query
 from fastapi.responses import Response
 
 from run.memory import memory_storage_status
@@ -41,8 +41,16 @@ def register_setting_routes(
         return backend.prompt_sections(user)
 
     @app.get("/api/users/{user}/memory/summary", response_model=MemoryResponse)
-    async def memory_summary(user: str) -> dict[str, Any]:
-        return backend.memory_summary(user)
+    async def memory_summary(user: str, response: Response) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "private, no-store"
+        return await asyncio.to_thread(backend.memory_summary, user)
+
+    @app.post("/api/users/{user}/memory/summary", response_model=MemoryResponse)
+    async def search_memory_summary(
+        user: str, response: Response, query: str = Body(..., embed=True, max_length=4000),
+    ) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "private, no-store"
+        return await asyncio.to_thread(backend.memory_summary, user, query=query)
 
     @app.post("/api/users/{user}/memory/query")
     async def memory_query(user: str, body: dict[str, Any], response: Response) -> dict[str, Any]:

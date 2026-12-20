@@ -12,11 +12,11 @@ _NO_PROGRESS_SECONDS = 6 * 3600
 
 
 def integration_scope(db, key, generation):
+    # updated_at follows record_json in the row. Even reading that timestamp can
+    # traverse overflow pages for an entire long run; retirement only needs IDs.
     return db.execute(
-        "SELECT rowid,integration_id,response_closed,updated_at,"
-        "json_extract(record_json,'$.recovery.reason') AS recovery_reason,"
-        "json_extract(record_json,'$.recovery.unknown_executions') AS unknown_executions "
-        "FROM card_integrations WHERE session_key=? AND generation=? ORDER BY rowid DESC",
+        "SELECT rowid,integration_id,response_closed FROM card_integrations "
+        "WHERE session_key=? AND generation=? ORDER BY rowid DESC",
         (key, generation),
     ).fetchall()
 
@@ -38,7 +38,7 @@ def web_dependencies(root, user, sid, generation, integrations):
     ledger = TaskLedger(root, user)
     if not ids:
         return ledger, []
-    tasks = ledger.execution_records("web", sid) if ids else []
+    tasks = ledger.execution_records("web", sid, include_events=False)
     roots = {task["id"]: task for task in tasks if not task.get("root_task_id")}
     blocks = []
 
@@ -90,7 +90,7 @@ def dependency_recovery_sessions(root, user):
     return TaskLedger(root, user).web_dependency_sessions() | web_shell_sessions(root, user)
 
 
-def _execution_snapshot(root, user, sid):
+def _execution_snapshot(root, user, sid, now):
     key = session_key("web", sid)
     with card_read_connection(root, user) as db:
         if db is None:
@@ -112,15 +112,33 @@ def _execution_snapshot(root, user, sid):
         ).fetchone()[0]
         card = db.execute("SELECT created_at FROM context_cards WHERE session_key=? AND seq=?",
                           (key, row["last_seq"])).fetchone()
+        latest = db.execute(
+            "SELECT i.integration_id,i.updated_at,"
+            "json_extract(coalesce(m.value_json,i.record_json),'$.recovery.reason') AS recovery_reason,"
+            "json_extract(coalesce(m.value_json,i.record_json),'$.recovery.unknown_executions') AS unknown_executions "
+            "FROM card_integrations i LEFT JOIN card_integration_metadata m USING(integration_id) "
+            "WHERE i.integration_id=?", (integrations[0]["integration_id"],),
+        ).fetchone()
     _, blocks = web_dependencies(root, user, sid, row["generation"], integrations)
-    return row, integrations, reasons, blocks, card["created_at"] if card else ""
-
-
-def _no_progress(now, integrations, blocks, card_at):
-    progress = [card_at, *(i["updated_at"] for i in integrations)]
+    if not blocks and not any(reasons.values()):
+        return row, integrations, reasons, blocks, latest, False
+    progress = [latest["updated_at"], card["created_at"] if card else ""]
     for _, _, record in blocks:
-        progress.extend(record.get(k) for k in ("created_at", "started_at", "finished_at"))
+        progress.extend(record.get(k) for k in ("created_at", "started_at", "finished_at", "_last_event_at"))
         progress.extend(event.get("at") for event in record.get("events", ()))
+    # Only a potentially stalled execution needs old timestamps. A newer
+    # receipt from an earlier integration also counts as visible progress.
+    if _no_progress(now, progress) and len(integrations) > 1:
+        with card_read_connection(root, user) as db:
+            if db is None:
+                return None
+            progress.extend(r[0] for r in db.execute(
+                "SELECT updated_at FROM card_integrations WHERE session_key=? AND generation=?",
+                (key, row["generation"])))
+    return row, integrations, reasons, blocks, latest, _no_progress(now, progress)
+
+
+def _no_progress(now, progress):
     stamps = (datetime.fromisoformat(value).timestamp() for value in progress if value)
     return now - max(stamps) >= _NO_PROGRESS_SECONDS
 
@@ -134,10 +152,10 @@ def reconcile_web_execution(root, user, sid, *, now):
     store = CardStore(root, user)
     integration = IntegrationStore(store, "web", sid, "")
     recovered = len(integration.recover_interrupted())
-    snapshot = _execution_snapshot(root, user, sid)
+    snapshot = _execution_snapshot(root, user, sid, now)
     if not snapshot or snapshot[0]["lifecycle"] != "open":
         return recovered
-    row, integrations, reasons, blocks, card_at = snapshot
+    row, integrations, reasons, blocks, latest, no_progress = snapshot
     ledger = TaskLedger(root, user)
     receipts = []
     for reason, kind, record in blocks:
@@ -159,38 +177,35 @@ def reconcile_web_execution(root, user, sid, *, now):
         if reason == "result_pending":
             receipts.append((reason, kind, record))
     repair_web_receipts(ledger, sid, receipts)
-    if any(reasons.values()) or blocks:
-        latest = integrations[0]
-        if not latest["no_progress_reported"] and _no_progress(now, integrations, blocks, card_at):
-            with store.db(write=True) as db:
-                reported = db.execute(
-                    "UPDATE card_integrations SET record_json=json_set(record_json,'$.no_progress_reported_at',?) "
-                    "WHERE integration_id=? AND updated_at=? AND generation=? "
-                    "AND json_extract(record_json,'$.no_progress_reported_at') IS NULL "
-                    "AND EXISTS(SELECT 1 FROM card_sessions s WHERE s.session_key=card_integrations.session_key "
-                    "AND s.lifecycle='open' AND s.generation=card_integrations.generation AND s.last_seq=?)",
-                    (datetime.fromtimestamp(now, timezone.utc).isoformat(), latest["integration_id"],
-                     latest["updated_at"], row["generation"], row["last_seq"]),
-                ).rowcount
-            if reported:
-                record_runtime_event(root, user, category="backend", name="web_session_no_visible_progress",
-                                     status="running", session_id=sid, error_type="NoVisibleProgress")
+    if no_progress and (any(reasons.values()) or blocks):
+        with store.db(write=True) as db:
+            reported = db.execute(
+                "UPDATE card_integrations SET record_json=json_set(record_json,'$.no_progress_reported_at',?) "
+                "WHERE integration_id=? AND updated_at=? AND generation=? "
+                "AND json_extract(record_json,'$.no_progress_reported_at') IS NULL "
+                "AND EXISTS(SELECT 1 FROM card_sessions s WHERE s.session_key=card_integrations.session_key "
+                "AND s.lifecycle='open' AND s.generation=card_integrations.generation AND s.last_seq=?)",
+                (datetime.fromtimestamp(now, timezone.utc).isoformat(), latest["integration_id"],
+                 latest["updated_at"], row["generation"], row["last_seq"]),
+            ).rowcount
+        if reported:
+            record_runtime_event(root, user, category="backend", name="web_session_no_visible_progress",
+                                 status="running", session_id=sid, error_type="NoVisibleProgress")
     return recovered
 
 
 def web_execution_state(root, user, sid):
     """Read-only execution state when no response stream is open."""
-    snapshot = _execution_snapshot(root, user, sid)
+    snapshot = _execution_snapshot(root, user, sid, time.time())
     if snapshot is None:
         return None
-    _, integrations, reasons, blocks, card_at = snapshot
+    _, _, reasons, blocks, latest, no_progress = snapshot
     reasons.update(reason for reason, _, _ in blocks)
-    latest = integrations[0]
     if any(reasons.values()):
         status = ("owner_unknown" if reasons["owner_unknown"] else
                   "result_pending" if reasons["result_pending"] else "active")
         return {"status": status, "blockers": dict(+reasons),
-                "no_visible_progress": _no_progress(time.time(), integrations, blocks, card_at)}
+                "no_visible_progress": no_progress}
     if latest["recovery_reason"] == "owner_lost":
         return {"status": "interrupted", "unknown_tool_count": latest["unknown_executions"] or 0}
     return None

@@ -84,14 +84,19 @@ def run_extraction_pages(context, input_data):
     initial = {"page": 0, "candidates": [], "metadata": {"tool_calls": []},
                "source": input_data, "usage": new_usage_total(), "input_budget": input_budget}
     job = ledger.enqueue("extraction", key, initial)
-    state = job["payload"]
-    if job["status"] == "completed":
+
+    def replay(state):
         return AgentRunResult(agent="self_improve", data={"candidates": state["candidates"]},
                               raw_text="", usage={}, model=state.get("model", ""),
                               metadata=deepcopy(state["metadata"]))
+
+    if job["status"] == "completed":
+        return replay(job["payload"])
     with ledger.lease(key) as token:
-        state = ledger.require(key)["payload"]
-        return _run_pages(context, input_data, ledger, key, state, limit, token)
+        job = ledger.require(key)
+        if job["status"] == "completed":
+            return replay(job["payload"])
+        return _run_pages(context, input_data, ledger, key, job["payload"], limit, token)
 
 
 def _run_pages(context, input_data, ledger, key, state, limit, token):
@@ -105,6 +110,24 @@ def _run_pages(context, input_data, ledger, key, state, limit, token):
     # Budget includes source metadata and continuation, not just visible prose.
     page_budget = input_budget - count_value(base_input) - min(1024, input_budget // 3)
     pages = source_pages(input_data["rounds"], page_budget)
+    if type(state["page"]) is not int or not 0 <= state["page"] <= len(pages):
+        raise AgentOutputError("记忆提取分页游标无效，拒绝推进")
+
+    def finalize():
+        # The key pins the input. Completed jobs only need results and metadata.
+        saved = {k: v for k, v in state.items() if k != "source"}
+        ledger.save(key, saved, completed=True, lease_token=token)
+
+    if state["page"] == len(pages):
+        # A historical error handler could persist a fully accepted last page as pending.
+        receipts = state.get("usage")
+        requests = receipts.get("provider_request_count") if isinstance(receipts, dict) else None
+        if (state.get("source") != input_data or not isinstance(state.get("candidates"), list)
+                or not isinstance(state.get("metadata"), dict) or "model" not in state
+                or not isinstance(state["metadata"].get("tool_calls"), list)
+                or type(requests) is not int or requests < len(pages)):
+            raise AgentOutputError("记忆提取末页缺少完整回执，拒绝标记完成")
+        finalize()
     try:
         for _ in range(MAX_PAGES_PER_RUN):
             index = state["page"]
@@ -152,7 +175,10 @@ def _run_pages(context, input_data, ledger, key, state, limit, token):
             state["model"] = result.model
             if not saturated:
                 state["page"] += 1
-            ledger.save(key, state, completed=state["page"] >= len(pages), lease_token=token)
+            if state["page"] == len(pages):
+                finalize()
+                break
+            ledger.save(key, state, lease_token=token)
         if state["page"] < len(pages):
             raise MemoryWorkPending("记忆提取待办已保存；本次分页预算用尽，后续维护继续，不推进源轮次")
         result = AgentRunResult(agent="self_improve", data={"candidates": state["candidates"]},

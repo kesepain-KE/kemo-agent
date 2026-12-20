@@ -175,7 +175,7 @@ describe('UserMessageNavigator', () => {
     expect(itemButtons()).toHaveLength(3)
   })
 
-  it('当前轮次在首屏时只渲染一页，滚动到底部或点击继续显示再补一页', async () => {
+  it('虚拟列表正反向滚动与跨窗口搜索均只挂载一页', async () => {
     const scrollRef = createRef<HTMLDivElement>()
     render(
       <>
@@ -187,15 +187,18 @@ describe('UserMessageNavigator', () => {
     fireEvent.pointerEnter(screen.getByRole('button', { name: '用户消息历史' }))
     expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(60)
 
-    fireEvent.click(screen.getByRole('button', { name: /继续显示（还有 140 条）/ }))
-    expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(120)
-
-    const scrollable = screen.getByRole('list').parentElement as HTMLElement
-    Object.defineProperty(scrollable, 'scrollTop', { value: 9999, configurable: true })
+    const scrollable = screen.getByRole('list').parentElement!
     Object.defineProperty(scrollable, 'clientHeight', { value: 400, configurable: true })
-    Object.defineProperty(scrollable, 'scrollHeight', { value: 10000, configurable: true })
-    fireEvent.scroll(scrollable)
-    expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(180)
+    for (const top of [5200, 9999, 0]) {
+      scrollable.scrollTop = top
+      fireEvent.scroll(scrollable)
+      expect(itemButtons()).toHaveLength(60)
+      expect(itemButtons()[0].parentElement).toHaveAttribute('aria-setsize', '200')
+      expect(itemButtons()[0].parentElement).toHaveAttribute('aria-posinset', top === 0 ? '1' : top === 5200 ? '81' : '141')
+    }
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '消息 199' } })
+    expect(itemButtons()).toHaveLength(1)
+    expect(itemButtons()[0]).toHaveTextContent('第 199 轮')
   })
 
   it('展开时定位到第 200 轮，保持正序且不覆盖手动滚动', () => {
@@ -216,7 +219,8 @@ describe('UserMessageNavigator', () => {
       fireEvent.pointerEnter(screen.getByRole('button', { name: '用户消息历史' }))
       const list = screen.getByRole('list').parentElement!
       const buttons = itemButtons()
-      expect(buttons[0]).toHaveTextContent('第 1 轮')
+      expect(buttons).toHaveLength(60)
+      expect(buttons[0]).toHaveTextContent('第 141 轮')
       expect(buttons.at(-1)).toHaveTextContent('第 200 轮')
       expect(buttons.at(-1)).toHaveAttribute('aria-current', 'true')
       expect(list.scrollTop).toBeGreaterThan(0)

@@ -8,10 +8,11 @@ CardStream、tasks、logs、memory 共用 `run/infra/sqlite_migrations.py` 的�
 
 | 数据库 | 版本权威 | 当前 schema |
 |---|---|---|
-| `users/<user>/history/cards.sqlite3` | `PRAGMA user_version` | 6 |
-| `users/<user>/task_plan/task_plans.sqlite3` | `task_plan_meta.schema_version` | 1 |
+| `users/<user>/history/cards.sqlite3` | `PRAGMA user_version` | 10 |
+| `users/<user>/task_plan/task_plans.sqlite3` | `task_plan_meta.schema_version` | 2 |
+| `users/<user>/runtime/agent_tasks.sqlite3` | `PRAGMA user_version` | 2 |
 | `runtime/logs.sqlite3` | `PRAGMA user_version` | 3 |
-| `users/<user>/improve/memory.sqlite3` | `memory_meta.schema_version` | 4 |
+| `users/<user>/improve/memory.sqlite3` | `memory_meta.schema_version` | 6 |
 
 初始化持有 `BEGIN IMMEDIATE` 后复查版本；未来、负数、非法版本明确拒绝。已存在且需要迁移的
 数据库先用独立只读连接执行 SQLite backup，含已提交 WAL；备份失败阻止任何 schema 修改。
@@ -25,6 +26,61 @@ CardStream schema 6 为 `context_cards.absorbed_by` 添加索引，避免删除�
 CardStream 使用独立 schema，完全不读取、迁移、覆写或删除用户已有 history/window 文件。
 读取无历史用户的列表和状态，不为其建立空数据库。在线备份使用 SQLite backup API，离线复制
 应先完整停止写入并保留 WAL/SHM。
+
+### 运行诊断 → 存储与性能
+
+仅显式请求 `runtime/status?sections=storage` 时采样。只检查上表五个固定主文件与对应 WAL
+的文件长度、项目所在卷可用空间及当前 Web 进程计数；不连接数据库、不扫描历史正文、不新建
+指标库。这里只统计当前用户的四个库和全局日志库，不含其他用户、附件、备份、SHM 或临时文件。
+未创建和读取失败分开显示；任一库不可访问时合计未知，不能按零计算。文件长度不是实时有效载荷，
+WAL 可被复用，大小不等于写入量。读写计数来自操作系统，不等于物理写盘量或 SSD 磨损。
+
+面板打开时约每 30 秒刷新，手动刷新也可采样。浏览器只保留上一份计数和速率；
+同一进程、两次成功采样相隔 1–90 秒且计数未回退时，按写入字节差除以间隔求平均值。
+首样、重启、间隔过长或指标不可用时显示未知。这里不是全进程树、全天或设备级监测。
+
+### CardStream v9 → v10 与历史副本整理
+
+只读检查可读 v9/v10。首次普通打开 v9 时，在事务内校验旧结构、增加引用字段和诊断表；
+旧正文和内联诊断不做批量改写，不自动 VACUUM。新增约束可能扫描现有行，备份和校验需要时间。
+备份的复制阶段默认限时按主文件与当前 WAL 字节数之和调整（30 秒加每 16 MiB 一秒，最多 30 分钟），显式限时优先。
+升级前停止旧写端，禁止新旧版本混写；预留完整迁移备份、更新器备份、WAL 和工作空间。
+新建库不再重复创建与 `UNIQUE(session_key,seq)` 等价的索引，既有库的该索引原样保留。
+
+只有需要回收旧历史占用时，才在项目根目录运行下面的独立工具。使用受信任的本地档案，
+输出目录必须已存在，目标和同名 SQLite 边车文件不得存在。以下仅为隔离路径示例：
+
+```powershell
+python -B -m run.cards.optimize E:\验收\原始副本\cards.sqlite3 E:\验收\输出\compact.sqlite3
+```
+
+工具通过只读 SQLite backup 取得包含已提交 WAL 的一致快照，只在临时副本上操作。按行核对
+业务表、RAW 与还原的 VIEW、全文行号、标签、原生续接和完整请求指纹。只拆出已封口整合的诊断；
+未纳入校验的额外业务表、非标准无行号表不自动整理。使用 `VACUUM INTO` 将整库重建文件写入
+输出目录下的独立临时目录，再核对逻辑摘要、SQLite 完整性、外键和 FTS 外部内容索引。
+全部通过且已恢复 WAL 模式才发布新文件。初始检查输出卷可用空间至少为逻辑库大小
+（页数 × 页大小）的两倍加 16 MiB；取得快照及重建前还会按实际大小复查。这是估算而非预留，
+请另为事务日志、增长和系统临时文件留余量。输出目录应由此次操作独占。
+
+默认 `snapshot` 模式允许源库继续写入。JSON 回执中的 `source` 为路径与文件身份，
+`snapshot_watermark` 为快照会话数及序号、视图代际汇总，`logical_sha256` 为整理前后
+一致的逻辑内容摘要，不是数据库文件哈希。`source_changed` 仅反映同一只读连接在两次
+采样之间观察到的提交；`data_version` 不得跨连接比较，未观察到变化也不代表已停写。
+普通快照不重读源库计算摘要，不能用于正式切换。
+只读打开 WAL 模式的源库时，SQLite 在可写目录中仍可能建立空的 `-wal` 或共享内存边车；
+区分“原先不存在、现在为空”和“已有已提交 WAL 内容发生变化”，不要为消除差异手动删除边车。
+
+最终验收须先停止所有写端，保全完整原档及其 `-wal/-shm/-journal`（如存在），从停写后的
+源库重新生成一份新文件，保持停写直到验收及切换结束。例如：
+
+```powershell
+python -B -m run.cards.optimize --final E:\验收\停写源库\cards.sqlite3 E:\验收\输出\final.sqlite3
+```
+
+`final` 模式在发布前额外重读源库，核对文件身份、变化信号及 `source_logical_sha256`
+与快照逻辑摘要；不一致则拒绝发布。保留本次 JSON 回执，并在隔离副本核对正文、检索、记忆
+来源坐标、撤回和原生续接。工具不会替你停写、切换活动库或整理其他库；校验不能防止
+之后的写入。回滚也需停写，不能用旧副本覆盖新版产生的记录。
 
 ### 手工恢复单库
 
@@ -49,10 +105,18 @@ python -c "import sqlite3,sys; from pathlib import Path; from contextlib import 
 入队前登记与完成封口的事务屏障、调度器快照顺序、进程存活核验／interrupted、
 脱敏及有界查询合同见 `agent-task-coordination.md`。
 
+账本 v2 把新事件按序单独保存，避免每次进度更新都重写整段工具记录。只读检查不升级。
+首次普通打开旧账本时，先由框架备份，再在事务内建表、更新版本；历史任务的内联事件保留原样，
+只有继续追加事件的任务才在该次事务中转入新表。停旧写端后再升级，禁止 v1 和 v2 写端混跑。
+回滚前停止全部写端，保全现库和 WAL/SHM；新版已产生的新事件不在旧备份中，不能只回退程序或覆盖现库。
+
 ## CardStream 历史与执行存储
 
 每用户的 `users/<user>/history/cards.sqlite3` 是当前历史事实来源。启用 WAL、外键、
-`synchronous=NORMAL`。旧 `history/history.sqlite3` 与 JSON window 文件保持原样，当前引擎
+`synchronous=FULL`。主对话运行和子智能体模型尝试期间，额外的只查询连接保持 WAL 打开；
+它不持有读快照或事务，不跨调用共享 SQL 执行器。每笔业务写入仍独立提交并同步 WAL，
+自动检查点保持启用，正常返回、失败和取消均释放连接。在线备份使用 SQLite backup，
+不能只复制主文件。旧 `history/history.sqlite3` 与 JSON window 文件保持原样，当前引擎
 不读取它们，也不通过兼容层双写。
 
 此前位于用户根目录的 `cards.sqlite3` 仍是同一 CardStream 数据库，仅调整存放目录。
@@ -66,6 +130,7 @@ python -c "import sqlite3,sys; from pathlib import Path; from contextlib import 
 | `context_cards` | 同行保存不可变 RAW、可变 VIEW、Token、版本及摘要吸收关系 |
 | `card_sessions` | source/session 身份、代际、生命周期、last_seq、view_epoch、有效 Token 与维护游标 |
 | `card_integrations` | 整合状态、请求在途、已确认序号、继续推理要求及终态元数据 |
+| `card_request_diagnostics` | 每个整合独立的无损压缩诊断块，按需还原，不参与日常历史列表读取 |
 | `card_tool_executions` | execution_id、原始调用快照、真实执行存活状态与结果关联 |
 | `card_bindings` | Web/App/CLI/外部消息的活跃会话指向 |
 | `card_leases` | 按会话/页面或设备隔离的在线序号、释放状态和到期时间 |
@@ -73,6 +138,11 @@ python -c "import sqlite3,sys; from pathlib import Path; from contextlib import 
 | `message_processed_messages` | 外部消息领取、终态及跨重启幂等 |
 
 ### RAW 与 VIEW 一致性
+
+v10 仅在种类与序列化正文完全相同时令 `view_uses_raw=1`，`view_payload` 存 JSON 文本
+`null` 占位。SQL NULL、独立 VIEW 和 RAW 引用不可混淆。经 `Card.from_row` 还原，只共享不可变
+字符串；解析后的对象互不影响。摘要、裁剪后的工具结果及其他独立 VIEW 保留原文，重计量与压缩
+时在同一事务内维护引用标志。不要直接把数据库占位符作为模型内容或据此推断正文缺失。
 
 RAW 事件仅允许追加，数据库触发器拒绝更新和删除。用户正文与引导、助手 interim/final、
 工具调用和结果都属于历史卡片。工具调用与结果用不同 seq 写入，通过 tool_call_id 与
@@ -90,7 +160,9 @@ RAW Token 是原文证据，有效历史 Token 按 VIEW 计算；请求屏障另
 VIEW 策略版本纳入 meter_key，旧对话在下一请求前只更新活跃 VIEW 并重新计量，
 不会改写原文、重新执行工具或反复导出已受限的同一结果。
 
-压缩只操作 VIEW。新摘要寄存在最旧前缀的首张 RAW 所在行，失活其余吸收卡片；所有修改、
+压缩只操作 VIEW。新摘要寄存在所选前缀的最后一张 RAW 所在行，其余未保留的卡片被吸收。
+极小预算下首条用户原话也可能暂时被吸收；预算恢复后，在同一事务内从同会话原始记录
+重新核对身份、吸收状态与修订号后恢复其文字视图，不恢复已撤回消息。所有修改、
 摘要唯一性、view_revision/view_epoch 与有效 Token 更新同事务提交。先生成并校验候选再提交，
 任何错误整体保留旧视图。内存和数据库重叠时按 card_id 选最新 view_revision，仅计量一次。
 请求屏障使用事务快照，冻结历史、动态状态、Schema 和计量后才发起 Provider 请求。
@@ -162,7 +234,13 @@ RAW 中读取最早 initial 用户卡，正文与附件复用用户消息安全�
 | `memory_work_items` | 提取分页、超限候选、归档和技能转化的共用持久待办 | 稳定 work_key、进度、状态、尝试次数和错误类型；重启后继续 |
 | `memory_skill_sources` / `memory_generated_skills` | 自动技能来源身份、文件名、内容摘要及 active/stale 状态 | 来源删除仍保留引用以核对失效；正常晋升传递身份 |
 
-记忆 schema v4 自动兼容迁移 v1/v2/v3。v2 新增 `memory_weight_events.source`，已有事件标为
+提取任务在待处理、失败或分页续传时保留输入。新完成的任务不再重复保存 `payload.source`；
+工作键仍绑定完整输入及分页版本，候选、用量、工具回执和分页进度继续保留。已完成的旧任务
+不做批量清理。提取任务提交成功后，异常处理不得将其退回待办。历史待办若已到达确切页尾，
+须在有效租约下核对原输入、候选列表、工具回执及请求计数，再补写完成状态，不重复调用模型或
+累计用量。越界游标、来源不符或回执不完整时拒绝完成。该变更不修改记忆正文、证据身份和遗忘规则。
+
+记忆库当前为 v6，实际版本与补列条件以 `run/memory/store.py` 为准。v2 新增 `memory_weight_events.source`，已有事件标为
 `historical_migration`，不得伪称旧事件来自助手。新证据区分 `user`、`assistant`、`manual`。
 
 v3 新增 `memory_fragments.domain`（fact/relation/state，缺省 fact）；旧行保留全部正文、

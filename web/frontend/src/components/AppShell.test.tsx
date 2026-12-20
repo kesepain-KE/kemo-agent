@@ -1091,9 +1091,11 @@ describe('AppShell navigation', () => {
     expect(screen.getByText('已到达对话开头')).toBeInTheDocument()
   })
 
-  it('从全量索引逐页加载六页，连续渲染中间正文并居中定位', async () => {
+  it('330 轮历史直接读取目标附近，双向翻页不污染最新页并可恢复跟随', async () => {
+    server.use(http.get('/api/users/kesepain/sessions/s2/history', () => HttpResponse.json(cardHistory({
+      user: 'kesepain', session_id: 's2', messages: [{ role: 'user', content: '新空间的发言' }],
+    }))))
     const roundCount = 330
-    const cursors = [641, 541, 441, 341, 241, 141]
     const full = cardHistory({
       user: 'kesepain', session_id: 's1',
       messages: Array.from({ length: roundCount }, (_, index) => [
@@ -1109,8 +1111,8 @@ describe('AppShell navigation', () => {
       const before = params.get('before')
       const limit = Number(params.get('limit'))
       requestedBefore.push(before)
-      expect(limit).toBe(before ? 100 : 20)
-      if (before === '141') await gate
+      expect(limit).toBe(before ? 40 : 20)
+      if (before === '77') await gate
       const end = before ? Number(before) - 1 : full.cards.length
       const cards = full.cards.slice(Math.max(0, end - limit), end)
       const firstSeq = cards[0].seq
@@ -1131,7 +1133,7 @@ describe('AppShell navigation', () => {
     const app = renderApp('/chat?user=kesepain&session=s1')
     const key = ['history', 'kesepain', 's1']
     await screen.findByText('导航问题330')
-    await waitFor(() => expect(app.client.getQueryState([...key, 'page', 641])?.status).toBe('success'))
+    await waitFor(() => expect(app.client.getQueryState([...key, 'page', 641, 40])?.status).toBe('success'))
     const scroll = document.querySelector<HTMLDivElement>('.chat-scroll')!
     const scrollTo = vi.fn(({ top }: { top: number }) => { scroll.scrollTop = top })
     Object.defineProperties(scroll, { scrollTo: { value: scrollTo }, clientHeight: { value: 600 } })
@@ -1144,13 +1146,14 @@ describe('AppShell navigation', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: '用户消息历史' }))
     const list = within(screen.getByRole('list'))
-    expect(list.getAllByRole('listitem')).toHaveLength(roundCount)
+    expect(list.getAllByRole('listitem')).toHaveLength(60)
     expect(screen.getByText(`${roundCount} 轮对话`)).toBeInTheDocument()
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索本对话的用户消息' }), { target: { value: '导航问题24' } })
     expect(scroll.querySelector(`[data-user-message-id="${targetId}"]`)).toBeNull()
     expect(requestedBefore).toEqual([null, '641'])
     try {
       fireEvent.click(list.getByRole('button', { name: '第 24 轮 导航问题24' }))
-      await waitFor(() => expect(requestedBefore).toEqual([null, ...cursors.map(String)]), { timeout: 6000 })
+      await waitFor(() => expect(requestedBefore).toEqual([null, '641', '77']))
       expect(screen.getByText('正在定位消息…')).toBeVisible()
       expect(scroll.querySelector(`[data-user-message-id="${targetId}"]`)).toBeNull()
     } finally {
@@ -1160,11 +1163,29 @@ describe('AppShell navigation', () => {
     expect(await within(scroll).findByText('导航回答24')).toBeInTheDocument()
     await waitFor(() => expect(scrollTo.mock.calls).toEqual([[{ top: 424, behavior: 'instant' }]]))
     fireEvent.scroll(scroll)
-    await waitFor(() => expect(app.client.getQueryState([...key, 'page', 41])?.status).toBe('success'))
-    expect(requestedBefore).toEqual([null, ...cursors.map(String), '41'])
-    expect(app.client.getQueryData<{ pageParams: unknown[] }>(key)?.pageParams).toEqual([undefined, ...cursors])
+    await waitFor(() => expect(app.client.getQueryState([...key, 'page', 37, 40])?.status).toBe('success'))
+    expect(requestedBefore).toEqual([null, '641', '77', '37'])
+    expect(app.client.getQueryData<{ pageParams: unknown[] }>(key)?.pageParams).toEqual([undefined])
     expect(Array.from(scroll.querySelectorAll('.msg.is-user .bubble'), node => node.textContent))
-      .toEqual(Array.from({ length: roundCount - 20 }, (_, i) => `导航问题${i + 21}`))
+      .toEqual(Array.from({ length: 20 }, (_, i) => `导航问题${i + 19}`))
+    scroll.scrollTop = 0
+    fireEvent.wheel(scroll, { deltaY: -50 })
+    expect(await within(scroll).findByText('导航问题1')).toBeInTheDocument()
+    for (const round of [58, 78, 98]) {
+      fireEvent.wheel(scroll, { deltaY: 50 })
+      expect(await within(scroll).findByText(`导航问题${round}`)).toBeInTheDocument()
+      expect(scroll.querySelectorAll('.msg.is-user').length).toBeLessThanOrEqual(60)
+    }
+    expect(within(scroll).queryByText('导航问题1')).toBeNull()
+    expect(within(scroll).queryByRole('button', { name: '编辑后重发' })).toBeNull()
+    await act(async () => { app.navigate('/chat?user=kesepain&session=s2') })
+    await screen.findByText('新空间的发言')
+    expect(screen.queryByText('导航问题98')).toBeNull()
+    await act(async () => { app.navigate('/chat?user=kesepain&session=s1') })
+    expect(await screen.findByText('导航问题98')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '继续跟随最新回复' }))
+    expect(await within(scroll).findByText('导航回答330')).toBeInTheDocument()
+    expect(within(scroll).queryByText('导航问题24')).toBeNull()
     expect(screen.getByRole('status')).not.toHaveTextContent('正在定位消息')
   })
 
@@ -1236,7 +1257,7 @@ describe('AppShell navigation', () => {
     expect(fetchNextPage).toHaveBeenCalledTimes(6)
   })
 
-  it('逐页加载到对话开头仍没有目标发言时明确报错', async () => {
+  it('长会话的目标序号已被另一张卡片替换时拒绝跳转并保留当前页', async () => {
     const current = cardHistory({
       user: 'kesepain', session_id: 's1',
       messages: [{ role: 'user', content: '当前话题' }],
@@ -1253,27 +1274,25 @@ describe('AppShell navigation', () => {
           ...current.messages,
         ],
       })
-      const oldest = before === '201'
       return HttpResponse.json(cardHistory({
         user: 'kesepain', session_id: 's1',
-        messages: [{ role: 'user', content: oldest ? '对话开头的其他发言' : '上一页的发言' }],
-        pagination: { first_seq: oldest ? 32 : 201, first_integration_number: oldest ? 1 : 2,
-          integration_count: 3, has_more_before: !oldest, next_before: oldest ? null : 201 },
+        messages: Array.from({ length: 40 }, () => ({ role: 'user', content: '同序号的其他发言' })),
+        pagination: { first_seq: Number(before) - 40, integration_count: 3 },
       }))
     }))
     const app = renderApp('/chat?user=kesepain&session=s1')
     const key = ['history', 'kesepain', 's1']
     await screen.findByText('当前话题')
-    await waitFor(() => expect(app.client.getQueryState([...key, 'page', 301])?.status).toBe('success'))
+    await waitFor(() => expect(app.client.getQueryState([...key, 'page', 301, 40])?.status).toBe('success'))
     fireEvent.click(screen.getByRole('button', { name: '用户消息历史' }))
     fireEvent.click(within(screen.getByRole('list')).getByRole('button', { name: '第 1 轮 已移除的话题' }))
 
     expect(await screen.findByText('消息定位失败：这条发言已不在当前对话中，请刷新后重试。')).toBeInTheDocument()
-    expect(screen.getByText('对话开头的其他发言')).toBeInTheDocument()
-    expect(screen.getByText('上一页的发言')).toBeInTheDocument()
+    expect(screen.getByText('当前话题')).toBeInTheDocument()
+    expect(screen.queryByText('同序号的其他发言')).toBeNull()
     expect(screen.getByRole('status')).not.toHaveTextContent('正在定位消息')
-    expect(app.client.getQueryData<{ pageParams: unknown[] }>(key)?.pageParams).toEqual([undefined, 301, 201])
-    expect(cursors).toEqual([null, '301', '201'])
+    expect(app.client.getQueryData<{ pageParams: unknown[] }>(key)?.pageParams).toEqual([undefined])
+    expect(cursors).toEqual([null, '301', '63'])
   })
 
   it('逐页请求失败后停止并支持手动重试，切空间后不继续旧定位', async () => {

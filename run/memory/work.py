@@ -56,10 +56,19 @@ class WorkLedger:
             result = db.execute(
                 """UPDATE memory_work_items SET payload_json=?, status=?, attempts=attempts+1,
                     last_error=?, updated_at=? WHERE work_key=?
+                    AND (? OR work_type!='extraction' OR status!='completed')
                     AND ((? IS NULL AND lease_token IS NULL) OR (lease_token=? AND lease_until>?))""",
                 (json.dumps(payload, ensure_ascii=False), "completed" if completed else "pending",
-                 error, now, key, lease_token, lease_token, now))
+                 error, now, key, completed, lease_token, lease_token, now))
             if result.rowcount != 1:
+                # An exception after COMMIT must not undo a successful extraction.
+                # Only the same, still-valid lease can acknowledge that outcome.
+                if not completed and db.execute(
+                    """SELECT 1 FROM memory_work_items WHERE work_key=? AND work_type='extraction'
+                       AND status='completed' AND lease_token=? AND lease_until>?""",
+                    (key, lease_token, now),
+                ).fetchone():
+                    return
                 raise RuntimeError("记忆待办租约已变化，拒绝陈旧处理结果")
 
     @contextmanager

@@ -1724,10 +1724,12 @@ class UnifiedProtocolTests(unittest.TestCase):
             found_record = store.session("web", "native")
             assert found_record is not None
             integration = database.execute(
-                "SELECT record_json FROM card_integrations WHERE session_key=?",
+                "SELECT integration_id FROM card_integrations WHERE session_key=?",
                 (found_record["session_key"],),
             ).fetchone()
-        diagnostics = json.loads(require_present(integration)["record_json"])["provider_request_diagnostics"]
+        from run.cards import IntegrationStore
+        item = IntegrationStore(store, "web", "native", require_present(integration)["integration_id"])
+        diagnostics = list(item.request_diagnostics())
         self.assertEqual(len(diagnostics), len(native.requests))
         self.assertEqual(diagnostics[0]["request_id"], native.requests[0].request_id)
         self.assertEqual(

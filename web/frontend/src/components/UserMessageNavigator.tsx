@@ -69,7 +69,8 @@ export function UserMessageNavigator({
   const markerKey = markers.map((marker) => marker.id).join('\u0001')
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
+  const [offset, setOffset] = useState<number | null>(null)
+  const [stride, setStride] = useState(52)
   const [activeId, setActiveId] = useState('')
   const panelRef = useRef<HTMLDivElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
@@ -93,7 +94,7 @@ export function UserMessageNavigator({
   const active = markers.find((marker) => marker.id === activeId) ?? markers.at(-1)
   const currentId = active?.id
   const currentIndex = open ? filtered.findIndex((marker) => marker.id === currentId) : -1
-  const shownCount = Math.max(visibleCount, Math.ceil((currentIndex + 1) / PAGE_SIZE) * PAGE_SIZE)
+  const start = clamp(offset ?? currentIndex - PAGE_SIZE / 2, 0, Math.max(0, filtered.length - PAGE_SIZE))
   const activeRound = active?.integration_number ?? totalRounds
   const roundProgress = totalRounds <= 1 ? 1 : clamp((activeRound - 1) / (totalRounds - 1), 0, 1)
   const progressStyle: RoundProgressStyle = { '--round-progress': `${roundProgress * 100}%` }
@@ -108,7 +109,7 @@ export function UserMessageNavigator({
     clearCloseTimer()
     setOpen(false)
     setQuery('')
-    setVisibleCount(PAGE_SIZE)
+    setOffset(null)
   }, [clearCloseTimer])
 
   const openPanel = useCallback(() => {
@@ -129,7 +130,7 @@ export function UserMessageNavigator({
       closeTimerRef.current = null
       setOpen(false)
       setQuery('')
-      setVisibleCount(PAGE_SIZE)
+      setOffset(null)
     }, CLOSE_DELAY_MS)
   }, [clearCloseTimer])
 
@@ -143,7 +144,7 @@ export function UserMessageNavigator({
     const value = event.target.value
     // 页数与回顶和搜索一起提交，避免先渲染「新结果 + 旧页数」。
     setQuery(value)
-    setVisibleCount(PAGE_SIZE)
+    setOffset(value ? 0 : null)
     if (listRef.current) listRef.current.scrollTop = 0
   }, [])
 
@@ -220,23 +221,31 @@ export function UserMessageNavigator({
   useLayoutEffect(() => {
     if (!open) return
     const list = listRef.current
+    const rows = list?.querySelectorAll('li')
+    if (rows && rows.length > 1) {
+      const height = rows[1].getBoundingClientRect().top - rows[0].getBoundingClientRect().top
+      if (height > 0 && Math.abs(stride - height) > 0.1) setStride(height)
+    }
+    if (query) return
     const item = list?.querySelector<HTMLElement>('[aria-current="true"]')
     if (!list || !item) return
     const rect = item.getBoundingClientRect()
     const top = list.scrollTop + rect.top - list.getBoundingClientRect().top
     list.scrollTop = Math.max(0, top - (list.clientHeight - rect.height) / 2)
-  }, [open, currentId])
+  }, [open, currentId, stride, query])
 
-  const showMore = useCallback(() => {
-    setVisibleCount(shownCount + PAGE_SIZE)
-  }, [shownCount])
-
-  const onListScroll = useCallback(() => {
+  // The preview is always one line. Preserve the native scrollbar extent while
+  // keeping enough rows on both sides for wheel, touch and keyboard scrolling.
+  const onListScroll = () => {
     const list = listRef.current
-    if (!list || shownCount >= filtered.length) return
-    if (list.scrollTop + list.clientHeight < list.scrollHeight - 48) return
-    showMore()
-  }, [filtered.length, showMore, shownCount])
+    if (!list || filtered.length <= PAGE_SIZE) return
+    const top = Math.floor(list.scrollTop / stride)
+    const bottom = Math.ceil((list.scrollTop + list.clientHeight) / stride)
+    if (top < start + 10 || bottom > start + PAGE_SIZE - 10) {
+      const next = clamp(top - 20, 0, filtered.length - PAGE_SIZE)
+      if (next !== start) setOffset(next)
+    }
+  }
 
   const onPanelKeyDown = useCallback((event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== 'Escape') return
@@ -246,7 +255,7 @@ export function UserMessageNavigator({
 
   if (markers.length === 0) return null
 
-  const shown = open ? filtered.slice(0, shownCount) : []
+  const shown = open ? filtered.slice(start, start + PAGE_SIZE) : []
 
   return (
     <div
@@ -322,11 +331,13 @@ export function UserMessageNavigator({
             {shown.length === 0 ? (
               <p className={styles.empty}>{tr('没有匹配的用户消息')}</p>
             ) : (
-              <ul className={styles.listItems} role="list">
-                {shown.map((marker) => {
+              <ul className={styles.listItems} role="list" style={{
+                paddingTop: start * stride, paddingBottom: (filtered.length - start - shown.length) * stride,
+              }}>
+                {shown.map((marker, index) => {
                   const current = marker.id === currentId
                   return (
-                    <li key={marker.id} className={styles.listItem} role="listitem">
+                    <li key={marker.id} className={styles.listItem} role="listitem" aria-posinset={start + index + 1} aria-setsize={filtered.length}>
                       <button
                         className={`user-message-item ${styles.item}${current ? ` active ${styles.itemActive}` : ''}`}
                         type="button"
@@ -344,15 +355,6 @@ export function UserMessageNavigator({
                 })}
               </ul>
             )}
-            {shownCount < filtered.length ? (
-              <button
-                className={`user-message-more ${styles.more}`}
-                type="button"
-                onClick={showMore}
-              >
-                {tr('继续显示（还有 {count} 条）', { count: filtered.length - shownCount })}
-              </button>
-            ) : null}
           </div>
         </div>
       ) : null}

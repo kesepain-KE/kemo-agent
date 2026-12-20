@@ -132,13 +132,21 @@ class Card:
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> Card:
+        raw, view = row["raw_payload"], row["view_payload"]
+        reference = row["view_uses_raw"] if "view_uses_raw" in row.keys() else 0
+        if reference != 0:
+            if reference != 1 or view != "null" or row["view_kind"] != row["raw_kind"]:
+                raise ValueError("CardStream VIEW 的 RAW 引用无效")
+            view = raw
         return cls(
             **{name: row[name] for name in (
                 "card_id", "session_key", "integration_id", "seq", "raw_kind", "raw_level",
                 "raw_tokens", "view_kind", "view_tokens", "view_revision",
                 "compression_stage", "absorbed_by", "tool_call_id", "event_key",
                 "meter_key", "created_at")},
-            raw_payload_json=row["raw_payload"], view_payload_json=row["view_payload"],
+            # Uncompressed cards often contain the exact same JSON twice.
+            # Only the frozen string is shared, never a mutable decoded value.
+            raw_payload_json=raw, view_payload_json=raw if view == raw else view,
             token_active=bool(row["token_active"]),
         )
 

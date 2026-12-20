@@ -129,15 +129,16 @@ def run_model(
     max_attempts: int = 1,
 ) -> AgentRunResult:
     run = _ModelAttempt(agent_runner, context, input_data, retry_state or _AgentRetryState(), attempt)
-    iteration = 0
-    while True:
-        iteration += 1
-        response = run.exchange(iteration)
-        calls = run.accept(response, iteration)
-        if calls is None:
-            return run.finalize(iteration)
-        if calls:
-            run.dispatch(calls, iteration)
+    with run.stream.store.wal_session():
+        iteration = 0
+        while True:
+            iteration += 1
+            response = run.exchange(iteration)
+            calls = run.accept(response, iteration)
+            if calls is None:
+                return run.finalize(iteration)
+            if calls:
+                run.dispatch(calls, iteration)
 
 
 class _ModelAttempt:

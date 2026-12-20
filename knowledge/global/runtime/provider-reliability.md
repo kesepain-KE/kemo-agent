@@ -21,7 +21,13 @@
 
 主请求由固定 Prompt、有效历史 VIEW 和每请求重建的动态尾部组成。历史工具结果保留原生内容与参数顺序，自描述结果中的 original_call 仅描述执行事实，不能被适配器当成新调用。RAW 不变，只有候选摘要验证并原子提交后才更换有效 VIEW；主整合工具结果不因旧内联字符预算静默截断。
 
-每次主对话 Provider 调用在映射前生成脱敏指纹，保存到 `card_integrations.record_json` 的 `provider_request_diagnostics`。记录包含请求标识、迭代/尝试序号、系统提示词/各段/工具定义/控制参数的 SHA-256，以及逐 Item 内容和累计前缀的 SHA-256、字节长度；不保存额外提示词、工具正文、凭据或 Provider State。随机 Item ID、保存时补充的元数据及状态不参与前缀比较，工具配对 ID 和实际内容仍参与。失败、取消与受控停止也保存已经尝试的请求指纹。
+每次主对话 Provider 调用在映射前生成脱敏指纹。记录包含请求标识、迭代/尝试序号、系统提示词/各段/工具定义/控制参数的 SHA-256，以及逐 Item 内容和累计前缀的 SHA-256、字节长度；不保存额外提示词、工具正文、凭据或 Provider State。随机 Item ID、保存时补充的元数据及状态不参与前缀比较，工具配对 ID 和实际内容仍参与。失败、取消与受控停止也保存已经尝试的请求指纹。
+
+运行事件仍返回完整 v1 指纹。落库时只在同一整合内复用相邻请求完全相同的前缀：v1 行可独立读取；v2 行的 `input_prefix_count` 取自上一条**还原后**的输入，`inputs` 是剩余部分，省略的 `sections` 沿用上一条。不要单独截取某个 v2 行或直接按其 `inputs` 长度统计请求。
+
+CardStream v10 在封口时将非空诊断组压为独立的 `card_request_diagnostics` 行（`zlib-json-v1`，level 1），与终态同一事务提交。整合头保留绑定整合 ID 和差量 JSON 的 `provider_diagnostics_sha256`，不再反复携带整组诊断。超过 64 MiB 的差量 JSON 仍完整内联，不截断。旧库已有的 `record_json.provider_request_diagnostics` 不自动重写。
+
+按需读取使用 `IntegrationStore(store, source, session_id, integration_id).request_diagnostics()`，迭代获得完整 v1 记录。读取核对会话、代际、引用、解压长度、压缩流结尾和内容摘要；缺块或不一致报错，不能把损坏当作没有请求。旧内联记录同样可读。清除整合时通过外键级联清除对应块；撤回不是删除。
 
 指纹作用域为 `agent_before_provider_mapping`，只能证明 Agent 侧输入是否变化，不代表网关映射后模型实际收到的字节；不能仅凭指纹一致就断言云端故障。历史请求没有这项记录时，不能事后补造当时的系统提示词或前缀证据。
 

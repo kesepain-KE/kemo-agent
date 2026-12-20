@@ -14,8 +14,14 @@ from run.cards.models import (
     RAW_KINDS, Card, CardSnapshot, CompactionBatch, json_text, session_key,
     utc_now, validate_summary,
 )
-from run.cards.schema import connection
+from run.cards.schema import connection, read_connection, wal_session
 from run.tools import tool_result_card_view
+
+
+def _stored_view(raw: str, view: str | None, *, same_kind: bool = True):
+    if same_kind and view == raw:
+        return "null", 1
+    return view, 0
 
 
 class CardStore:
@@ -36,6 +42,12 @@ class CardStore:
 
     def db(self, *, write=False):
         return connection(self.root, self.user, write=write, store_path=self._store_path)
+
+    def wal_session(self):
+        return wal_session(self.root, self.user, self._store_path)
+
+    def inspect(self):
+        return read_connection(self.root, self.user, store_path=self._store_path)
 
     def ensure_session(self, source: str, session_id: str) -> dict[str, Any]:
         key, now = session_key(source, session_id), utc_now()
@@ -113,11 +125,11 @@ class CardStore:
             view_tokens = self.meter.tokens(kind, view) if view is not payload else raw_tokens
             db.execute(
                 "INSERT INTO context_cards(card_id,session_key,integration_id,seq,"
-                "raw_kind,raw_level,raw_payload,raw_tokens,view_kind,view_payload,view_tokens,"
+                "raw_kind,raw_level,raw_payload,raw_tokens,view_kind,view_payload,view_uses_raw,view_tokens,"
                 "token_active,view_revision,tool_call_id,event_key,meter_key,created_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,1,1,?,?,?,?)",
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1,1,?,?,?,?)",
                 (card_id, key, integration_id, seq, kind, level, raw, raw_tokens, kind,
-                 view_json, view_tokens, tool_call_id, event_key, self.meter.key, now),
+                 *_stored_view(raw, view_json), view_tokens, tool_call_id, event_key, self.meter.key, now),
             )
             db.execute("UPDATE card_sessions SET last_seq=?,active_tokens=active_tokens+?,"
                        "updated_at=? WHERE session_key=?", (seq, view_tokens, now, key))
@@ -130,6 +142,28 @@ class CardStore:
             return Card.from_row(db.execute("SELECT * FROM context_cards WHERE card_id=?",
                                            (card_id,)).fetchone())
 
+    def context_metrics(self, source: str, session_id: str, *, summary_details=False) -> dict[str, Any]:
+        """Receipts and live status need the ledger check, not the RAW/VIEW bodies."""
+        key = session_key(source, session_id)
+        with self.db() as db:
+            state = db.execute("SELECT last_seq,active_tokens,view_epoch FROM card_sessions "
+                               "WHERE session_key=?", (key,)).fetchone()
+            if state is None:
+                raise CardConflictError("CardStream session does not exist")
+            count, tokens = db.execute(
+                "SELECT count(*),coalesce(sum(view_tokens),0) "
+                "FROM context_cards WHERE session_key=? AND token_active=1", (key,),
+            ).fetchone()
+            if tokens != state["active_tokens"]:
+                raise CardConflictError("Stored effective token count is inconsistent")
+            summary = db.execute("SELECT card_id,compression_stage FROM context_cards WHERE session_key=? "
+                                 "AND token_active=1 AND view_kind='summary'", (key,)).fetchone()
+            info: dict[str, Any] = {"exists": summary is not None}
+            if summary_details:
+                info.update(card_id=summary[0] if summary else None, compression_stage=summary[1] if summary else 0)
+            return {"last_seq": state["last_seq"], "history_tokens": tokens, "cards_active": count,
+                    "view_epoch": state["view_epoch"], "summary": info}
+
     def snapshot(self, source: str, session_id: str) -> CardSnapshot:
         key = session_key(source, session_id)
         with self.db() as db:
@@ -137,7 +171,7 @@ class CardStore:
             if state is None:
                 raise CardConflictError("CardStream session does not exist")
             rows = db.execute("SELECT * FROM context_cards WHERE session_key=? "
-                              "AND token_active=1 ORDER BY seq", (key,)).fetchall()
+                              "AND token_active=1 ORDER BY seq", (key,))
             cards = tuple(Card.from_row(row) for row in rows)
             if sum(c.view_tokens for c in cards) != state["active_tokens"]:
                 raise CardConflictError("Stored effective token count is inconsistent")
@@ -163,13 +197,17 @@ class CardStore:
             return tuple(Card.from_row(row) for row in rows)
 
     def first_user(self, snapshot: CardSnapshot) -> Card | None:
-        """Find the original anchor, including one hidden by legacy compaction."""
+        """A tight summary budget can temporarily absorb even the first user card."""
         with self.db() as db:
-            row = db.execute(
-                "SELECT * FROM context_cards WHERE session_key=? AND seq<=? AND raw_kind='user_text' "
-                "AND (token_active=1 OR absorbed_by IS NOT NULL) ORDER BY seq LIMIT 1",
-                (snapshot.session_key, snapshot.last_seq),
-            ).fetchone()
+            return self._first_user(db, snapshot)
+
+    @staticmethod
+    def _first_user(db, snapshot: CardSnapshot) -> Card | None:
+        row = db.execute(
+            "SELECT * FROM context_cards WHERE session_key=? AND seq<=? AND raw_kind='user_text' "
+            "AND (token_active=1 OR absorbed_by IS NOT NULL) ORDER BY seq LIMIT 1",
+            (snapshot.session_key, snapshot.last_seq),
+        ).fetchone()
         return Card.from_row(row) if row else None
 
     def replace_prefix(
@@ -193,9 +231,10 @@ class CardStore:
                 f"summary={summary_tokens} limit={batch.summary_limit} batch={batch.batch_tokens}")
         key, host = batch.snapshot.session_key, batch.summary_card(summary, summary_tokens)
         retained = {card.card_id: card for card in batch.retained}
-        if host.card_id in retained or any(
+        if len(retained) != len(batch.retained) or host.card_id in retained or any(
             card.session_key != key or card.seq >= host.seq or card.raw_kind != "user_text"
-            or card.view_kind != "user_text" for card in batch.retained
+            or card.view_kind != "user_text" or not card.token_active or card.absorbed_by is not None
+            for card in batch.retained
         ):
             raise ValueError("Retained user cards must precede the checkpoint in the same session")
         with self.db(write=True) as db:
@@ -211,26 +250,39 @@ class CardStore:
             actual = tuple(Card.from_row(row) for row in rows)
             if actual != batch.cards:
                 raise CardConflictError("The selected prefix changed while generating its summary")
+            previous = {card.card_id: card for card in actual}
+            # Only an absorbed first user can be restored from outside the active prefix.
+            # Read it before changing absorption links; withdrawn cards have no host.
+            if retained.keys() - previous.keys():
+                anchor = self._first_user(db, batch.snapshot)
+                if anchor is None or anchor.token_active or not anchor.absorbed_by:
+                    raise CardConflictError("The original user anchor is no longer recoverable")
+                previous[anchor.card_id] = anchor
             for card in batch.cards:
                 if card.card_id == host.card_id or card.card_id in retained:
                     continue
                 db.execute("UPDATE context_cards SET token_active=0,absorbed_by=?,"
                            "view_revision=view_revision+1 WHERE card_id=?",
                            (host.card_id, card.card_id))
-            previous = {card.card_id: card for card in actual}
             for card in batch.retained:
-                if previous.get(card.card_id) == card:
+                prior = previous.get(card.card_id)
+                if prior == card:
                     continue
+                if (prior is None or prior.seq != card.seq or prior.raw_kind != "user_text"
+                        or prior.integration_id != card.integration_id or prior.raw_payload_json != card.raw_payload_json
+                        or prior.view_revision + 1 != card.view_revision):
+                    raise CardConflictError("The retained user identity or revision changed")
                 updated = db.execute(
-                    "UPDATE context_cards SET view_kind='user_text',view_payload=?,view_tokens=?,"
+                    "UPDATE context_cards SET view_kind='user_text',view_payload=?,view_uses_raw=?,view_tokens=?,"
                     "token_active=1,view_revision=?,absorbed_by=NULL,meter_key=? "
                     "WHERE card_id=? AND session_key=? AND view_revision=?",
-                    (card.view_payload_json, card.view_tokens, card.view_revision, self.meter.key,
+                    (*_stored_view(prior.raw_payload_json, card.view_payload_json),
+                     card.view_tokens, card.view_revision, self.meter.key,
                      card.card_id, key, card.view_revision - 1),
                 )
                 if updated.rowcount != 1:
                     raise CardConflictError("The retained user view changed while generating the summary")
-            db.execute("UPDATE context_cards SET view_kind='summary',view_payload=?,view_tokens=?,"
+            db.execute("UPDATE context_cards SET view_kind='summary',view_payload=?,view_uses_raw=0,view_tokens=?,"
                        "token_active=1,view_revision=view_revision+1,"
                        "compression_stage=?,absorbed_by=NULL WHERE card_id=?",
                        (host.view_payload_json, summary_tokens, host.compression_stage, host.card_id))
@@ -244,6 +296,8 @@ class CardStore:
                 key, state["generation"], state["last_seq"], state["view_epoch"] + 1,
                 state["active_tokens"] - batch.batch_tokens + summary_tokens, cards, self.meter.key,
             )
+            if sum(card.view_tokens for card in cards) != after.history_tokens:
+                raise CardConflictError("Stored effective token count is inconsistent after compaction")
             if validate_snapshot is not None:
                 validate_snapshot(after)
             if retire_native:
@@ -274,9 +328,11 @@ class CardStore:
                         )
                     tokens = self.meter.tokens(card.view_kind, view)
                     total += tokens
-                    db.execute("UPDATE context_cards SET view_payload=?,view_tokens=?,meter_key=?,"
+                    db.execute("UPDATE context_cards SET view_payload=?,view_uses_raw=?,view_tokens=?,meter_key=?,"
                                "view_revision=view_revision+1 WHERE card_id=?",
-                               (json_text(view), tokens, self.meter.key, card.card_id))
+                               (*_stored_view(card.raw_payload_json, json_text(view),
+                                              same_kind=card.raw_kind == card.view_kind),
+                                tokens, self.meter.key, card.card_id))
                 db.execute("UPDATE card_sessions SET active_tokens=?,meter_key=?,view_epoch=view_epoch+1 "
                            "WHERE session_key=?", (total, self.meter.key, key))
         return self.snapshot(source, session_id)

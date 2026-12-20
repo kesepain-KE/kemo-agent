@@ -33,7 +33,7 @@ def test_v8_to_v9_is_additive_preserves_raw_and_does_not_forge_replay(tmp_path):
     assert store.snapshot("web", "native") == snap
     assert load_native_checkpoint(integration) is None
     with store.db() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 10
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
 

@@ -1,17 +1,33 @@
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
 import { getHistory } from '../api/client'
 import { HISTORY_PAGE_SIZE } from './chatRunSupport'
 import { chatHistoryKey } from './chatHistory'
 
+import type { HistoryResponse } from '../types/api'
+
+const WINDOW_SIZE = 40
+const MAX_PAGES = 3
+export type HistoryDirection = 'older' | 'newer' | { seq: number; id: string }
+const cachedBytes = new WeakMap<object, number>()
+
+function historyBytes(data: unknown) {
+  if (!data || typeof data !== 'object') return 0
+  const previous = cachedBytes.get(data)
+  if (previous !== undefined) return previous
+  const bytes = JSON.stringify(data).length * 2
+  cachedBytes.set(data, bytes)
+  return bytes
+}
+
 export function useChatHistory(
   user: string, sessionId: string, enabled: boolean, frozenBefore?: number,
 ) {
   const client = useQueryClient()
-  const pageOptions = useCallback((before: number) => ({
-    queryKey: [...chatHistoryKey(user, sessionId, frozenBefore), 'page', before],
+  const pageOptions = useCallback((before: number, limit = 100) => ({
+    queryKey: [...chatHistoryKey(user, sessionId, frozenBefore), 'page', before, ...(limit === 100 ? [] : [limit])],
     queryFn: ({ signal }: { signal: AbortSignal }) => getHistory(
-      user, sessionId, { limit: 100, before }, signal,
+      user, sessionId, { limit, before }, signal,
     ),
     staleTime: Infinity,
     gcTime: 120_000,
@@ -31,35 +47,84 @@ export function useChatHistory(
     staleTime: 60_000,
     gcTime: 120_000,
   })
-  const before = history.hasNextPage
-    ? history.data?.pages.at(-1)?.pagination?.next_before
-    : undefined
+  // The live head and its full user index stay in the normal cache. Reading an
+  // old range must not replace the head used for run recovery, edits or handoff.
+  const head = history.data?.pages[0]
+  const tail = head?.pagination?.last_seq ?? 0
+  const windowed = head?.pagination?.cursor_unit === 'raw_seq' && tail > WINDOW_SIZE * MAX_PAGES
+  // Match the six reading positions kept by ChatPage, without retaining evicted
+  // queries. A changed head (edit, withdrawal or new turn) invalidates its range.
+  const [ranges, setRanges] = useState<Array<{
+    head: WeakRef<HistoryResponse>; pages: WeakRef<HistoryResponse>[]
+  }>>([])
+  const pages = useMemo(() => {
+    const saved = head && ranges.find(entry => entry.head.deref() === head)?.pages.map(page => page.deref())
+    return saved && saved.every((page): page is HistoryResponse => !!page) ? saved : history.data?.pages
+  }, [head, ranges, history.data?.pages])
+  const first = pages?.at(-1)?.pagination?.first_seq ?? 0
+  const last = pages?.[0]?.pagination?.last_seq ?? 0
+  const hasNewer = windowed && last < tail
+  const before = pages?.at(-1)?.pagination?.next_before
+  const resetRange = useCallback(() => {
+    if (head) setRanges(current => current.filter(entry => entry.head.deref() !== head))
+  }, [head])
+
+  const readRange = useCallback(async (
+    direction: HistoryDirection, current: () => boolean,
+  ) => {
+    if (!head || !pages || !windowed) return false
+    const jump = typeof direction === 'object'
+    const end = jump ? Math.min(tail, Math.max(WINDOW_SIZE, direction.seq + Math.floor(WINDOW_SIZE * 0.75) - 1))
+      : direction === 'older' ? first - 1 : Math.min(tail, last + WINDOW_SIZE)
+    const limit = direction === 'newer' ? end - last : WINDOW_SIZE
+    if (end < 1 || limit < 1) return false
+    const options = pageOptions(end + 1, limit)
+    const page = await client.fetchQuery(options)
+    if (!current()) return false
+    const bounds = page.pagination
+    const valid = bounds && bounds.last_seq === end && bounds.first_seq === Math.max(1, end - limit + 1)
+    const matched = !jump || page.cards.some(card =>
+      card.seq === direction.seq && `history_${card.card_id}_user` === direction.id
+      && card.message?.role === 'user' && !page.integrations.some(i => i.integration_id === card.integration_id && i.withdrawn))
+    if (!valid || !matched) {
+      client.removeQueries({ queryKey: options.queryKey, exact: true })
+      return false
+    }
+    const next = jump ? [page] : direction === 'older'
+      ? [...pages, page].slice(-MAX_PAGES) : [page, ...pages].slice(0, MAX_PAGES)
+    setRanges(current => [
+      { head: new WeakRef(head), pages: next.map(value => new WeakRef(value)) },
+      ...current.filter(entry => entry.head.deref() !== head).slice(0, 5),
+    ])
+    return true
+  }, [head, pages, windowed, tail, first, last, client, pageOptions])
 
   useEffect(() => {
     if (!enabled || !before || history.isFetching) return
-    // Warm one page without rendering it or moving the reader's scroll position.
+    // Warm one adjacent page, never the entire path to a jump target.
     const timer = window.setTimeout(() => {
-      void client.prefetchQuery(pageOptions(before))
+      void client.prefetchQuery(pageOptions(before, windowed ? WINDOW_SIZE : 100))
     }, 150)
     return () => window.clearTimeout(timer)
-  }, [client, pageOptions, enabled, before, history.isFetching, history.dataUpdatedAt])
+  }, [client, pageOptions, enabled, before, windowed, history.isFetching, history.dataUpdatedAt])
 
   useEffect(() => {
     // Retain recent pages across switches, bounded by both bytes and sessions.
     const cached = client.getQueryCache().findAll({ queryKey: ['history'] })
-      .filter(query => !query.isActive())
+      .filter(query => !query.isActive() && query.state.fetchStatus === 'idle')
       .sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt)
     let bytes = 0
     const sessions = new Set<string>()
     for (const query of cached) {
       const scope = JSON.stringify(query.queryKey.slice(0, 3))
       sessions.add(scope)
-      bytes += JSON.stringify(query.state.data ?? '').length * 2
+      bytes += historyBytes(query.state.data)
       if (sessions.size > 6 || bytes > 32 * 1024 * 1024) {
         client.removeQueries({ queryKey: query.queryKey, exact: true })
       }
     }
-  }, [client, user, sessionId, history.dataUpdatedAt])
+  }, [client, user, sessionId, history.dataUpdatedAt, pages])
 
-  return history
+  return { ...history, pages, windowed, hasNewer, readRange, resetRange,
+    hasNextPage: windowed ? first > 1 : history.hasNextPage }
 }

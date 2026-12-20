@@ -111,6 +111,56 @@ def test_compaction_moves_the_unique_summary_to_the_newest_absorbed_row(store):
     assert len(store.raw_page("web", "s1")) == 6
 
 
+def test_run_wal_keeps_commits_visible_and_releases_on_failure(store):
+    with pytest.raises(RuntimeError, match="interrupted"), store.wal_session():
+        add(store, "first")
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            assert executor.submit(add, store, "second").result(timeout=3).seq == 2
+        with closing(sqlite3.connect(store.path, timeout=1)) as reader:
+            assert reader.execute("SELECT count(*) FROM context_cards").fetchone()[0] == 2
+            assert reader.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
+        with store.db(write=True) as db:
+            assert db.execute("PRAGMA synchronous").fetchone()[0] == 2
+        add(store, "third")
+        raise RuntimeError("interrupted")
+    assert not store.path.with_name("cards.sqlite3-wal").exists()
+    snapshot = store.snapshot("web", "s1")
+    assert snapshot.last_seq == 3
+    assert all(c.view_payload_json is c.raw_payload_json for c in snapshot.cards)
+
+
+def test_context_metrics_keep_summary_and_detect_inconsistent_tokens(store):
+    for _ in range(5):
+        add(store)
+    snapshot = store.replace_prefix(batch(store, 4), summary())
+    with patch("run.cards.store.Card.from_row", side_effect=AssertionError("read card body")):
+        metrics = store.context_metrics("web", "s1", summary_details=True)
+    assert metrics == {"history_tokens": snapshot.history_tokens, "cards_active": 2,
+                       "last_seq": snapshot.last_seq, "view_epoch": snapshot.view_epoch,
+                       "summary": {"exists": True, "card_id": snapshot.cards[0].card_id, "compression_stage": 1}}
+    with store.db(write=True) as db:
+        db.execute("UPDATE card_sessions SET active_tokens=active_tokens+1")
+    with pytest.raises(CardConflictError, match="token count"):
+        store.context_metrics("web", "s1")
+
+
+def test_unchanged_integration_state_does_not_fire_write_triggers(store):
+    from run.cards import IntegrationStore
+    job = IntegrationStore(store, "web", "s1", "no-op")
+    job.start()
+    job.phase("waiting")
+    job.update_usage({"input_tokens": 1})
+    job.continuation(False)
+    with store.db(write=True) as db:
+        db.execute("CREATE TRIGGER unexpected_update BEFORE UPDATE ON card_integrations "
+                   "BEGIN SELECT RAISE(ABORT,'unexpected write'); END")
+    job.phase("waiting")
+    job.update_usage({"input_tokens": 1})
+    job.continuation(False)
+    with pytest.raises(sqlite3.IntegrityError, match="unexpected write"):
+        job.update_usage({"input_tokens": 2})
+
+
 def test_failed_transaction_rolls_back_all_view_and_meter_changes(store):
     for _ in range(4):
         add(store)
@@ -298,7 +348,7 @@ def test_schema_seven_to_eight_adds_empty_tag_tables_without_rewriting_history(s
         db.execute("DROP TABLE history_tags")
         db.execute("PRAGMA user_version=7")
     with store.db() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == CARD_SCHEMA_VERSION == 9
+        assert db.execute("PRAGMA user_version").fetchone()[0] == CARD_SCHEMA_VERSION == 10
         assert db.execute("SELECT status FROM card_integrations").fetchone()[0] == "cancelled"
         assert db.execute("SELECT count(*) FROM history_tags").fetchone()[0] == 0
         assert db.execute("SELECT count(*) FROM history_tag_archives").fetchone()[0] == 0

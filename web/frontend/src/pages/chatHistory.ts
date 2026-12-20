@@ -227,11 +227,11 @@ export function mergeHistoryPages(pages: HistoryResponse[] | undefined): History
   const byCard = new Map(ordered.flatMap((page) => page.cards || []).map((card) => [card.card_id, card]))
   const byIntegration = new Map(ordered.flatMap((page) => page.integrations || [])
     .map((integration) => [integration.integration_id, integration]))
+  const cards = [...byCard.values()].sort((left, right) => left.seq - right.seq)
   return {
     ...latest,
-    messages: [...byCard.values()].sort((left, right) => left.seq - right.seq)
-      .flatMap((card) => card.message ? [card.message] : []),
-    cards: [...byCard.values()].sort((left, right) => left.seq - right.seq),
+    messages: cards.flatMap((card) => card.message ? [card.message] : []),
+    cards,
     integrations: [...byIntegration.values()],
     integration_traces: [...new Map(ordered.flatMap((page) => page.integration_traces)
       .map((trace) => [trace.integration_id, trace])).values()],

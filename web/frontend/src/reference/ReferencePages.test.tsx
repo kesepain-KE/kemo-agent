@@ -28,6 +28,42 @@ function renderPage(path: string, files = false) {
 
 describe('样例替换后的生产路由', () => {
   afterEach(() => vi.unstubAllGlobals())
+  it('仅在打开存储页时读计数，按采样间隔计算写入速率，进程重启不沿用旧样本', async () => {
+    const runtime = await getRuntimeStatus('kesepain', 's1')
+    let calls = 0
+    server.use(http.get('/api/users/kesepain/runtime/status', ({ request }) => {
+      const sections = new URL(request.url).searchParams.get('sections') || ''
+      const base = { ...runtime, included_sections: sections.split(',') }
+      if (sections !== 'storage') return HttpResponse.json(base)
+      calls++
+      return HttpResponse.json({ ...base, generated_at: new Date(30_000 * calls).toISOString(),
+        storage: { total_bytes: null, disk_free_bytes: 4096, rss_bytes: 1024, read_bytes: null,
+          write_bytes: calls * 30 * 1024, process_started_at: calls < 3 ? 1 : 80,
+          databases: [
+            { key: 'history', state: 'available', main_bytes: 4096, wal_bytes: 1024 },
+            { key: 'memory', state: 'missing', main_bytes: null, wal_bytes: 0 },
+            { key: 'plans', state: 'unavailable', main_bytes: null, wal_bytes: null },
+          ] } })
+    }))
+    renderPage('/status')
+    await screen.findByText('记忆更新')
+    expect(calls).toBe(0)
+    fireEvent.click(screen.getByRole('button', { name: '存储与性能' }))
+    expect(await screen.findByText('5.00 KB')).toBeVisible()
+    expect(screen.getByText('未创建')).toBeVisible()
+    expect(screen.getByText('读取失败')).toBeVisible()
+    expect(screen.queryByText(/KB\/s/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    expect(await screen.findByText('1.00 KB/s')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    await screen.findByText('90.0 KB')
+    expect(screen.queryByText(/KB\/s/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '今日 Token' }))
+    await screen.findByText('按小时明细')
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    await waitFor(() => expect(calls).toBe(3))
+  })
+
   it('调度页独立刷新共享请求池，不重建页面或请求完整提示词，切页后停止轮询', async () => {
     const runtime = await getRuntimeStatus('kesepain', 's1')
     let active = 4

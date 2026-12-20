@@ -138,11 +138,11 @@ function MemorySearch({ submit }: { submit: (q: string) => void }) {
   const [value, setValue] = useState('')
   const composing = useRef(false)
   const input = useRef<HTMLInputElement>(null)
-  const apply = (text: string) => { submit(text.trim().toLowerCase()); input.current?.focus() }
+  const apply = (text: string) => { submit(text.trim()); input.current?.focus() }
   return <form className="search-box memory-search-box" role="search" aria-label={tr('搜索记忆内容…')}
     onSubmit={e => { e.preventDefault(); if (!composing.current) apply(value) }}>
     <input type="search" className="input" ref={input} placeholder={tr('搜索记忆内容…')} aria-label={tr('搜索记忆内容…')} value={value}
-      onChange={e => setValue(e.target.value)} onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }}
+      onChange={e => { setValue(e.target.value); if (!e.target.value && !composing.current) submit('') }} onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }}
       onKeyDown={e => { if (e.key === 'Enter' && (composing.current || e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault() }} />
     <button type="button" className="search-clear" hidden={!value} aria-label={tr('清除搜索')} onClick={() => { setValue(''); apply('') }}><Icon name="close" small /></button>
     <button type="submit" className="memory-search-submit" aria-label={tr('搜索')}><Icon name="search" small /></button></form>
@@ -159,10 +159,18 @@ export function MemoryView({ user, initial, data }: {
   const selection = useRef(0)
   const [mode, setMode] = useState('preview')
   const [draft, setDraft] = useState<string>()
-  const items = data.items.filter(m => m.tier === tier && (m.preview + m.filename + (m.tags ?? []).join(' ')).toLowerCase().includes(query))
+  const search = useQuery({
+    queryKey: ['memory', user, 'summary-search', query],
+    enabled: !!query && tier !== 'important',
+    queryFn: ({ signal }) => api.getMemorySummary(user, signal, query),
+    retry: false, refetchOnWindowFocus: false, gcTime: 0,
+  })
+  const results = query ? search.data : data
+  const items = results?.items.filter(m => m.tier === tier) ?? []
   const { visible, pager, reset } = usePage(items.sort((a, b) => sort === 'importance' ? levels.indexOf(b.importance ?? 'medium') - levels.indexOf(a.importance ?? 'medium') : sort === 'weight' ? b.weight - a.weight : sort === 'created_at'
     ? Date.parse(a.created_at) - Date.parse(b.created_at) : Date.parse(b.updated_at) - Date.parse(a.updated_at)))
-  const selected = data.items.find(m => m.tier === tier && m.filename === filename)
+  const selected = items.find(m => m.filename === filename)
+    ?? data.items.find(m => m.tier === tier && m.filename === filename)
   const doc = useQuery({ queryKey: ['memory', user, tier, filename], enabled: !!selected && !selected.paused, retry: false, refetchOnWindowFocus: false,
     queryFn: ({ signal }) => api.getMemoryItem(user, tier, filename, signal) })
   const item = selected?.paused ? undefined : doc.data
@@ -186,13 +194,24 @@ export function MemoryView({ user, initial, data }: {
           }}>
           <span className="tier-glyph"><Icon name={tiers[key][1]} small /></span><span style={{ flex: 1, minWidth: 0 }}><span className="tier-name">{tr(tiers[key][0])}</span>
             <span className="faint" style={{ fontSize: 'var(--t-2xs)' }}>{tr(tiers[key][2])}</span></span>
-          <span className={'tier-count' + (key === 'important' ? ' is-accent' : '')}>{key === 'important' ? tr('1 文件') : data.summary[key] ?? 0}</span></button>)}</div></div>
+          <span className={'tier-count' + (key === 'important' ? ' is-accent' : '')}>{key === 'important'
+            ? tr('1 文件') : query && results && !isImportant
+              ? `${results.summary[key] ?? 0} / ${data.summary[key] ?? 0}` : data.summary[key] ?? 0}</span></button>)}</div></div>
       <div>{isImportant && <Important key={user} user={user} />}<div hidden={isImportant} className="card" style={{ overflow: 'hidden' }}>
         <div className="card-head memory-list-head"><div className="section-title">{tr(tiers[tier][0])}<span className="section-count">{items.length}</span></div>
-          <div className="memory-list-controls"><MemorySearch submit={q => { setQuery(q); reset() }} />
+          <div className="memory-list-controls"><MemorySearch submit={q => {
+            if (q && q === query) void search.refetch()
+            else setQuery(q)
+            reset()
+          }} />
             <select className="select filter-select" aria-label={tr('记忆排序')} value={sort} onChange={e => setSort(e.target.value)}>
               <option value="updated_at">{tr('按更新时间')}</option><option value="importance">{tr('按重要度')}</option><option value="created_at">{tr('按最早时间')}</option>{weighted(tier) && <option value="weight">{tr('按权重')}</option>}</select></div></div>
-        {!visible.length && <Empty title={tr('当前记忆栏暂无内容')} desc="可以切换其他记忆栏或重新读取数据。" icon="memory" />}
+        {query && search.isPending ? <p role="status">{tr('正在加载{kind}', { kind: tr('记忆') })}</p>
+          : query && search.isError ? <div className="banner banner-danger" role="alert">{search.error.message}
+            <button onClick={() => void search.refetch()}>{tr('重新读取')}</button></div>
+          : !visible.length && (query
+            ? <Empty title={tr('没有匹配的{kind}', { kind: tr(tiers[tier][0]) })} icon="memory" />
+            : <Empty title={tr('当前记忆栏暂无内容')} desc="可以切换其他记忆栏或重新读取数据。" icon="memory" />)}
         <div className="list memory-fragment-list" style={{ padding: 'var(--s-2)' }}>{visible.map(m => <div key={m.filename} className={'list-row' + (selected === m ? ' is-active' : '')}
           style={{ alignItems: 'flex-start', padding: '10px var(--s-3)' }} onClick={() => { if (m !== selected) choose(m.filename) }}>
           <div style={{ flex: 1, minWidth: 0 }}><div style={{ display: 'flex', gap: 8 }}><span className="lr-title">{m.paused ? tr('已暂停') : Array.from(m.preview).slice(0, 34).join('')}{Array.from(m.preview).length > 34 && '…'}</span>

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sqlite3
 import threading
+import weakref
 from typing import Iterator
 
 from run.config import user_dir
@@ -14,8 +15,12 @@ from run.infra import (
 )
 
 
-SCHEMA_VERSION = 9
-_LOCKS: dict[str, threading.RLock] = {}
+SCHEMA_VERSION = 10
+# v9 enforces non-NULL active views. Only an explicit, constrained flag
+# makes JSON null a reference. A missing VIEW is still SQL NULL.
+_VIEW_REFERENCE = """INTEGER NOT NULL DEFAULT 0 CHECK(
+    view_uses_raw=0 OR (view_uses_raw=1 AND view_kind IS raw_kind AND view_payload IS 'null'))"""
+_LOCKS: weakref.WeakValueDictionary[str, threading.RLock] = weakref.WeakValueDictionary()
 _LOCK_GUARD = threading.Lock()
 
 SCHEMA = """
@@ -56,11 +61,11 @@ CREATE TABLE IF NOT EXISTS context_cards (
     event_key TEXT,
     meter_key TEXT NOT NULL,
     created_at TEXT NOT NULL,
+    view_uses_raw """ + _VIEW_REFERENCE + """,
     UNIQUE(session_key, seq),
     UNIQUE(session_key, event_key),
     CHECK(token_active=0 OR (view_kind IS NOT NULL AND view_payload IS NOT NULL))
 );
-CREATE INDEX IF NOT EXISTS idx_cards_session ON context_cards(session_key,seq);
 CREATE INDEX IF NOT EXISTS idx_cards_active ON context_cards(session_key,token_active,seq);
 CREATE INDEX IF NOT EXISTS idx_cards_integration ON context_cards(session_key,integration_id,seq);
 CREATE INDEX IF NOT EXISTS idx_cards_call ON context_cards(session_key,tool_call_id,seq);
@@ -103,6 +108,12 @@ CREATE TABLE IF NOT EXISTS card_integrations (
 CREATE INDEX IF NOT EXISTS idx_integrations_session ON card_integrations(session_key,created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_integration_open ON card_integrations(session_key)
     WHERE response_closed=0;
+CREATE TABLE IF NOT EXISTS card_request_diagnostics (
+    integration_id TEXT PRIMARY KEY REFERENCES card_integrations(integration_id) ON DELETE CASCADE,
+    codec TEXT NOT NULL CHECK(codec='zlib-json-v1'),
+    raw_size INTEGER NOT NULL CHECK(raw_size>0),
+    payload BLOB NOT NULL CHECK(typeof(payload)='blob')
+);
 CREATE TABLE IF NOT EXISTS card_native_checkpoints (
     integration_id TEXT PRIMARY KEY REFERENCES card_integrations(integration_id) ON DELETE CASCADE,
     session_key TEXT NOT NULL REFERENCES card_sessions(session_key),
@@ -233,12 +244,13 @@ REQUIRED = {
         "card_id", "session_key", "integration_id", "seq", "raw_kind", "raw_level",
         "raw_payload", "raw_tokens", "view_kind", "view_payload", "view_tokens",
         "token_active", "compression_stage", "absorbed_by", "view_revision",
-        "tool_call_id", "event_key", "meter_key", "created_at"),
+        "tool_call_id", "event_key", "meter_key", "created_at", "view_uses_raw"),
     "card_integrations": (
         "integration_id", "session_key", "generation", "status", "acknowledged_seq",
         "model_request_inflight", "continuation_required", "response_closed",
         "owner_pid", "owner_token", "record_json", "created_at", "updated_at"),
     "card_integration_metadata": ("integration_id", "value_json"),
+    "card_request_diagnostics": ("integration_id", "codec", "raw_size", "payload"),
     "card_native_checkpoints": ("integration_id", "session_key", "generation", "accepted_seq", "state_json", "digest"),
     "card_reasoning_batches": ("integration_id", "ordinal", "response_id", "item_json", "digest"),
     "history_tags": ("id", "name", "name_key", "created_at", "updated_at"),
@@ -254,6 +266,19 @@ REQUIRED = {
         "dedupe_key", "platform", "message_id", "status", "claimed_at", "updated_at",
         "source", "session_id", "error_json"),
 }
+
+
+def add_storage_schema(db: sqlite3.Connection) -> None:
+    """Additive only: no rewrite of pre-v10 cards or integration records."""
+    if db.execute("PRAGMA user_version").fetchone()[0] == 9:
+        required = {name: tuple(c for c in cols if c != "view_uses_raw")
+                    for name, cols in REQUIRED.items() if name != "card_request_diagnostics"}
+        if schema_needs_repair(db, required):
+            raise SchemaMigrationError("v9 历史源库缺少必要结构，拒绝补建空表")
+    columns = {row[1] for row in db.execute("PRAGMA table_info(context_cards)")}
+    if columns and "view_uses_raw" not in columns:
+        db.execute("ALTER TABLE context_cards ADD COLUMN view_uses_raw " + _VIEW_REFERENCE)
+    execute_schema(db, SCHEMA)
 
 
 def _safe_path(root: Path, user: str, store_path: Path | None = None) -> Path:
@@ -274,17 +299,44 @@ def _safe_path(root: Path, user: str, store_path: Path | None = None) -> Path:
     return path
 
 
+def _database_lock(root: Path, user: str, store_path: Path | None) -> threading.RLock:
+    path = root.resolve() / (store_path if store_path is not None
+                             else Path("users", user, "history", "cards.sqlite3"))
+    identity = os.path.normcase(os.path.normpath(path))
+    with _LOCK_GUARD:
+        lock = _LOCKS.get(identity)
+        if lock is None:
+            lock = threading.RLock()
+            _LOCKS[identity] = lock
+        return lock
+
+
+@contextmanager
+def wal_session(root: Path, user: str, store_path: Path | None) -> Iterator[None]:
+    """Keep the WAL open for a run, never a transaction, cursor or writer lock."""
+    lock = _database_lock(root, user, store_path)
+    idle = None
+    try:
+        with lock:
+            path = _safe_path(root, user, store_path)
+            # Never create a missing database or share a SQL executor with a caller.
+            idle = sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True, timeout=5)
+            idle.execute("PRAGMA query_only=ON")
+            if idle.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+                raise SchemaMigrationError("运行中的 CardStream schema 已变化")
+        yield
+    finally:
+        if idle is not None:
+            with lock:
+                idle.close()
+
+
 @contextmanager
 def connection(
     root: Path, user: str, *, write: bool = False, store_path: Path | None = None,
 ) -> Iterator[sqlite3.Connection]:
     """Short database ownership prevents Windows WAL close/path-check races."""
-    path = root.resolve() / (store_path if store_path is not None
-                             else Path("users", user, "history", "cards.sqlite3"))
-    identity = os.path.normcase(os.path.normpath(path))
-    with _LOCK_GUARD:
-        lock = _LOCKS.setdefault(identity, threading.RLock())
-    with lock:
+    with _database_lock(root, user, store_path):
         path = _safe_path(root, user, store_path)
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(path, timeout=5.0)) as db:
@@ -312,7 +364,7 @@ def connection(
                                 db.execute("INSERT INTO card_integrations_new SELECT * FROM card_integrations")
                                 db.execute("DROP TABLE card_integrations")
                                 db.execute("ALTER TABLE card_integrations_new RENAME TO card_integrations")
-                        execute_schema(db, SCHEMA)
+                        add_storage_schema(db)
                         if version < 7:
                             db.execute(
                                 "INSERT OR REPLACE INTO card_integration_metadata "
@@ -335,7 +387,9 @@ def connection(
             # run no-op DDL. Migration is an initialization operation only.
             if db.execute("PRAGMA journal_mode").fetchone()[0].casefold() != "wal":
                 enable_wal(db)
-            db.execute("PRAGMA synchronous=NORMAL")
+            # A run may span many commits before the last connection closes.
+            # Sync the WAL at each commit; leave automatic checkpointing enabled.
+            db.execute("PRAGMA synchronous=FULL")
             if not write:
                 db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
@@ -348,15 +402,15 @@ def connection(
 
 
 @contextmanager
-def read_connection(root: Path, user: str):
+def read_connection(root: Path, user: str, *, store_path: Path | None = None):
     """Inspection never creates, migrates or repairs a database."""
-    path = _safe_path(root, user)
+    path = _safe_path(root, user, store_path)
     if not path.is_file():
         yield None
         return
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
         db.row_factory = sqlite3.Row
-        if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+        if db.execute("PRAGMA user_version").fetchone()[0] not in (9, SCHEMA_VERSION):
             raise SchemaMigrationError("CardStream schema 需要由运行入口显式初始化或升级")
         load_simple(db)
         db.execute("PRAGMA query_only=ON")

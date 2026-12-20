@@ -16,6 +16,20 @@ export interface ContextCompressionPolicy {
 export interface RuntimeStatusResponse {
   schema_version: number
   included_sections?: string[]
+  storage?: {
+    databases: {
+      key: 'history' | 'memory' | 'agents' | 'plans' | 'logs'
+      state: 'available' | 'missing' | 'unavailable'
+      main_bytes: number | null
+      wal_bytes: number | null
+    }[]
+    total_bytes: number | null
+    disk_free_bytes: number | null
+    rss_bytes: number | null
+    read_bytes: number | null
+    write_bytes: number | null
+    process_started_at: number | null
+  } | null
   generated_at: string
   user: string
   session_id: string

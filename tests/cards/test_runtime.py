@@ -185,6 +185,39 @@ def test_public_runtime_writes_only_cards_and_restores_native_history(root):
                    if "user_config" not in path.name and "global_config" not in path.name)
 
 
+def test_fingerprint_prefixes_roundtrip_across_turns_and_changed_prompts(root):
+    from run.cards import iter_request_diagnostics
+    from run.cards.diagnostics import compact_request_diagnostics, read_diagnostic_records
+
+    class Provider:
+        count = 0
+
+        def create(self, request):
+            self.count += 1
+            if self.count <= 3:
+                return response(request, "", [call(call_id=f"callid_{self.count}")])
+            return response(request)
+
+    events = list(run(root, Provider(), tools=[definition(root, lambda **kw: "test receipt")]))
+    assert events[-1].type == "done"
+    full = events[-1].metadata["provider_request_diagnostics"]
+    with CardStore(root, "alice").db() as db:
+        identity, record = db.execute("SELECT integration_id,record_json FROM card_integrations").fetchone()
+        saved = json.loads(record)
+        assert "provider_request_diagnostics" not in saved
+        packed = read_diagnostic_records(db, identity, saved)
+    assert len(packed) == len(full) == 4 and packed[0] == full[0]
+    assert packed[-1]["input_prefix_count"] > 0
+    assert list(iter_request_diagnostics(packed)) == full
+    assert all(row["schema_version"] == 1 for row in full)
+    assert "test receipt" not in json.dumps(packed)
+    changed = {**full[0], "inputs": [], "sections": {}, "request_id": "after-reset"}
+    rows = [full[0], full[0], changed, full[0]]
+    assert list(iter_request_diagnostics(compact_request_diagnostics(rows))) == rows
+    with pytest.raises(ValueError, match="prefix"):
+        list(iter_request_diagnostics([packed[-1]]))
+
+
 def test_virtual_tail_changes_without_rewriting_fixed_or_historical_prefix(root):
     seen = []
 

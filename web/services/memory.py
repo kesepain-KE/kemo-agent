@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -33,6 +34,9 @@ from web.services._io import (
 )
 
 
+_PREVIEW_CHARS = 160
+
+
 class MemoryServiceMixin:
     if TYPE_CHECKING:
         require_user = WebRunService.require_user
@@ -48,13 +52,23 @@ class MemoryServiceMixin:
         except (TypeError, ValueError, RuntimeMemoryError) as exc:
             raise InvalidRequestError(str(exc)) from None
 
-    def memory_summary(self, user: Any) -> dict[str, Any]:
+    def memory_summary(self, user: Any, *, query: str = "") -> dict[str, Any]:
         name = self.require_user(user)
-        from run.memory import management_items
-        items = management_items(self.root, name)
+        from run.memory import iter_management_items
+        query = query.strip()
+        pattern = re.compile(re.escape(query), re.IGNORECASE) if query else None
+        context = min(16, max(0, _PREVIEW_CHARS - len(query)))
         result = []
-        for item in items:
+        for item in iter_management_items(self.root, name):
             content = str(item.get("content") or "")
+            start = 0
+            if pattern:
+                # 只匹配管理列表可见字段，暂停条目的正文和标签已在读取时隐去。
+                match = pattern.search(content)
+                if not match and not any(pattern.search(value) for value in (item["filename"], *item["tags"])):
+                    continue
+                if match and len(content) > _PREVIEW_CHARS:
+                    start = max(0, match.start() - context)
             result.append(
                 {
                     "memory_ref": f"{item.get('tier')}:{item.get('filename')}",
@@ -71,8 +85,8 @@ class MemoryServiceMixin:
                     "tier_entered_at": item.get("tier_entered_at"),
                     "expires_at": item.get("expires_at"),
                     "timezone": "UTC",
-                    "preview": content[:160],
-                    "truncated": len(content) > 160,
+                    "preview": content[start:start + _PREVIEW_CHARS],
+                    "truncated": len(content) > _PREVIEW_CHARS,
                 }
             )
         tiers = ("seven_days", "one_month", "half_year", "permanent")

@@ -135,6 +135,23 @@ class CongestionResponse(ResponseObject):
     message_router: RouterCongestionResponse
 
 
+class DatabaseSizeResponse(ResponseObject):
+    key: Literal["history", "memory", "agents", "plans", "logs"]
+    state: Literal["available", "missing", "unavailable"]
+    main_bytes: int | None
+    wal_bytes: int | None
+
+
+class StorageResponse(ResponseObject):
+    databases: list[DatabaseSizeResponse]
+    total_bytes: int | None
+    disk_free_bytes: int | None
+    rss_bytes: int | None
+    read_bytes: int | None
+    write_bytes: int | None
+    process_started_at: float | None
+
+
 class RuntimeResponse(ResponseObject):
     user: str
     api: ApiStatusResponse
@@ -144,6 +161,7 @@ class RuntimeResponse(ResponseObject):
     message_routes: MessageRoutesResponse
     system_cron: SystemCronResponse
     congestion: CongestionResponse
+    storage: StorageResponse | None = None
 
 
 class KnowledgeSummaryResponse(ResponseObject):

@@ -24,7 +24,7 @@ def tasks(backend, user, *, source="", session_id="", page=1, page_size=20):
         result = []
         for item in items:
             aid = item.get("agent_task_id")
-            if aid and ledger.path.exists() and (row := ledger.get(aid, source, session_id)):
+            if aid and ledger.path.exists() and (row := ledger.get(aid, source, session_id, include_events=False)):
                 result.append({**_summary(row), "children": [], "children_total": 0})
         total = len(result)
         start = (page - 1) * page_size
@@ -33,10 +33,11 @@ def tasks(backend, user, *, source="", session_id="", page=1, page_size=20):
     if not ledger.path.exists():
         return {"tasks": [], "total": 0, "page": page, "total_pages": 1}
     records, total = ledger.records(source, session_id, parent="", with_children=True,
-                                   offset=(page - 1) * page_size, limit=page_size)
+                                   offset=(page - 1) * page_size, limit=page_size, include_events=False)
     result = []
     for parent in records:
-        children, child_total = ledger.records(parent["source"], parent["session_id"], parent=parent["id"], limit=1000)
+        children, child_total = ledger.records(parent["source"], parent["session_id"], parent=parent["id"],
+                                                limit=1000, include_events=False)
         result.append({**_summary(parent), "children": [_summary(r) for r in children],
                        "children_total": child_total})
     return {"tasks": result, "total": total, "page": page,

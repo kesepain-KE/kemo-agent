@@ -67,6 +67,15 @@ export const tasksSchema = z.object({
 }).passthrough()
 export const runtimeSchema = z.object({
   user: z.string(),
+  storage: z.object({
+    databases: z.array(z.object({
+      key: z.enum(['history', 'memory', 'agents', 'plans', 'logs']),
+      state: z.enum(['available', 'missing', 'unavailable']),
+      main_bytes: number.nullable(), wal_bytes: number.nullable(),
+    })),
+    total_bytes: number.nullable(), disk_free_bytes: number.nullable(), rss_bytes: number.nullable(),
+    read_bytes: number.nullable(), write_bytes: number.nullable(), process_started_at: number.nullable(),
+  }).nullish(),
   api: z.object({ type: z.string(), model: z.string(), configured: z.boolean() }).passthrough(),
   context: z.object({ percent: number, used_tokens: number, max_tokens: number }).passthrough(),
   tokens: z.object({ date: z.string(), timezone: z.string(), sent_tokens: number,

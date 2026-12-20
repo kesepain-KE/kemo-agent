@@ -31,6 +31,7 @@ function useRuntimeView(user: string, sessionId: string, tab: string) {
   const prompt = useRuntimeSection(user, sessionId, ['summary', 'prompt'], tab === 'prompt')
   const tokens = useRuntimeSection(user, sessionId, ['tokens'], tab === 'tokens')
   const external = useRuntimeSection(user, sessionId, ['external'], tab === 'external')
+  const storage = useRuntimeSection(user, sessionId, ['storage'], tab === 'storage')
   const provider = included(apiRead.data, 'api')?.api
   const readCapabilities = Boolean(user && tab === 'api' && provider?.type === 'kemo' && provider.configured)
   const capabilities = useQuery({
@@ -40,7 +41,8 @@ function useRuntimeView(user: string, sessionId: string, tab: string) {
     refetchInterval: 30_000,
     refetchOnWindowFocus: false,
   })
-  const reads = new Map([['api', apiRead], ['maintenance', maintenance], ['prompt', prompt], ['tokens', tokens], ['external', external]])
+  const reads = new Map([['api', apiRead], ['maintenance', maintenance], ['prompt', prompt],
+    ['tokens', tokens], ['external', external], ['storage', storage]])
   const detail = reads.get(tab)
   return {
     tab, provider,
@@ -109,7 +111,7 @@ export function StatusView({ user, sessionId, initialTab }: { user: string; sess
     {maintenanceError ? <div role="alert" className="banner banner-warning">{tr('系统维护任务状态读取失败')}: {maintenanceError}</div>
       : count == null && <div className="runtime-muted" role="status">{tr(view.maintenancePending ? '正在读取系统维护任务状态…' : '系统维护任务状态未提供')}</div>}
     <div className="page-head"><div><h1 className="page-title">{tr('运行诊断')}</h1>
-      <div className="page-desc">{tr('查看提示词上下文、Token 用量、模型配置、外部组件与运行日志。')}</div></div>
+      <div className="page-desc">{tr('查看上下文、模型与组件配置、任务调度、存储占用和运行日志。')}</div></div>
       <button className="btn btn-outline" onClick={() => void refresh()}><ReferenceIcon name="refresh" small />{tr('刷新')}</button></div>
     <div className="stat-row">{cards.map(item => <button key={item.key} className="stat ki-trigger"
       style={{ textAlign: 'left', borderColor: tab === item.key ? 'var(--accent)' : undefined }} onClick={() => select(item.key)}>

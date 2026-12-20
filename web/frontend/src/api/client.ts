@@ -660,8 +660,10 @@ export function setMemoryCatalog(user: string, change: Record<string, unknown>) 
   })
 }
 
-export async function getMemorySummary(user: string, signal?: AbortSignal): Promise<MemorySummaryResponse> {
-  return requestJson(`/api/users/${encodeURIComponent(user)}/memory/summary`, { signal })
+export async function getMemorySummary(user: string, signal?: AbortSignal, query = ''): Promise<MemorySummaryResponse> {
+  return requestJson(`/api/users/${encodeURIComponent(user)}/memory/summary`, query ? {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query }), signal,
+  } : { signal })
 }
 
 export async function getMemoryItem(user: string, tier: string, filename: string, signal?: AbortSignal): Promise<MemoryItemResponse> {

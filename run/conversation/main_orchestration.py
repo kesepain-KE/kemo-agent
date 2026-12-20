@@ -67,7 +67,7 @@ from run.conversation.guidance_runtime import (
 from run.conversation.provider_exchange import AcceptedResponse, ProviderResponseError, StaleMemorySnapshot, exchange
 from run.conversation.provider_events import is_context_length_exceeded
 from run.conversation.request_input import content_display
-from run.conversation.request_diagnostics import provider_request_diagnostic, build_conversation_request
+from run.conversation.request_diagnostics import append_request_diagnostic, build_conversation_request
 from run.conversation.session_setup import prepare_session_runtime, restore_context_policy
 from run.conversation.todo import TodoRequest
 from run.conversation.runtime_helpers import (
@@ -202,10 +202,11 @@ def run_conversation(request, *, root: Path, provider_factory, tool_registry_fac
     run = _Conversation(request, root, cancel_event)
     try:
         run.prepare(provider_factory, tool_registry_factory)
-        while not run.finished:
-            turn = yield from run.next_turn()
-            if turn is not None:
-                yield from run.exchange(turn)
+        with run.store.wal_session():
+            while not run.finished:
+                turn = yield from run.next_turn()
+                if turn is not None:
+                    yield from run.exchange(turn)
     except BaseException as error:
         yield from run.fail(error)
     finally:
@@ -454,7 +455,6 @@ class _Conversation:
                     }))
 
     def metadata(self, status, **extra):
-        snapshot = self.store.snapshot(self.source, self.session_id)
         return {
             "user": self.user, "source": self.source, "session_id": self.session_id, "run_id": self.run_id,
             "integration_id": self.integration_id, "status": status,
@@ -464,10 +464,8 @@ class _Conversation:
             "final_item_ids": [item["id"] for item in (self.final_payload or {}).get("provider_output", [])
                                if item["type"] == "message"] if status == "completed" else [],
             "tool_calls": self.dispatched, "usage": copy.deepcopy(self.usage_total),
-            "context": {**self.context_stats, **self.capacity, "last_seq": snapshot.last_seq,
-                        "history_tokens": snapshot.history_tokens,
-                        "view_epoch": snapshot.view_epoch, "cards_active": len(snapshot.cards),
-                        "summary": {"exists": any(card.view_kind == "summary" for card in snapshot.cards)}},
+            "context": {**self.context_stats, **self.capacity,
+                        **self.store.context_metrics(self.source, self.session_id)},
             "guidance": [item.get("display_text", "") for item in self.consumed_guidance],
             "guidance_count": len(self.consumed_guidance),
             "guidance_details": copy.deepcopy(self.consumed_guidance),
@@ -826,11 +824,11 @@ class _Conversation:
         if self.cancel_event.is_set():
             raise RetryCancelled("用户停止了当前整合")
         self.integration.finish("completed", final_payload=self.final_payload, metadata=result,
-                           expected_todo_revision=revision)
+                                expected_todo_revision=revision, mark_session_idle=True)
         self.finished = True
         self.coordinator.finish("completed")
-        result = self.metadata("completed")
-        self.store.update_record(self.source, self.session_id, {"run_state": "idle", "last_integration": self.integration_id})
+        result["context"].update(self.store.context_metrics(self.source, self.session_id))
+        result["elapsed_ms"] = round((time.monotonic() - self.started) * 1000)
         yield RunEvent(type="done", usage=self.usage_total, metadata=result)
         return
 
@@ -995,7 +993,8 @@ class _Conversation:
             native_request = native_request.model_copy(update={
                 "extensions": self.fidelity.request_extensions(barrier.snapshot),
             })
-        self.request_diagnostics.append(provider_request_diagnostic(native_request, self.bundle, iteration=self.iteration, attempt=1))
+        append_request_diagnostic(self.request_diagnostics, native_request, self.bundle,
+                                  iteration=self.iteration, attempt=1)
         if self.cancel_event.is_set():
             raise RetryCancelled("用户停止了当前整合")
         context_window = request_context_snapshot(
@@ -1082,9 +1081,15 @@ class _Conversation:
         actual_input = response.usage.input_tokens
         if (type(actual_input) is int
                 and "input_tokens" in reported_token_fields(response.usage)):
-            self.store.observe_usage(barrier.snapshot, request_id=accepted.request.request_id,
-                                estimated=estimate_request_tokens(
-                                    self.bundle.text, items, tool_wire), actual=actual_input)
+            # Only reuse the barrier's uncalibrated count for the same wire projection.
+            sent = accepted.request
+            tools = [tool.model_dump(mode="json", exclude_none=True) for tool in sent.tools or []]
+            same = (not provider_retry_recovery and sent.system_prompt == barrier.snapshot.system_prompt
+                    and sent.input == items and tools == tool_wire)
+            estimated = (barrier.estimated_tokens if same and barrier.estimated_tokens > 0 else
+                         estimate_request_tokens(sent.system_prompt, sent.input, tools))
+            self.store.observe_usage(barrier.snapshot, request_id=sent.request_id,
+                                     estimated=estimated, actual=actual_input)
         calls = [] if plan_waiting else [item for item in response.output if isinstance(item, ToolCallItem)]
         provider_argument_error = None if plan_waiting else response_invalid_tool_arguments_error(response)
         schemas = {tool.name: tool.parameters for tool in request_tools}

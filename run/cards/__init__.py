@@ -12,6 +12,7 @@ from run.cards.models import (
     Card, CardSnapshot, CompactionBatch, checkpoint_body, checkpoint_metadata, json_text, session_key, validate_summary,
 )
 from run.cards.store import CardStore
+from run.cards.diagnostics import iter_request_diagnostics, matching_input_count
 from run.cards.assembly import DynamicTail, RequestSnapshot, protocol_items
 from run.cards.compaction import CompactionResult, compact, select_batch
 from run.cards.summarize import ProviderSummarizer, SummaryCandidate
@@ -35,7 +36,7 @@ __all__ = [
     "DynamicTail", "RequestSnapshot", "protocol_items", "CompactionResult",
     "compact", "select_batch", "ProviderSummarizer", "SummaryCandidate",
     "PreparedCardRequest", "compression_history_budget", "compression_threshold", "prepare_request",
-    "IntegrationStore", "MessageReceipts",
+    "IntegrationStore", "MessageReceipts", "iter_request_diagnostics", "matching_input_count",
     "append_native_batch", "load_native_checkpoint", "load_agent_replay", "save_agent_replay", "switch_unstarted_native",
     "card_connection",
     "card_read_connection",

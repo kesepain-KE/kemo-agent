@@ -17,6 +17,7 @@ from run.scheduler import SystemCronLease
 
 
 COLLECTION_ACTIONS = {"perception_update", "expand_update"}
+_STATUS_CHECKPOINT_SECONDS = 15
 
 
 def _path(root: Path, name: str) -> Path:
@@ -39,6 +40,18 @@ def _write(path: Path, value: dict[str, Any]) -> None:
         replace_with_retry(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _publish_status(root, status, schedulers, deadline):
+    # PID identity and the process lease, not this timestamp, determine ownership.
+    now = time.monotonic()
+    states = {action: scheduler.running for action, scheduler in
+              zip(sorted(COLLECTION_ACTIONS), schedulers)}
+    if now >= deadline or status.get("schedulers") != states:
+        status.update(schedulers=states, heartbeat_at=time.time())
+        _write(_path(root, "status"), status)
+        return now + _STATUS_CHECKPOINT_SECONDS
+    return deadline
 
 
 def collector_status(root: Path) -> dict[str, Any]:
@@ -171,6 +184,7 @@ def run_collector(root: Path, token: str) -> int:
             schedulers.append(scheduler)
             scheduler.start()
         next_config_check = time.monotonic() + 2
+        checkpoint = 0.0
         while root.is_dir() and _read(_path(root, "stop")).get("token") != token:
             if time.monotonic() >= next_config_check:
                 latest_config = read_yaml_object(root / "config/global_config.yaml")
@@ -181,13 +195,10 @@ def run_collector(root: Path, token: str) -> int:
                     for scheduler in schedulers:
                         scheduler._config = config
                 next_config_check = time.monotonic() + 2
-            status["heartbeat_at"] = time.time()
-            status["schedulers"] = {action: scheduler.running for action, scheduler in
-                                    zip(sorted(COLLECTION_ACTIONS), schedulers)}
+            checkpoint = _publish_status(root, status, schedulers, checkpoint)
             for scheduler in schedulers:
                 if not scheduler.running:
                     scheduler.start()
-            _write(_path(root, "status"), status)
             threading.Event().wait(.5)
     except Exception as exc:
         failed = True
@@ -200,9 +211,10 @@ def run_collector(root: Path, token: str) -> int:
                 scheduler._system_worker is not None and scheduler._system_worker.is_alive()
             ) for scheduler in schedulers
         ):
-            status["state"] = "stopping"
-            if root.is_dir():
-                _write(_path(root, "status"), status)
+            if status["state"] != "stopping":
+                status["state"] = "stopping"
+                if root.is_dir():
+                    _write(_path(root, "status"), status)
             threading.Event().wait(.1)
         status["state"] = "failed" if failed else "stopped"
         if root.is_dir() and _read(_path(root, "status")).get("token") == token:

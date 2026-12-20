@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import copy
-import time
 from types import SimpleNamespace
 import hashlib
 import queue
@@ -585,7 +584,7 @@ def observed_exchange(stream, *, store, source, session_id, integration_id, inte
                       request_diagnostics, native_request, bundle, iteration, private_replay=False):
     from run.infra import record_provider_request, usage_from_dict
     from run.history import session_statistics
-    from run.conversation.request_diagnostics import provider_request_diagnostic
+    from run.conversation.request_diagnostics import append_request_diagnostic
     with closing(stream):
         provider_retry_recovery = False
         while True:
@@ -611,10 +610,10 @@ def observed_exchange(stream, *, store, source, session_id, integration_id, inte
                 failed_usage = event.internal.get("failed_usage")
                 if failed_usage is not None:
                     record_provider_request(usage_total, usage_from_dict(failed_usage))
-                request_diagnostics.append(provider_request_diagnostic(
-                    event.internal.get("provider_request", native_request), bundle, iteration=iteration,
+                append_request_diagnostic(
+                    request_diagnostics, event.internal.get("provider_request", native_request), bundle, iteration=iteration,
                     attempt=int(event.metadata.get("retry_attempt") or 0) + 1,
-                ))
+                )
             if event.type == "text_delta":
                 observed_text.append(event.content)
             elif event.type == "reasoning_delta":

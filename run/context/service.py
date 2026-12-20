@@ -48,7 +48,6 @@ def context_status(request: dict[str, Any], *, root: Path | None = None,
             ).fetchone() if db is not None else None
             if row and row[0]:
                 live_window = json.loads(row[0])
-    snapshot = store.snapshot(source, session_id) if state else None
     dynamic = read_dynamic_tail(base, user, config, source=source, session_id=session_id)
     tail_items = DynamicTail(json_text(dynamic)).items()
     output_reserve = int(agents.get("output_reserve", 10000))
@@ -73,14 +72,27 @@ def context_status(request: dict[str, Any], *, root: Path | None = None,
     threshold = policy.threshold
     compression_ratio = agents.get("token_compression_ratio", .3)
     tools = [tool.model_dump(mode="json", exclude_none=True) for tool in registry.protocol_tools()]
+    needs_wire = live_window is None and max_output_tokens is not None and capacity["context_window_source"] == "model"
+    snapshot = store.snapshot(source, session_id) if state and needs_wire else None
+    if snapshot:
+        summary = next((card for card in snapshot.cards if card.view_kind == "summary"), None)
+        metrics = {"history_tokens": snapshot.history_tokens, "cards_active": len(snapshot.cards),
+                   "last_seq": snapshot.last_seq, "view_epoch": snapshot.view_epoch,
+                   "summary": {"exists": summary is not None, "card_id": summary.card_id if summary else None,
+                               "compression_stage": summary.compression_stage if summary else 0}}
+    else:
+        metrics = store.context_metrics(source, session_id, summary_details=True) if state else {
+            "history_tokens": 0, "cards_active": 0, "last_seq": 0, "view_epoch": 0,
+            "summary": {"exists": False, "card_id": None, "compression_stage": 0},
+        }
     occupancy = RequestOccupancy(
-        estimate_tokens(bundle.text) if bundle.text else 0, snapshot.history_tokens if snapshot else 0,
+        estimate_tokens(bundle.text) if bundle.text else 0, metrics["history_tokens"],
         estimate_tokens(tail_items[0].model_dump(mode="json")) if tail_items else 0,
         estimate_tokens(tools) if tools else 0, limit,
     )
     _, target = compression_history_budget(occupancy, compression_ratio, policy.history_cap)
     request_output_limit = max_output_tokens
-    if max_output_tokens is not None and capacity["context_window_source"] == "model":
+    if needs_wire:
         items = [*protocol_items(snapshot.cards, model=str(provider.get("model") or "")),
                  *tail_items] if snapshot else tail_items
         input_tokens = estimate_request_tokens(bundle.text, items, tools)
@@ -90,7 +102,6 @@ def context_status(request: dict[str, Any], *, root: Path | None = None,
         request_output_limit = model_output_token_limit(
             capabilities, configured=max_output_tokens, input_tokens=input_tokens,
         ) if input_tokens < capacity["context_window_tokens"] else None
-    summary = next((card for card in snapshot.cards if card.view_kind == "summary"), None) if snapshot else None
     window = {
         "input_limit_tokens": limit,
         "context_window_tokens": capacity["context_window_tokens"],
@@ -112,7 +123,7 @@ def context_status(request: dict[str, Any], *, root: Path | None = None,
         "engine": "cardstream", "storage": "cards.sqlite3", "exists": bool(state),
         "lifecycle": state["lifecycle"] if state else "new",
         "context": {
-            "fixed_tokens": occupancy.fixed_tokens, "history_tokens": occupancy.history_tokens,
+            **metrics, "fixed_tokens": occupancy.fixed_tokens,
             "dynamic_tokens": occupancy.dynamic_tokens, "schema_tokens": occupancy.schema_tokens,
             "estimated_tokens_before": occupancy.total, "input_budget": effective_limit,
             "effective_token_limit": effective_limit, "capability_unknown": window["capability_unknown"],
@@ -120,18 +131,12 @@ def context_status(request: dict[str, Any], *, root: Path | None = None,
             "context_window_source": window["context_window_source"],
             "input_limit_source": window["input_limit_source"],
             "request_output_limit_tokens": window["request_output_limit_tokens"],
-            "cards_active": len(snapshot.cards) if snapshot else 0,
-            "last_seq": snapshot.last_seq if snapshot else 0,
-            "view_epoch": snapshot.view_epoch if snapshot else 0,
             "compression_needed": bool(
                 occupancy.history_tokens and (occupancy.total > effective_limit or
                     threshold is not None and target and occupancy.total > threshold)),
             "compression_threshold": threshold,
             "compression_target_tokens": target,
             "context_policy": policy_status,
-            "summary": {"exists": summary is not None,
-                        "card_id": summary.card_id if summary else None,
-                        "compression_stage": summary.compression_stage if summary else 0},
             "measurement": "local_estimate",
         },
         "prompt": bundle.diagnostics,

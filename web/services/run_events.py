@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
+from itertools import islice
 import copy
 import json
 import threading
@@ -137,7 +138,8 @@ class RunEventJournal:
             first = self.events[0][0] if self.events else self.cursor + 1
             if after > self.cursor or after < first - 1 or history_seq == 0 and self.history_seq > 0:
                 return {"reset": True, "snapshot": self.snapshot()}
-            events = [copy.deepcopy(value) for seq, value, _ in self.events if seq > after][:256]
+            pending = (value for seq, value, _ in self.events if seq > after)
+            events = [copy.deepcopy(value) for value in islice(pending, 256)]
             cursor = events[-1]["metadata"]["web_event_seq"] if events else after
             return {"reset": False, "events": events,
                     "finished": self.closed and cursor >= self.cursor, "cursor": cursor}

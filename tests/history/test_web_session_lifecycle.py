@@ -65,6 +65,28 @@ def test_offline_empty_retirement_is_user_source_scoped_and_fences_late_leases(r
     assert find_record(root, "alice", "web", "newborn")
 
 
+def test_no_progress_reports_once_and_counts_late_progress_on_older_integrations(root):
+    from run.history.web_execution import reconcile_web_execution, web_execution_state
+    seed(root)
+    store = CardStore(root, "alice")
+    old = IntegrationStore(store, "web", "empty", "old")
+    old.start()
+    old.finish("cancelled")
+    live = IntegrationStore(store, "web", "empty", "live")
+    live.start()
+    now = time.time()
+    with store.db(write=True) as db:
+        db.execute("UPDATE card_integrations SET updated_at=? WHERE integration_id='live'",
+                   (datetime.fromtimestamp(now - 7 * 3600, timezone.utc).isoformat(),))
+    assert not require_present(web_execution_state(root, "alice", "empty"))["no_visible_progress"]
+    with patch("run.infra.record_runtime_event") as log:
+        reconcile_web_execution(root, "alice", "empty", now=now)
+        assert not log.called
+        for _ in range(2):
+            reconcile_web_execution(root, "alice", "empty", now=now + 7 * 3600)
+        assert log.call_count == 1
+
+
 def test_multi_tab_presence_survives_service_restart_and_expires(root):
     seed(root)
     one, two = WebRunService(root), WebRunService(root)

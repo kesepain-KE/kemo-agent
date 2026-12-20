@@ -392,7 +392,7 @@ interface ChatPageViewProps {
 export function ChatPageView(props: ChatPageViewProps) {
   useLanguage()
   const {
-    showWelcome, scrollRef, handleChatScroll, handleChatContentClick, sessionId, historyQuery,
+    showWelcome, scrollRef, handleChatScroll, handleHistoryWheel, handleChatContentClick, sessionId, historyQuery,
     sessionWritable = true, persistedRunStatus, effectiveRunId,
     user, overview, reasoningControl, activePlan, dockedPlan, activeTaskOpen, setActiveTaskOpen, navigate, setDraft,
     recentTasks, tokenTotal, tokenCacheRate, outputTokens, liveItems, items, historyData, conversationBlocks, userAvatarUrl, revealItems, followReveal,
@@ -496,7 +496,7 @@ return (
           <UserDecisionCards key={dockScope} {...decisionProps} />
         </div>
       </div>}
-      <div className="chat-scroll" ref={scrollRef} onScroll={handleChatScroll} onClickCapture={handleChatContentClick}>
+      <div className="chat-scroll" ref={scrollRef} onScroll={handleChatScroll} onWheel={handleHistoryWheel} onClickCapture={handleChatContentClick}>
       {showWelcome && (!sessionId || !historyQuery.isLoading) && (
         <section className="welcome"><div className="welcome-inner">
           <div className="welcome-hero">

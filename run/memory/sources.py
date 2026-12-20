@@ -164,7 +164,8 @@ def _attach_history(db, root, user):
         return False
     if not any(r[1] == "history" for r in db.execute("PRAGMA database_list")):
         db.execute("ATTACH DATABASE ? AS history", (path.as_uri() + "?mode=ro",))
-    if db.execute("PRAGMA history.user_version").fetchone()[0] != CARD_SCHEMA_VERSION:
+    # Only RAW and integration identity are consulted; these are unchanged in v10.
+    if db.execute("PRAGMA history.user_version").fetchone()[0] not in (9, CARD_SCHEMA_VERSION):
         raise SchemaMigrationError("CardStream schema 需要由运行入口显式初始化或升级")
     return True
 

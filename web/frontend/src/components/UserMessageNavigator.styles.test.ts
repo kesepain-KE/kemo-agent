@@ -102,8 +102,15 @@ describe('用户消息历史面板布局合同', () => {
   })
 
   it('列表项语义由 li 承担，按钮保留原生角色', () => {
-    expect(component).toContain('<ul className={styles.listItems} role="list">')
-    expect(component).toContain('<li key={marker.id} className={styles.listItem} role="listitem">')
+    const list = component.match(/<ul\b[^>]*>/)?.[0] ?? ''
+    const item = component.match(/<li\b[^>]*>/)?.[0] ?? ''
+    expect(list).toContain('className={styles.listItems}')
+    expect(list).toContain('role="list"')
+    expect(item).toContain('key={marker.id}')
+    expect(item).toContain('className={styles.listItem}')
+    expect(item).toContain('role="listitem"')
+    expect(item).toContain('aria-posinset=')
+    expect(item).toContain('aria-setsize=')
     // listitem 不再挂在 button 上，否则按钮角色被覆盖
     expect(component).not.toMatch(/<button[^>]*role="listitem"/)
     expect(css.match(/\.listItems\s*\{([^}]*)\}/)?.[1]).toContain('list-style: none')

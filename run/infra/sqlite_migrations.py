@@ -31,7 +31,18 @@ def enable_wal(database: sqlite3.Connection) -> None:
             time.sleep(.025)
 
 
-def backup_database(source: Path, destination: Path, *, timeout: float = 30.0) -> Path:
+def _backup_timeout(source: Path) -> float:
+    # A new database can still have almost all of its pages in the WAL.
+    size = source.stat().st_size
+    try:
+        size += source.with_name(source.name + "-wal").stat().st_size
+    except FileNotFoundError:
+        # A writer may have checkpointed and closed while we sampled the files.
+        size = source.stat().st_size
+    return min(1800.0, 30.0 + size / (16 * 1024 * 1024))
+
+
+def backup_database(source: Path, destination: Path, *, timeout: float | None = None) -> Path:
     """Publish a standalone backup only after SQLite has copied and checked it.
 
     Read the source through a separate read-only connection. In particular, do
@@ -46,13 +57,15 @@ def backup_database(source: Path, destination: Path, *, timeout: float = 30.0) -
         raise SchemaMigrationError(f"拒绝覆盖 SQLite 备份目标：{destination}")
     destination.parent.mkdir(parents=True, exist_ok=True)
     partial = destination.with_name(f".{uuid4().hex}.partial")
-    deadline = time.monotonic() + timeout
-
+    # Allow large archives on slower disks; preserve explicit deadlines.
     def progress(status: int, remaining: int, total: int) -> None:
         if time.monotonic() > deadline:
             raise TimeoutError("SQLite 在线备份超时")
 
     try:
+        if timeout is None:
+            timeout = _backup_timeout(source)
+        deadline = time.monotonic() + timeout
         fd = os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(fd)
         with closing(sqlite3.connect(

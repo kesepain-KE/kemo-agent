@@ -69,15 +69,77 @@ def test_retired_plan_mutation_methods_remain_unavailable(backend, method, path)
     asyncio.run(request())
 
 
-@pytest.mark.parametrize("sections", ["prompt", "tokens", "api", "external", "maintenance", "congestion", "summary", "", None])
+@pytest.mark.parametrize("sections", ["prompt", "tokens", "api", "external", "maintenance", "congestion", "summary", "storage", "", None])
 def test_every_lazy_runtime_section_preserves_response_contract(backend, sections):
     payload = backend.runtime_status("alice") if sections is None else backend.runtime_status("alice", sections=sections)
     assert payload["included_sections"] == (
         [sections] if sections else ["api", "congestion", "external", "maintenance", "prompt", "summary", "tokens"]
     )
     result = RuntimeResponse.model_validate(payload)
+    assert ("storage" in payload) == (sections == "storage")
     assert result.tokens.timezone == "Asia/Shanghai"
     assert not any(key.startswith("_status_") for key in result.tokens.model_dump())
+
+
+def test_storage_http_only_stats_known_files_including_wal(backend, monkeypatch):
+    import web.services.runtime_status_aggregate as aggregate
+
+    folder = backend.root / "users/alice"
+    cards = folder / "history/cards.sqlite3"
+    cards.parent.mkdir(exist_ok=True)
+    cards.write_bytes(b"old format without database header")
+    wal = cards.with_name(cards.name + "-wal")
+    wal.write_bytes(b"snapshot")
+    (folder / "history/cards.sqlite3.bak").write_bytes(b"not counted")
+    before = [(file.stat().st_mtime_ns, file.read_bytes()) for file in (cards, wal)]
+    app = create_app(service=backend)
+    sample = Mock(wraps=aggregate.storage_status)
+    monkeypatch.setattr(aggregate, "storage_status", sample)
+
+    async def snapshot():
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 4321))
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
+            url = "/api/users/alice/runtime/status?sections="
+            ordinary = await client.get(url + "api")
+            assert ordinary.status_code == 200 and "storage" not in ordinary.json()
+            sample.assert_not_called()
+            monkeypatch.setattr(aggregate, "load_config", Mock(side_effect=AssertionError("unexpected config")))
+            monkeypatch.setattr(backend, "settings", Mock(side_effect=AssertionError("unexpected settings")))
+            response = await client.get(url + "storage")
+            assert response.status_code == 200, response.text
+            assert response.json()["included_sections"] == ["storage"]
+            return response.json()["storage"]
+
+    result = asyncio.run(snapshot())
+    sample.assert_called_once()
+    items = {item["key"]: item for item in result["databases"]}
+    assert set(items) == {"history", "memory", "agents", "plans", "logs"}
+    assert items["history"] == {"key": "history", "state": "available",
+                                "main_bytes": cards.stat().st_size, "wal_bytes": wal.stat().st_size}
+    assert items["memory"]["state"] == "missing"
+    assert result["total_bytes"] == sum((row["main_bytes"] or 0) + row["wal_bytes"] for row in items.values())
+    assert "sqlite3" not in json.dumps(result) and "alice" not in json.dumps(result)
+    assert before == [(file.stat().st_mtime_ns, file.read_bytes()) for file in (cards, wal)]
+    assert not (folder / "improve/memory.sqlite3").exists()
+    assert not (folder / "task_plan/task_plans.sqlite3").exists()
+    assert not (folder / "runtime/agent_tasks.sqlite3").exists()
+
+
+def test_storage_unavailable_never_misreports_zero_or_follows_links(backend, monkeypatch):
+    import web.services.storage_status as service
+
+    folder = backend.root / "users/alice/history"
+    folder.mkdir(exist_ok=True)
+    other = backend.root / "not-managed"
+    other.write_bytes(b"sensitive")
+    (folder / "cards.sqlite3").hardlink_to(other)
+    monkeypatch.setattr(service.psutil, "Process", Mock(side_effect=service.psutil.AccessDenied()))
+    monkeypatch.setattr(service.shutil, "disk_usage", Mock(side_effect=OSError()))
+    data = service.storage_status(backend.root, "alice")
+    assert data["databases"][0] == {"key": "history", "state": "unavailable",
+                                     "main_bytes": None, "wal_bytes": None}
+    assert all(data[field] is None for field in
+               ("total_bytes", "disk_free_bytes", "rss_bytes", "read_bytes", "write_bytes"))
 
 
 def test_maintenance_does_not_initialize_or_upgrade_memory(backend):

@@ -126,7 +126,7 @@ def test_http_authentication_no_store_and_no_mutations(backend):
     asyncio.run(exercise())
 
 
-def test_tool_details_are_redacted_persisted_scoped_and_excluded_from_lists(backend):
+def test_tool_details_are_redacted_persisted_scoped_and_excluded_from_lists(backend, monkeypatch):
     coordinator, child = register(backend)
     coordinator.ledger.event(child.id, {
         'status': 'tool_running', 'tool_name': 'shell', 'tool_call_id': 'call-1',
@@ -149,8 +149,13 @@ def test_tool_details_are_redacted_persisted_scoped_and_excluded_from_lists(back
     # Redaction happens before persistence, not only at HTTP rendering.
     with coordinator.ledger.db() as db:
         stored = db.execute("SELECT record FROM agent_tasks WHERE id=?", (child.id,)).fetchone()[0]
+        events = "".join(row[0] for row in db.execute(
+            "SELECT event FROM agent_task_events WHERE task_id=?", (child.id,)))
     assert 'do-not-persist' not in stored and 'hidden-password' not in stored
-    listed = tasks(backend, 'alice', source='web', session_id='scope')
+    assert 'public-output' in events and 'do-not-persist' not in events and 'hidden-password' not in events
+    with monkeypatch.context() as mp:
+        mp.setattr('run.agents.task_events.load_events', lambda *_: pytest.fail('任务列表不应还原事件'))
+        listed = tasks(backend, 'alice', source='web', session_id='scope')
     assert 'public-output' not in json.dumps(listed)
     assert 'arguments' not in json.dumps(listed)
     for index in range(200):

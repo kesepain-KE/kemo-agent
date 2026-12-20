@@ -149,6 +149,7 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  overflow-anchor: none;
   /* 给卡片四周留白，卡片边框不与容器边框贴死 */
   padding: 2px 6px 2px 3px;
 }
@@ -220,21 +221,6 @@
   text-align: center;
 }
 
-.more {
-  display: block;
-  width: calc(100% - 6px);
-  margin: 6px 3px 2px;
-  padding: 6px;
-  border: 1px dashed var(--border-subtle);
-  border-radius: var(--r-md);
-  background: transparent;
-  color: var(--text-tertiary);
-  font-size: var(--t-2xs);
-  cursor: pointer;
-  transition: border-color var(--dur), color var(--dur);
-}
-.more:hover { border-color: var(--border-strong); color: var(--text-secondary); }
-
 .status {
   position: absolute;
   width: 1px;
@@ -254,7 +240,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .panel { animation: none; }
-  .hotspot, .item, .search, .more, .thumb { transition: none; }
+  .hotspot, .item, .search, .thumb { transition: none; }
   .loading .thumb { animation: none; }
 }
 

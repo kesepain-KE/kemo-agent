@@ -1,5 +1,6 @@
 """Recovery exercises the real integration; no tools or RAW are replayed."""
 import base64
+from dataclasses import replace
 import json
 from typing import Any
 
@@ -10,19 +11,21 @@ from provider.protocol.models import KemoResponse, MessageItem, TextContent, Too
 from provider.retry import RetryManager
 from provider.schema import ProviderError
 from run.cards import (
-    CardCompactionError, CardStore, ProviderSummarizer, compact,
+    CardCompactionError, CardConflictError, CardStore, ProviderSummarizer, compact,
     estimate_request_tokens, json_text, prepare_request,
 )
-from run.cards.compaction import FIRST_USER_ANCHOR_MAX_TOKENS, USER_MESSAGE_RETAIN_BUDGET
+from run.cards.compaction import FIRST_USER_ANCHOR_MAX_TOKENS, USER_MESSAGE_RETAIN_BUDGET, select_batch
 from run.cards.models import checkpoint_metadata
 from run.conversation.provider_events import is_context_length_exceeded
 from run.history.fulltext import search_rows
+from tests.cards import test_runtime, test_store
 from tests.cards.test_runtime import call, definition, response, run
-from tests.cards.test_runtime import root
-from tests.cards.test_store import store
 from tests.cards.test_store import add, summary
 from tests.media_input_support import PNG
 from tests.type_assertions import require_present
+
+root = test_runtime.root
+store = test_store.store
 
 
 def checkpoint(request, value=None):
@@ -116,7 +119,7 @@ def test_compaction_recovers_the_legacy_first_card_as_bounded_text_without_its_m
     old = {"current_work": "legacy", "meta": {"compaction_stage": 1}}
     old_tokens = store.meter.tokens("summary", old)
     with store.db(write=True) as db:
-        db.execute("UPDATE context_cards SET view_kind='summary',view_payload=?,view_tokens=?,"
+        db.execute("UPDATE context_cards SET view_kind='summary',view_payload=?,view_uses_raw=0,view_tokens=?,"
                    "compression_stage=1,view_revision=2 WHERE card_id=?",
                    (json_text(old), old_tokens, first.card_id))
         db.execute("UPDATE context_cards SET token_active=0,absorbed_by=? WHERE seq=2", (first.card_id,))
@@ -136,6 +139,58 @@ def test_compaction_recovers_the_legacy_first_card_as_bounded_text_without_its_m
     count, rows = search_rows(store.root, "alice", "OriginEvidence", source="web", session_id="s1",
                               since="", until="", role="user", limit=3, offset=0)
     assert count == 1 and rows[0]["content"] == anchor
+
+
+def _absorb_first_user(store):
+    first = add(store, text="保留最初的目标。" * 20)
+    store.append("web", "s1", first.integration_id, "agent_text", {"text": "首轮回答 " * 1500}, level="final")
+    result = compact(store, "web", "s1", max_history_tokens=512, summarize=lambda _: summary())
+    hidden = store.first_user(result.snapshot)
+    assert hidden.card_id == first.card_id and not hidden.token_active
+    assert hidden.absorbed_by == result.summary_card_id
+    store.append("web", "s1", "later", "user_text", {"text": "请继续"}, level="initial")
+    store.append("web", "s1", "later", "agent_text", {"text": "后续回答 " * 1500}, level="final")
+    return first
+
+
+def test_tight_budget_then_reopen_restores_absorbed_first_user(store):
+    first = _absorb_first_user(store)
+    store = CardStore(store.root, store.user)
+    raw = [(c.card_id, c.raw_payload_json) for c in store.raw_page("web", "s1")]
+    result = compact(store, "web", "s1", summarize=lambda _: summary())
+    snapshot = store.snapshot("web", "s1")
+    restored = snapshot.cards[0]
+    assert snapshot == result.snapshot and restored.card_id == first.card_id
+    assert restored.view_payload == first.raw_payload and restored.absorbed_by is None
+    assert sum(c.view_kind == "summary" for c in snapshot.cards) == 1
+    assert snapshot.history_tokens == sum(c.view_tokens for c in snapshot.cards)
+    assert [(c.card_id, c.raw_payload_json) for c in store.raw_page("web", "s1")] == raw
+    with store.db() as db:
+        assert tuple(db.execute("SELECT view_payload,view_uses_raw FROM context_cards WHERE card_id=?",
+                                (first.card_id,)).fetchone()) == ("null", 1)
+
+
+@pytest.mark.parametrize("fault", ["withdrawn", "revision", "missing", "raw"])
+def test_restore_conflict_does_not_partially_replace_prefix(store, fault):
+    first = _absorb_first_user(store)
+    snap = store.snapshot("web", "s1")
+    batch = select_batch(snap, meter=store.meter, first_user=store.first_user(snap))
+    anchor, *rest = batch.retained
+    assert anchor.card_id == first.card_id
+    if fault == "withdrawn":
+        with store.db(write=True) as db:
+            db.execute("UPDATE context_cards SET absorbed_by=NULL WHERE card_id=?", (first.card_id,))
+    elif fault == "revision":
+        anchor = replace(anchor, view_revision=anchor.view_revision + 1)
+    elif fault == "missing":
+        anchor = replace(anchor, card_id="missing")
+    else:
+        anchor = replace(anchor, raw_payload_json='{"text":"not the stored original"}')
+    before = store.raw_page("web", "s1")
+    with pytest.raises(CardConflictError):
+        store.replace_prefix(replace(batch, retained=(anchor, *rest)), summary())
+    assert store.snapshot("web", "s1") == snap and store.raw_page("web", "s1") == before
+
 
 def test_provider_overflow_compacts_same_integration_without_replaying_tools(root):
     store = CardStore(root, "alice")

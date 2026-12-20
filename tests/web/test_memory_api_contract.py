@@ -60,6 +60,57 @@ class MemoryApiContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="kemo-memory-sources-contract-") as directory:
             asyncio.run(exercise(Path(directory)))
 
+    def test_summary_search_matches_full_text_before_truncation(self) -> None:
+        async def exercise(root: Path) -> None:
+            (root / "config").mkdir()
+            (root / "config/global_config.yaml").write_text('{"schema_version": 1}', "utf-8")
+            for user in ("alice", "bob"):
+                (root / "users" / user).mkdir(parents=True)
+            store = MemoryStore(root, "alice", {})
+            body = "甲" * 159 + "跨界" + "乙" * 3835 + "尾.Ab"
+            assert len(body) == 4000
+            store.create_fragment("permanent", "日程.md", body)
+            short = "丙" * 40 + "可见内容"
+            store.create_fragment("seven_days", "短期.md", short)
+            service = WebRunService(root)
+            url = "/api/users/alice/memory/summary"
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service=service)), base_url="http://localhost",
+            ) as client:
+                async def search(text, path=url):
+                    response = await client.post(path, json={"query": text})
+                    assert response.status_code == 200, response.text
+                    assert response.headers["Cache-Control"] == "private, no-store"
+                    return response.json()["items"]
+
+                summary = (await client.get(url)).json()
+                entry = next(i for i in summary["items"] if i["tier"] == "permanent")
+                assert entry["preview"] == body[:160] and entry["truncated"]
+                before = store.get_entry("permanent", "日程.md")
+                for term in ("跨界", "  尾.aB  "):
+                    hit, = await search(term)
+                    assert hit["id"] == entry["id"] and hit["truncated"]
+                    assert term.strip().lower() in hit["preview"].lower()
+                    assert len(hit["preview"]) <= 160 and "content" not in hit
+                brief, = await search("可见内容")
+                assert brief["preview"] == short and not brief["truncated"]
+                assert not await search("尾.Ab", url.replace("alice", "bob"))
+                assert not await search("尾.*")
+                assert len(await search(" ")) == 2
+                assert store.get_entry("permanent", "日程.md") == before
+                ref = {"id": entry["id"], "revision": entry["revision"]}
+                service.memory_catalog("alice", {**ref, "action": "classify", "importance": "high",
+                    "tags": ["安排", "会议", "项目", "提醒", "时间", "流程"]}, write=True)
+                tagged, = await search("会议")
+                assert tagged["id"] == entry["id"]
+                service.memory_catalog("alice", {**ref, "revision": tagged["revision"], "action": "pause"}, write=True)
+                assert not await search("会议") and not await search("尾.Ab")
+                paused, = await search("日程")
+                assert paused["paused"] and not paused["preview"] and not paused["tags"]
+
+        with tempfile.TemporaryDirectory(prefix="kemo-memory-search-") as directory:
+            asyncio.run(exercise(Path(directory)))
+
     def test_four_tiers_read_update_delete_and_user_isolation(self) -> None:
         async def exercise(root: Path) -> None:
             (root / "config").mkdir()

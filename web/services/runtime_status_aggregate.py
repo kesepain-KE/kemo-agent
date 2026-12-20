@@ -13,6 +13,7 @@ from run.memory import MemoryStore
 from run.tools import ToolRegistry, apply_runtime_tool_policy, discover_tools
 from web.constants import _BEIJING
 from web.services.runtime_status import _nonnegative_int, _parse_datetime
+from web.services.storage_status import storage_status
 
 def runtime_status(
     service,
@@ -26,7 +27,7 @@ def runtime_status(
     normalized_source = service.require_source(source)
     normalized_session = service.require_session_id(session_id) if session_id else ""
     now = datetime.now(_BEIJING)
-    available_sections = {
+    default_sections = {
         "summary",
         "prompt",
         "tokens",
@@ -35,8 +36,9 @@ def runtime_status(
         "maintenance",
         "congestion",
     }
+    available_sections = default_sections | {"storage"}
     if sections is None or sections == "":
-        requested_sections = set(available_sections)
+        requested_sections = set(default_sections)
     else:
         raw_sections = (
             sections.split(",")
@@ -51,13 +53,14 @@ def runtime_status(
             if str(item).strip().casefold() in available_sections
         }
         if not requested_sections:
-            requested_sections = set(available_sections)
+            requested_sections = set(default_sections)
 
-    config = load_config(name, service.root)
-    settings = service.settings(name)
+    storage_only = requested_sections == {"storage"}
+    config = {} if storage_only else load_config(name, service.root)
+    settings = None if storage_only else service.settings(name)
     provider_config = config.get("provider") or {}
-    provider = settings["provider"]
-    token_limit = _nonnegative_int(settings["limits"].get("context_tokens"))
+    provider = settings["provider"] if settings else {}
+    token_limit = _nonnegative_int(settings["limits"].get("context_tokens")) if settings else 0
     agents_config = config.get("agents") or {}
     try:
         compression_ratio = float(
@@ -523,4 +526,5 @@ def runtime_status(
         "message_routes": message_routes,
         "runtime_host": runtime_host,
         "congestion": congestion,
+        **({"storage": storage_status(service.root, name)} if "storage" in requested_sections else {}),
     }

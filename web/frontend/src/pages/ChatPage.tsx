@@ -37,7 +37,7 @@ import { ReasoningTrace, ToolCallCard, UsageCard } from '../components/RunEventC
 import { TaskPlanBubble, taskPlanFromSummary } from '../components/TaskPlanBubble'
 import { useRunTodo } from '../components/RunTodoCard'
 import { UserMessageNavigator, type UserMessageMarker } from '../components/UserMessageNavigator'
-import type { ChatItem, CronTaskSummary, GuidanceMode, InputAttachment, KnowledgeDocumentSummary, MediaArtifact, PlanSummary, RunEvent } from '../types/api'
+import type { ChatItem, HistoryResponse, CronTaskSummary, GuidanceMode, InputAttachment, KnowledgeDocumentSummary, MediaArtifact, PlanSummary, RunEvent } from '../types/api'
 import { copyText } from '../utils/clipboard'
 import { playUserCompletionSound, playUserFailureSound } from '../utils/completionSound'
 import { randomUUID } from '../randomId'
@@ -47,7 +47,7 @@ import { useCompressionStatus } from '../store/compressionStatus'
 import { refreshSessionSummary } from '../api/sessionSummary'
 import { useScratchSender } from '../store/scratchNotes'
 import { mergeHistoryAndLiveItems, shouldPrefetchEarlierHistory } from './chatHistory'
-import { useChatHistory } from './useChatHistory'
+import { useChatHistory, type HistoryDirection } from './useChatHistory'
 import {
   archiveTerminalPlansInConversation,
   buildHistoryItems,
@@ -203,14 +203,15 @@ export function ChatPage() {
   const lastScrollTopRef = useRef(0)
   const readingPositionsRef = useRef(new Map<string, { top: number; follow: boolean }>())
   const restorePositionRef = useRef<{ top: number; follow: boolean } | undefined>(undefined)
-  const loadingEarlierRef = useRef<{
+  const historyLoadRef = useRef<{
     pageCount: number; snapshot: ReturnType<typeof captureHistoryScroll>
+    pages?: HistoryResponse[]; direction: HistoryDirection
   } | null>(null)
   const [navigationTarget, setNavigationTarget] = useState<{ id: string } | null>(null)
   const navigationTargetRef = useRef(navigationTarget)
   const followReveal = useCallback(() => {
     const element = scrollRef.current
-    if (element && followOutputRef.current && !loadingEarlierRef.current) {
+    if (element && followOutputRef.current && !historyLoadRef.current) {
       element.scrollTop = element.scrollHeight
       lastScrollTopRef.current = element.scrollTop
     }
@@ -288,7 +289,9 @@ export function ChatPage() {
     user, sessionId || (running ? liveSessionId : ''), running, effectiveRunId, historyQuery.dataUpdatedAt,
   )
   const { fetchNextPage, hasNextPage, isFetching, isFetchingNextPage } = historyQuery
-  const historyPageCount = historyQuery.data?.pages.length ?? 0
+  const { pages: historyPages, windowed, hasNewer, readRange, resetRange } = historyQuery
+  const historyPageCount = historyPages?.length ?? 0
+  const userIndex = historyQuery.data?.pages[0]?.user_messages
   const tasksQuery = useQuery({
     queryKey: ['tasks', user, sessionId],
     queryFn: ({ signal }) => getTasks(user, sessionId, signal),
@@ -346,10 +349,10 @@ export function ChatPage() {
   )
 
   const historyData = useMemo(
-    () => mergeHistoryPages(historyQuery.data?.pages),
-    [historyQuery.data?.pages],
+    () => mergeHistoryPages(historyPages),
+    [historyPages],
   )
-  const persistedUserMessages = historyData?.pagination?.integration_count
+  const persistedUserMessages = historyQuery.data?.pages[0]?.pagination?.integration_count
     ?? historyData?.messages.filter((message) => message.role === 'user').length
     ?? 0
   const conversationKey = `${user}\0${liveSessionId}`
@@ -368,7 +371,7 @@ export function ChatPage() {
   const handoffReady = liveRun?.phase === 'awaiting_history'
     && (!liveRun.recovered || historyQuery.dataUpdatedAt >= (liveRun.historyUpdatedAfter || 0))
     && persistedUserMessages > liveRun.historyUserMessages
-  const visibleLiveItems = handoffReady ? EMPTY_CHAT_ITEMS : liveItems
+  const visibleLiveItems = handoffReady || hasNewer ? EMPTY_CHAT_ITEMS : liveItems
   const liveIntegrationNumbers = useMemo(() => new Set(liveRun?.recovered ? [] : visibleLiveItems.flatMap((item) => (
     (item.kind === 'execution_marker' || item.kind === 'message' && item.role === 'user')
       && item.integrationNumber !== undefined
@@ -416,10 +419,20 @@ export function ChatPage() {
   }, [abortChatRun, user, sessionId])
 
   useLayoutEffect(() => {
-    loadingEarlierRef.current = null
+    historyLoadRef.current = null
     finishMessageNavigation()
-    return () => { navigationTargetRef.current = null }
+    return () => {
+      historyLoadRef.current = null
+      navigationTargetRef.current = null
+    }
   }, [finishMessageNavigation, historyScope])
+
+  useLayoutEffect(() => {
+    if (!running || !followOutputRef.current || !windowed) return
+    historyLoadRef.current = null
+    finishMessageNavigation()
+    if (hasNewer) resetRange()
+  }, [running, windowed, hasNewer, resetRange, finishMessageNavigation])
 
   useLayoutEffect(() => {
     const position = restorePositionRef.current
@@ -457,25 +470,28 @@ export function ChatPage() {
 
   useEffect(() => {
     const element = scrollRef.current
-    if (!element || !followOutputRef.current || loadingEarlierRef.current) return
+    if (!element || !followOutputRef.current || historyLoadRef.current) return
     if (typeof element.scrollTo === 'function') element.scrollTo({ top: element.scrollHeight, behavior: 'instant' })
     else element.scrollTop = element.scrollHeight
-  }, [items.length, liveItems, running])
+  }, [items.length, liveItems, running, hasNewer])
 
   useLayoutEffect(() => {
-    const load = loadingEarlierRef.current
+    const load = historyLoadRef.current
     const element = scrollRef.current
     if (!load || !element) return
     const { snapshot } = load
+    const committed = windowed ? historyPages !== load.pages : historyPageCount > load.pageCount
+    if (committed) historyLoadRef.current = null
+    if (typeof load.direction === 'object') return
     // Keep the reading anchor stable both when the loading row appears and when
     // earlier cards are inserted. Release the snapshot after the new page commits.
     element.scrollTop = followOutputRef.current ? element.scrollHeight
       : snapshot.anchor?.isConnected
         ? element.scrollTop + snapshot.anchor.getBoundingClientRect().top - snapshot.anchorTop
+        : load.direction === 'newer' ? snapshot.scrollTop
         : snapshot.scrollTop + element.scrollHeight - snapshot.scrollHeight
     lastScrollTopRef.current = element.scrollTop
-    if (historyPageCount > load.pageCount) loadingEarlierRef.current = null
-  }, [historyPageCount, isFetchingNextPage])
+  }, [historyPageCount, historyPages, windowed, isFetchingNextPage])
 
   const sendTurn = createSendHandler({
     draft, packageReferences, user, running, stopping, uploading, sessionId, draftKey, clientId,
@@ -936,7 +952,7 @@ export function ChatPage() {
     && overview?.session_id === sessionId
     ? overview.active_plan
     : null
-  const lastUserMessage = [...items].reverse().find((item) => item.kind === 'message' && item.role === 'user')
+  const lastUserMessage = hasNewer ? undefined : [...items].reverse().find((item) => item.kind === 'message' && item.role === 'user')
   const latestRunningGuidance = running
     ? [...visibleLiveItems].reverse().find((item): item is GuidanceItem => item.kind === 'guidance' && !item.finalized)
     : undefined
@@ -1057,63 +1073,70 @@ export function ChatPage() {
     persistedUserMessages,
     Number(overview?.context.integration_count || 0),
   )
-  const loadEarlierHistory = useCallback(async () => {
+  const loadHistory = useCallback(async (direction: HistoryDirection) => {
     const element = scrollRef.current
-    if (!element || !hasNextPage || isFetching || loadingEarlierRef.current) return
-    const load = { pageCount: historyPageCount, snapshot: captureHistoryScroll(element) }
-    loadingEarlierRef.current = load
+    if (!element || isFetching || historyLoadRef.current) return
+    if ((direction === 'older' && !hasNextPage) || (direction === 'newer' && !hasNewer)) return
+    const load = { pageCount: historyPageCount, snapshot: captureHistoryScroll(element), pages: historyPages, direction }
+    historyLoadRef.current = load
     const navigation = navigationTargetRef.current
     followOutputRef.current = false
     setShowFollowOutput(true)
     let failure: string
     try {
-      const result = await fetchNextPage({ cancelRefetch: false, throwOnError: true })
-      if ((result.data?.pages.length ?? 0) > load.pageCount) return
-      failure = '未能载入更早的对话。请重新选择轮次重试。'
+      if (windowed) {
+        if (await readRange(direction, () => historyLoadRef.current === load)) return
+        failure = USER_MESSAGE_NOT_FOUND
+      } else {
+        const result = await fetchNextPage({ cancelRefetch: false, throwOnError: true })
+        if ((result.data?.pages.length ?? 0) > load.pageCount) return
+        failure = '未能载入更早的对话。请重新选择轮次重试。'
+      }
     } catch (error) {
       failure = `${error instanceof Error ? error.message : '历史读取失败'}。请重新选择轮次重试。`
     }
-    if (loadingEarlierRef.current !== load) return
-    loadingEarlierRef.current = null
-    if (navigation && navigationTargetRef.current === navigation) {
-      finishMessageNavigation(failure)
-    }
-  }, [fetchNextPage, finishMessageNavigation, hasNextPage, historyPageCount, isFetching])
+    if (historyLoadRef.current !== load) return
+    historyLoadRef.current = null
+    if (navigation && navigationTargetRef.current === navigation) finishMessageNavigation(failure)
+    else if (!navigation) setConversationFeedback({ tone: 'error', text: failure })
+  }, [fetchNextPage, finishMessageNavigation, hasNextPage, hasNewer, historyPageCount, historyPages, isFetching, readRange, windowed])
+
+  const handleHistoryWheel = (event: React.WheelEvent<HTMLDivElement>) => {
+    if (event.ctrlKey || event.defaultPrevented || navigationTargetRef.current || historyLoadRef.current) return
+    const el = event.currentTarget
+    // At the boundary (including a short first page) the browser emits no scroll event.
+    if (event.deltaY < 0 && el.scrollTop <= 1) void loadHistory('older')
+    else if (event.deltaY > 0 && isNearScrollBottom(el, 1)) void loadHistory('newer')
+  }
 
   const handleChatScroll = () => {
     const element = scrollRef.current
     if (!element) return
     const movingUp = element.scrollTop < lastScrollTopRef.current
+    const movingDown = element.scrollTop > lastScrollTopRef.current
     lastScrollTopRef.current = element.scrollTop
     if (navigationTargetRef.current) return
-    if (loadingEarlierRef.current) {
+    if (historyLoadRef.current) {
       // The reader may keep scrolling while the next page is in flight.
-      loadingEarlierRef.current.snapshot = captureHistoryScroll(element)
+      historyLoadRef.current.snapshot = captureHistoryScroll(element)
       return
     }
-    const bounds = element.getBoundingClientRect()
-    const viewportCenter = bounds.top + element.clientHeight / 2
-    const visibleUserMessages = Array.from(element.querySelectorAll<HTMLElement>('[data-integration-number]'))
-    const activeRound = visibleUserMessages.reduce((closest, candidate) => {
-      const rect = candidate.getBoundingClientRect()
-      const distance = Math.abs(rect.top + rect.height / 2 - viewportCenter)
-      return distance < closest.distance
-        ? { round: Number(candidate.dataset.integrationNumber || 0), distance }
-        : closest
-    }, { round: 0, distance: Number.POSITIVE_INFINITY }).round
-    const firstLoadedRound = historyData?.pagination?.first_integration_number ?? 0
-    const nearLoadedHistoryEdge = shouldPrefetchEarlierHistory(
-      activeRound, firstLoadedRound, Boolean(historyQuery.hasNextPage), 2,
-    )
-    if (movingUp && (
-      element.scrollTop <= Math.max(480, element.clientHeight * 1.5) || nearLoadedHistoryEdge
-    )) {
-      followOutputRef.current = false
-      setShowFollowOutput(true)
-      void loadEarlierHistory()
+    if (movingDown && hasNewer && isNearScrollBottom(element, Math.max(480, element.clientHeight))) {
+      void loadHistory('newer')
       return
     }
-    const following = isNearScrollBottom(element)
+    if (movingUp && hasNextPage) {
+      const first = historyData?.pagination?.first_integration_number ?? 0
+      // Inspect only the boundary row, not the layout of every user bubble on each scroll event.
+      const edge = Array.from(element.querySelectorAll<HTMLElement>('[data-integration-number]'))
+        .find(row => !shouldPrefetchEarlierHistory(Number(row.dataset.integrationNumber), first, hasNextPage))
+      const close = edge && edge.getBoundingClientRect().top >= element.getBoundingClientRect().top + element.clientHeight / 2
+      if (element.scrollTop <= Math.max(480, element.clientHeight * 1.5) || close) {
+        void loadHistory('older')
+        return
+      }
+    }
+    const following = !hasNewer && isNearScrollBottom(element)
     followOutputRef.current = following
     setShowFollowOutput(!following)
   }
@@ -1128,6 +1151,7 @@ export function ChatPage() {
     followOutputRef.current = false
     setShowFollowOutput(true)
     setConversationFeedback(null)
+    if (windowed) historyLoadRef.current = null
     const target = { id }
     navigationTargetRef.current = target
     setNavigationTarget(target)
@@ -1138,9 +1162,16 @@ export function ChatPage() {
     if (!element) return
     const target = Array.from(element.querySelectorAll<HTMLElement>('[data-user-message-id]'))
       .find((candidate) => candidate.dataset.userMessageId === navigationTarget.id)
-    if (!target) {
-      if (isFetching || loadingEarlierRef.current) return
-      if (hasNextPage) void loadEarlierHistory()
+    const indexed = windowed && userIndex?.find(message => `history_${message.card_id}_user` === navigationTarget.id)
+    const bounds = historyData?.pagination
+    if (!target || (indexed && bounds && (indexed.seq < bounds.first_seq || indexed.seq > bounds.last_seq))) {
+      if (isFetching || historyLoadRef.current) return
+      if (indexed) {
+        const { seq } = indexed
+        if (bounds && seq >= bounds.first_seq && seq <= bounds.last_seq) finishMessageNavigation(USER_MESSAGE_NOT_FOUND)
+        else void loadHistory({ seq, id: navigationTarget.id })
+      } else if (windowed && hasNewer) resetRange()
+      else if (!windowed && hasNextPage) void loadHistory('older')
       else finishMessageNavigation(USER_MESSAGE_NOT_FOUND)
       return
     }
@@ -1152,15 +1183,22 @@ export function ChatPage() {
     else element.scrollTop = Math.max(0, top)
     // The jump itself must not be mistaken for a reader scrolling up to load history.
     lastScrollTopRef.current = element.scrollTop
-    if (loadingEarlierRef.current) loadingEarlierRef.current.snapshot = captureHistoryScroll(element)
+    if (historyLoadRef.current) historyLoadRef.current.snapshot = captureHistoryScroll(element)
     finishMessageNavigation()
-  }, [finishMessageNavigation, hasNextPage, isFetching, items, loadEarlierHistory, navigationTarget])
+  }, [finishMessageNavigation, hasNextPage, isFetching, items, loadHistory, navigationTarget, userIndex, windowed, hasNewer, historyData, resetRange])
   const resumeFollowingOutput = () => {
     const element = scrollRef.current
     if (!element) return
     finishMessageNavigation()
     followOutputRef.current = true
     setShowFollowOutput(false)
+    if (windowed) {
+      historyLoadRef.current = null
+      if (hasNewer) {
+        resetRange()
+        return
+      }
+    }
     if (typeof element.scrollTo === 'function') element.scrollTo({
       top: element.scrollHeight,
       behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
@@ -1247,20 +1285,21 @@ export function ChatPage() {
   const conversationBlocks = useMemo(() => groupConversationItems(conversationItems), [conversationItems])
   const userMessageMarkers = useMemo(
     () => buildUserMessageMarkers(
-      conversationItems, historyData?.pagination?.first_integration_number ?? 1, historyData?.user_messages,
+      hasNewer && !handoffReady ? [...conversationItems, ...liveItems] : conversationItems,
+      historyData?.pagination?.first_integration_number ?? 1, userIndex,
     ),
-    [conversationItems, historyData?.pagination?.first_integration_number, historyData?.user_messages],
+    [conversationItems, historyData?.pagination?.first_integration_number, userIndex, hasNewer, handoffReady, liveItems],
   )
   const showWelcome = sessionWritable && items.length === 0 && !editingSource
 
   return <><ChatPageView {...{
-    showWelcome, scrollRef, handleChatScroll, handleChatContentClick, sessionId, historyQuery, sessionWritable, persistedRunStatus, effectiveRunId,
+    showWelcome, scrollRef, handleChatScroll, handleHistoryWheel, handleChatContentClick, sessionId, historyQuery, sessionWritable, persistedRunStatus, effectiveRunId,
     user, overview, reasoningControl, activePlan, dockedPlan, activeTaskOpen, setActiveTaskOpen, navigate, setDraft,
     recentTasks,
     tokenTotal: runtimeTokensQuery.data?.tokens.total_tokens,
     tokenCacheRate: runtimeTokensQuery.data?.tokens.cache_rate,
     outputTokens: runtimeTokensQuery.data?.tokens.received_tokens,
-    liveItems, items, historyData, conversationBlocks, userAvatarUrl, revealItems, followReveal,
+    liveItems: visibleLiveItems, items, historyData, conversationBlocks, userAvatarUrl, revealItems, followReveal,
     editedSources, running, lastUserMessage, editAndResend, conversationBusy, conversationFeedback, setConversationFeedback, copyMessage, copiedItem,
     resolvePlan, revealPlan, showFollowOutput, resumeFollowingOutput, userMessageMarkers, totalRounds,
     navigatingMessage: Boolean(navigationTarget), jumpToUserMessage, runRetryNotice, setRunErrorNotice, runErrorNotice,

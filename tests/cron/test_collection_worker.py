@@ -42,6 +42,24 @@ def test_collector_has_an_independent_cross_process_lease(tmp_path):
         contender.release()
 
 
+def test_collector_checkpoints_idle_heartbeat_but_publishes_state_changes_immediately(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from cron import collector
+    ticks = [0.]
+    monkeypatch.setattr(collector, "time", SimpleNamespace(monotonic=lambda: ticks[0], time=lambda: 10 + ticks[0]))
+    written = []
+    monkeypatch.setattr(collector, "_write", lambda path, value: written.append(dict(value)))
+    status, deadline = {}, 0.
+    workers = [SimpleNamespace(running=True) for _ in collector.COLLECTION_ACTIONS]
+    for step in range(120):
+        ticks[0] = step / 2
+        deadline = collector._publish_status(tmp_path, status, workers, deadline)
+    assert [s["heartbeat_at"] for s in written] == [10, 25, 40, 55]
+    workers[0].running = False
+    collector._publish_status(tmp_path, status, workers, deadline)
+    assert len(written) == 5 and not all(written[-1]["schedulers"].values())
+
+
 def test_collector_write_cleans_temporary_after_replace_failure(tmp_path):
     from cron.collector import _write
 

@@ -58,8 +58,10 @@ def _tool_text_preview(value):
 
 def _attachments(service, user, values):
     result, seen = [], set()
+    if not isinstance(values, list) or not values:
+        return result
     root = (service.root / "users" / user / "file_upload").resolve()
-    for item in values if isinstance(values, list) else []:
+    for item in values:
         if not isinstance(item, dict):
             continue
         asset = str(item.get("asset_id") or "")
@@ -182,11 +184,14 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
             raise NotFoundError(f"会话不存在：{identity}")
         record = session_record(db, row)
         before_seq = max(1, int(before)) if before is not None else record["last_seq"] + 1
-        rows = db.execute("SELECT * FROM context_cards WHERE session_key=? AND seq<? "
+        rows = db.execute("SELECT card_id,integration_id,seq,raw_kind,raw_level,created_at,raw_payload,"
+                          "tool_call_id,event_key FROM context_cards WHERE session_key=? AND seq<? "
                           "ORDER BY seq DESC LIMIT ?", (key, before_seq, size)).fetchall()[::-1]
-        integrations = {row["integration_id"]: dict(row) for row in db.execute(
+        # A window function materializes record_json (including all fingerprints)
+        # before the CASE can skip it. Number the same stable ordering as we read.
+        ordered = db.execute(
             "SELECT i.integration_id,i.status,i.response_closed,i.acknowledged_seq,"
-            "m.value_json AS record_json,row_number() OVER(ORDER BY i.created_at,i.integration_id) AS ordinal,"
+            "m.value_json AS record_json,"
             "CASE WHEN i.status IN ('limited','partial') AND "
             "coalesce(json_extract(i.record_json,'$.requested_stop_reason'),json_extract(i.record_json,'$.stop_reason')) "
             "IN ('task_plan_approval_required','task_plan_created') "
@@ -198,15 +203,20 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
             "FROM card_integrations i JOIN card_integration_metadata m USING(integration_id) "
             "LEFT JOIN context_cards input ON input.session_key=i.session_key "
             "AND input.event_key=i.integration_id||':initial' "
-            "WHERE i.session_key=? ORDER BY ordinal", (key,))}
-        saved_records = {iid: {key: value for key, value in json.loads(integration["record_json"]).items()
-                              if value is not None}
-                         for iid, integration in integrations.items()}
+            "WHERE i.session_key=? ORDER BY i.created_at,i.integration_id", (key,))
+        integrations, saved_records = {}, {}
+        for ordinal, row in enumerate(ordered, 1):
+            integration = dict(row)
+            saved_records[row["integration_id"]] = {
+                key: value for key, value in json.loads(integration.pop("record_json")).items() if value is not None
+            }
+            integration["ordinal"] = ordinal
+            integrations[row["integration_id"]] = integration
         plan_runs = _plan_run_stats(integrations, saved_records)
         user_messages = []
         if before is None:
             inputs = db.execute(
-                "SELECT * FROM context_cards WHERE session_key=? "
+                "SELECT card_id,seq,integration_id,raw_level,raw_payload FROM context_cards WHERE session_key=? "
                 "AND raw_kind='user_text' AND raw_level='initial' ORDER BY seq", (key,))
             for row in inputs:
                 integration = integrations.get(row["integration_id"], {})
@@ -228,16 +238,19 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
         if page_ids:
             placeholders = ",".join("?" for _ in page_ids)
             initial_cards = {row["integration_id"]: dict(row) for row in db.execute(
-                "SELECT * FROM context_cards WHERE session_key=? AND seq IN ("
+                "SELECT card_id,integration_id,seq,raw_kind,raw_level,created_at,raw_payload "
+                "FROM context_cards WHERE session_key=? AND seq IN ("
                 "SELECT min(seq) FROM context_cards WHERE session_key=? "
                 f"AND integration_id IN ({placeholders}) AND raw_kind='user_text' "
                 "AND raw_level='initial' GROUP BY integration_id)", (key, key, *page_ids))}
+            # Guard JSON parsing with CASE: a session-index scan must never
+            # decode the full diagnostics for integrations outside this page.
             finished_todos = {row["integration_id"] for row in db.execute(
                 "SELECT i.integration_id FROM card_integrations i JOIN card_sessions s USING(session_key) "
                 "WHERE i.session_key=? AND i.generation=s.generation AND i.response_closed=1 "
-                "AND json_extract(i.record_json,'$.withdrawn') IS NOT 1 "
-                "AND json_type(i.record_json,'$.todo_board')='object' "
-                f"AND i.integration_id IN ({placeholders})", (key, *page_ids))}
+                f"AND CASE WHEN i.integration_id IN ({placeholders}) THEN "
+                "json_extract(i.record_json,'$.withdrawn') IS NOT 1 "
+                "AND json_type(i.record_json,'$.todo_board')='object' END", (key, *page_ids))}
         executions = {}
         ids = {row["tool_call_id"] for row in rows if row["tool_call_id"]}
         if ids:

@@ -29,9 +29,17 @@ function mockSearchableMemory() {
     weight: 1, created_at: `2026-10-${String(24 - i).padStart(2, '0')}T01:00:00Z`,
     updated_at: `2026-10-${String(24 - i).padStart(2, '0')}T01:00:00Z`,
   }))
-  server.use(http.get('/api/users/kesepain/memory/summary', () => HttpResponse.json({
-    user: 'kesepain', summary: { total: 8, seven_days: 8, one_month: 0, half_year: 0, permanent: 0 }, items,
-  })))
+  const url = '/api/users/kesepain/memory/summary'
+  const response = (rows: typeof items) => HttpResponse.json({
+    user: 'kesepain', summary: { total: rows.length, seven_days: rows.length, one_month: 0, half_year: 0, permanent: 0 }, items: rows,
+  })
+  const queries: string[] = []
+  server.use(http.get(url, () => response(items)), http.post(url, async ({ request }) => {
+    const { query } = await request.json() as { query: string }
+    queries.push(query)
+    return response(items.filter(m => m.preview.toLowerCase().includes(query.toLowerCase())))
+  }))
+  return queries
 }
 
 describe('生产记忆页面与接口合同', () => {
@@ -143,6 +151,37 @@ describe('生产记忆页面与接口合同', () => {
     expect(document.querySelector('.memory-document-editor')).toHaveValue('没有保存的草稿')
   })
 
+  it('正文尾部或标签命中由后端决定，保留命中摘要、分栏和清空行为', async () => {
+    const queries = mockSearchableMemory()
+    const user = userEvent.setup()
+    renderMemory()
+    await screen.findByText('search-0.md')
+    const input = screen.getByRole('searchbox')
+    await user.type(input, '  尾部目标  ')
+    expect(queries).toEqual([])
+    const hits = [
+      { tier: 'seven_days', filename: 'search-7.md', preview: '末尾上下文：尾部目标' },
+      { tier: 'seven_days', filename: 'search-6.md', preview: '其他命中', tags: ['尾部目标'] },
+      { tier: 'permanent', filename: 'long.md', preview: '永久记忆尾部目标' },
+    ]
+    server.use(http.post('/api/users/kesepain/memory/summary', async ({ request }) => {
+      expect(await request.json()).toEqual({ query: '尾部目标' })
+      return HttpResponse.json({ user: 'kesepain', summary: { total: 3, seven_days: 2, permanent: 1 }, items: hits })
+    }))
+    await user.keyboard('{Enter}')
+    expect(await screen.findByText('search-7.md')).toBeInTheDocument()
+    expect(screen.getByText('search-6.md')).toBeInTheDocument()
+    expect(screen.getAllByText(/末尾上下文/).length).toBeGreaterThan(0)
+    expect(screen.getByRole('button', { name: /七日记忆/ })).toHaveTextContent('2 / 8')
+    expect(screen.queryByText('long.md')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /永久记忆/ }))
+    expect(screen.getByText('long.md')).toBeInTheDocument()
+    expect(screen.queryByText('search-7.md')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /七日记忆/ }))
+    await user.clear(input)
+    expect(screen.getByText('search-0.md')).toBeInTheDocument()
+  })
+
   it('连续输入不匹配、不重建搜索框，点击右侧放大镜才筛选并回到第一页', async () => {
     mockSearchableMemory()
     const user = userEvent.setup()
@@ -157,7 +196,7 @@ describe('生产记忆页面与接口合同', () => {
     expect(document.querySelectorAll('.memory-fragment-list .list-row')).toHaveLength(2)
     expect(screen.getByText('search-6.md')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '搜索' }))
-    expect(document.querySelectorAll('.memory-fragment-list .list-row')).toHaveLength(1)
+    await waitFor(() => expect(document.querySelectorAll('.memory-fragment-list .list-row')).toHaveLength(1))
     expect(screen.getByText('search-7.md')).toBeInTheDocument()
     expect(screen.queryByText('search-6.md')).not.toBeInTheDocument()
     expect(screen.getByRole('searchbox')).toHaveValue('  aBcD  ')
@@ -170,7 +209,7 @@ describe('生产记忆页面与接口合同', () => {
   })
 
   it('支持回车提交，输入法组合确认不会提前执行搜索', async () => {
-    mockSearchableMemory()
+    const queries = mockSearchableMemory()
     const user = userEvent.setup()
     renderMemory()
     await screen.findByText('search-0.md')
@@ -184,9 +223,10 @@ describe('生产记忆页面与接口合同', () => {
     expect(screen.getByRole('searchbox')).toBe(input)
     expect(input).toHaveValue('中文')
     expect(document.querySelectorAll('.memory-fragment-list .list-row')).toHaveLength(6)
+    expect(queries).toEqual([])
     fireEvent.compositionEnd(input)
     await user.keyboard('{Enter}')
-    expect(screen.getByText('search-7.md')).toBeInTheDocument()
+    expect(await screen.findByText('search-7.md')).toBeInTheDocument()
     expect(document.querySelectorAll('.memory-fragment-list .list-row')).toHaveLength(1)
     expect(screen.getByRole('searchbox')).toHaveFocus()
   })

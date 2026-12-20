@@ -7,15 +7,16 @@ from contextlib import nullcontext
 from typing import Any
 from uuid import uuid4
 
+from run.cards.diagnostics import FIELD, iter_request_diagnostics, read_diagnostic_records, separate_diagnostics
 from run.cards.errors import CardConflictError
 from run.cards.models import Card, json_text, session_key, utc_now
 from run.cards.store import CardStore
 
 _OWNER = uuid4().hex
 _RECOVERABLE = (
-    "(i.response_closed=0 OR (coalesce(json_extract(i.record_json,'$.recovery.tools_detached'),0)=0 "
-    "AND EXISTS(SELECT 1 FROM card_tool_executions t "
-    "WHERE t.integration_id=i.integration_id AND t.execution_live=1)))"
+    "(i.response_closed=0 OR (EXISTS(SELECT 1 FROM card_tool_executions t "
+    "WHERE t.integration_id=i.integration_id AND t.execution_live=1) "
+    "AND coalesce(json_extract(i.record_json,'$.recovery.tools_detached'),0)=0))"
 )
 _RECOVERY_OWNER_FIELDS = ("owner_pid", "owner_token", "generation")
 
@@ -232,6 +233,21 @@ class IntegrationStore:
             raise CardConflictError("整合所属会话已改变代际")
         return row
 
+    def request_diagnostics(self):
+        """Read full fingerprints on demand; closed sessions remain inspectable."""
+        with self.store.inspect() as db:
+            if db is None:
+                raise CardConflictError("运行诊断所属数据库不存在")
+            row = db.execute(
+                "SELECT i.record_json FROM card_integrations i JOIN card_sessions s USING(session_key) "
+                "WHERE i.integration_id=? AND i.session_key=? AND i.generation=s.generation "
+                "AND s.lifecycle!='deleted'", (self.id, self.key),
+            ).fetchone()
+            if row is None:
+                raise CardConflictError("运行诊断不存在或不属于当前会话")
+            records = read_diagnostic_records(db, self.id, json.loads(row[0]))
+        return iter_request_diagnostics(records)
+
     def require_dependency_owner(self, generation, *, tool_call_id="", child_live=False):
         """Validate a Web dependency before publishing its ledger/job record."""
         from run.cards.schema import read_connection
@@ -291,6 +307,8 @@ class IntegrationStore:
             if row["response_closed"]:
                 raise CardConflictError("整合已经关闭，不能更新用量")
             record = json.loads(row["record_json"])
+            if record.get("usage") == usage:
+                return
             record["usage"] = usage
             db.execute("UPDATE card_integrations SET record_json=?,updated_at=? WHERE integration_id=?",
                        (json_text(record), utc_now(), self.id))
@@ -300,6 +318,8 @@ class IntegrationStore:
             row = self._row(db)
             if row["response_closed"]:
                 raise CardConflictError("不能恢复已关闭的整合")
+            if row["continuation_required"] == int(required):
+                return
             db.execute("UPDATE card_integrations SET continuation_required=?,updated_at=? "
                        "WHERE integration_id=?", (int(required), utc_now(), self.id))
 
@@ -482,15 +502,18 @@ class IntegrationStore:
         if status not in {"running", "waiting", "resuming", "finalizing"}:
             raise ValueError("Invalid integration phase")
         with self.store.db(write=True) as db:
-            self._row(db)
+            if self._row(db)["status"] == status:
+                return
             db.execute("UPDATE card_integrations SET status=?,updated_at=? WHERE integration_id=? "
                        "AND response_closed=0", (status, utc_now(), self.id))
 
     def finish(self, status: str, *, final_payload: dict | None = None,
-               metadata: dict | None = None, transaction=None, expected_todo_revision: int | None = None):
+               metadata: dict | None = None, transaction=None, expected_todo_revision: int | None = None,
+               mark_session_idle: bool = False):
         """Completion is a runtime transaction, never inferred from model text."""
         if status not in {"completed", "limited", "partial", "failed", "cancelled"}:
             raise ValueError("Invalid integration terminal state")
+        metadata, block = separate_diagnostics(self.id, metadata or {})
         with (nullcontext(transaction) if transaction is not None else self.store.db(write=True)) as db:
             row = self._row(db)
             if row["response_closed"]:
@@ -520,7 +543,10 @@ class IntegrationStore:
                     event_key=f"{self.id}:final", expected_generation=row["generation"],
                     transaction=db,
                 )
-            metadata = {**record, **dict(metadata or {})}
+            metadata = {**record, **metadata}
+            if block:
+                metadata.pop(FIELD, None)
+                block.insert(db)
             snapshot = db.execute("SELECT last_seq,active_tokens,view_epoch FROM card_sessions "
                                   "WHERE session_key=?", (self.key,)).fetchone()
             metadata["context"] = {**metadata.get("context", {}),
@@ -530,10 +556,15 @@ class IntegrationStore:
             db.execute("UPDATE card_integrations SET status=?,response_closed=1,model_request_inflight=0,"
                        "continuation_required=0,record_json=?,updated_at=? WHERE integration_id=?",
                        (status, json_text(metadata), utc_now(), self.id))
-            if self.source.startswith("background:cron:"):
-                state = db.execute("SELECT record_json FROM card_sessions WHERE session_key=?",
+            cron = self.source.startswith("background:cron:")
+            if mark_session_idle or cron:
+                state = db.execute("SELECT record_json,updated_at FROM card_sessions WHERE session_key=?",
                                    (self.key,)).fetchone()
-                record = {**json.loads(state[0]), "cron_finished_at": utc_now()}
-                db.execute("UPDATE card_sessions SET record_json=? WHERE session_key=?",
-                           (json_text(record), self.key))
+                record = json.loads(state["record_json"])
+                if cron:
+                    record["cron_finished_at"] = utc_now()
+                if mark_session_idle:
+                    record.update(run_state="idle", last_integration=self.id)
+                db.execute("UPDATE card_sessions SET record_json=?,updated_at=? WHERE session_key=?",
+                           (json_text(record), utc_now() if mark_session_idle else state["updated_at"], self.key))
             return card

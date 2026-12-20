@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from run.cards import CardStore, IntegrationStore, protocol_items, session_key
+from run.cards.diagnostics import FIELD, REFERENCE, iter_request_diagnostics, read_diagnostic_records
 from run.history import reserve_session
 from run.infra import merge_usage_dict, new_usage_total
 
@@ -47,16 +48,21 @@ class SessionHistory:
 
     @property
     def integrations(self):
+        result = []
         with self.store.db() as db:
             rows = db.execute(
                 "SELECT * FROM card_integrations WHERE session_key=? ORDER BY created_at,integration_id",
                 (session_key(self.source, self.session_id),),
-            ).fetchall()
-        return [
-            {**json.loads(row["record_json"]), "integration_id": row["integration_id"],
-             "status": row["status"], "response_closed": bool(row["response_closed"])}
-            for row in rows
-        ]
+            )
+            for row in rows:
+                record = json.loads(row["record_json"])
+                if REFERENCE in record or FIELD in record:
+                    packed = read_diagnostic_records(db, row["integration_id"], record)
+                    record[FIELD] = list(iter_request_diagnostics(packed))
+                    record.pop(REFERENCE, None)
+                result.append({**record, "integration_id": row["integration_id"],
+                               "status": row["status"], "response_closed": bool(row["response_closed"])})
+        return result
 
     @property
     def usage(self):

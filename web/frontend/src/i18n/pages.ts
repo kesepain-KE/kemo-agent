@@ -23,6 +23,21 @@ export const pageMessages = `
 用户 API 配置|User API settings|Configuración de API|Paramètres API|Benutzer-API-Einstellungen|Configurações da API|Настройки API пользователя|ユーザー API 設定|사용자 API 설정
 外部组件与路由|External components & routing|Componentes y rutas|Composants et routage|Externe Komponenten und Routing|Componentes e rotas|Внешние компоненты и маршруты|外部コンポーネントとルーティング|외부 구성 요소 및 라우팅
 调度与维护|Scheduling & maintenance|Programación y mantenimiento|Planification et maintenance|Zeitplanung und Wartung|Agendamento e manutenção|Расписание и обслуживание|スケジュールとメンテナンス|일정 및 유지보수
+存储与性能|Storage & performance|Almacenamiento y rendimiento|Stockage et performances|Speicher und Leistung|Armazenamento e desempenho|Хранилище и производительность|ストレージと性能|저장소 및 성능
+查看上下文、模型与组件配置、任务调度、存储占用和运行日志。|Review context, model and component settings, schedules, storage usage and runtime logs.|Consulta el contexto, la configuración de modelos y componentes, la programación, el almacenamiento y los registros.|Consultez le contexte, les paramètres des modèles et composants, la planification, le stockage et les journaux.|Kontext, Modell- und Komponenteneinstellungen, Zeitpläne, Speicherbelegung und Protokolle prüfen.|Consulte o contexto, os modelos e componentes, os agendamentos, o armazenamento e os registos.|Контекст, настройки моделей и компонентов, расписание, хранилище и журналы.|コンテキスト、モデルとコンポーネントの設定、スケジュール、ストレージ使用量、実行ログを確認します。|컨텍스트, 모델과 구성 요소 설정, 작업 일정, 저장소 사용량 및 실행 로그를 확인합니다.
+数据库占用|Database sizes|Tamaño de las bases de datos|Taille des bases de données|Datenbankgrößen|Tamanho das bases de dados|Размер баз данных|データベース使用量|데이터베이스 사용량
+主文件与 WAL 合计|Main files and WAL|Archivos principales y WAL|Fichiers principaux et WAL|Hauptdateien und WAL|Ficheiros principais e WAL|Основные файлы и WAL|本体と WAL の合計|기본 파일 및 WAL 합계
+所在磁盘可用空间|Free disk space|Espacio libre en disco|Espace disque libre|Freier Speicherplatz|Espaço livre no disco|Свободно на диске|ディスク空き容量|디스크 여유 공간
+对话历史|Chat history|Historial de chat|Historique des discussions|Chatverlauf|Histórico de conversas|История чатов|会話履歴|대화 기록
+全局运行日志|Global runtime logs|Registros globales|Journaux globaux|Globale Laufzeitprotokolle|Registos globais|Общие журналы|全体の実行ログ|전체 실행 로그
+主文件|Main file|Archivo principal|Fichier principal|Hauptdatei|Ficheiro principal|Основной файл|本体ファイル|기본 파일
+未创建|Not created|Sin crear|Non créé|Nicht erstellt|Por criar|Не создано|未作成|생성되지 않음
+Web 进程|Web process|Proceso web|Processus web|Webprozess|Processo Web|Веб-процесс|Web プロセス|웹 프로세스
+常驻内存|Resident memory|Memoria residente|Mémoire résidente|Residenter Speicher|Memória residente|Резидентная память|常駐メモリ|상주 메모리
+累计读取|Total read|Lectura total|Lecture cumulée|Gelesen gesamt|Leitura total|Всего прочитано|累積読み取り|누적 읽기
+累计写入|Total written|Escritura total|Écriture cumulée|Geschrieben gesamt|Escrita total|Всего записано|累積書き込み|누적 쓰기
+区间平均写入|Mean write rate|Escritura media|Débit d’écriture moyen|Mittlere Schreibrate|Taxa média de escrita|Скорость записи|区間平均書き込み|구간 평균 쓰기
+读写量从进程启动时累计，不等于硬盘实际写入量。两次采样后显示平均写入速率。|Process I/O since startup is not physical disk writes. The mean write rate needs two samples.|La E/S del proceso desde el inicio no equivale a escrituras físicas. La tasa media necesita dos muestras.|Les E/S du processus depuis son lancement ne mesurent pas les écritures physiques. Le débit moyen nécessite deux mesures.|Prozess-E/A seit dem Start entspricht nicht den physischen Schreibvorgängen. Die mittlere Schreibrate benötigt zwei Messungen.|A E/S do processo desde o arranque não equivale às escritas físicas. A taxa média requer duas amostras.|Счётчики процесса с момента запуска не отражают физическую запись на диск. Для средней скорости нужны два замера.|起動後のプロセスの入出力は物理ディスクへの書き込みとは異なります。平均速度は 2 回の測定後に表示されます。|프로세스 시작 이후의 입출력은 실제 디스크 쓰기와 다릅니다. 평균 쓰기 속도는 두 번 측정 후 표시됩니다.
 运行日志|Runtime logs|Registros de ejecución|Journaux d’exécution|Laufzeitprotokolle|Logs de execução|Журналы выполнения|実行ログ|실행 로그
 API 配置|API settings|Configuración de API|Paramètres API|API-Einstellungen|Configurações da API|Настройки API|API 設定|API 설정
 已配置|Configured|Configurado|Configuré|Konfiguriert|Configurado|Настроено|設定済み|설정됨

@@ -8,13 +8,15 @@ from provider.tokenizer import count_value
 from run.cards import CardStore, compact
 from run.history import claim_pending_memory, queue_memory_extraction
 from run.memory.analysis import analyze_memory_batch_resilient, extract_card_memory
-from run.memory.work import WorkLedger
+from run.memory.work import WorkLedger, digest
 from run.memory.evidence import quoted_rounds
 from run.memory.extraction import MemoryWorkPending, run_extraction_pages, source_pages
-from run.agents import AgentRunResult
-from tests.cards.test_runtime import root
+from run.agents import AgentOutputError, AgentRunResult
+from tests.cards import test_runtime
 from tests.cards.test_store import summary
 from tests.card_history_support import seed_history
+
+root = test_runtime.root
 
 
 def completed_analysis(**kwargs):
@@ -162,9 +164,11 @@ def test_extraction_resume_counts_only_accepted_pages_and_preserves_total(root):
     data = {"rounds": [{"round": 1, "messages": [{"role": "user", "content": "主题"}]}]}
     with pytest.raises(RuntimeError, match="failed page"):
         run_extraction_pages(context, data)
+    assert WorkLedger(root, "alice").pending("extraction")[0]["payload"]["source"] == data
     result = run_extraction_pages(context, data)
     assert result.usage["total_tokens"] == 5 and result.usage["provider_request_count"] == 1
     job = WorkLedger(root, "alice").require(result.metadata["extraction_work_key"])
+    assert "source" not in job["payload"] and job["payload"]["candidates"] == result.data["candidates"]
     total = job["payload"]["usage"]
     assert (total["input_tokens"], total["output_tokens"], total["total_tokens"]) == (12, 2, 14)
     assert total["provider_request_count"] == 2 and total["estimated"] is False
@@ -191,6 +195,65 @@ def test_malformed_batch_retries_once_and_counts_only_completed_halves():
     assert result["fallback_split"] and result["status"] == "completed"
     assert result["usage"]["provider_request_count"] == 2
     assert result["usage"]["total_tokens"] == 7
+
+
+@pytest.mark.parametrize("after_commit", [True, False])
+def test_extraction_commit_error_and_eof_replay_are_idempotent(root, after_commit):
+    ledger = WorkLedger(root, "alice")
+    real_save = WorkLedger.save
+    calls, keys = [], []
+    data = {"rounds": [{"round": 1, "messages": [{"role": "user", "content": "待验证的主题"}]}]}
+
+    def model(page):
+        calls.append(page)
+        return AgentRunResult(agent="self_improve", model="mock", raw_text="", metadata={},
+                              data={"candidates": [{"filename": "主题"}]}, usage={"input_tokens": 7})
+
+    def fail(store, key, *args, **kwargs):
+        if not kwargs.get("completed"):
+            return real_save(store, key, *args, **kwargs)
+        keys.append(key)
+        if after_commit:
+            real_save(store, key, *args, **kwargs)
+            assert ledger.require(key)["status"] == "completed"
+        raise RuntimeError("commit boundary")
+
+    context = SimpleNamespace(runner=SimpleNamespace(root=root, user="alice", config={}), run_model=model)
+    with patch.object(WorkLedger, "save", fail), pytest.raises(RuntimeError, match="commit boundary"):
+        run_extraction_pages(context, data)
+    key, = keys
+    job = ledger.require(key)
+    assert job["lease_token"] is None and job["payload"]["page"] == 1
+    assert job["status"] == ("completed" if after_commit else "pending")
+    assert ("source" in job["payload"]) != after_commit
+    for _ in range(2):
+        replay = run_extraction_pages(context, data)
+        assert replay.data["candidates"] == [{"filename": "主题"}]
+        assert not replay.usage.get("provider_request_count")
+        job = ledger.require(key)
+        assert job["status"] == "completed" and job["last_error"] is None
+        assert "source" not in job["payload"] and job["lease_token"] is None
+        assert job["payload"]["usage"]["provider_request_count"] == 1
+    assert len(calls) == 1
+    with pytest.raises(RuntimeError, match="租约"):
+        ledger.save(key, {}, error="late", lease_token="expired")
+
+
+@pytest.mark.parametrize("fault", ["source", "receipt", "cursor"])
+def test_incomplete_pending_eof_is_not_finalized(root, fault):
+    data = {"rounds": [{"round": 1, "messages": [{"role": "user", "content": "只核对"}]}]}
+    context = SimpleNamespace(runner=SimpleNamespace(root=root, user="alice", config={}),
+                              run_model=lambda _: pytest.fail("invalid EOF cannot trigger inference"))
+    ledger = WorkLedger(root, "alice")
+    key = "extract:" + digest({"source": data, "paging": "narrative-tokens-v1"})
+    payload = {"page": 2 if fault == "cursor" else 1, "source": {} if fault == "source" else data,
+               "input_budget": 12000, "model": "mock", "candidates": [], "metadata": {"tool_calls": []},
+               "usage": {"provider_request_count": 0 if fault == "receipt" else 1}}
+    ledger.enqueue("extraction", key, payload)
+    with pytest.raises(AgentOutputError, match="游标无效|缺少完整回执"):
+        run_extraction_pages(context, data)
+    job = ledger.require(key)
+    assert job["status"] == "pending" and job["payload"] == payload and job["lease_token"] is None
 
 
 def test_pending_page_geometry_survives_config_change(root, monkeypatch):

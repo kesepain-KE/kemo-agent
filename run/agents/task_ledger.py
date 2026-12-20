@@ -20,8 +20,9 @@ from pathlib import Path
 from typing import Any
 
 from provider.protocol.diagnostics import redact_diagnostic_text
-from run.infra import SchemaMigrationError, enable_wal, schema_migration
+from run.infra import SchemaMigrationError, enable_wal
 from run.config import user_dir, _contains_reparse_point
+import run.agents.task_events as task_events
 from run.agents.public_trace import public_tool_data
 
 _OWNER = uuid.uuid4().hex
@@ -151,7 +152,7 @@ def ensure_session_execution_available(root, user, source, session_id):
         with ledger.db() as db:
             children = db.execute("SELECT * FROM agent_tasks WHERE parent=?", (parent["id"],)).fetchall()
         for child in children:
-            current = ledger._reconciled(child)
+            current = ledger.reconcile_execution(ledger.decode(child))
             if (current and current.get("cardstream_integration_id")
                     and current["status"] in FINAL_TASK_STATUSES and not current.get("execution_live")
                     and not current.get("card_result_seq")):
@@ -208,23 +209,14 @@ class TaskLedger:
         db.row_factory = sqlite3.Row
         try:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1):
+            if not 0 <= version <= task_events.VERSION:
                 raise SchemaMigrationError(f"不支持的任务账本版本：{version}")
-            if not read_only and version == 0:
-                columns = ("id", "parent", "source", "session", "updated", "record")
-                with schema_migration(db, target=1, meta_table=None, required={"agent_tasks": columns}):
-                    db.execute("""CREATE TABLE IF NOT EXISTS agent_tasks(
-                        id TEXT PRIMARY KEY, parent TEXT NOT NULL, source TEXT NOT NULL,
-                        session TEXT NOT NULL, updated TEXT NOT NULL, record TEXT NOT NULL)""")
-                    actual = {row[1] for row in db.execute("PRAGMA table_info(agent_tasks)")}
-                    if not actual.issuperset(columns):
-                        raise SchemaMigrationError("任务账本缺少必要字段，无法升级")
-                    db.execute("CREATE INDEX IF NOT EXISTS agent_tasks_scope ON agent_tasks(source,session,updated)")
-                    db.execute("CREATE INDEX IF NOT EXISTS agent_tasks_parent ON agent_tasks(parent)")
+            db.execute("PRAGMA foreign_keys=ON")
+            if not read_only and version < task_events.VERSION:
+                task_events.initialize(db)
             if not read_only and db.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
                 enable_wal(db)
-            if write:
-                db.execute("BEGIN IMMEDIATE")
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db
             db.commit()
         except BaseException:
@@ -238,15 +230,22 @@ class TaskLedger:
 
     @staticmethod
     def put(db, record):
+        if "_event_seq" in record and "events" in record:
+            record = {key: value for key, value in record.items() if key != "events"}
         db.execute("""INSERT INTO agent_tasks VALUES(?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET parent=excluded.parent,
             updated=excluded.updated,record=excluded.record""",
             (record["id"], record.get("root_task_id", ""), record["source"],
-             record["session_id"], record["updated_at"], json.dumps(record, ensure_ascii=False)))
+             record["session_id"], record["updated_at"], json.dumps(record, ensure_ascii=False, separators=(",", ":"))))
 
     @staticmethod
-    def decode(row) -> Any:
-        return json.loads(row["record"]) if row else None
+    def decode(row, *, events_db=None) -> Any:
+        if not row:
+            return None
+        record = json.loads(row["record"])
+        if events_db is not None:
+            task_events.load_events(events_db, record)
+        return record
 
     @staticmethod
     def reconcile(record):
@@ -317,9 +316,6 @@ class TaskLedger:
             self.put(db, parent)
         return parent
 
-    def _reconciled(self, row):
-        return self.reconcile_execution(self.decode(row))
-
     def reconcile_execution(self, record):
         if not record:
             return record
@@ -329,25 +325,27 @@ class TaskLedger:
         # Probe the process before taking the writer lock; a changed row wins.
         with self.db(write=True) as db:
             current = self.decode(db.execute("SELECT * FROM agent_tasks WHERE id=?",
-                                            (record["id"],)).fetchone())
+                                            (record["id"],)).fetchone(),
+                                  events_db=db if "events" in record else None)
             if current == record:
                 self.put(db, reconciled)
                 self._refresh_closed_parent(db, current.get("root_task_id", ""))
                 return reconciled
             return current
 
-    def get(self, task_id: str, source: str, session_id: str) -> Any:
+    def get(self, task_id: str, source: str, session_id: str, *, include_events=True) -> Any:
         with self.db() as db:
             row = db.execute("SELECT * FROM agent_tasks WHERE id=? AND source=? AND session=?",
                              (task_id, source, session_id)).fetchone()
-        return self._reconciled(row)
+            record = self.decode(row, events_db=db if include_events else None)
+        return self.reconcile_execution(record)
 
     def peek(self, task_id, source, session_id):
         if not self.path.exists():
             return None
         with self.db(read_only=True) as db:
             return self.decode(db.execute("SELECT * FROM agent_tasks WHERE id=? AND source=? AND session=?",
-                                          (task_id, source, session_id)).fetchone())
+                                          (task_id, source, session_id)).fetchone(), events_db=db)
 
     def read_completed_result(
         self, task_id: str, source: str, session_id: str, *,
@@ -375,11 +373,11 @@ class TaskLedger:
             raise AgentRunError("该子任务没有可回读的完整结论")
         return record, data
 
-    def execution_records(self, source, session_id):
+    def execution_records(self, source, session_id, *, include_events=True):
         if not self.path.exists():
             return []
         with self.db(read_only=True) as db:
-            return [self.decode(row) for row in db.execute(
+            return [self.decode(row, events_db=db if include_events else None) for row in db.execute(
                 "SELECT * FROM agent_tasks WHERE source=? AND session=?", (source, session_id),
             )]
 
@@ -406,7 +404,7 @@ class TaskLedger:
                          parent["cardstream_integration_id"]).require_dependency_owner(parent.get("cardstream_generation"))
 
     def records(self, source: str = "", session_id: str = "", *, parent: str | None = None,
-                with_children: bool = False, offset: int = 0, limit: int = 50):
+                with_children: bool = False, offset: int = 0, limit: int = 50, include_events=True):
         clauses, args = [], []
         for column, value in (("source", source), ("session", session_id)):
             if value:
@@ -426,8 +424,9 @@ class TaskLedger:
             # progress updates. Legacy records need no destructive migration.
             order = "COALESCE(json_extract(record, '$.submission_order'), rowid) ASC, rowid ASC" if parent else "rowid DESC"
             rows = db.execute(f"SELECT * FROM agent_tasks WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
-                              [*args, limit, offset]).fetchall()
-        records = [record for row in rows if (record := self._reconciled(row)) is not None]
+                              [*args, limit, offset])
+            heads = [self.decode(row, events_db=db if include_events else None) for row in rows]
+        records = [record for head in heads if (record := self.reconcile_execution(head)) is not None]
         return records, total
 
     def create_root(self, task_id, source, session_id, run_id, attempt_id, description,
@@ -537,7 +536,7 @@ class TaskLedger:
                     record["updated_at"] = now()
                     self.put(db, record)
                     return True
-                record["events"] = [*record.get("events", []), entry][-160:]
+                task_events.append_event(db, record, entry)
                 if isinstance(metadata.get("budget"), dict):
                     record["budget"] = safe(metadata["budget"])
                 if isinstance(metadata.get("usage"), dict):
@@ -636,7 +635,7 @@ class TaskLedger:
             self._publish_card_result(task_id, source, session_id)
 
     def _publish_card_result(self, task_id, source, session_id):
-        record = self.get(task_id, source, session_id)
+        record = self.get(task_id, source, session_id, include_events=False)
         if (not record or record.get("card_result_seq")
                 or record["status"] not in FINAL_TASK_STATUSES or record.get("execution_live")):
             return
@@ -713,7 +712,7 @@ class TaskLedger:
         public = {k: v for k, v in record.items() if k not in {
             "owner", "pid", "process_started", "attempt_id", "last_submission_order", "_guidance",
             "cardstream_generation", "cardstream_meter_key", "_checkpoint_version",
-            "_heartbeat", "_plan_persistence",
+            "_heartbeat", "_plan_persistence", "_event_seq", "_last_event_at",
         }}
         public["guidance_pending"] = len(record.get("_guidance") or [])
         public["guidance_delivered"] = int(record.get("guidance_delivered_count") or 0)

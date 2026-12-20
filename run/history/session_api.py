@@ -182,14 +182,16 @@ def session_statistics(root, user, source, session_id):
         if db is None:
             return {"integration_count": 0, "tool_calls": 0, "usage": usage}
         integrations = db.execute(
-            "SELECT m.value_json FROM card_integrations i "
+            "SELECT json_extract(m.value_json,'$.usage') FROM card_integrations i "
             "JOIN card_integration_metadata m USING(integration_id) WHERE session_key=?",
-                                  (key,)).fetchall()
+            (key,))
+        count = 0
         for row in integrations:
-            merge_usage_dict(usage, json.loads(row[0]).get("usage") or {})
+            count += 1
+            merge_usage_dict(usage, json.loads(row[0]) if row[0] else {})
         calls = db.execute("SELECT count(*) FROM card_tool_executions t JOIN card_integrations i "
                            "USING(integration_id) WHERE i.session_key=?", (key,)).fetchone()[0]
-    return {"integration_count": len(integrations), "tool_calls": calls, "usage": usage}
+    return {"integration_count": count, "tool_calls": calls, "usage": usage}
 
 
 def integration_usage_rows(root, user, *, start="", end=""):
@@ -200,7 +202,7 @@ def integration_usage_rows(root, user, *, start="", end=""):
     with card_read_connection(root, user) as db:
         if db is None:
             return
-        sql = ("SELECT i.updated_at,m.value_json FROM card_integrations i "
+        sql = ("SELECT i.updated_at,json_extract(m.value_json,'$.usage') AS usage FROM card_integrations i "
                "JOIN card_integration_metadata m USING(integration_id) "
                "JOIN card_sessions s USING(session_key) WHERE s.lifecycle!='deleted'")
         args = []
@@ -212,7 +214,7 @@ def integration_usage_rows(root, user, *, start="", end=""):
             args.append(end)
         rows = db.execute(sql, args).fetchall()
     for row in rows:
-        yield {"occurred_at": row["updated_at"], "usage": json.loads(row["value_json"]).get("usage") or {}}
+        yield {"occurred_at": row["updated_at"], "usage": json.loads(row["usage"]) if row["usage"] else {}}
 
 
 def withdraw_last_integration(root, user, source, session_id, *, expected_integration_id,
@@ -224,15 +226,15 @@ def withdraw_last_integration(root, user, source, session_id, *, expected_integr
         CardStore.require_idle(db, key)
         state = db.execute("SELECT * FROM card_sessions WHERE session_key=? AND lifecycle='open'",
                            (key,)).fetchone()
-        integrations = db.execute("SELECT * FROM card_integrations WHERE session_key=? "
-                                  "ORDER BY created_at,integration_id", (key,)).fetchall()
-        if state is None or not integrations or expected_integration_count != len(integrations):
+        count = db.execute("SELECT count(*) FROM card_integrations WHERE session_key=?", (key,)).fetchone()[0]
+        if state is None or not count or expected_integration_count != count:
             raise HistoryError("整合列表已改变，请刷新后重试")
-        last = next(
-            (row for row in reversed(integrations)
-             if not json.loads(row["record_json"]).get("withdrawn")),
-            None,
-        )
+        last = db.execute(
+            "SELECT i.integration_id,i.record_json FROM card_integrations i "
+            "LEFT JOIN card_integration_metadata m USING(integration_id) WHERE i.session_key=? "
+            "AND NOT coalesce(json_extract(coalesce(m.value_json,i.record_json),'$.withdrawn'),0) "
+            "ORDER BY i.created_at DESC,i.integration_id DESC LIMIT 1", (key,),
+        ).fetchone()
         if last is None:
             raise HistoryError("该整合已经撤回，不能重复撤回")
         # VIEW withdrawal keeps the RAW count; even two identical inputs must never share a target.
@@ -263,5 +265,5 @@ def withdraw_last_integration(root, user, source, session_id, *, expected_integr
         db.execute("UPDATE card_integrations SET record_json=? WHERE integration_id=?",
                    (json_text(record), last["integration_id"]))
         return {"withdrawn": True, "integration_id": last["integration_id"],
-                "raw_preserved": True, "integration_count": len(integrations),
+                "raw_preserved": True, "integration_count": count,
                 "prompt": expected_prompt, "content": original.get("content") or []}

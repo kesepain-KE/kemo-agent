@@ -85,7 +85,10 @@ def prepare_session_runtime(request, *, root, user, source, session_id, integrat
     actual_meter = CardMeter.for_model(str(runtime.get("type") or ""), str(runtime.get("model") or ""))
     if store.meter != actual_meter:
         store.meter = actual_meter
-    if store.snapshot(source, session_id).meter_key != actual_meter.key:
+    current_session = store.session(source, session_id)
+    if current_session is None:
+        raise EngineError("当前会话已不存在")
+    if current_session["meter_key"] != actual_meter.key:
         store.remeter(source, session_id)
     settings, tool_settings = config.get("agents") or {}, config.get("tools") or {}
     argument_repairs = tool_argument_retry_limit(config)

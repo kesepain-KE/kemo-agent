@@ -7,7 +7,8 @@ from typing import Any
 
 from run.memory.rules import FILENAME_MAX_CHARS, MEMORY_FRAGMENT_TYPE_LIMITS, MemoryError
 
-_WORD_RE = re.compile(r"[A-Za-z0-9_\-]+|[一-鿿]")
+_WORD_RE = re.compile(r"[A-Za-z0-9_\-]+")
+_NON_HAN_RE = re.compile(r"[^一-鿿]+")
 _INVALID_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f\r\n]')
 _SECRET_RE = re.compile(
     r"(?i)(?:api[_ -]?key|token|password|passwd|secret|cookie|private[_ -]?key|验证码|密码|密钥|令牌)"
@@ -102,15 +103,32 @@ def validate_memory_fragment_size(
 
 def _tokens(text: str) -> set[str]:
     normal = unicodedata.normalize("NFKC", text).casefold()
-    words = _WORD_RE.findall(normal)
-    result = set(words)
-    chinese = "".join(
-        item for item in words if len(item) == 1 and "一" <= item <= "鿿"
-    )
+    result = set(_WORD_RE.findall(normal))
+    chinese = _NON_HAN_RE.sub("", normal)
+    result.update(chinese)
     result.update(
         chinese[index : index + 2] for index in range(max(0, len(chinese) - 1))
     )
-    return {item for item in result if item}
+    return result
+
+
+def token_overlap(terms: set[str], text: str) -> set[str]:
+    """Match query tokens without building a set of all document bigrams."""
+    if not terms:
+        return set()
+    if len(terms) > 32:
+        return terms.intersection(_tokens(text))
+    normal = unicodedata.normalize("NFKC", text).casefold()
+    han = {term for term in terms if not term.isascii()}
+    hits = {term for term in han if term in normal}
+    if len(han) != len(terms):
+        hits.update(terms.intersection(_WORD_RE.findall(normal)))
+    # _tokens joins Han characters across punctuation, words and field boundaries.
+    missing = [term for term in han - hits if len(term) == 2 and term[0] in hits and term[1] in hits]
+    if missing:
+        chinese = _NON_HAN_RE.sub("", normal)
+        hits.update(term for term in missing if term in chinese)
+    return hits
 
 
 def normalize_memory_filename(value: Any) -> str:

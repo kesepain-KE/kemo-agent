@@ -1,5 +1,5 @@
 import { t as tr } from '../i18n'
-import { icon, h, fmtRelative, fill, fmtThousands, copyText, buildTokenChart, statusBadge, Api, emptyState, clamp, fmtDateTime, fmtDuration, makePager } from './shared.js'
+import { icon, h, fmtRelative, fill, fmtThousands, copyText, buildTokenChart, statusBadge, Api, emptyState, clamp, fmtDateTime, fmtDuration, makePager, fmtBytes } from './shared.js'
 /* ============================================================================
    运行诊断 · 分区详情与日志
    ========================================================================= */
@@ -10,6 +10,7 @@ export const RUNTIME_TABS = [
   { key: 'api', label: '用户 API 配置', icon: 'cpu' },
   { key: 'external', label: '外部组件与路由', icon: 'route' },
   { key: 'maintenance', label: '调度与维护', icon: 'workflow' },
+  { key: 'storage', label: '存储与性能', icon: 'database' },
   { key: 'logs', label: '运行日志', icon: 'terminal' },
 ];
 
@@ -19,7 +20,8 @@ const runtimeBadge = state => statusBadge(state, {
 
 export function renderStatusPanel(ctx, view) {
   let closeLogs;
-  const panels = { prompt: drawPromptTab, tokens: drawTokensTab, api: drawApiTab, external: drawExternalTab, maintenance: drawMaintenanceTab };
+  const panels = { prompt: drawPromptTab, tokens: drawTokensTab, api: drawApiTab, external: drawExternalTab,
+    maintenance: drawMaintenanceTab, storage: drawStorageTab };
   const element = view.tab === 'logs' ? drawLogsTab() : panels[view.tab](view.runtime, view);
   return { element, dispose: () => closeLogs?.() };
 
@@ -294,6 +296,53 @@ export function renderStatusPanel(ctx, view) {
         tr('在任务中枢查看'), h('span', { html: icon('arrowRight', 'icon-sm') })),
     ));
     return wrap;
+  }
+
+  function drawStorageTab(R) {
+    const data = R.storage;
+    if (!data) return h('div.runtime-muted', tr('服务端未返回此分区'));
+    const labels = { history: tr('对话历史'), memory: tr('记忆'), agents: tr('子智能体'),
+      plans: tr('任务计划'), logs: tr('全局运行日志') };
+    const at = Date.parse(R.generated_at);
+    const prev = ctx.viewState.storage;
+    if (prev?.at !== at) {
+      const seconds = (at - prev?.at) / 1000;
+      const comparable = seconds >= 1 && seconds <= 90 && data.process_started_at != null &&
+        prev?.start === data.process_started_at && prev.bytes != null && data.write_bytes != null &&
+        data.write_bytes >= prev.bytes;
+      ctx.viewState.storage = { at, start: data.process_started_at, bytes: data.write_bytes,
+        rate: comparable ? Math.round((data.write_bytes - prev.bytes) / seconds) : null };
+    }
+    const rate = ctx.viewState.storage.rate;
+    const metric = (label, value) => h('div.metric',
+      h('div.metric-label', label), h('div.metric-value', value));
+    const title = (name, label) => h('div.section-title', { style: { marginBottom: 'var(--s-4)' } },
+      h('span', { html: icon(name, 'icon-sm') }), label);
+    const gap = { marginTop: 'var(--s-4)' };
+    return h('div',
+      h('div.card.card-pad',
+        title('database', tr('数据库占用')),
+        h('div.metric-grid',
+          metric(tr('主文件与 WAL 合计'), fmtBytes(data.total_bytes)),
+          metric(tr('所在磁盘可用空间'), fmtBytes(data.disk_free_bytes)),
+          metric(tr('更新时间'), fmtDateTime(R.generated_at, { timeOnly: true }))),
+        h('div.table-wrap', { style: { ...gap, overflowX: 'auto' } }, h('table.table',
+          h('thead', h('tr', h('th', tr('类型')), h('th.num', tr('主文件')),
+            h('th.num', 'WAL'), h('th.num', tr('合计')))),
+          h('tbody', data.databases.map(row => h('tr',
+            h('td', labels[row.key]), h('td.num', fmtBytes(row.main_bytes)),
+            h('td.num', row.state === 'missing' ? '—' : fmtBytes(row.wal_bytes)),
+            h('td.num', row.state === 'available' ? fmtBytes(row.main_bytes + row.wal_bytes)
+              : h('span.runtime-muted', tr(row.state === 'missing' ? '未创建' : '读取失败'))))))))),
+      h('div.card.card-pad', { style: gap },
+        title('activity', tr('Web 进程')),
+        h('div.metric-grid',
+          metric(tr('常驻内存'), fmtBytes(data.rss_bytes)),
+          metric(tr('累计读取'), fmtBytes(data.read_bytes)),
+          metric(tr('累计写入'), fmtBytes(data.write_bytes)),
+          metric(tr('区间平均写入'), rate == null ? '—' : fmtBytes(rate) + '/s')),
+        h('div.runtime-muted', { style: gap },
+          tr('读写量从进程启动时累计，不等于硬盘实际写入量。两次采样后显示平均写入速率。'))));
   }
 
   /* ---- 运行日志 ---- */
