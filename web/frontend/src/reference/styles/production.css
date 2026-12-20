@@ -964,9 +964,21 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 .guidance-message.error { border-color: color-mix(in srgb, var(--danger) 32%, var(--border)); background: var(--danger-soft); }
 .guidance-message.not_applied { background: var(--bg-inset); }
 /* 仍在使用的生产级抽屉和命令窗口。关闭状态不占布局/不接收焦点。 */
-.drawer[role="dialog"] { position: fixed; inset: 0 0 0 auto; width: min(430px, 94vw); height: 100dvh; background: var(--bg-raised); border-left: 1px solid var(--border); box-shadow: var(--shadow-xl); display: flex; flex-direction: column; transform: translateX(110%); transition: transform var(--dur) var(--ease); z-index: 120; animation: none; }
+.drawer[role="dialog"] { position: fixed; inset: 0 0 0 auto; width: min(430px, 94vw); height: 100dvh; background: var(--bg-raised); border-left: 1px solid var(--border); box-shadow: var(--shadow-xl); display: flex; flex-direction: column; z-index: 120; animation: none; }
+.drawer[role="dialog"], .drawer-backdrop {
+  transition-property: transform, opacity;
+  transition-duration: var(--dur-pop);
+  transition-timing-function: ease-in-out;
+}
+.drawer[role="dialog"] { transform: translateX(110%); }
 .drawer[role="dialog"].show { transform: none; visibility: visible; }
-.drawer[aria-hidden="true"] { visibility: hidden; pointer-events: none; animation: none; }
+/* 仅收起时过渡 visibility，展开首帧即允许搜索框获得焦点。 */
+.drawer[aria-hidden="true"], .drawer-backdrop[aria-hidden="true"] {
+  visibility: hidden;
+  pointer-events: none;
+  transition-property: transform, opacity, visibility;
+}
+.drawer-backdrop[aria-hidden="true"] { opacity: 0; }
 .drawer[role="dialog"] > .drawer-head { justify-content: space-between; }
 .drawer[role="dialog"] > .drawer-head > .context-drawer-heading { min-width: 0; flex: 1 1 auto; }
 .drawer[role="dialog"] > .drawer-head > .context-drawer-heading span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

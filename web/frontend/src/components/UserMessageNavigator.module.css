@@ -102,7 +102,14 @@
   box-shadow: var(--shadow-lg);
   backdrop-filter: blur(12px);
   pointer-events: auto;
-  animation: panelIn var(--dur) var(--ease-out);
+  transition: transform var(--dur) var(--ease), opacity var(--dur) var(--ease);
+}
+.panel[aria-hidden="true"] {
+  transition-property: transform, opacity, visibility;
+  transform: translateX(6px);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .searchRow { position: relative; display: flex; align-items: center; flex: none; }
@@ -239,13 +246,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .panel { animation: none; }
+  .panel { transition: none; }
   .hotspot, .item, .search, .thumb { transition: none; }
   .loading .thumb { animation: none; }
 }
 
 @keyframes pulse { from { opacity: .45; } to { opacity: 1; } }
-@keyframes panelIn {
-  from { opacity: 0; transform: translateX(6px); }
-  to { opacity: 1; transform: none; }
-}

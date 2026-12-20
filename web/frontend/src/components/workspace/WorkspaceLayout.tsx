@@ -62,7 +62,8 @@ export function WorkspaceLayout({ user, sessionId, isMember = false, children }:
   const zoom = useIconReplay()
   const zoomLabel = t(workspace?.maximized ? '还原面板' : '最大化面板')
   const open = Boolean(user && workspace?.open && workspace.tabs.length)
-  const overlay = Boolean(open && (size < 1000 || workspace?.maximized))
+  const overlayLayout = size < 1000 || workspace?.maximized
+  const overlay = Boolean(open && overlayLayout)
   const maxWidth = Math.max(360, Math.min(800, size - 540))
   const width = Math.max(360, Math.min(workspace?.width || 480, maxWidth))
   const activeTab = workspace?.tabs.find(tab => tab.id === workspace.activeId)
@@ -126,7 +127,7 @@ export function WorkspaceLayout({ user, sessionId, isMember = false, children }:
           resize(event.key === 'Home' ? 360 : event.key === 'End' ? maxWidth : width + (event.key === 'ArrowLeft' ? 24 : -24))
         }
       }} />}
-    <aside ref={panel} className={`${styles.panel} ${overlay ? styles.overlay : ''}`} style={{ width }} inert={!open} aria-hidden={!open} data-workspace-panel
+    <aside ref={panel} className={`${styles.panel} ${overlayLayout ? styles.overlay : ''}`} style={{ width }} inert={!open} aria-hidden={!open} data-workspace-panel
       role={overlay ? 'dialog' : 'complementary'} aria-label={t('工作面板')} aria-modal={overlay || undefined}
       onKeyDown={event => {
         if (event.key === 'Escape') { event.stopPropagation(); useWorkspaceStore.getState().patch(user, { open: false }) }
@@ -172,7 +173,7 @@ export function WorkspaceLayout({ user, sessionId, isMember = false, children }:
       <div className={styles.body}>
         {tabs.map((tab, index) => {
           const active = Boolean(open && tab.id === workspace?.activeId)
-          return <section className={styles.pane} id={`workspace-pane-${index}`} role="tabpanel" aria-labelledby={`workspace-tab-${index}`} hidden={!active} key={`${user}:${tab.id}`}>
+          return <section className={styles.pane} id={`workspace-pane-${index}`} role="tabpanel" aria-labelledby={`workspace-tab-${index}`} hidden={tab.id !== workspace?.activeId} key={`${user}:${tab.id}`}>
             <Suspense fallback={<p className={styles.hint} role="status">{t('加载中…')}</p>}>
               {tab.type === 'blank' ? <ScratchNote user={user} sessionId={sessionId} />
                 : tab.type === 'file' ? <FilePane user={user} tab={tab} active={active} />

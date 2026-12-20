@@ -1,3 +1,4 @@
+import { SideDrawer } from './SideDrawer'
 import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -139,14 +140,8 @@ export function CapabilityReferenceDrawer({
     `${item.name} ${item.package_id} ${item.source_id}`.toLocaleLowerCase().includes(normalizedQuery)) : []
 
   return createPortal(<>
-    <aside
-      className={`drawer ${styles.drawer} ${open ? 'show' : ''}`}
-      inert={!open}
-      role="dialog"
-      aria-modal="true"
-      aria-label={tr('能力引用')}
-      aria-hidden={!open}
-    >
+    <SideDrawer open={open} className={styles.drawer} label={tr('能力引用')} backdropLabel={tr('关闭能力引用')}
+      onBackdrop={onClose} onEscape={onClose}>
       <div className="drawer-head">
         <div className={styles.headerLead}>
           <span className={styles.headerIcon}><KindIcon size={18} /></span>
@@ -246,7 +241,6 @@ export function CapabilityReferenceDrawer({
           </div>}
         </div>
       </div>
-    </aside>
-    {open && <button type="button" className="drawer-backdrop" aria-label={tr('关闭能力引用')} onClick={onClose} />}
+    </SideDrawer>
   </>, document.body)
 }

@@ -12,6 +12,7 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from 'react'
+import { SlideContent } from './SideDrawer'
 import styles from './UserMessageNavigator.module.css'
 
 export interface UserMessageMarker {
@@ -73,6 +74,7 @@ export function UserMessageNavigator({
   const [stride, setStride] = useState(52)
   const [activeId, setActiveId] = useState('')
   const panelRef = useRef<HTMLDivElement | null>(null)
+  const surfaceRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
   const panelId = useId()
   const closeTimerRef = useRef<number | null>(null)
@@ -292,15 +294,19 @@ export function UserMessageNavigator({
 
       {navigating && !open ? <span className={styles.locating} aria-hidden="true">{tr('正在定位消息…')}</span> : null}
 
-      {open ? (
-        <div
-          id={panelId}
-          className={`user-message-panel ${styles.panel}`}
-          role="dialog"
-          aria-label={tr('用户消息历史')}
-          onPointerEnter={handlePointerEnter}
-          onPointerLeave={handlePointerLeave}
-        >
+      <div
+        ref={surfaceRef}
+        inert={!open}
+        aria-hidden={!open}
+        id={panelId}
+        className={`user-message-panel ${styles.panel}`}
+        role="dialog"
+        aria-label={tr('用户消息历史')}
+        onPointerEnter={handlePointerEnter}
+        onPointerLeave={handlePointerLeave}
+      >
+        <SlideContent open={open} panel={surfaceRef}>
+          {open && <>
           <div className={styles.searchRow}>
             <input
               className={`user-message-search ${styles.search}`}
@@ -356,8 +362,9 @@ export function UserMessageNavigator({
               </ul>
             )}
           </div>
-        </div>
-      ) : null}
+          </>}
+        </SlideContent>
+      </div>
 
       <span className={`user-message-progress-status ${styles.status}`} role="status" aria-live="polite">
         {navigating ? tr('正在定位消息。') : ''}{tr('当前第 {round} 轮，共 {total} 轮', { round: Math.max(1, activeRound), total: Math.max(1, totalRounds) })}

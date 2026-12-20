@@ -1,3 +1,4 @@
+import { SideDrawer } from './SideDrawer'
 import { revealTheme } from '../utils/revealTheme'
 import { CommandPalette } from './CommandPalette'
 import { densities, sessionShortcuts, useLayoutPreferences } from '../hooks/useLayoutPreferences'
@@ -357,7 +358,7 @@ export function AppShell() {
         setHistoryDrawerOpen(false)
         setFontSizeMenuOpen(false)
         setModelMenuOpen(false)
-        ui.setDrawerOpen(false)
+        if (ui.drawerOpen) ui.setDrawerOpen(false)
       }
     }
     document.addEventListener('keydown', handler)
@@ -1005,7 +1006,8 @@ export function AppShell() {
         </main></WorkspaceLayout>
       </div>
 
-      <aside className={`drawer ${ui.drawerOpen ? 'show' : ''}`} inert={!ui.drawerOpen} role="dialog" aria-label={tr("上下文窗口")} aria-modal="true" aria-hidden={!ui.drawerOpen}>
+      <SideDrawer open={ui.drawerOpen} label={tr('上下文窗口')} backdropLabel={tr('关闭运行状态')}
+        onBackdrop={() => ui.setDrawerOpen(false)}>
         <div className="drawer-head"><div className="context-drawer-heading"><strong>{tr("上下文窗口")}</strong><span>{sessionId ? sessionLabel(sessionId) : tr('新会话 · 系统提示词已就绪')}</span></div><button className="icon-btn" onClick={() => ui.setDrawerOpen(false)} aria-label={tr("关闭")}><X size={17} /></button></div>
         <div className="drawer-body context-drawer-body">
           <section className="context-injection-panel" aria-label={tr('系统提示词数据注入策略')}>
@@ -1084,8 +1086,7 @@ export function AppShell() {
             </div>
           </section>
         </div>
-      </aside>
-      {ui.drawerOpen && <button className="drawer-backdrop" aria-label={tr('关闭运行状态')} onClick={() => ui.setDrawerOpen(false)} />}
+      </SideDrawer>
 
       <HistorySearchDrawer
         user={user}

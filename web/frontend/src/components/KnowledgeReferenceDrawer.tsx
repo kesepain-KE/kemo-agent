@@ -1,3 +1,4 @@
+import { SideDrawer } from './SideDrawer'
 import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from 'react'
 import { createPortal } from 'react-dom'
@@ -514,7 +515,8 @@ export function KnowledgeReferenceDrawer({
   }
 
   return createPortal(<>
-    <aside className={`drawer ${styles.drawer} ${open ? 'show' : ''}`} inert={!open} role="dialog" aria-modal="true" aria-label={tr('知识库引用')} aria-hidden={!open}>
+    <SideDrawer open={open} className={styles.drawer} label={tr('知识库引用')} backdropLabel={tr('关闭知识库引用')}
+      onBackdrop={onClose} onEscape={context || dialog || preview ? undefined : onClose}>
       <div className="drawer-head">
         <div className={styles.headerLead}>
           <span className={styles.headerIcon}><BookOpen size={18} /></span>
@@ -559,8 +561,7 @@ export function KnowledgeReferenceDrawer({
           </div>}
         </nav>
       </div>
-    </aside>
-    {open && <button type="button" className="drawer-backdrop" aria-label={tr('关闭知识库引用')} onClick={onClose} />}
+    </SideDrawer>
     {renderContextMenu()}
     <GlobalConfirmDialog
       open={Boolean(dialog)}

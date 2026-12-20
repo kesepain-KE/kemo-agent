@@ -278,7 +278,6 @@
 .drawer-backdrop {
   -webkit-backdrop-filter: blur(2px);
   backdrop-filter: blur(2px);
-  animation: kemo-polish-fade 180ms var(--ease) both;
 }
 .app-shell[data-background="on"] .drawer[role="dialog"] {
   background: var(--bg-raised);
@@ -371,10 +370,10 @@
   .composer-slash-menu,
   .conversation-menu,
   .reasoning-effort-popover,
-  .reference-top-menu,
-  .drawer-backdrop {
+  .reference-top-menu {
     animation: none !important;
   }
+  .drawer[role="dialog"], .drawer-backdrop { transition: none !important; }
   .welcome-mark:hover,
   .recent-task:hover,
   .task-plan-record:hover,

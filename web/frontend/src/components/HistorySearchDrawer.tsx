@@ -1,3 +1,4 @@
+import { SideDrawer } from './SideDrawer'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -408,7 +409,9 @@ export function HistorySearchDrawer({
   }
 
   return <>
-    <aside ref={drawerRef} className={`drawer ${styles.drawer} ${open ? 'show' : ''}`} inert={!open} role="dialog" aria-modal="true" aria-label={t("历史对话")} aria-hidden={!open}>
+    <SideDrawer open={open} drawerRef={drawerRef} backdropRef={backdropRef} className={styles.drawer}
+      label={t('历史对话')} backdropLabel={t('关闭历史对话')}
+      onBackdrop={() => { if (tagPicker) closeTagPicker(); else if (calendarOpen) setCalendarOpen(false); else closeDrawer() }}>
       {open && <>
       <div className="drawer-head">
         <div className="context-drawer-heading">
@@ -616,9 +619,7 @@ export function HistorySearchDrawer({
         </div>
       </div>
       </>}
-    </aside>
-    {open && <button ref={backdropRef} className="drawer-backdrop" aria-label={t('关闭历史对话')}
-      onClick={() => { if (tagPicker) closeTagPicker(); else if (calendarOpen) setCalendarOpen(false); else closeDrawer() }} />}
+    </SideDrawer>
     {tagPicker && onTagChange && <HistoryTagPicker key={JSON.stringify([user, tagPicker.archive])}
       user={user} target={tagPicker} selectedTag={tag} backdrop={backdropRef.current}
       onClose={closeTagPicker}
