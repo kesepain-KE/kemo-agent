@@ -1,5 +1,5 @@
 Component: starlette
-Version: 1.10.0
+Version: 1.11.2
 License: BSD-3-Clause
 Source: https://github.com/Kludex/starlette
 

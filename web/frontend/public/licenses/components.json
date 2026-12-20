@@ -6625,7 +6625,7 @@
     },
     {
       "name": "python-multipart",
-      "version": "0.0.36",
+      "version": "0.0.37",
       "license": "Apache-2.0",
       "license_expression_raw": "Apache-2.0",
       "license_choice": null,
@@ -6641,7 +6641,7 @@
       "review_reason": null,
       "id": "python-python-multipart",
       "license_text_file": "texts/python-python-multipart.txt",
-      "license_text_sha256": "sha256:57fa7387760c23c0958d7d0dc5e5c5dbd432b365dedf7f9807c4c167ef7fbdcd",
+      "license_text_sha256": "sha256:199b935db9fb4360a7ce724ac604f49521c39a07a1359582bce589773e6014c2",
       "notice_text_file": null,
       "notice_text_sha256": null
     },
@@ -6759,7 +6759,7 @@
     },
     {
       "name": "starlette",
-      "version": "1.10.0",
+      "version": "1.11.2",
       "license": "BSD-3-Clause",
       "license_expression_raw": "BSD-3-Clause",
       "license_choice": null,
@@ -6775,7 +6775,7 @@
       "review_reason": null,
       "id": "python-starlette",
       "license_text_file": "texts/python-starlette.txt",
-      "license_text_sha256": "sha256:5ad468faa3cf7c0991692a3b725299037699c76e14e4e3d11c6dc8dce073fdbe",
+      "license_text_sha256": "sha256:26e66bb6a191522880d3b6a2b24f2fda7e5c939af6a7593f317deb47370223bb",
       "notice_text_file": null,
       "notice_text_sha256": null
     },

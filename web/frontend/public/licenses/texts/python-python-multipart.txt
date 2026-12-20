@@ -1,5 +1,5 @@
 Component: python-multipart
-Version: 0.0.36
+Version: 0.0.37
 License: Apache-2.0
 Source: https://github.com/Kludex/python-multipart
 
