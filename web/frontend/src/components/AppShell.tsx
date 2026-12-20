@@ -847,7 +847,7 @@ export function AppShell() {
           </button>
           <button className="icon-btn mobile-only" onClick={() => setMobileSidebarOpen(false)} aria-label={tr("关闭侧栏")}><X size={18} /></button>
         </div>
-        <div className="sidebar-scroll">
+        <div className="sidebar-body">
           {navGroups.map(group => {
             const entries = group.items.filter(item => !isMember || memberPages.has(item.path))
             if (!entries.length) return null
@@ -857,20 +857,18 @@ export function AppShell() {
                 count={path === '/tasks' ? overview?.counts.active_tasks : undefined} />)}
             </div>
           })}
-          {location.pathname === '/chat' && !rail && <>
-            {!!pinned.length && <div className="sidebar-group">
-              <button className="nav-heading" aria-expanded={!layout.pinnedCollapsed} onClick={() => changeLayout({ pinnedCollapsed: !layout.pinnedCollapsed })}>
-                {tr('已置顶')} · {pinned.length}<span aria-hidden="true">⌄</span></button>
-              {!layout.pinnedCollapsed && renderSessions(pinned)}
-            </div>}
-            <div className="sidebar-group sidebar-recent-group">
-              <div className="section-label">{tr("最近对话")}</div>
-              <div className="sidebar-session">
-                <div className="sidebar-session-list">{renderSessions(recent)}</div>
-                <button className="btn btn-ghost btn-sm" onClick={openHistoryDrawer}><ReferenceIcon name="history" small />{tr("浏览全部历史")}</button>
-              </div>
+          {location.pathname === '/chat' && !rail && <section className="sidebar-recent-group" aria-label={tr('最近对话')}>
+            <div className="section-label">{tr('最近对话')}</div>
+            <div className="sidebar-session-list">
+              {!!pinned.length && <>
+                <button className="nav-heading" aria-expanded={!layout.pinnedCollapsed} onClick={() => changeLayout({ pinnedCollapsed: !layout.pinnedCollapsed })}>
+                  {tr('已置顶')} · {pinned.length}<span aria-hidden="true">⌄</span></button>
+                {!layout.pinnedCollapsed && renderSessions(pinned)}
+              </>}
+              {renderSessions(recent)}
+              <button className="btn btn-ghost btn-sm" onClick={openHistoryDrawer}><ReferenceIcon name="history" small />{tr("浏览全部历史")}</button>
             </div>
-          </>}
+          </section>}
         </div>
         <div className="sidebar-foot">
           <UserProfileCard username={user || tr('未选择用户')} userPath={authStatus?.actor ? [authStatus.actor, tr(isMember ? '会员' : '主人')].join(' · ') : user ? `users/${user}` : 'users/—'}

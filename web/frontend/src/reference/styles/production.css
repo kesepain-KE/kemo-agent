@@ -664,8 +664,6 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
   .welcome { padding-block: 28px 20px; }
   .welcome-inner { gap: 20px; }
   .welcome-hero .welcome-mark { width: 56px; height: 56px; }
-  .app-shell .sidebar-scroll { --sidebar-gap: 10px; }
-  .app-shell[data-density="comfortable"] .sidebar-scroll { --nav-h: 32px; }
 }
 .reference-composer-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .compression-status {
@@ -1716,15 +1714,39 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .runtime-message-part + .runtime-message-part { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
 .runtime-message-body .runtime-muted { margin: 8px 0 0; font-size: var(--t-xs); }
 
-.sidebar-scroll {
-  min-height: 0;
-  overscroll-behavior: contain;
-  gap: var(--sidebar-gap, var(--s-3));
-  margin-block: var(--s-1);
+/* 矮窗口先压缩行距，再分栏，不能让导航挤掉整个会话区。 */
+@media (max-height: 820px) {
+  .sidebar-body { --sidebar-gap: 10px; }
+  .app-shell:where([data-density="comfortable"]) .sidebar-body { --nav-h: 32px; }
 }
-.sidebar-scroll .sidebar-group { flex: none; }
-.sidebar-scroll .nav-item { min-height: var(--nav-h); padding-block: var(--s-1); }
-.sidebar-recent-group .sidebar-session > .btn { margin-top: var(--s-1); }
+@media (max-height: 740px) {
+  .app-shell .sidebar-body { --nav-h: 28px; --sidebar-gap: 8px; }
+  .sidebar-body .nav-item { padding-block: 2px; }
+}
+@media (max-height: 650px) {
+  .sidebar-rail { --rail-item: 26px; }
+  .app-shell:not(.sidebar-rail) .sidebar-group {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sidebar-body .nav-item { padding-inline: 5px; gap: 5px; }
+}
+@media (max-height: 550px) {
+  .sidebar-rail { --rail-item: 24px; }
+  .sidebar-rail .sidebar-group {
+    display: grid;
+    grid-template-columns: repeat(2, var(--rail-item));
+    justify-content: center;
+  }
+}
+@media (max-height: 460px) {
+  .sidebar-brand { height: 40px; }
+  .sidebar-foot { padding-block: 2px; }
+  .app-shell:not(.sidebar-rail) .sidebar-group { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .sidebar-body .nav-label { display: none; }
+  .sidebar-body .nav-item { justify-content: center; }
+  .sidebar-body .nav-count { position: absolute; right: 0; top: 0; padding-inline: 2px; }
+}
 
 @media (min-width: 781px) and (max-height: 760px) {
   .sidebar-recent-group .sidebar-session-list {

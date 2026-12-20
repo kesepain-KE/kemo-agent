@@ -81,14 +81,14 @@
   background: var(--bg-inset);
 }
 
-.sidebar-scroll {
+.sidebar-body {
   flex: 1;
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding: var(--s-1) var(--s-2) var(--s-3);
+  min-height: 0;
+  overflow: clip;
+  padding: var(--s-2);
   display: flex;
   flex-direction: column;
-  gap: var(--s-4);
+  gap: var(--sidebar-gap, var(--s-3));
 }
 .nav-heading {
   display: flex;
@@ -107,7 +107,7 @@ button.nav-heading:hover { background: var(--bg-hover); color: var(--text-primar
 .sidebar-rail { grid-template-columns: var(--rail-w) minmax(0, 1fr); }
 .sidebar-rail .sidebar-brand { justify-content: center; padding: 0; }
 .sidebar-rail .sidebar-brand .icon-btn { width: 36px; height: 36px; }
-.sidebar-rail .sidebar-scroll { padding-inline: 0; scrollbar-gutter: stable both-edges; }
+.sidebar-rail .sidebar-body { padding-inline: 0; }
 .sidebar-rail .sidebar-group { align-items: center; }
 .sidebar-group[role="group"] + .sidebar-group[role="group"] {
   position: relative;
@@ -122,16 +122,16 @@ button.nav-heading:hover { background: var(--bg-hover); color: var(--text-primar
 .sidebar-rail .sidebar-group[role="group"] + .sidebar-group[role="group"]::before { inset-inline: 0; }
 .sidebar-rail .nav-label { display: none; }
 .sidebar-rail .nav-count { position: absolute; right: 0; top: 0; padding-inline: 3px; }
-.sidebar-rail .sidebar-scroll .nav-item {
-  width: max(32px, var(--nav-h));
+.sidebar-rail .sidebar-body .nav-item {
+  width: var(--rail-item, max(32px, var(--nav-h)));
+  min-height: 0;
   aspect-ratio: 1;
   border-radius: 50%;
   justify-content: center;
   padding: 0;
 }
 .sidebar-rail .sidebar-foot { padding-inline: 6px; }
-.sidebar-group { display: flex; flex-direction: column; gap: 1px; }
-.sidebar-session-list { display: flex; min-height: 0; flex-direction: column; gap: 1px; }
+.sidebar-group { display: flex; flex: none; flex-direction: column; gap: 1px; }
 
 .nav-item {
   position: relative;
@@ -139,7 +139,8 @@ button.nav-heading:hover { background: var(--bg-hover); color: var(--text-primar
   align-items: center;
   gap: 9px;
   width: 100%;
-  padding: 6px 9px;
+  min-height: var(--nav-h);
+  padding: var(--s-1) 9px;
   border-radius: var(--r-full);
   font-size: var(--t-sm);
   font-weight: 495;
@@ -203,12 +204,25 @@ button.nav-heading:hover { background: var(--bg-hover); color: var(--text-primar
   display: flex; align-items: center; gap: 4px;
 }
 
-/* 侧栏内会话列表 */
-.sidebar-session {
+/* 标题和导航固定，只有下方的置顶与最近对话共享滚动区。 */
+.sidebar-recent-group {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.sidebar-session-list {
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 1px;
+  overflow: hidden auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
 }
+.sidebar-session-list > * { flex: none; }
+.sidebar-session-list > .btn { margin-top: var(--s-1); }
+.sidebar-session-list :focus-visible { outline-offset: -2px; }
 .session-item {
   display: flex;
   align-items: center;
