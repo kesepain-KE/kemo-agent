@@ -491,15 +491,6 @@
 }
 .bar-fill.is-alt { background: linear-gradient(to top, var(--info), color-mix(in srgb, var(--info) 62%, #fff)); }
 
-.chart-svg { width: 100%; height: auto; overflow: visible; display: block; }
-.chart-grid-line { stroke: var(--border-subtle); stroke-width: 1; }
-.chart-axis-text { font-size: 9.5px; fill: var(--text-faint); font-family: var(--font-sans); }
-.chart-line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
-.chart-area { fill: url(#kemoArea); opacity: 0.55; }
-.chart-dot { fill: var(--bg-surface); stroke: var(--accent); stroke-width: 2; }
-.chart-line.alt { stroke: var(--info); }
-.chart-dot.alt { stroke: var(--info); }
-
 .donut-wrap { display: flex; align-items: center; gap: var(--s-5); flex-wrap: wrap; }
 .donut { width: 132px; height: 132px; flex: none; }
 .donut-center { font-size: var(--t-lg); font-weight: var(--wght-heading); fill: var(--text-primary); }

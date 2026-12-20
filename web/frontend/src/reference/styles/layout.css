@@ -104,7 +104,17 @@ button.nav-heading:hover { background: var(--bg-hover); color: var(--text-primar
 .sidebar-rail .sidebar-brand .icon-btn { width: 36px; height: 36px; }
 .sidebar-rail .sidebar-scroll { padding-inline: 0; scrollbar-gutter: stable both-edges; }
 .sidebar-rail .sidebar-group { align-items: center; }
-.sidebar-rail .sidebar-group + .sidebar-group { padding-top: var(--s-2); border-top: 1px solid var(--border); }
+.sidebar-group[role="group"] + .sidebar-group[role="group"] {
+  position: relative;
+}
+.sidebar-group[role="group"] + .sidebar-group[role="group"]::before {
+  content: "";
+  position: absolute;
+  inset-inline: var(--s-3);
+  top: calc(var(--sidebar-gap, var(--s-3)) / -2);
+  border-top: 1px solid var(--border-subtle);
+}
+.sidebar-rail .sidebar-group[role="group"] + .sidebar-group[role="group"]::before { inset-inline: 0; }
 .sidebar-rail .nav-label { display: none; }
 .sidebar-rail .nav-count { position: absolute; right: 0; top: 0; padding-inline: 3px; }
 .sidebar-rail .sidebar-scroll .nav-item {
@@ -134,7 +144,7 @@ button.nav-heading:hover { background: var(--bg-hover); color: var(--text-primar
 }
 .nav-item:hover { background: var(--bg-hover); color: var(--text-primary); }
 .nav-item.is-active {
-  background: var(--bg-active);
+  background: var(--sidebar-active);
   color: var(--text-primary);
   font-weight: 560;
 }
@@ -199,7 +209,7 @@ button.nav-heading:hover { background: var(--bg-hover); color: var(--text-primar
   transition: background var(--dur-fast) var(--ease);
 }
 .session-item:hover { background: var(--bg-hover); }
-.session-item.is-active { background: var(--bg-active); }
+.session-item.is-active { background: var(--sidebar-active); }
 .session-item .si-title {
   flex: 1;
   min-width: 0;
@@ -328,6 +338,10 @@ button.nav-heading:hover { background: var(--bg-hover); color: var(--text-primar
   background: var(--bg-inset); color: var(--text-secondary);
 }
 .diagnosis-summary[data-tone="success"] { color: var(--success); background: var(--success-soft); }
+@media (prefers-reduced-motion: no-preference) {
+  .diagnosis-summary[data-tone="success"] { animation: diagnosis-fade .5s ease 3s forwards; }
+}
+@keyframes diagnosis-fade { to { opacity: 0; } }
 .diagnosis-summary[data-tone="warning"] { color: var(--warning); background: var(--warning-soft); }
 .diagnosis-summary time { margin-inline-start: auto; font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
 .context-progress { width: 100%; height: 6px; accent-color: var(--info); }

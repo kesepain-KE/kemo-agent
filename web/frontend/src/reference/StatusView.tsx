@@ -1,13 +1,13 @@
 import { useVisibleSelection } from '../hooks/useVisibleSelection'
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { t as tr, useLanguage } from '../i18n'
 import * as api from '../api/client'
 import type { RuntimeStatusResponse } from '../types/api'
 import { RuntimeCongestion } from '../components/RuntimeCongestion'
-import { DocumentMarkdown } from '../components/DocumentMarkdown'
+import { RuntimePrompt } from './RuntimePrompt'
+import { RuntimeTokens } from './RuntimeTokens'
 import { fmtNum } from './shared.js'
 import { ReferenceIcon } from '../components/KemoIcon'
 import { RUNTIME_TABS, renderStatusPanel } from './status.js'
@@ -72,19 +72,23 @@ export function StatusView({ user, sessionId, initialTab }: { user: string; sess
   const navigate = useNavigate()
   const panel = useRef<HTMLDivElement>(null)
   const tabs = useVisibleSelection<HTMLDivElement>(tab + ':' + language)
-  const markdown = useMemo(() => document.createElement('div'), [])
+  const sequence = useRef(0)
+  const [refreshed, setRefreshed] = useState(0)
+  useLayoutEffect(() => {
+    setRefreshed(0)
+    return () => { sequence.current++ }
+  }, [user, sessionId, tab])
   const viewState = useRef({})
-  const logs = useRef<(() => Promise<void>) | undefined>(undefined)
+  const logs = useRef<(() => Promise<boolean>) | undefined>(undefined)
   useLayoutEffect(() => {
     const host = panel.current
-    if (!host || (!runtime && tab !== 'logs')) return
+    if (!host || tab === 'prompt' || tab === 'tokens' || (!runtime && tab !== 'logs')) return
     const ctx = {
       user, active: true, viewState: viewState.current, refreshLogs: undefined,
       navigate: (path: string, extra: Record<string, string> = {}) => {
         const query = new URLSearchParams({ user, ...(sessionId ? { session: sessionId } : {}), ...extra })
         navigate(path + '?' + query)
       },
-      mountMarkdown: () => markdown,
     }
     const detail = renderStatusPanel(ctx, view)
     host.append(detail.element)
@@ -95,10 +99,18 @@ export function StatusView({ user, sessionId, initialTab }: { user: string; sess
       detail.dispose()
       detail.element.remove()
     }
-  }, [tab, runtime, user, sessionId, language, navigate, markdown, view.capability, view.capabilityPending, view.capabilityError, tab === 'api' ? context?.max_tokens : undefined])
-  const refresh = () => Promise.all([
-    client.refetchQueries({ queryKey: ['runtime-status', user, sessionId], type: 'active' }), logs.current?.(),
-  ])
+  }, [tab, runtime, user, sessionId, language, navigate, view.capability, view.capabilityPending, view.capabilityError, tab === 'api' ? context?.max_tokens : undefined])
+  const refresh = async () => {
+    const id = ++sequence.current
+    setRefreshed(0)
+    const [read, log] = await Promise.allSettled([
+      client.refetchQueries({ queryKey: ['runtime-status', user, sessionId], type: 'active' }, { throwOnError: true }),
+      logs.current?.(),
+    ])
+    if (sequence.current === id && read.status === 'fulfilled' && log.status === 'fulfilled' && log.value !== false) {
+      setRefreshed(id)
+    }
+  }
   const failedMaintenance = view.maintenance?.tasks?.filter(task => task.last_state === 'failed' || task.status === 'failed').length
   const issues = [
     view.apiError && { key: 'api', text: tr('读取失败') + ' · ' + tr('API 配置') },
@@ -112,6 +124,13 @@ export function StatusView({ user, sessionId, initialTab }: { user: string; sess
   ].filter((item): item is { key: string; text: string } => !!item)
   const incomplete = !provider || count == null || (tab !== 'logs' && !runtime)
   const checking = view.apiPending || view.maintenancePending || view.detailPending || view.capabilityPending
+  const showProblems = issues.length > 0 || incomplete || Boolean(checking)
+  useEffect(() => {
+    if (!refreshed) return
+    if (showProblems) { setRefreshed(0); return }
+    const timer = window.setTimeout(() => setRefreshed(0), 3500)
+    return () => window.clearTimeout(timer)
+  }, [refreshed, showProblems])
   const cards = [
     { key: 'api', label: 'API 配置', icon: 'cpu', value: provider?.model,
       foot: view.apiError ? tr('读取失败') : provider && provider.type + ' · ' + tr(provider.configured ? '已配置' : '待配置') },
@@ -126,12 +145,13 @@ export function StatusView({ user, sessionId, initialTab }: { user: string; sess
     <div className="page-head"><div><h1 className="page-title">{tr('运行诊断')}</h1>
       <div className="page-desc">{tr('查看上下文、模型与组件配置、任务调度、存储占用和运行日志。')}</div></div>
       <button className="btn btn-outline" onClick={() => void refresh()}><ReferenceIcon name="refresh" small />{tr('刷新')}</button></div>
-    <div className="diagnosis-summary" data-tone={issues.length ? 'warning' : incomplete ? 'neutral' : 'success'}>
+    {(showProblems || refreshed > 0) && <div className="diagnosis-summary" key={showProblems ? 'issues' : refreshed}
+      data-tone={issues.length ? 'warning' : showProblems ? 'neutral' : 'success'}>
       <strong role="status">{tr(issues.length ? '部分异常' : checking ? '正在读取真实数据…' : incomplete ? '检查未完成' : '已检查的项目未见异常')}</strong>
       {issues.map(item => <button className="btn btn-outline btn-sm" key={item.key + item.text}
         onClick={() => select(item.key)}>{item.text}</button>)}
       {!!view.updatedAt && <time dateTime={new Date(view.updatedAt).toISOString()}>{new Date(view.updatedAt).toLocaleTimeString(language)}</time>}
-    </div>
+    </div>}
     {count != null && count > 0 && <div role="status" className="banner banner-warning" aria-label={tr('系统维护任务待确认')}>
       {tr('有 {count} 个系统维护任务因中断暂停，等待确认后恢复。', { count })} {tr('请先核对已执行操作，再显式恢复任务。')}</div>}
     {maintenanceError ? <div role="alert" className="banner banner-warning">{tr('系统维护任务状态读取失败')}: {maintenanceError}</div>
@@ -150,7 +170,8 @@ export function StatusView({ user, sessionId, initialTab }: { user: string; sess
     {detailError
       ? <div role="alert" className="banner banner-warning">{runtime ? tr('刷新失败，当前显示上次成功读取的数据。') : detailError}</div>
       : !runtime && tab !== 'logs' && <div className="runtime-muted" role="status">{tr(view.detailPending ? '正在读取真实数据…' : '服务端未返回此分区')}</div>}
-    <div ref={panel} />
-    {tab === 'prompt' && runtime && createPortal(<DocumentMarkdown content={runtime.prompt.content || tr('（本次提示词为空）')} />, markdown)}
+    {tab === 'prompt' ? runtime && <RuntimePrompt key={user + ':' + sessionId} prompt={runtime.prompt} />
+      : tab === 'tokens' ? runtime && <RuntimeTokens tokens={runtime.tokens} />
+      : <div ref={panel} />}
   </div></div></div>
 }

@@ -56,40 +56,6 @@ export async function refreshPage() {
   try { await ctx.refresh(); }
   catch(error) { if(ctx.active) toast(error.message || tr('刷新失败'),{kind:'error'}); }
 }
-export function buildTokenChart(trend) {
-  const values = (trend || []).map(v => Math.max(0, Number(v) || 0));
-  if (!values.length) return emptyState({title:'暂无小时趋势'});
-  const ns='http://www.w3.org/2000/svg';
-  const svg=document.createElementNS(ns,'svg');
-  svg.setAttribute('viewBox','0 0 960 260'); svg.setAttribute('class','chart-svg runtime-token-chart');
-  svg.setAttribute('role','img'); svg.setAttribute('aria-label','今日按小时 Token 总量趋势，完整数据见下方表格');
-  const max=Math.max(...values,1);
-  const x=i=>82+i/Math.max(values.length-1,1)*850;
-  const y=v=>38+(1-v/max)*168;
-  const label=(text,px,py,anchor='middle')=>{
-    const node=document.createElementNS(ns,'text');
-    node.setAttribute('x',String(px));node.setAttribute('y',String(py));
-    node.setAttribute('text-anchor',anchor);node.setAttribute('class','runtime-chart-label');
-    node.textContent=text;svg.appendChild(node);
-  };
-  label(`最高 ${fmtThousands(Math.max(...values))} · 最低 ${fmtThousands(Math.min(...values))} Tokens`,82,18,'start');
-  for(let i=0;i<=4;i++){
-    const line=document.createElementNS(ns,'line');
-    line.setAttribute('x1','82');line.setAttribute('x2','932');
-    line.setAttribute('y1',String(y(max*i/4)));line.setAttribute('y2',String(y(max*i/4)));
-    line.setAttribute('class','chart-grid-line');svg.appendChild(line);
-    label(fmtThousands(Math.round(max*i/4)),72,y(max*i/4)+4,'end');
-  }
-  const poly=document.createElementNS(ns,'polyline');
-  poly.setAttribute('points',values.map((v,i)=>`${x(i)},${y(v)}`).join(' '));
-  poly.setAttribute('class','chart-line');svg.appendChild(poly);
-  values.forEach((v,i)=>{
-    const dot=document.createElementNS(ns,'circle');dot.setAttribute('cx',String(x(i)));dot.setAttribute('cy',String(y(v)));dot.setAttribute('r','3');dot.setAttribute('class','chart-dot');
-    const title=document.createElementNS(ns,'title');title.textContent=`${String(i).padStart(2,'0')}:00 · ${fmtThousands(v)} tokens`;dot.appendChild(title);svg.appendChild(dot);
-    label(String(i).padStart(2,'0'),x(i),229);
-  });
-  return svg;
-}
 export function chooseFile(accept, maxMiB, onFile) {
   const ctx=Current;
   const input = document.createElement('input'); input.type='file'; input.accept=accept;

@@ -74,6 +74,12 @@ export interface RuntimeStatusResponse {
     request_count: number
     estimated: boolean
     trend: number[]
+    hourly?: Array<{
+      sent_tokens: number
+      received_tokens: number
+      cached_tokens: number
+      request_count: number
+    }>
   }
   prompt: {
     content: string

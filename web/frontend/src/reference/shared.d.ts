@@ -1,5 +1,6 @@
 /** Minimal DOM factory contract for consumers testing user-content preservation. */
 export function h(spec: string, props?: unknown, ...children: unknown[]): HTMLElement
+export function fmtThousands(value: number): string
 export function fmtNum(value: number): string
 export function statusText(state: string): string
 export function setContext(ctx: object): void

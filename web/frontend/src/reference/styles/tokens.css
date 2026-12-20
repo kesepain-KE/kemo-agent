@@ -11,7 +11,8 @@
   --bg-surface: #ffffff;
   --bg-raised: #ffffff;
   --bg-sunken: #eef1f4;
-  --bg-sidebar: #f3f5f7;
+  --bg-sidebar: #fafbfc;
+  --sidebar-active: #edeff2;
   --bg-inset: #f7f7f7;
   --bg-hover: rgba(0, 0, 0, 0.045);
   --bg-active: rgba(0, 0, 0, 0.075);
@@ -173,6 +174,7 @@
   --bg-raised: #262523;
   --bg-sunken: #141312;
   --bg-sidebar: var(--bg-sunken);
+  --sidebar-active: var(--bg-active);
   --bg-inset: #2b2927;
   --bg-hover: rgba(250, 249, 247, 0.055);
   --bg-active: rgba(250, 249, 247, 0.09);

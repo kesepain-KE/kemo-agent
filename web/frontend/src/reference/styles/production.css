@@ -664,7 +664,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
   .welcome { padding-block: 28px 20px; }
   .welcome-inner { gap: 20px; }
   .welcome-hero .welcome-mark { width: 56px; height: 56px; }
-  .app-shell .sidebar-scroll { gap: 6px; }
+  .app-shell .sidebar-scroll { --sidebar-gap: 10px; }
   .app-shell[data-density="comfortable"] .sidebar-scroll { --nav-h: 32px; }
 }
 .reference-composer-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
@@ -1682,17 +1682,6 @@ input[type="checkbox"] { accent-color: var(--accent); }
   .reference-page-host .split-narrow[style] { grid-template-columns: 1fr !important; }
   .memory-layout, .memory-layout.is-important { grid-template-columns: 1fr; }
 }
-.runtime-prompt-panel { overflow: hidden; }
-.runtime-prompt-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; color: var(--text-tertiary); font-size: var(--t-xs); }
-.runtime-prompt-layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(350px, 1fr); }
-.runtime-prompt-content.doc-content { min-width: 0; max-height: 640px; overflow: auto; padding: 24px; border-radius: 0; border: 0; }
-.runtime-prompt-components { min-width: 0; max-height: 640px; overflow: auto; padding: 12px 16px; border-left: 1px solid var(--border-subtle); }
-.runtime-prompt-components .table { width: 100%; }
-.runtime-prompt-components td:first-child { white-space: normal; overflow-wrap: anywhere; }
-.runtime-prompt-components small { display: block; margin-top: 5px; font-size: var(--t-2xs); color: var(--text-faint); }
-.runtime-prompt-components th { position: sticky; top: 0; background: var(--bg-surface); z-index: 1; }
-.runtime-token-chart { width: 100%; height: auto; max-height: 330px; }
-.runtime-chart-label { fill: var(--text-tertiary); font-family: var(--font-mono); font-size: 12px; }
 .runtime-api-models { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 24px; }
 .runtime-api-group { padding: 16px; border: 1px solid var(--border-subtle); border-radius: var(--r-md); }
 .runtime-api-group .doc-label { margin-bottom: 10px; }
@@ -1731,7 +1720,7 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .sidebar-scroll {
   min-height: 0;
   overscroll-behavior: contain;
-  gap: var(--s-3);
+  gap: var(--sidebar-gap, var(--s-3));
   margin-block: var(--s-1);
 }
 .sidebar-scroll .sidebar-group { flex: none; }

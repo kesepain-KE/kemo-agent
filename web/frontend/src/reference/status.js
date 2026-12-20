@@ -1,5 +1,5 @@
 import { t as tr } from '../i18n'
-import { icon, h, fmtRelative, fill, fmtThousands, copyText, buildTokenChart, statusBadge, Api, emptyState, clamp, fmtDateTime, fmtDuration, makePager, fmtBytes } from './shared.js'
+import { icon, h, fmtRelative, fill, fmtThousands, copyText, statusBadge, Api, emptyState, clamp, fmtDateTime, fmtDuration, makePager, fmtBytes } from './shared.js'
 /* ============================================================================
    运行诊断 · 分区详情与日志
    ========================================================================= */
@@ -20,103 +20,10 @@ const runtimeBadge = state => statusBadge(state, {
 
 export function renderStatusPanel(ctx, view) {
   let closeLogs;
-  const panels = { prompt: drawPromptTab, tokens: drawTokensTab, api: drawApiTab, external: drawExternalTab,
+  const panels = { api: drawApiTab, external: drawExternalTab,
     maintenance: drawMaintenanceTab, storage: drawStorageTab };
   const element = view.tab === 'logs' ? drawLogsTab() : panels[view.tab](view.runtime, view);
   return { element, dispose: () => closeLogs?.() };
-
-  /* ---- 系统提示词 ---- */
-  function drawPromptTab(R) {
-    const names = {
-      user_soul: '用户人格', global_soul: '全局人格', agents: '运行手册',
-      global_agents: '全局子智能体', user_agents: '用户子智能体', plugins: '工具插件',
-      skills: '技能指令', permanent_memory: tr('永久记忆'),
-      important_memory: tr('临时重要记忆'), task_plan: tr('任务计划'), expand_data: '拓展数据',
-      perception: '感知数据',
-      agents_manual: '运行手册', global_subagent_registry: '全局子智能体',
-      user_subagent_registry: '用户子智能体',
-      'temporary_memory:half_year': tr('半年记忆'), 'temporary_memory:one_month': '月记忆',
-      'temporary_memory:seven_days': '周记忆',
-    };
-    return h('div.card.runtime-prompt-panel',
-      h('div.card-head',
-        h('div.section-title', { style: { fontSize: 'var(--t-sm)' } },
-          h('span', { html: icon('fileCode', 'icon-sm') }), tr('系统提示词与拼接状态')),
-        h('div.runtime-prompt-summary',
-          h('span', `${fmtThousands(R.prompt.total_chars)} 字符`),
-          h('span', `约 ${fmtThousands(R.prompt.estimated_tokens)} Tokens`),
-          h('span.badge', tr('估算值')),
-        ),
-      ),
-      h('div.runtime-prompt-layout',
-        h('div.doc-content.runtime-prompt-content',
-          ctx.mountMarkdown(R.prompt.content || '（本次提示词为空）', { readOnly: true })),
-        h('div.runtime-prompt-components',
-          h('table.table',
-            h('thead', h('tr', h('th', tr('模块')), h('th', tr('状态')), h('th.num', 'Tokens（估算）'), h('th', tr('来源')))),
-            h('tbody', (R.prompt.components || []).map(c => h('tr',
-              h('td', h('div', names[c.name] || c.name),
-                h('small', `${c.injected_items}/${c.original_items} 项 · ${fmtThousands(c.chars)} 字符`)),
-              h('td', runtimeBadge(c.state)),
-              h('td.num', fmtThousands(c.tokens)),
-              h('td', h('button.icon-btn', {
-                title: (c.source_files || []).join('\n') || tr('无来源文件'),
-                'aria-label': `复制 ${names[c.name] || c.name} 来源文件`,
-                onclick: () => { void copyText((c.source_files || []).join('\n')); },
-              }, h('span', { html: icon('copy', 'icon-sm') }))),
-            ))),
-          ),
-          !R.prompt.components?.length ? emptyState({ title: tr('本次暂无拼接组件') }) : null,
-        ),
-      ),
-    );
-  }
-
-  /* ---- Token ---- */
-  function drawTokensTab(R) {
-    const wrap = h('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--s-5)' } });
-    const tk = R.tokens;
-
-    wrap.appendChild(h('div.card.card-pad',
-      h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 'var(--s-3)', marginBottom: 'var(--s-4)', flexWrap: 'wrap' } },
-        h('div', { style: { fontSize: 'var(--t-sm)', fontWeight: '600' } }, `自然日 ${tk.date}（${tk.timezone}）`),
-        tk.estimated ? h('span.badge.badge-warning', tr('含估算值')) : null,
-        h('div', { style: { flex: '1' } }),
-        h('span', { style: { fontSize: 'var(--t-2xs)', color: 'var(--text-faint)' } }, `共 ${tk.request_count} 次请求`),
-      ),
-      h('div.metric-grid',
-        h('div.metric', h('div.metric-label', tr('发送')), h('div.metric-value', fmtThousands(tk.sent_tokens))),
-        h('div.metric', h('div.metric-label', tr('接收')), h('div.metric-value', fmtThousands(tk.received_tokens))),
-        h('div.metric', h('div.metric-label', tr('合计')), h('div.metric-value', fmtThousands(tk.total_tokens))),
-        h('div.metric', h('div.metric-label', tr('缓存命中')), h('div.metric-value', `${Number(tk.cache_rate).toFixed(1)}%`)),
-        h('div.metric', h('div.metric-label', tr('缓存 Token')), h('div.metric-value', fmtThousands(tk.cached_tokens))),
-      ),
-    ));
-
-    wrap.appendChild(h('div.card.card-pad',
-      h('div.section-title', { style: { marginBottom: 'var(--s-3)' } },
-        h('span', { html: icon('activity', 'icon-sm') }), tr('24 小时趋势')),
-      (() => {
-        return buildTokenChart(tk.trend);
-      })(),
-      h('div', { style: { fontSize: 'var(--t-2xs)', color: 'var(--text-faint)', marginTop: 'var(--s-3)' } },
-        '时间粒度为小时，按上海自然日切分。'),
-    ));
-
-    wrap.appendChild(h('div.card', { style: { overflow: 'hidden' } },
-      h('div.card-head', h('div.section-title', { style: { fontSize: 'var(--t-sm)' } }, tr('按小时明细'))),
-      h('div.table-wrap', { style: { border: 'none', borderRadius: '0' } },
-        h('table.table',
-          h('thead', h('tr', h('th', tr('小时')), h('th.num', tr('Token 合计')))),
-          h('tbody', tk.trend.map((t, index) => h('tr',
-            h('td.mono', index + ':00'),
-            h('td.num', fmtThousands(t)),
-          ))),
-        ),
-      ),
-    ));
-    return wrap;
-  }
 
   /* ---- API 配置 ---- */
   function drawApiTab(R, { context, capability, capabilityPending, capabilityError }) {
@@ -373,6 +280,7 @@ export function renderStatusPanel(ctx, view) {
         if (ctx.active && !controller.signal.aborted) {
           logs = result;
           render();
+          return true;
         }
       } catch (error) {
         if (ctx.active && !controller.signal.aborted) {
@@ -382,6 +290,7 @@ export function renderStatusPanel(ctx, view) {
       } finally {
         if (request === controller) request = undefined;
       }
+      return false;
     }
 
     function select(nextCategory, nextPage) {

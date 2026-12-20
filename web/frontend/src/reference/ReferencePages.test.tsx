@@ -114,12 +114,71 @@ describe('样例替换后的生产路由', () => {
     expect(poolReads).toBe(readsAfterUnmount)
   })
 
+  it('手动刷新后才确认成功，切换页签解除确认', async () => {
+    const runtime = await getRuntimeStatus('kesepain', 's1')
+    runtime.system_cron.pending_confirmation_count = 0
+    server.use(http.get('/api/users/kesepain/runtime/status', () => HttpResponse.json(runtime)))
+    renderPage('/status?tab=tokens')
+    await screen.findByText('按小时明细')
+    expect(screen.queryByText('已检查的项目未见异常')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    expect(await screen.findByText('已检查的项目未见异常')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '用户 API 配置' }))
+    await screen.findByText('Base URL')
+    expect(screen.queryByText('已检查的项目未见异常')).toBeNull()
+  })
+
+  it('提示词按真实字符边界定位，正文中的同名标记和表情不影响跳转', async () => {
+    const runtime = await getRuntimeStatus('kesepain', 's1')
+    const contents = ['👋\n\n[perception]\n示例', '# 实际感知', '']
+    const components = [...runtime.prompt.components, { ...runtime.prompt.components[0], id: 'plugins', name: 'plugins', state: 'empty' }]
+    components.forEach((item, i) => { item.chars = Array.from(contents[i]).length })
+    runtime.prompt = { ...runtime.prompt, components, content: '[user_soul]\n' + contents[0] + '\n\n[perception]\n' + contents[1] }
+    server.use(http.get('/api/users/kesepain/runtime/status', () => HttpResponse.json(runtime)))
+    renderPage('/status?tab=prompt')
+    const modules = await screen.findByRole('group', { name: '模块' })
+    const target = screen.getByRole('heading', { name: '实际感知' }).closest('section')!
+    const pane = target.parentElement!
+    pane.scrollTo = vi.fn()
+    pane.scrollIntoView = vi.fn()
+    vi.spyOn(target, 'getBoundingClientRect').mockReturnValue({ top: 512 } as DOMRect)
+    const button = within(modules).getByRole('button', { name: /感知数据/, pressed: false })
+    fireEvent.click(button)
+    expect(pane.scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 500 }))
+    expect(button).toHaveAttribute('aria-pressed', 'true')
+    expect(target).toHaveAttribute('data-selected', 'true')
+    expect(within(modules).getByRole('button', { name: /工具插件/, pressed: false })).toBeDisabled()
+  })
+
+  it('小时趋势按 24 小时合并展示，零用量的刻度不重复，支持键盘与悬停', async () => {
+    const runtime = await getRuntimeStatus('kesepain', 's1')
+    const hourly = Array.from({ length: 24 }, () => ({ sent_tokens: 0, received_tokens: 0, cached_tokens: 0, request_count: 0 }))
+    runtime.tokens = { ...runtime.tokens, trend: Array(24).fill(0), hourly, total_tokens: 0 }
+    server.use(http.get('/api/users/kesepain/runtime/status', () => HttpResponse.json(runtime)))
+    renderPage('/status?tab=tokens')
+    const plot = await screen.findByRole('slider', { name: '24 小时趋势' })
+    expect(plot.querySelectorAll('circle')).toHaveLength(24)
+    expect(plot.querySelector('path[stroke]')?.getAttribute('d')).toContain('C')
+    expect(plot.previousElementSibling).toHaveTextContent('43210')
+    vi.spyOn(plot, 'getBoundingClientRect').mockReturnValue({ left: 0, width: 230 } as DOMRect)
+    fireEvent(plot, new MouseEvent('pointermove', { bubbles: true, clientX: 150 }))
+    expect(screen.getByRole('tooltip')).toHaveTextContent('15:00')
+    expect(screen.getByRole('tooltip')).toHaveTextContent('缓存命中率—')
+    fireEvent.keyDown(plot, { key: 'End' })
+    expect(screen.getByRole('tooltip')).toHaveTextContent('23:00')
+    fireEvent.keyDown(plot, { key: 'Escape' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
   it('运行诊断同屏预览提示词与组件状态，小时图显示刻度和极值', async () => {
     renderPage('/status')
     fireEvent.click(await screen.findByRole('button', { name: '系统提示词上下文' }))
     await screen.findByText('系统提示词与拼接状态')
     expect(await screen.findByRole('heading', { name: '用户人格' })).toBeInTheDocument()
-    expect(document.querySelectorAll('.runtime-prompt-components tbody tr')).toHaveLength(2)
+    const modules = screen.getByRole('group', { name: '模块' })
+    expect(within(modules).getAllByRole('button', { pressed: false })).toHaveLength(2)
+    expect(within(modules).getByRole('button', { name: /用户人格/, pressed: false })).toBeDisabled()
+    expect(screen.getByRole('heading', { name: '全局规则' })).toBeVisible()
     expect(screen.queryByRole('button', { name: '拼接组件状态' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '今日 Token' }))
     await screen.findByText('按小时明细')

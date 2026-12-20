@@ -1,0 +1,44 @@
+.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-5); }
+.stack :global(.metric-value) { overflow-wrap: anywhere; }
+.line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; font-size: var(--t-sm); }
+.line > span:last-child { margin-inline-start: auto; font-size: var(--t-xs); color: var(--text-tertiary); }
+.chart { container-type: inline-size; font-variant-numeric: tabular-nums; }
+.axes {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px;
+  margin: 30px 10px 32px 0; color: var(--text-tertiary); font-size: var(--t-2xs);
+}
+.scale { display: flex; flex-direction: column; justify-content: space-between; align-items: end; }
+.scale span { height: 0; display: flex; align-items: center; }
+.plot { height: clamp(248px, 26cqw, 310px); position: relative; cursor: crosshair; touch-action: pan-y; }
+.plot > svg { color: var(--info); overflow: visible; display: block; }
+.ticks span { position: absolute; top: calc(100% + 10px); transform: translateX(-50%); }
+.tooltip {
+  --tip-width: min(218px, 100%);
+  position: absolute; top: 50%; transform: translateY(-50%); width: var(--tip-width);
+  border-radius: var(--r-md); border: 1px solid var(--border); background: var(--bg-raised);
+  box-shadow: var(--shadow-lg); padding: 12px 14px; font-size: var(--t-xs); pointer-events: none;
+  color: var(--text-primary); overflow-wrap: anywhere;
+}
+.stamp { font-size: var(--t-2xs); color: var(--text-secondary); margin-bottom: 4px; }
+.tooltip strong { font-size: var(--t-md); color: var(--info); }
+.tooltip dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; border-top: 1px solid var(--border-subtle); padding-top: 8px; margin-top: 8px; }
+.tooltip dt { color: var(--text-tertiary); }
+.tooltip dd { text-align: end; font-weight: 550; }
+@container (max-width: 650px) {
+  .ticks span:nth-child(even):not(:last-child), .ticks span:nth-last-child(2) { display: none; }
+}
+@container (max-width: 420px) {
+  .ticks span:not(:nth-child(4n + 1)):not(:last-child) { display: none; }
+  .axes { gap: 8px; }
+  .tooltip {
+    --tip-width: 100%;
+    padding: 8px 10px; top: 4px; transform: none; font-size: var(--t-2xs);
+  }
+  .tooltip[data-below=true] { top: auto; bottom: 4px; }
+  .tooltip strong { font-size: var(--t-sm); }
+  .tooltip dl { gap: 2px 6px; padding-top: 4px; margin-top: 4px; }
+}
+@container (min-width: 320px) and (max-width: 420px) {
+  .tooltip dl { grid-template-columns: repeat(2, minmax(0, 1fr) auto); }
+  .tooltip dt:nth-child(4n + 3) { padding-inline-start: 4px; }
+}

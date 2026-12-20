@@ -1,0 +1,32 @@
+.panel { container-type: inline-size; overflow: hidden; }
+.header { flex-wrap: wrap; gap: 8px; }
+.summary { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; color: var(--text-tertiary); font-size: var(--t-xs); }
+.layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(320px, 1fr); }
+.content, .modules { min-width: 0; max-height: min(68dvh, 680px); overflow: auto; }
+.content { padding: 12px; background: var(--bg-inset); }
+.part { padding: 12px; border-radius: var(--r-md); overflow-wrap: anywhere; }
+.part[data-selected=true] { background: var(--bg-surface); box-shadow: inset 0 0 0 1px var(--border); }
+.modules { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-inline-start: 1px solid var(--border-subtle); }
+.module {
+  display: flex; align-items: center; flex: none; padding-inline-end: 6px;
+  background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--r-md);
+  transition: background var(--dur-fast), border-color var(--dur-fast);
+}
+.module:has(.jump:enabled:hover) { background: var(--bg-inset); border-color: var(--border); }
+.module[data-selected=true] { background: var(--info-soft); border-color: color-mix(in srgb, var(--info) 38%, transparent); }
+.jump {
+  flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center; justify-items: start; gap: 6px; padding: 11px 10px 11px 14px;
+  text-align: start; border-radius: var(--r-md); overflow-wrap: anywhere;
+}
+.jump > :nth-child(even) { justify-self: end; }
+.name { font-size: var(--t-sm); font-weight: 600; }
+.module small { color: var(--text-tertiary); font-size: var(--t-2xs); font-variant-numeric: tabular-nums; }
+.module button:disabled { cursor: default; color: var(--text-faint); opacity: 1; }
+.module > button:disabled:last-child { opacity: .45; }
+@container (max-width: 720px) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  .modules { grid-row: 1; max-height: 26dvh; border: 0; border-bottom: 1px solid var(--border-subtle); padding: 8px; }
+  .content { max-height: 48dvh; padding: 6px; }
+  .part { padding: 8px; }
+}

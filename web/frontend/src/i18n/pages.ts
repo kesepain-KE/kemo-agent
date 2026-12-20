@@ -56,6 +56,20 @@ API 配置|API settings|Configuración de API|Paramètres API|API-Einstellungen|
 接收|Received|Recibidos|Reçus|Empfangen|Recebidos|Получено|受信|수신
 合计|Total|Total|Total|Gesamt|Total|Итого|合計|합계
 缓存 Token|Cached tokens|Tokens en caché|Tokens en cache|Cache-Tokens|Tokens em cache|Кешированные токены|キャッシュトークン|캐시 토큰
+运行手册|Operating manual|Manual operativo|Manuel d’utilisation|Betriebshandbuch|Manual de operação|Руководство|運用マニュアル|운영 매뉴얼
+全局子智能体|Global subagents|Subagentes globales|Sous-agents globaux|Globale Unteragenten|Subagentes globais|Глобальные субагенты|グローバルサブエージェント|전역 하위 에이전트
+用户子智能体|User subagents|Subagentes del usuario|Sous-agents utilisateur|Benutzer-Unteragenten|Subagentes do usuário|Субагенты пользователя|ユーザーサブエージェント|사용자 하위 에이전트
+工具插件|Tool plugins|Complementos de herramientas|Extensions d’outils|Werkzeug-Plug-ins|Plugins de ferramentas|Плагины инструментов|ツールプラグイン|도구 플러그인
+技能指令|Skill instructions|Instrucciones de habilidades|Instructions des compétences|Skill-Anweisungen|Instruções de habilidades|Инструкции навыков|スキル指示|스킬 지침
+拓展数据|Extension data|Datos de extensiones|Données des extensions|Erweiterungsdaten|Dados de extensões|Данные расширений|拡張データ|확장 데이터
+感知数据|Sensor data|Datos de sensores|Données des capteurs|Sensordaten|Dados dos sensores|Данные датчиков|センサーデータ|센서 데이터
+周记忆|Weekly memory|Memoria semanal|Mémoire hebdomadaire|Wochenspeicher|Memória semanal|Недельная память|週間メモリ|주간 메모리
+今日按小时 Token 总量趋势，完整数据见下方表格|Today’s hourly token totals, details in the table below|Tokens por hora de hoy, detalles en la tabla inferior|Tokens par heure du jour, détails ci-dessous|Heutige Tokens je Stunde, Details in der Tabelle|Tokens por hora de hoje, detalhes abaixo|Токены за сегодня по часам, таблица ниже|今日の時間別トークン数、詳細は下表を参照|오늘의 시간별 토큰 수, 아래 표 참조
+（本次提示词为空）|(Empty prompt)|(Prompt vacío)|(Prompt vide)|(Leerer Prompt)|(Prompt vazio)|(Пустой промпт)|（プロンプトなし）|(빈 프롬프트)
+最高|High|Máximo|Maximum|Maximum|Máximo|Максимум|最高|최고
+最低|Low|Mínimo|Minimum|Minimum|Mínimo|Минимум|最低|최저
+当日占比|Day share|Porcentaje diario|Part du jour|Tagesanteil|Parcela diária|Доля за день|当日の割合|일일 비중
+已截断|Truncated|Truncado|Tronqué|Gekürzt|Truncado|Усечено|省略あり|잘림
 24 小时趋势|24-hour trend|Tendencia de 24 horas|Tendance sur 24 heures|24-Stunden-Verlauf|Tendência de 24 horas|Тренд за 24 часа|24時間の推移|24시간 추이
 按小时明细|Hourly details|Detalle por hora|Détail horaire|Stündliche Details|Detalhes por hora|Почасовые данные|時間別の詳細|시간별 상세
 小时|Hour|Hora|Heure|Stunde|Hora|Час|時間|시간
