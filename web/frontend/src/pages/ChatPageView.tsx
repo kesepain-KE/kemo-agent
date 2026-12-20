@@ -1,3 +1,4 @@
+import { UsageArc } from '../components/UsageArc'
 import { t as tr, useLanguage } from '../i18n'
 import { Fragment, Suspense, lazy, memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronUp, ListChecks, X } from 'lucide-react'
@@ -537,7 +538,7 @@ return (
                 </div>
                 <div className="welcome-metric">
                   <span className="welcome-metric-label">{tr("Token 命中率")}</span>
-                  <strong>{tokenRateLabel(tokenCacheRate)}</strong>
+                  <strong>{tokenCacheRate != null && <UsageArc percent={tokenCacheRate} />}{tokenRateLabel(tokenCacheRate)}</strong>
                   <small>{tr("缓存命中")}</small>
                 </div>
                 <div className="welcome-metric">

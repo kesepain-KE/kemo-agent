@@ -18,7 +18,10 @@
 
 /* 弹层底色走变量：壁纸模式下面板本身已经是半透明的，
    再叠一层透明度会糊掉，所以那里直接回落到主题面板色。 */
-:root { --polish-float-surface: color-mix(in srgb, var(--bg-raised) 92%, transparent); }
+:root {
+  --popover-enter: kemo-polish-pop var(--dur-pop) var(--ease-out) backwards;
+  --polish-float-surface: color-mix(in srgb, var(--bg-raised) 92%, transparent);
+}
 .app-shell[data-background="on"] { --polish-float-surface: var(--bg-raised); }
 
 .composer-slash-menu,
@@ -70,14 +73,15 @@
    包含块（菜单里嵌套浮层时会错位）。 */
 .composer-slash-menu {
   transform-origin: bottom center;
-  animation: kemo-polish-pop 140ms var(--ease-out) backwards;
+  animation: var(--popover-enter);
 }
 .conversation-menu,
 .reasoning-effort-popover,
 .reference-top-menu {
   transform-origin: bottom right;
-  animation: kemo-polish-pop 130ms var(--ease-out) backwards;
+  animation: var(--popover-enter);
 }
+.reference-top-menu { transform-origin: top right; }
 
 /* ----------------------------------------------------------------------------
    2. 输入坞：焦点、发送与上下文环
@@ -320,15 +324,43 @@
 /* ----------------------------------------------------------------------------
    8. 动效与降级
    -------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-theme-reveal]::view-transition-old(root), :root[data-theme-reveal]::view-transition-new(root) {
+    animation: none;
+    mix-blend-mode: normal;
+  }
+  :root[data-theme-reveal]::view-transition-new(root) {
+    animation: kemo-theme-reveal 420ms var(--ease) both;
+  }
+}
+@keyframes kemo-theme-reveal {
+  from { clip-path: circle(0 at var(--theme-origin)); }
+  to { clip-path: circle(var(--theme-radius) at var(--theme-origin)); }
+}
+
 @keyframes kemo-polish-pop {
   from {
     opacity: 0;
-    transform: translateY(6px) scale(0.985);
+    transform: scale(.92);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: scale(1);
   }
+}
+/* 只在挂载时展开固定数量的概览卡，长列表与流式正文不参与。 */
+@media (prefers-reduced-motion: no-preference) {
+  :is(.stat-row > .stat, .welcome-metric, .recent-task, .token-summary) {
+    animation: kemo-unfold var(--dur-slow) var(--ease-out) backwards;
+    transform-origin: center top;
+  }
+  :is(.stat-row > .stat, .welcome-metric, .recent-task):nth-child(2) { animation-delay: 40ms; }
+  :is(.stat-row > .stat, .welcome-metric, .recent-task):nth-child(3) { animation-delay: 80ms; }
+  .stat-row > .stat:nth-child(n+4) { animation-delay: 120ms; }
+  .app-shell:not(.sidebar-rail) .nav-label { animation: kemo-polish-fade var(--dur) var(--ease) 60ms backwards; }
+}
+@keyframes kemo-unfold {
+  from { opacity: 0; transform: translateY(8px) scale(.975); }
 }
 @keyframes kemo-polish-fade {
   from { opacity: 0; }

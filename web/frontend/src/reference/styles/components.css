@@ -264,7 +264,7 @@
 .card {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--r-lg);
+  border-radius: var(--r-xl);
   box-shadow: var(--shadow-xs);
 }
 .card-pad { padding: var(--s-5); }
@@ -362,9 +362,8 @@ button.chip:hover { background: var(--bg-hover); color: var(--text-primary); bor
 .tabs {
   display: flex;
   align-items: center;
-  gap: 2px;
-  border-bottom: 1px solid var(--border-subtle);
-  padding: 0 var(--s-1);
+  gap: var(--s-1);
+  padding: var(--s-1);
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -377,18 +376,12 @@ button.chip:hover { background: var(--bg-hover); color: var(--text-primary); bor
   font-weight: 520;
   color: var(--text-tertiary);
   white-space: nowrap;
-  transition: color var(--dur-fast) var(--ease);
+  border-radius: var(--r-full);
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
-.tab:hover { color: var(--text-primary); }
-.tab.is-active { color: var(--text-primary); font-weight: 580; }
-.tab.is-active::after {
-  content: "";
-  position: absolute;
-  left: 8px; right: 8px; bottom: -1px;
-  height: 2px;
-  background: var(--accent);
-  border-radius: var(--r-full) var(--r-full) 0 0;
-}
+.tab:hover { color: var(--text-primary); background: var(--bg-hover); }
+.tab.is-active { color: var(--accent-contrast); background: var(--accent); font-weight: 580; }
+.tab.is-active .tab-count { color: inherit; }
 .tab-count {
   font-size: var(--t-2xs);
   color: var(--text-faint);

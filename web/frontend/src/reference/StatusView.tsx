@@ -7,6 +7,7 @@ import * as api from '../api/client'
 import type { RuntimeStatusResponse } from '../types/api'
 import { RuntimeCongestion } from '../components/RuntimeCongestion'
 import { RuntimePrompt } from './RuntimePrompt'
+import { UsageArc } from '../components/UsageArc'
 import { RuntimeTokens } from './RuntimeTokens'
 import { fmtNum } from './shared.js'
 import { ReferenceIcon } from '../components/KemoIcon'
@@ -157,11 +158,15 @@ export function StatusView({ user, sessionId, initialTab }: { user: string; sess
     {maintenanceError ? <div role="alert" className="banner banner-warning">{tr('系统维护任务状态读取失败')}: {maintenanceError}</div>
       : count == null && <div className="runtime-muted" role="status">{tr(view.maintenancePending ? '正在读取系统维护任务状态…' : '系统维护任务状态未提供')}</div>}
     <div className="stat-row">{cards.map(item => <button key={item.key} className="stat ki-trigger" title={item.value || tr(item.label)}
-      style={{ textAlign: 'left', borderColor: tab === item.key ? 'var(--accent)' : undefined }} onClick={() => select(item.key)}>
+      aria-pressed={tab === item.key} onClick={() => select(item.key)}>
       <div className="stat-label"><ReferenceIcon name={item.icon} small />{tr(item.label)}</div>
-      <div className="stat-value" style={item.key === 'api' ? { fontSize: 'var(--t-md)', marginTop: 8 } : undefined}>{item.value || '—'}</div>
-      {item.key === 'tokens' && context?.available && Number.isFinite(context.percent) &&
-        <progress className="context-progress" aria-label={tr('上下文占用')} value={Math.min(100, Math.max(0, context.percent))} max={100} />}
+      <div className="stat-value" style={item.key === 'api' ? { fontSize: 'var(--t-md)', marginTop: 8 } : undefined}>
+        {item.key === 'tokens' && context?.available && Number.isFinite(context.percent) && <>
+          <UsageArc percent={context.percent} />
+          <progress className="sr-only" aria-label={tr('上下文占用')} value={Math.min(100, Math.max(0, context.percent))} max={100} />
+        </>}
+        {item.value || '—'}
+      </div>
       <div className="stat-foot">{item.foot || tr('未读取')}</div></button>)}</div>
     <div ref={tabs} className="tabs">{RUNTIME_TABS.map(item => <button key={item.key} aria-pressed={tab === item.key}
       className={'tab ki-trigger' + (tab === item.key ? ' is-active' : '')} onClick={() => select(item.key)}>

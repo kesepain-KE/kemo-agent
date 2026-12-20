@@ -51,7 +51,16 @@
   justify-content: space-between;
   gap: 12px;
 }
-.heading { flex-wrap: wrap; align-items: baseline; color: var(--text-tertiary); }
+.heading { flex-wrap: wrap; color: var(--text-tertiary); }
+.heading > span { display: inline-flex; align-items: center; }
+.heading svg { width: 36px; margin-inline-end: 8px; }
+@media (prefers-reduced-motion: no-preference) {
+  .popover {
+    transform-origin: top center;
+    animation: var(--popover-enter);
+  }
+  .popover[data-above="true"] { transform-origin: bottom center; }
+}
 .heading strong { color: var(--text-primary); font-weight: 550; white-space: nowrap; }
 .heading > span > strong { margin-left: 3px; }
 .readout { margin-left: auto; text-align: right; }

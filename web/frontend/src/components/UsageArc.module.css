@@ -1,0 +1,8 @@
+.arc { display: block; flex: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .fill {
+    animation: sweep 600ms var(--ease-out) backwards;
+    transition: stroke-dashoffset var(--dur-slow) var(--ease);
+  }
+}
+@keyframes sweep { from { stroke-dashoffset: 100; } }

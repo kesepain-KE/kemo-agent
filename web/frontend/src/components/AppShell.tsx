@@ -1,3 +1,4 @@
+import { revealTheme } from '../utils/revealTheme'
 import { CommandPalette } from './CommandPalette'
 import { densities, sessionShortcuts, useLayoutPreferences } from '../hooks/useLayoutPreferences'
 import { t as tr, useLanguage } from '../i18n'
@@ -303,7 +304,7 @@ export function AppShell() {
     setChatRunning, setChatRunId, setChatAbortController, setChatStopping, abortChatRun,
   } = useChatRunRegistry(user, sessionId)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.dataset.theme = ui.theme
     document.documentElement.dataset.fontSize = ui.fontSize
     document.documentElement.dataset.fontsize = ui.fontSize === 'small' ? 'compact' : ui.fontSize === 'large' ? 'large' : 'default'
@@ -969,7 +970,11 @@ export function AppShell() {
                   onClick={() => changeLayout({ compactHome: !layout.compactHome })}>{tr('精简首页')}{layout.compactHome ? ' ✓' : ''}</button>
               </div>}
             </div>
-            <button className="icon-btn" onClick={() => { const theme = ui.theme === 'dark' ? 'light' : 'dark'; ui.setTheme(theme); if(user) void patchPreferences(user, { theme }) }}
+            <button className="icon-btn" onClick={event => {
+              const theme = ui.theme === 'dark' ? 'light' : 'dark'
+              revealTheme(event.currentTarget, () => ui.setTheme(theme))
+              if (user) void patchPreferences(user, { theme })
+            }}
               aria-label={ui.theme === 'dark' ? tr('切换为高级白主题') : tr('切换为高级黑主题')} title={tr("切换主题")}><ReferenceIcon name={ui.theme === 'dark' ? 'sun' : 'moon'} /></button>
             {!isMember && <button className="icon-btn" onClick={() => navigate(withContext('/status'))} aria-label={tr("运行状态")} title={tr("运行诊断")}><ReferenceIcon name="activity" /></button>}
             <WorkspaceLauncher user={user} />

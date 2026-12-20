@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { t, useLanguage } from '../i18n'
 import type { OverviewResponse } from '../types/api'
 import { contextUsage, formatContextPercent, formatContextTokens as compact, isTokenCount } from '../utils/contextUsage'
+import { UsageArc } from './UsageArc'
 import styles from './ComposerContextUsage.module.css'
 
 interface ComposerContextUsageProps {
@@ -132,9 +133,9 @@ export function ComposerContextUsage({ snapshot, capacityTokens, cacheHitRate }:
     </div>
     {open && createPortal(
       <div ref={popoverRef} id={popoverId} className={styles.popover} style={position}
-        role="dialog" aria-label={t('上下文用量')} tabIndex={-1}>
+        data-above={position.bottom != null} role="dialog" aria-label={t('上下文用量')} tabIndex={-1}>
         <div className={styles.heading}>
-          <span>{t('上下文已用')} <strong>{percent}</strong></span>
+          <span>{available && <UsageArc percent={ringPercent} />}{t('上下文已用')} <strong>{percent}</strong></span>
           <div className={styles.readout}>
             <strong title={`${exact(total)} / ${exact(capacity)} Token`}>
               {compact(total, estimated)} / {compact(capacity)}

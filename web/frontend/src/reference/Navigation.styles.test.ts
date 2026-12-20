@@ -22,7 +22,7 @@ it('浅深色正文与语义文字在面板、侧栏和画布上保持可读', (
       }, 0)
     }
     for (const fg of ['text-primary', 'text-secondary', 'text-tertiary', 'text-faint', 'info', 'danger', 'warning', 'success']) {
-      for (const bg of ['bg-app', 'bg-surface', 'bg-raised', 'bg-sunken', 'bg-inset', 'bg-sidebar']) {
+      for (const bg of ['bg-app', 'bg-surface', 'bg-raised', 'bg-sunken', 'bg-inset', 'bg-sidebar', 'canvas-start', 'canvas-end']) {
         const a = luminance(fg), b = luminance(bg)
         expect((Math.max(a, b) + .05) / (Math.min(a, b) + .05), fg + '/' + bg).toBeGreaterThanOrEqual(4.5)
       }

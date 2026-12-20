@@ -1,5 +1,31 @@
-.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-5); }
-.stack :global(.metric-value) { overflow-wrap: anywhere; }
+.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-5); container-type: inline-size; }
+.summary {
+  display: grid; grid-template-columns: 1.3fr 3fr auto; gap: var(--s-6); align-items: center;
+  color: var(--text-tertiary); font-size: var(--t-xs); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+.total strong { display: block; font-size: var(--t-2xl); color: var(--text-primary); letter-spacing: -.025em; }
+.total small { font-size: var(--t-sm); font-weight: 500; letter-spacing: normal; }
+.total span { margin-inline-start: 8px; }
+.metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s-3); }
+.metrics > div { padding: var(--list-pad); background: var(--bg-inset); border-radius: var(--r-lg); }
+.metrics dd { color: var(--text-primary); font-size: var(--t-lg); font-weight: var(--wght-stat); }
+.dial { display: grid; justify-items: center; width: 106px; }
+.dial svg, .dial strong { grid-area: 1 / 1; }
+.dial svg { width: 100%; }
+.dial strong { align-self: center; margin-top: 10%; color: var(--text-primary); font-size: var(--t-lg); }
+.dial span { margin-top: -4px; text-align: center; }
+@container (max-width: 780px) {
+  .summary { grid-template-columns: minmax(0, 1fr) auto; gap: var(--s-3); }
+  .metrics { grid-column: 1 / -1; grid-row: 2; }
+  .dial { width: 90px; }
+  .dial strong { font-size: var(--t-md); }
+  .total strong { font-size: var(--t-xl); }
+}
+@container (max-width: 460px) {
+  .metrics { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .metrics > div { display: flex; align-items: baseline; justify-content: space-between; padding: 3px 10px; gap: 8px; }
+  .metrics dd { font-size: var(--t-sm); }
+}
 .line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; font-size: var(--t-sm); }
 .line > span:last-child { margin-inline-start: auto; font-size: var(--t-xs); color: var(--text-tertiary); }
 .chart { container-type: inline-size; font-variant-numeric: tabular-nums; }
@@ -10,12 +36,12 @@
 .scale { display: flex; flex-direction: column; justify-content: space-between; align-items: end; }
 .scale span { height: 0; display: flex; align-items: center; }
 .plot { height: clamp(248px, 26cqw, 310px); position: relative; cursor: crosshair; touch-action: pan-y; }
-.plot > svg { color: var(--info); overflow: visible; display: block; }
+.plot > svg { color: var(--meter-start); overflow: visible; display: block; }
 .ticks span { position: absolute; top: calc(100% + 10px); transform: translateX(-50%); }
 .tooltip {
   --tip-width: min(218px, 100%);
   position: absolute; top: 50%; transform: translateY(-50%); width: var(--tip-width);
-  border-radius: var(--r-md); border: 1px solid var(--border); background: var(--bg-raised);
+  border-radius: var(--r-lg); border: 1px solid var(--border-subtle); background: var(--bg-raised);
   box-shadow: var(--shadow-lg); padding: 12px 14px; font-size: var(--t-xs); pointer-events: none;
   color: var(--text-primary); overflow-wrap: anywhere;
 }

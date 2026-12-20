@@ -1,4 +1,5 @@
 import { useId, useState } from 'react'
+import { UsageArc } from '../components/UsageArc'
 import { ReferenceIcon } from '../components/KemoIcon'
 import { t as tr } from '../i18n'
 import type { RuntimeStatusResponse } from '../types/api'
@@ -112,19 +113,25 @@ function Trend({ tokens }: { tokens: Tokens }) {
 export function RuntimeTokens({ tokens }: { tokens: Tokens }) {
   const metrics = [
     [tr('发送'), number(tokens.sent_tokens)], [tr('接收'), number(tokens.received_tokens)],
-    [tr('合计'), number(tokens.total_tokens)], [tr('缓存命中'), tokens.cache_rate.toFixed(1) + '%'],
     [tr('缓存 Token'), number(tokens.cached_tokens)],
   ]
   return <div className={styles.stack}>
-    <section className="card card-pad">
-      <div className={styles.line}>
-        <strong>{tokens.date} · {tokens.timezone}</strong>
-        {tokens.estimated && <span className="badge badge-warning">{tr('含估算值')}</span>}
-        <span>{tr('请求')} {number(tokens.request_count)}</span>
+    <section className={'card card-pad token-summary ' + styles.summary}>
+      <div className={styles.total}>
+        <div>{tokens.date} · {tokens.timezone}</div>
+        <strong title={tr('合计')}>{number(tokens.total_tokens)} <small>Tokens</small></strong>
+        <div>{tr('请求')} {number(tokens.request_count)}
+          {tokens.estimated && <span className="badge badge-warning">{tr('含估算值')}</span>}
+        </div>
       </div>
-      <div className="metric-grid">{metrics.map(([label, value]) => <div key={label} className="metric">
-        <div className="metric-label">{label}</div><div className="metric-value">{value}</div>
-      </div>)}</div>
+      <dl className={styles.metrics}>{metrics.map(([label, value]) => <div key={label}>
+        <dt>{label}</dt><dd>{value}</dd>
+      </div>)}</dl>
+      <div className={styles.dial}>
+        <UsageArc percent={tokens.cache_rate} />
+        <strong>{tokens.cache_rate.toFixed(1)}%</strong>
+        <span>{tr('缓存命中')}</span>
+      </div>
     </section>
     <section className="card card-pad"><Trend tokens={tokens} /></section>
     <section className="card">

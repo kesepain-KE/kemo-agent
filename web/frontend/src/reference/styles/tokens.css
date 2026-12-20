@@ -6,14 +6,18 @@
 :root, [data-theme="light"] {
   color-scheme: light;
 
-  /* ---- 高级白：主画布为白，侧栏和凹槽用中性灰分层 ---- */
+  /* ---- 高级白：阅读区纯白，控制面板用冷灰渐变衬托白卡 ---- */
   --bg-app: #ffffff;
   --bg-surface: #ffffff;
   --bg-raised: #ffffff;
   --bg-sunken: #eef1f4;
-  --bg-sidebar: #fafbfc;
-  --sidebar-active: #edeff2;
-  --bg-inset: #f7f7f7;
+  --bg-sidebar: #ffffff;
+  --sidebar-active: #f0f2f9;
+  --bg-inset: #f5f6f9;
+  --canvas-start: #eef0f9;
+  --canvas-end: #f6f8f6;
+  --meter-start: #4879e7;
+  --meter-end: #a164d6;
   --bg-hover: rgba(0, 0, 0, 0.045);
   --bg-active: rgba(0, 0, 0, 0.075);
   --bg-selected: rgba(0, 0, 0, 0.06);
@@ -30,7 +34,7 @@
   --text-inverse: #ffffff;
 
   /* ---- 强调色 ---- */
-  --accent: #262626;
+  --accent: #22252b;
   --accent-hover: #191919;
   --accent-active: #0a0a0a;
   --accent-soft: rgba(38, 38, 38, 0.08);
@@ -70,6 +74,10 @@
   --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.05);
   --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.06);
   --shadow-xl: 0 24px 64px rgba(0, 0, 0, 0.18), 0 4px 12px rgba(0, 0, 0, 0.08);
+}
+
+:root, [data-theme] {
+  --canvas: linear-gradient(155deg, var(--canvas-start), var(--canvas-end) 85%);
 }
 
 :root {
@@ -169,13 +177,17 @@
   --wght-stat: 520;
   --wght-value: 500;
 
-  --bg-app: #191816;
-  --bg-surface: #201f1d;
-  --bg-raised: #262523;
-  --bg-sunken: #141312;
+  --bg-app: #16181d;
+  --bg-surface: #20232b;
+  --bg-raised: #292d36;
+  --bg-sunken: #111318;
   --bg-sidebar: var(--bg-sunken);
   --sidebar-active: var(--bg-active);
-  --bg-inset: #2b2927;
+  --bg-inset: #292c35;
+  --canvas-start: #181c29;
+  --canvas-end: #14171b;
+  --meter-start: #80adff;
+  --meter-end: #ca97ff;
   --bg-hover: rgba(250, 249, 247, 0.055);
   --bg-active: rgba(250, 249, 247, 0.09);
   --bg-selected: rgba(250, 249, 247, 0.08);
@@ -185,10 +197,10 @@
   --border: rgba(255, 255, 255, 0.18);
   --border-strong: rgba(255, 255, 255, 0.28);
 
-  --text-primary: #e9e7e3;
-  --text-secondary: #b3ada6;
-  --text-tertiary: #aaa49d;
-  --text-faint: #a19d98;
+  --text-primary: #edf0f6;
+  --text-secondary: #c0c7d4;
+  --text-tertiary: #adb6c5;
+  --text-faint: #a4adbd;
   --text-inverse: #1a1917;
 
   --accent: #f0f0f0;
