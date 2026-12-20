@@ -207,3 +207,9 @@ hr { border: none; border-top: 1px solid var(--border-subtle); margin: var(--s-5
 /* ============================ 三维度滚动容器 ============================ */
 .scroll-y { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
 .scroll-x { overflow-x: auto; overflow-y: hidden; }
+
+.app-shell :where(button, a, [role="button"], select, [tabindex="0"]):focus-visible {
+  outline: 2px solid var(--info);
+  outline-offset: -2px;
+}
+.app-shell :where(button, input, select, textarea):disabled { cursor: not-allowed; }

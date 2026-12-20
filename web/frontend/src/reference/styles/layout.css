@@ -7,6 +7,7 @@
   grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
   transition: grid-template-columns var(--dur) var(--ease);
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
 }
 .app-shell.sidebar-collapsed { grid-template-columns: 0 minmax(0, 1fr); }
@@ -17,6 +18,7 @@
   flex-direction: column;
   min-width: 0;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
   background: var(--bg-app);
   position: relative;
@@ -28,6 +30,7 @@
   flex-direction: column;
   min-width: 0;
   height: 100vh;
+  height: 100dvh;
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border-subtle);
   overflow: hidden;
@@ -587,9 +590,9 @@
 /* ============================ 响应式 ============================ */
 @media (max-width: 900px) {
   .app-shell { grid-template-columns: 0 minmax(0, 1fr); }
-  .app-shell.mobile-sidebar-open { grid-template-columns: min(280px, 82vw) 1fr; }
+  .app-shell.mobile-sidebar-open { grid-template-columns: min(320px, 86vw) 1fr; }
   .app-shell.mobile-sidebar-open .sidebar { opacity: 1; pointer-events: auto; }
-  .sidebar { position: fixed; left: 0; top: 0; bottom: 0; width: min(280px, 82vw); z-index: 70; box-shadow: var(--shadow-xl); }
+  .sidebar { position: fixed; left: 0; top: 0; bottom: 0; width: min(320px, 86vw); z-index: 70; box-shadow: var(--shadow-xl); }
   .page-inner { padding: var(--s-4) var(--s-4) var(--s-10); }
   .page-title { font-size: var(--t-xl); }
 }

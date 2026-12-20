@@ -1134,7 +1134,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 .profile-page .avatar-frame img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
 @media (max-width: 900px) {
   .app-shell.mobile-sidebar-open { grid-template-columns: 0 1fr; }
-  .app-shell .sidebar { position: fixed; inset: 0 auto 0 0; width: min(280px, 82vw); z-index: 80; transform: translateX(-105%); opacity: 1; }
+  .app-shell .sidebar { position: fixed; inset: 0 auto 0 0; width: min(320px, 86vw); z-index: 80; transform: translateX(-105%); opacity: 1; }
   .app-shell.mobile-sidebar-open .sidebar { transform: none; pointer-events: auto; }
   .mobile-nav-backdrop { position: fixed; inset: 0; z-index: 75; background: var(--bg-scrim); }
 }
@@ -1641,39 +1641,15 @@ input[type="checkbox"] { accent-color: var(--accent); }
 
 /* Recent conversations fill the remaining sidebar rail. The visible count
    therefore follows the viewport instead of being capped at seven items. */
-@media (min-width: 781px) {
-  .sidebar-scroll {
-    overflow: hidden;
-  }
-
-  .sidebar-recent-group {
-    min-height: 0;
-    flex: 1 1 auto;
-  }
-
-  .sidebar-recent-group > .section-label {
-    flex: 0 0 auto;
-  }
-
-  .sidebar-recent-group .sidebar-session {
-    min-height: 0;
-    flex: 1 1 auto;
-    overflow: hidden;
-  }
-
-  .sidebar-recent-group .sidebar-session-list {
-    min-height: 0;
-    flex: 1 1 auto;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    scrollbar-gutter: stable;
-  }
-
-  .sidebar-recent-group .sidebar-session > .btn {
-    flex: 0 0 auto;
-    margin-top: 4px;
-  }
+.sidebar-scroll {
+  min-height: 0;
+  overscroll-behavior: contain;
+  gap: var(--s-3);
+  margin-block: var(--s-1);
 }
+.sidebar-scroll .sidebar-group { flex: none; }
+.sidebar-scroll .nav-item { min-height: var(--nav-h); padding-block: var(--s-1); }
+.sidebar-recent-group .sidebar-session > .btn { margin-top: var(--s-1); }
 
 @media (min-width: 781px) and (max-height: 760px) {
   .sidebar-recent-group .sidebar-session-list {

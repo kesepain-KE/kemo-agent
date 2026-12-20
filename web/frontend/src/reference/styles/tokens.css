@@ -9,9 +9,9 @@
   /* ---- 高级白：主画布为白，侧栏和凹槽用中性灰分层 ---- */
   --bg-app: #ffffff;
   --bg-surface: #ffffff;
-  --bg-raised: #fbfbfb;
-  --bg-sunken: #f3f3f3;
-  --bg-sidebar: #f7f7f7;
+  --bg-raised: #ffffff;
+  --bg-sunken: #eef1f4;
+  --bg-sidebar: #f3f5f7;
   --bg-inset: #f7f7f7;
   --bg-hover: rgba(0, 0, 0, 0.045);
   --bg-active: rgba(0, 0, 0, 0.075);
@@ -22,10 +22,10 @@
   --border: rgba(0, 0, 0, 0.14);
   --border-strong: rgba(0, 0, 0, 0.22);
 
-  --text-primary: #0d0d0d;
-  --text-secondary: #505050;
-  --text-tertiary: #626262;
-  --text-faint: #6e6e6e;
+  --text-primary: #181d25;
+  --text-secondary: #45505f;
+  --text-tertiary: #576374;
+  --text-faint: #5d6876;
   --text-inverse: #ffffff;
 
   /* ---- 强调色 ---- */
@@ -38,14 +38,14 @@
   --accent-contrast: #ffffff;
 
   /* ---- 语义色 ---- */
-  --success: #535353;
-  --success-soft: rgba(83, 83, 83, 0.1);
-  --warning: #535353;
-  --warning-soft: rgba(83, 83, 83, 0.1);
-  --danger: #262626;
-  --danger-soft: rgba(38, 38, 38, 0.1);
-  --info: #535353;
-  --info-soft: rgba(83, 83, 83, 0.1);
+  --success: #116940;
+  --success-soft: color-mix(in srgb, var(--success) 9%, transparent);
+  --warning: #875007;
+  --warning-soft: color-mix(in srgb, var(--warning) 9%, transparent);
+  --danger: #ab302e;
+  --danger-soft: color-mix(in srgb, var(--danger) 9%, transparent);
+  --info: #2256ae;
+  --info-soft: color-mix(in srgb, var(--info) 9%, transparent);
   --neutral-soft: rgba(0, 0, 0, 0.06);
 
   /* ---- 代码块 ---- */
@@ -103,8 +103,8 @@
     "Liberation Mono", "Menlo", ui-monospace, monospace;
   --font-serif: "Iowan Old Style", "Palatino Linotype", Georgia, "Songti SC", serif;
 
-  --t-2xs: 10.5px;
-  --t-xs: 11.5px;
+  --t-2xs: 12px;
+  --t-xs: 12px;
   --t-sm: 13px;
   --t-base: 14px;
   --t-md: 15px;
@@ -140,10 +140,14 @@
   --icon-depth-hover: 0.18;
 
   /* ---- 布局 ---- */
-  --sidebar-w: 268px;
-  --header-h: 52px;
+  --sidebar-w: 248px;
+  --rail-w: 72px;
+  --nav-h: 36px;
+  --list-pad: 12px;
+  --control-h: 36px;
+  --header-h: 56px;
   --rightbar-w: 340px;
-  --read-w: 748px;
+  --read-w: 800px;
   --z-drawer: 60;
   --z-modal: 80;
   --z-toast: 100;
@@ -182,7 +186,7 @@
   --text-primary: #e9e7e3;
   --text-secondary: #b3ada6;
   --text-tertiary: #aaa49d;
-  --text-faint: #6b655f;
+  --text-faint: #a19d98;
   --text-inverse: #1a1917;
 
   --accent: #f0f0f0;
@@ -193,14 +197,14 @@
   --accent-text: #f0f0f0;
   --accent-contrast: #191919;
 
-  --success: #aeaeae;
-  --success-soft: rgba(174, 174, 174, 0.12);
-  --warning: #aeaeae;
-  --warning-soft: rgba(174, 174, 174, 0.12);
-  --danger: #f0f0f0;
-  --danger-soft: rgba(240, 240, 240, 0.12);
-  --info: #aeaeae;
-  --info-soft: rgba(174, 174, 174, 0.12);
+  --success: #80d9ac;
+  --success-soft: color-mix(in srgb, var(--success) 9%, transparent);
+  --warning: #efbd78;
+  --warning-soft: color-mix(in srgb, var(--warning) 9%, transparent);
+  --danger: #ff9990;
+  --danger-soft: color-mix(in srgb, var(--danger) 9%, transparent);
+  --info: #91bdff;
+  --info-soft: color-mix(in srgb, var(--info) 9%, transparent);
   --neutral-soft: rgba(250, 249, 247, 0.07);
 
   --code-bg: #0d0d0d;
@@ -228,10 +232,17 @@
 [data-fontsize="default"] { font-size: 15.5px; }
 [data-fontsize="large"] { font-size: 17px; }
 
-/* 紧凑密度 */
-[data-density="compact"] {
-  --s-4: 12px;
+[data-density="compact"], [data-density="dense"] {
   --s-5: 16px;
   --s-6: 20px;
-  --header-h: 46px;
+  --nav-h: 32px;
+  --list-pad: 9px;
+  --control-h: 32px;
+}
+[data-density="dense"] {
+  --s-5: 12px;
+  --s-6: 16px;
+  --nav-h: 28px;
+  --list-pad: 6px;
+  --control-h: 28px;
 }
