@@ -625,16 +625,6 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 .reasoning-effort-popover strong { font-size: var(--t-xs); font-weight: 600; }
 .reasoning-effort-popover small { margin-top: 3px; font-size: var(--t-2xs); color: var(--text-tertiary); }
 .composer-reasoning-error { color: var(--danger); font-size: var(--t-2xs); }
-.composer-zone > .composer-hint { display: block; position: relative; text-align: center; }
-.composer-hint summary { width: max-content; margin: auto; cursor: pointer; }
-.shortcut-list {
-  display: grid; gap: var(--s-2); padding: 14px; position: absolute; inset-inline: 0;
-  width: max-content; max-width: 100%; bottom: calc(100% + 8px); margin: auto;
-  border: 1px solid var(--border); border-radius: var(--r-lg); color: var(--text-primary);
-  background: var(--bg-raised); box-shadow: var(--shadow-lg); z-index: 5;
-}
-.shortcut-list > span { display: inline-flex; align-items: center; gap: 4px; }
-.composer-hint kbd { font: var(--t-xs) var(--font-mono); padding: 1px 4px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 3px; background: var(--bg-inset); }
 .topbar-title { white-space: nowrap; overflow: hidden; }
 .topbar-actions { flex: none; }
 .model-compact-icon { display: none; }
@@ -1738,8 +1728,6 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .runtime-message-part + .runtime-message-part { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
 .runtime-message-body .runtime-muted { margin: 8px 0 0; font-size: var(--t-xs); }
 
-/* Recent conversations fill the remaining sidebar rail. The visible count
-   therefore follows the viewport instead of being capped at seven items. */
 .sidebar-scroll {
   min-height: 0;
   overscroll-behavior: contain;

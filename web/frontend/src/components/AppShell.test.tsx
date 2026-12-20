@@ -1017,11 +1017,14 @@ describe('AppShell navigation', () => {
     const sidebar = screen.getByLabelText('主导航')
     expect(sidebar).not.toHaveAttribute('inert')
     expect(within(sidebar).getByRole('link', { name: '任务中枢' })).toHaveAttribute('title', '任务中枢')
-    fireEvent.click(screen.getByRole('button', { name: '隐藏侧边栏' }))
+    expect(screen.queryByRole('button', { name: '隐藏侧边栏' })).not.toBeInTheDocument()
+    expect(within(sidebar).getByRole('button', { name: '展开侧边栏' })).toBeInTheDocument()
+    fireEvent.click(screen.getByTitle('界面比例'))
+    fireEvent.click(screen.getByRole('menuitem', { name: '隐藏侧边栏' }))
     expect(sidebar).toHaveAttribute('inert')
     fireEvent.click(screen.getByRole('button', { name: '展开侧边栏' }))
     expect(sidebar).not.toHaveAttribute('inert')
-    expect(within(sidebar).getByRole('heading', { name: '资源与系统' })).toBeInTheDocument()
+    expect(within(sidebar).getByRole('group', { name: '资源与系统' })).toBeInTheDocument()
   })
 
   it('使用新版侧栏图标，选择或重复点击当前入口会重播图标而保留导航链接', async () => {
@@ -1060,7 +1063,8 @@ describe('AppShell navigation', () => {
     const nav = within(screen.getByLabelText('主导航'))
     expect(nav.queryByRole('button', { name: '全局搜索与命令' })).not.toBeInTheDocument()
     for (const name of ['核心工作区', '运行能力', '资源与系统']) {
-      expect(nav.getByRole('heading', { name })).not.toHaveAttribute('aria-expanded')
+      expect(nav.getByRole('group', { name })).not.toHaveAttribute('aria-expanded')
+      expect(nav.queryByText(name)).not.toBeInTheDocument()
       expect(nav.queryByRole('button', { name })).not.toBeInTheDocument()
     }
   })
@@ -4612,6 +4616,32 @@ describe('AppShell navigation', () => {
     expect(expandRequests).toHaveLength(1)
     expect(expandRequests[0].searchParams.get('include_files')).toBe('false')
     references.mockRestore()
+  })
+
+  it('最近对话扩展至八条，超出范围的当前会话仍保留入口', async () => {
+    vi.stubGlobal('innerWidth', 1366)
+    const sessions = Array.from({ length: 10 }, (_, i) => ({
+      ...session('s' + (10 - i), '对话样例 ' + (10 - i), 10 - i), title_source: 'manual',
+    }))
+    server.use(http.get('/api/users/kesepain/sessions', () => HttpResponse.json({
+      user: 'kesepain', source: 'web', sessions,
+    })))
+    renderApp('/chat?user=kesepain&session=s1')
+    const nav = within(screen.getByLabelText('主导航'))
+    expect(await nav.findByText('对话样例 1')).toBeVisible()
+    expect(nav.getAllByText(/^对话样例 /)).toHaveLength(8)
+    expect(nav.getByText('对话样例 10')).toBeVisible()
+    expect(nav.queryByText('对话样例 2')).not.toBeInTheDocument()
+  })
+
+  it('输入框下方直接显示五组快捷键，不使用折叠菜单', async () => {
+    renderApp('/chat?user=kesepain&session=s1')
+    const hints = await screen.findByRole('group', { name: '快捷键' })
+    expect(hints.closest('details')).toBeNull()
+    expect(hints.querySelector('summary')).toBeNull()
+    for (const label of ['发送', '换行', '本轮引导', '延迟引导', '命令面板']) {
+      expect(within(hints).getByText(new RegExp(label))).toBeVisible()
+    }
   })
 
   it('样例侧栏提供最近对话，完整历史仍由顶栏抽屉查看', async () => {

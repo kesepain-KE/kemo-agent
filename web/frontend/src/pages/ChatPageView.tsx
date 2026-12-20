@@ -717,12 +717,13 @@ return (
         onStop={() => { void stopCurrentRun() }}
       />
       </div>
-      <details className="composer-hint" onKeyDown={e => {
-        if (e.key === 'Escape') {
-          e.currentTarget.open = false
-          e.currentTarget.querySelector('summary')?.focus()
-        }
-      }}><summary>{tr('快捷键')}</summary><div className="shortcut-list"><span><kbd>Enter</kbd> {running ? tr('下一轮跟进') : tr('发送')}</span><span><kbd>Shift</kbd> + <kbd>Enter</kbd> {tr("换行")}</span><span><kbd>Ctrl</kbd> + <kbd>Enter</kbd> {tr('本轮引导')}</span><span><kbd>Alt</kbd> + <kbd>Enter</kbd> {tr('延迟引导')}</span><span><kbd>Ctrl</kbd> + <kbd>K</kbd> {tr("命令面板")}</span></div></details>
+      <div className="composer-hint" role="group" aria-label={tr('快捷键')}>
+        <span className="kbd-hint"><kbd>Enter</kbd> {running ? tr('下一轮跟进') : tr('发送')}</span>
+        <span className="kbd-hint"><kbd>Shift</kbd> + <kbd>Enter</kbd> {tr('换行')}</span>
+        <span className="kbd-hint"><kbd>Ctrl</kbd> + <kbd>Enter</kbd> {tr('本轮引导')}</span>
+        <span className="kbd-hint"><kbd>Alt</kbd> + <kbd>Enter</kbd> {tr('延迟引导')}</span>
+        <span className="kbd-hint"><kbd>Ctrl</kbd> + <kbd>K</kbd> {tr('命令面板')}</span>
+      </div>
     </div>
     <KnowledgeReferenceDrawer
       open={knowledgeDrawerOpen}

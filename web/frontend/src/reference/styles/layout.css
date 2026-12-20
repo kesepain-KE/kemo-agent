@@ -265,6 +265,16 @@ button.nav-heading:hover { background: var(--bg-hover); color: var(--text-primar
   transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
   white-space: nowrap;
 }
+@media (prefers-reduced-motion: no-preference) {
+  .topbar-model .dot-success {
+    box-shadow: 0 0 0 3px var(--success-soft);
+    animation: model-breathe 2.8s ease-in-out infinite;
+  }
+}
+@keyframes model-breathe {
+  0%, 100% { opacity: .6; transform: scale(.9); }
+  50% { opacity: 1; transform: scale(1.08); }
+}
 .status-pill:hover { background: var(--bg-hover); border-color: var(--border); }
 .status-pill .sp-val { font-variant-numeric: tabular-nums; font-weight: 530; }
 

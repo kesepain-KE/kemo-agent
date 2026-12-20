@@ -850,8 +850,7 @@ export function AppShell() {
           {navGroups.map(group => {
             const entries = group.items.filter(item => !isMember || memberPages.has(item.path))
             if (!entries.length) return null
-            return <div className="sidebar-group" key={group.id}>
-              {!rail && <h2 className="nav-heading">{tr(group.label)}</h2>}
+            return <div className="sidebar-group" key={group.id} role="group" aria-label={tr(group.label)}>
               {entries.map(({ path, label }) => <SidebarNavLink key={path} to={withContext(path)}
                 icon={path.slice(1)} label={tr(label)} collapsed={rail || hidden}
                 count={path === '/tasks' ? overview?.counts.active_tasks : undefined} />)}
@@ -886,7 +885,6 @@ export function AppShell() {
       <div className="app-main" inert={mobileSidebarOpen || commandOpen}>
         <header className="topbar">
           <button ref={menuButton} className="icon-btn mobile-only" onClick={() => setMobileSidebarOpen(value => !value)} aria-label={tr('切换导航')} aria-expanded={mobileSidebarOpen}><Menu size={18} /></button>
-          {rail && <button className="icon-btn desktop-only" aria-label={tr('隐藏侧边栏')} title={tr('隐藏侧边栏')} onClick={() => changeLayout({ sidebar: 'hidden' })}><ReferenceIcon name="panelLeft" /></button>}
           {hidden && <button className="icon-btn desktop-only" onClick={() => changeLayout({ sidebar: 'expanded' })} aria-label={tr("展开侧边栏")}><ReferenceIcon name="panelLeft" /></button>}
           <div className="topbar-title">{tr(pageTitles[location.pathname.startsWith('/store/') ? '/store' : location.pathname] || '对话')}
             {location.pathname === '/chat' && <span className="topbar-sub">{webSessions.find(item => item.session_id === sessionId)?.title || tr('新对话')}</span>}
@@ -965,6 +963,8 @@ export function AppShell() {
                 {(Object.keys(densities) as (keyof typeof densities)[]).map(density => <button key={density}
                   role="menuitemradio" aria-checked={layout.density === density} className="menu-item"
                   onClick={() => changeLayout({ density })}>{tr(densities[density])}{layout.density === density ? ' ✓' : ''}</button>)}
+                {!narrowScreen && !hidden && <button role="menuitem" className="menu-item"
+                  onClick={() => { changeLayout({ sidebar: 'hidden' }); setFontSizeMenuOpen(false) }}>{tr('隐藏侧边栏')}</button>}
                 <button role="menuitemcheckbox" aria-checked={layout.compactHome} className="menu-item"
                   onClick={() => changeLayout({ compactHome: !layout.compactHome })}>{tr('精简首页')}{layout.compactHome ? ' ✓' : ''}</button>
               </div>}

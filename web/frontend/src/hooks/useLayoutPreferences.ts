@@ -41,7 +41,7 @@ export function useLayoutPreferences(user: string) {
 export function sessionShortcuts(sessions: SessionSummary[], activeId: string) {
   const pinned = sessions.filter(item => item.pinned)
   const other = sessions.filter(item => !item.pinned)
-  const recent = other.slice(0, 5)
+  const recent = other.slice(0, 8)
   const current = other.find(item => item.session_id === activeId)
   if (current && !recent.includes(current)) recent[recent.length - 1] = current
   return { pinned, recent }

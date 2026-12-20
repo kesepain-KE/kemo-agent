@@ -477,7 +477,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: var(--s-4);
+  gap: var(--s-1) var(--s-4);
   margin-top: 7px;
   font-size: var(--t-2xs);
   color: var(--text-faint);
