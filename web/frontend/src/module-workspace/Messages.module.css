@@ -93,7 +93,7 @@
 .message header > span:first-child { display: inline-flex; gap: 5px; align-items: center; color: var(--text-secondary); }
 .message time { margin-left: auto; font-variant-numeric: tabular-nums; }
 .message pre { margin: 0; padding: 16px; max-height: 360px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: var(--t-sm); line-height: 1.8; }
-.outgoing { border-inline-start: 3px solid var(--accent); }
+.outgoing header { background: var(--accent-soft); }
 .message footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 0 16px 12px; font-size: var(--t-2xs); color: var(--text-faint); overflow-wrap: anywhere; }
 .filePath { display: flex; gap: 6px; align-items: flex-start; padding: 0 16px 14px; font-family: var(--font-mono); font-size: var(--t-2xs); color: var(--text-tertiary); overflow-wrap: anywhere; }
 .filePath svg { flex-shrink: 0; }

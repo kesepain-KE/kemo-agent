@@ -76,7 +76,6 @@
   --alert-color: var(--brand);
   margin-block: 1em;
   padding: .65em .9em;
-  border-inline-start: 3px solid var(--alert-color);
   border-radius: 4px;
   background: color-mix(in srgb, var(--alert-color) 7%, var(--surface));
 }

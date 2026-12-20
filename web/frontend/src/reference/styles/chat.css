@@ -111,7 +111,6 @@
   padding: 10px 13px;
   border-radius: var(--r-md);
   background: var(--danger-soft);
-  border-left: 3px solid var(--danger);
   font-size: var(--t-sm);
 }
 .msg-error .me-title { font-weight: var(--wght-strong); color: var(--danger); }

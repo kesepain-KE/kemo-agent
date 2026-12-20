@@ -993,6 +993,23 @@ describe('新建对话关键路径', () => {
 })
 
 describe('AppShell navigation', () => {
+  it('旧导航折叠偏好不再隐藏入口，置顶对话仍能单独收起和展开', async () => {
+    vi.stubGlobal('innerWidth', 1366)
+    localStorage.setItem('kemo-layout:kesepain', JSON.stringify({ folded: ['core', 'tools', 'system', 'pinned'] }))
+    server.use(http.get('/api/users/kesepain/sessions', () => HttpResponse.json({
+      user: 'kesepain', source: 'web', sessions: [{ ...session('s1', '置顶样例', 1), title_source: 'manual', pinned: true }],
+    })))
+    renderApp('/chat?user=kesepain')
+    const nav = within(screen.getByLabelText('主导航'))
+    const pinned = await nav.findByRole('button', { name: /已置顶/ })
+    expect(nav.getAllByRole('link')).toHaveLength(14)
+    expect(pinned).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(pinned)
+    expect(nav.getByText('置顶样例')).toBeVisible()
+    fireEvent.click(pinned)
+    expect(nav.queryByText('置顶样例')).not.toBeInTheDocument()
+  })
+
   it('平板默认图标轨，图标仍可点击，隐藏后能恢复导航', async () => {
     vi.stubGlobal('innerWidth', 1024)
     renderApp('/chat?user=kesepain&session=s1')
@@ -1004,7 +1021,7 @@ describe('AppShell navigation', () => {
     expect(sidebar).toHaveAttribute('inert')
     fireEvent.click(screen.getByRole('button', { name: '展开侧边栏' }))
     expect(sidebar).not.toHaveAttribute('inert')
-    expect(within(sidebar).getByRole('button', { name: '资源与系统' })).toBeInTheDocument()
+    expect(within(sidebar).getByRole('heading', { name: '资源与系统' })).toBeInTheDocument()
   })
 
   it('使用新版侧栏图标，选择或重复点击当前入口会重播图标而保留导航链接', async () => {
@@ -1040,9 +1057,12 @@ describe('AppShell navigation', () => {
     await waitFor(() => expect(localStorage.getItem('kemo-last-active-user')).toBe('kesepain'))
     expect(await screen.findByText(/kemo-agent 已就绪/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '切换当前用户' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '核心工作区' })).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByRole('button', { name: '运行能力' })).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByRole('button', { name: '资源与系统' })).toHaveAttribute('aria-expanded', 'true')
+    const nav = within(screen.getByLabelText('主导航'))
+    expect(nav.queryByRole('button', { name: '全局搜索与命令' })).not.toBeInTheDocument()
+    for (const name of ['核心工作区', '运行能力', '资源与系统']) {
+      expect(nav.getByRole('heading', { name })).not.toHaveAttribute('aria-expanded')
+      expect(nav.queryByRole('button', { name })).not.toBeInTheDocument()
+    }
   })
 
   it('欢迎页移除快捷开始栏但保留其他入口', async () => {
@@ -1801,6 +1821,7 @@ describe('AppShell navigation', () => {
   })
 
   it('从 URL 恢复用户与会话并加载历史空状态', async () => {
+    vi.stubGlobal('innerWidth', 1366)
     renderApp('/chat?user=kesepain&session=s1')
     await waitFor(() => expect(screen.getAllByText('s1').length).toBeGreaterThan(0))
     expect((await screen.findAllByText('kemo-agent')).length).toBeGreaterThan(0)
@@ -4222,7 +4243,7 @@ describe('AppShell navigation', () => {
 
   it('命令搜索支持输入法、方向键、Esc 焦点恢复与能力市场', async () => {
     renderApp('/chat?user=kesepain&session=s1')
-    const trigger = screen.getByRole('button', { name: '全局搜索与命令' })
+    const trigger = screen.getByTitle('搜索历史对话')
     trigger.focus()
     fireEvent.keyDown(document, { key: 'k', ctrlKey: true })
     const input = screen.getByRole('textbox', { name: '搜索快捷指令' })
@@ -4607,7 +4628,8 @@ describe('AppShell navigation', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '收缩侧边栏' }))
     const expandButton = screen.getByRole('button', { name: '展开侧边栏' })
-    expect(document.querySelector('.brand-mark img')).toHaveAttribute('src', '/api/logo')
+    expect(expandButton.querySelector('.brand-mark img')).toHaveAttribute('src', '/api/logo')
+    expect(screen.queryByRole('button', { name: '全局搜索与命令' })).not.toBeInTheDocument()
     expect(document.querySelector('.brand-mark img')).toHaveAttribute('alt', 'kemo-agent Logo')
     expect(document.querySelector('a[aria-label="身份与人格"]')).toHaveAttribute('title', '身份与人格')
     fireEvent.click(expandButton)

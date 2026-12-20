@@ -8,11 +8,11 @@ interface Layout {
   sidebar?: Sidebar
   density: keyof typeof densities
   compactHome: boolean
-  folded: string[]
+  pinnedCollapsed: boolean
 }
 
 function read(user: string): Layout {
-  const fallback: Layout = { density: 'comfortable', compactHome: false, folded: [] }
+  const fallback: Layout = { density: 'comfortable', compactHome: false, pinnedCollapsed: false }
   try {
     const saved = JSON.parse(localStorage.getItem('kemo-layout:' + user) || '{}')
     return {
@@ -20,7 +20,7 @@ function read(user: string): Layout {
         : localStorage.getItem('kemo-sidebar') === 'collapsed' ? 'hidden' : undefined,
       density: Object.hasOwn(densities, saved.density) ? saved.density : fallback.density,
       compactHome: saved.compactHome === true,
-      folded: Array.isArray(saved.folded) ? saved.folded.filter((id: unknown) => typeof id === 'string') : [],
+      pinnedCollapsed: saved.pinnedCollapsed === true || (Array.isArray(saved.folded) && saved.folded.includes('pinned')),
     }
   } catch { return fallback }
 }

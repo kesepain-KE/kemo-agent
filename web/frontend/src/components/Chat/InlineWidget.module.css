@@ -294,7 +294,6 @@
 .keyValueGrid dd { margin: 0; color: var(--text); font-size: .73rem; font-weight: 700; overflow-wrap: anywhere; }
 .keyValueGrid small { grid-column: 1 / -1; color: var(--muted-2); font-size: .63rem; line-height: 1.5; }
 
-.callout { border-left-width: 4px; }
 .callout > strong { display: block; margin-bottom: .3rem; color: currentColor; font-size: .78rem; }
 .callout > p { margin: 0; color: var(--text-2); font-size: .73rem; line-height: 1.7; white-space: pre-wrap; }
 .richList { margin: 0; padding-left: 1.25rem; display: grid; gap: .45rem; color: var(--text-2); }

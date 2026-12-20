@@ -582,7 +582,7 @@
 .license-counts { margin: 0; display: flex; flex-wrap: wrap; gap: var(--s-4) var(--s-6); }
 .license-counts dt { color: var(--text-tertiary); font-size: var(--t-xs); }
 .license-counts dd { margin: var(--s-1) 0 0; font-weight: 650; font-size: var(--t-lg); }
-.license-review { color: var(--text-primary); background: var(--warning-soft); border-inline-start: 2px solid var(--warning); padding-inline: var(--s-2); }
+.license-review { color: var(--text-primary); background: var(--warning-soft); border-radius: var(--r-sm); padding-inline: var(--s-2); }
 .license-toolbar { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s-3); }
 .license-toolbar label { display: grid; gap: var(--s-1); font-size: var(--t-xs); min-width: 0; }
 .license-toolbar .config-field { min-width: 0; width: 100%; }

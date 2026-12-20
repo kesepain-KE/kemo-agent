@@ -79,30 +79,6 @@
   animation: kemo-polish-pop 130ms var(--ease-out) backwards;
 }
 
-/* 选中项左侧加一条 2px 指示条，键盘走查时位置一眼可辨。 */
-.composer-slash-option {
-  position: relative;
-}
-.composer-slash-option::before {
-  content: "";
-  position: absolute;
-  left: 2px;
-  top: 50%;
-  width: 2px;
-  height: 0;
-  border-radius: var(--r-full);
-  background: var(--accent);
-  opacity: 0;
-  transform: translateY(-50%);
-  transition:
-    height var(--dur-fast) var(--ease-out),
-    opacity var(--dur-fast) var(--ease);
-}
-.composer-slash-option.is-active::before {
-  height: 18px;
-  opacity: 1;
-}
-
 /* ----------------------------------------------------------------------------
    2. 输入坞：焦点、发送与上下文环
    -------------------------------------------------------------------------- */
@@ -252,34 +228,10 @@
 }
 
 /* ----------------------------------------------------------------------------
-   5. 侧栏：进度感与"当前会话"的锚点
+   5. 侧栏与会话操作
    -------------------------------------------------------------------------- */
 .sidebar {
   border-right-color: color-mix(in srgb, var(--border-subtle) 88%, transparent);
-}
-
-/* 当前会话左侧竖条：比整行底色更明确的"你在这里"。 */
-.session-item {
-  position: relative;
-}
-.session-item::before {
-  content: "";
-  position: absolute;
-  left: 1px;
-  top: 50%;
-  width: 2px;
-  height: 0;
-  border-radius: var(--r-full);
-  background: var(--accent);
-  opacity: 0;
-  transform: translateY(-50%);
-  transition:
-    height var(--dur) var(--ease-out),
-    opacity var(--dur) var(--ease);
-}
-.session-item.is-active::before {
-  height: 16px;
-  opacity: 1;
 }
 
 /* 悬停显形的操作按钮改为淡入 + 极轻位移，避免"啪"地闪出。 */

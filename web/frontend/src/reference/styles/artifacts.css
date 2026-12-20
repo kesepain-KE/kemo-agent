@@ -314,9 +314,8 @@
   display: flex; align-items: center; gap: 8px;
   padding: 5px 10px;
   margin: 0.4em 0;
-  border-left: 2px solid var(--info);
   background: var(--info-soft);
-  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  border-radius: var(--r-sm);
   font-size: var(--t-xs);
   color: var(--text-secondary);
   min-width: 0;
@@ -410,15 +409,14 @@
   display: flex; gap: var(--s-3);
   padding: 11px 13px;
   border-radius: var(--r-md);
-  border-left: 3px solid var(--info);
   background: var(--info-soft);
   font-size: var(--t-sm);
   line-height: 1.62;
 }
-.callout.is-success { border-left-color: var(--success); background: var(--success-soft); }
-.callout.is-warning { border-left-color: var(--warning); background: var(--warning-soft); }
-.callout.is-danger { border-left-color: var(--danger); background: var(--danger-soft); }
-.callout.is-accent { border-left-color: var(--accent); background: var(--accent-soft); }
+.callout.is-success { background: var(--success-soft); }
+.callout.is-warning { background: var(--warning-soft); }
+.callout.is-danger { background: var(--danger-soft); }
+.callout.is-accent { background: var(--accent-soft); }
 .callout .icon { margin-top: 2px; flex: none; }
 .callout-title { font-weight: var(--wght-strong); margin-bottom: 3px; font-size: var(--t-sm); }
 

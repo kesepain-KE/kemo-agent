@@ -15,7 +15,7 @@
 .searchBox button, .clipboardStatus button { width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--radius-control); color: var(--muted); background: transparent; cursor: pointer; }
 .searchBox button:hover, .clipboardStatus button:hover { color: var(--text); background: var(--surface-hover); }
 
-.clipboardStatus { min-width: 0; min-height: 30px; flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 5px 0 9px; border-left: 2px solid var(--brand); color: var(--text-2); background: var(--surface-2); font-size: .6875rem; }
+.clipboardStatus { min-width: 0; min-height: 30px; flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 5px 0 9px; border-radius: var(--radius-control); color: var(--text-2); background: var(--surface-2); font-size: .6875rem; }
 .clipboardStatus > span { min-width: 0; display: flex; align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .clipboardStatus > span svg { flex: 0 0 auto; color: var(--brand); }
 .status, .error { flex: 0 0 auto; padding: 6px 9px; overflow-wrap: anywhere; font-size: .6875rem; line-height: 1.4; }
@@ -31,7 +31,7 @@
 .treeRow { width: 100%; min-width: 0; min-height: 36px; display: grid; grid-template-columns: 15px 18px minmax(0, 1fr) auto 28px; align-items: center; gap: 7px; padding: 0 7px 0 calc(7px + var(--tree-depth, 0) * 16px); border-radius: var(--radius-control); color: var(--text-2); font-size: .78rem; cursor: pointer; }
 .treeNode:hover > .treeRow, .treeNode:focus-visible > .treeRow, .treeNode.selected > .treeRow { color: var(--text); background: var(--surface-2); }
 .treeNode:focus-visible > .treeRow { outline: 0; box-shadow: 0 0 0 2px var(--brand-line); }
-.treeNode.selected > .treeRow { box-shadow: inset 2px 0 var(--brand); }
+.treeNode.selected > .treeRow { background: var(--brand-soft); font-weight: 600; }
 .treeNode.cut > .treeRow { opacity: .48; }
 .disclosure { width: 15px; height: 18px; display: grid; place-items: center; color: var(--muted-2); }
 .entryIcon { color: var(--muted); }

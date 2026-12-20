@@ -21,7 +21,7 @@
 .actionBody p { margin: 0 0 12px; color: var(--text-tertiary); line-height: 1.6; }
 .toolValue, .rawResult pre { margin: 0 0 12px; padding: 10px; max-height: 360px; overflow: auto; border-radius: var(--r-sm); background: var(--code-bg); color: var(--code-text); font-family: var(--font-mono); font-size: var(--t-xs); line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
 .actionBody > :last-child { margin-bottom: 0; }
-.phaseCard { min-width: 0; min-height: 36px; display: flex; align-items: center; padding: 8px 10px; color: var(--text-secondary); border-left: 2px solid var(--border); overflow-wrap: anywhere; }
+.phaseCard { min-width: 0; min-height: 36px; display: flex; align-items: center; padding: 8px 10px; color: var(--text-secondary); border-radius: var(--r-sm); background: var(--bg-inset); overflow-wrap: anywhere; }
 .result { margin: 12px; min-width: 0; overflow-wrap: anywhere; }
 .resultBody { min-width: 0; padding: 14px; border: 1px solid var(--border-subtle); border-radius: var(--r-md); background: var(--bg-surface); }
 .resultBody > :first-child { margin-top: 0; }

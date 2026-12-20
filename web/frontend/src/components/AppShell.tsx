@@ -47,7 +47,7 @@ import {
   reopenSession,
   AVATAR_UPDATED_EVENT,
 } from '../api/client'
-import { KemoIcon, ReferenceIcon } from './KemoIcon'
+import { ReferenceIcon } from './KemoIcon'
 import { useIconReplay } from '../hooks/useIconReplay'
 import { HistorySearchDrawer } from './HistorySearchDrawer'
 import { RecentSessionList } from './RecentSessionList'
@@ -829,43 +829,39 @@ export function AppShell() {
     switching={Boolean(historySwitchingSessionId)} running={false}
     onOpen={target => void selectHistorySession(target)}
     onMark={markHistorySession} onRename={renameHistorySession} onDelete={deleteHistorySession} />
-  const toggleGroup = (id: string) => changeLayout({ folded: layout.folded.includes(id)
-    ? layout.folded.filter(item => item !== id) : [...layout.folded, id] })
   return (
     <div data-density={layout.density} data-home={layout.compactHome ? 'compact' : 'regular'} className={`app-shell ${hidden ? 'sidebar-collapsed' : rail ? 'sidebar-rail' : ''} ${mobileSidebarOpen ? 'mobile-sidebar-open' : ''}`}>
       <AppBackground key={user} user={user} />
       {mobileSidebarOpen && <button tabIndex={-1} className="mobile-nav-backdrop mobile-only" aria-label={tr("关闭导航遮罩")} onClick={() => setMobileSidebarOpen(false)} />}
       <aside ref={sidebar} className="sidebar" aria-label={tr("主导航")} inert={sidebarInactive || commandOpen} aria-hidden={sidebarInactive || commandOpen}>
         <div className="sidebar-brand">
-          <div className="brand-mark"><KemoLogo /></div>
-          <div className="brand-name">kemo-agent</div>
-          {versionQuery.data?.version && <span className="badge badge-outline mono">v{versionQuery.data.version}</span>}
+          {!rail && <>
+            <div className="brand-mark"><KemoLogo /></div>
+            <div className="brand-name">kemo-agent</div>
+            {versionQuery.data?.version && <span className="badge badge-outline mono">v{versionQuery.data.version}</span>}
+          </>}
           <button className="icon-btn desktop-only" onClick={() => changeLayout({ sidebar: rail ? 'expanded' : 'rail' })}
-            aria-label={rail ? tr('展开侧边栏') : tr('收缩侧边栏')} title={tr(rail ? '展开侧边栏' : '仅显示图标')}><ReferenceIcon name="panelLeft" /></button>
+            aria-label={rail ? tr('展开侧边栏') : tr('收缩侧边栏')} title={tr(rail ? '展开侧边栏' : '仅显示图标')}>
+            {rail ? <span className="brand-mark"><KemoLogo /></span> : <ReferenceIcon name="panelLeft" />}
+          </button>
           <button className="icon-btn mobile-only" onClick={() => setMobileSidebarOpen(false)} aria-label={tr("关闭侧栏")}><X size={18} /></button>
         </div>
-        <button className="nav-search" onClick={openCommands} aria-label={tr('全局搜索与命令')} title={tr('全局搜索与命令')}>
-          <KemoIcon name="search" /><span>{tr('全局搜索与命令')}</span><kbd>Ctrl K</kbd>
-        </button>
         <div className="sidebar-scroll">
           {navGroups.map(group => {
             const entries = group.items.filter(item => !isMember || memberPages.has(item.path))
             if (!entries.length) return null
-            const expanded = rail || !layout.folded.includes(group.id)
-            const active = entries.some(item => location.pathname === item.path || location.pathname.startsWith(item.path + '/'))
             return <div className="sidebar-group" key={group.id}>
-              {!rail && <button className="nav-heading" aria-expanded={expanded} data-current={active}
-                onClick={() => toggleGroup(group.id)}>{tr(group.label)}<span aria-hidden="true">⌄</span></button>}
-              {expanded && entries.map(({ path, label }) => <SidebarNavLink key={path} to={withContext(path)}
+              {!rail && <h2 className="nav-heading">{tr(group.label)}</h2>}
+              {entries.map(({ path, label }) => <SidebarNavLink key={path} to={withContext(path)}
                 icon={path.slice(1)} label={tr(label)} collapsed={rail || hidden}
                 count={path === '/tasks' ? overview?.counts.active_tasks : undefined} />)}
             </div>
           })}
           {location.pathname === '/chat' && !rail && <>
             {!!pinned.length && <div className="sidebar-group">
-              <button className="nav-heading" aria-expanded={!layout.folded.includes('pinned')} onClick={() => toggleGroup('pinned')}>
+              <button className="nav-heading" aria-expanded={!layout.pinnedCollapsed} onClick={() => changeLayout({ pinnedCollapsed: !layout.pinnedCollapsed })}>
                 {tr('已置顶')} · {pinned.length}<span aria-hidden="true">⌄</span></button>
-              {!layout.folded.includes('pinned') && renderSessions(pinned)}
+              {!layout.pinnedCollapsed && renderSessions(pinned)}
             </div>}
             <div className="sidebar-group sidebar-recent-group">
               <div className="section-label">{tr("最近对话")}</div>
