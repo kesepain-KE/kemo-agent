@@ -11,13 +11,11 @@ interface UiState {
   language: Language
   languageUser: string
   languageError: boolean
-  sidebarCollapsed: boolean
   drawerOpen: boolean
   setTheme: (theme: Theme) => void
   setFontSize: (size: FontSize) => void
   setLanguage: (language: Language, user: string) => void
   activateLanguage: (user: string) => void
-  toggleSidebar: () => void
   setDrawerOpen: (open: boolean) => void
 }
 
@@ -54,7 +52,6 @@ export const useUiStore = create<UiState>((set) => ({
   language: defaultLanguage,
   languageUser: '',
   languageError: false,
-  sidebarCollapsed: readValue('kemo-sidebar', ['expanded', 'collapsed'], 'expanded') === 'collapsed',
   drawerOpen: false,
   setTheme: (theme) => {
     try { localStorage.setItem('kemo-theme', theme) } catch { /* preference API remains available */ }
@@ -74,11 +71,5 @@ export const useUiStore = create<UiState>((set) => ({
     try { language = normalizeLanguage(localStorage.getItem(`kemo-language:${user}`)) } catch { /* private browsing */ }
     activate(set, language, user)
   },
-  toggleSidebar: () =>
-    set((state) => {
-      const sidebarCollapsed = !state.sidebarCollapsed
-      localStorage.setItem('kemo-sidebar', sidebarCollapsed ? 'collapsed' : 'expanded')
-      return { sidebarCollapsed }
-    }),
   setDrawerOpen: (drawerOpen) => set({ drawerOpen }),
 }))

@@ -57,8 +57,7 @@ export const memberPages = new Set(['/chat', '/tasks', '/memory', '/files'])
 
 export const navGroups = [
   {
-    label: '核心工作区',
-    showLabel: true,
+    id: 'core', label: '核心工作区',
     items: [
       { path: '/chat', label: '对话' },
       { path: '/tasks', label: '任务中枢' },
@@ -67,8 +66,7 @@ export const navGroups = [
     ],
   },
   {
-    label: '运行能力',
-    showLabel: true,
+    id: 'tools', label: '运行能力',
     items: [
       { path: '/agents', label: '子智能体' },
       { path: '/skills', label: '工具与技能' },
@@ -78,8 +76,7 @@ export const navGroups = [
     ],
   },
   {
-    label: '资源与系统',
-    showLabel: true,
+    id: 'system', label: '资源与系统',
     items: [
       { path: '/files', label: '文件空间' },
       { path: '/messages', label: '外部消息' },
@@ -90,22 +87,9 @@ export const navGroups = [
   },
 ]
 
-export const pageTitles: Record<string, string> = {
-  '/chat': '对话',
-  '/tasks': '任务中枢',
-  '/knowledge': '知识库',
-  '/memory': '记忆',
-  '/agents': '子智能体',
-  '/skills': '工具与技能',
-  '/sense': '感知',
-  '/expand': '拓展',
-  '/store': '能力市场',
-  '/files': '文件空间',
-  '/messages': '外部消息',
-  '/status': '运行诊断',
-  '/profile': '身份与人格',
-  '/settings': '配置',
-}
+export const pageTitles: Record<string, string> = Object.fromEntries(
+  navGroups.flatMap(group => group.items.map(item => [item.path, item.label])),
+)
 
 export const fontSizeLabels: Record<string, string> = { small: '小', medium: '中', large: '大' }
 

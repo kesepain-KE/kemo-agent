@@ -28,6 +28,7 @@ afterEach(() => {
   useCompressionStatus.setState({ entries: {} })
   useWorkspaceStore.setState({ users: {} })
   localStorage.removeItem('kemo-last-active-user')
+  localStorage.removeItem('kemo-layout:kesepain')
   forgetSession('kesepain')
   forgetSession('reviewer')
   vi.restoreAllMocks()
@@ -730,6 +731,7 @@ function session(id: string, title: string, index: number): SessionSummary {
 
 describe('历史个人标记与侧栏同步', () => {
   it('侧栏收藏后历史气泡读取全量计数，收藏过滤清除旧日期，并支持重命名同步', async () => {
+    vi.stubGlobal('innerWidth', 1366)
     let record: SessionSummary = { ...session('s1', '标记验收对话', 1), title_source: 'manual', source: 'web', state: 'open' }
     const requests: URL[] = []
     server.use(
@@ -991,6 +993,20 @@ describe('新建对话关键路径', () => {
 })
 
 describe('AppShell navigation', () => {
+  it('平板默认图标轨，图标仍可点击，隐藏后能恢复导航', async () => {
+    vi.stubGlobal('innerWidth', 1024)
+    renderApp('/chat?user=kesepain&session=s1')
+    await screen.findByTitle('搜索历史对话')
+    const sidebar = screen.getByLabelText('主导航')
+    expect(sidebar).not.toHaveAttribute('inert')
+    expect(within(sidebar).getByRole('link', { name: '任务中枢' })).toHaveAttribute('title', '任务中枢')
+    fireEvent.click(screen.getByRole('button', { name: '隐藏侧边栏' }))
+    expect(sidebar).toHaveAttribute('inert')
+    fireEvent.click(screen.getByRole('button', { name: '展开侧边栏' }))
+    expect(sidebar).not.toHaveAttribute('inert')
+    expect(within(sidebar).getByRole('button', { name: '资源与系统' })).toBeInTheDocument()
+  })
+
   it('使用新版侧栏图标，选择或重复点击当前入口会重播图标而保留导航链接', async () => {
     renderApp('/chat?user=kesepain&session=s1', <p>对话页</p>, <h1>配置页</h1>)
     const nav = within(screen.getByLabelText('主导航'))
@@ -1018,14 +1034,15 @@ describe('AppShell navigation', () => {
   })
 
   it('加载真实用户并展示空聊天入口', async () => {
+    vi.stubGlobal('innerWidth', 1366)
     renderApp('/chat')
     await waitFor(() => expect(screen.getAllByText('kesepain').length).toBeGreaterThan(0))
     await waitFor(() => expect(localStorage.getItem('kemo-last-active-user')).toBe('kesepain'))
     expect(await screen.findByText(/kemo-agent 已就绪/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '切换当前用户' })).toBeInTheDocument()
-    expect(screen.getByRole('separator', { name: '核心工作区' })).toBeInTheDocument()
-    expect(screen.getByRole('separator', { name: '运行能力' })).toBeInTheDocument()
-    expect(screen.getByRole('separator', { name: '资源与系统' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '核心工作区' })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('button', { name: '运行能力' })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('button', { name: '资源与系统' })).toHaveAttribute('aria-expanded', 'true')
   })
 
   it('欢迎页移除快捷开始栏但保留其他入口', async () => {
@@ -1878,6 +1895,7 @@ describe('AppShell navigation', () => {
   }, 15_000)
 
   it('顶部栏包含上下文窗口、字号、主题和运行状态控件', async () => {
+    vi.stubGlobal('innerWidth', 1366)
     renderApp('/chat')
     await waitFor(() => expect(screen.getAllByText('kesepain').length).toBeGreaterThan(0))
     expect(screen.getAllByTitle('查看上下文与运行状态').length).toBeGreaterThan(0)
@@ -4201,6 +4219,23 @@ describe('AppShell navigation', () => {
     await waitFor(() => expect(document.documentElement.dataset.fontSize).toBe('medium'))
   })
 
+  it('命令搜索支持输入法、方向键、Esc 焦点恢复与能力市场', async () => {
+    renderApp('/chat?user=kesepain&session=s1')
+    const trigger = screen.getByRole('button', { name: '全局搜索与命令' })
+    trigger.focus()
+    fireEvent.keyDown(document, { key: 'k', ctrlKey: true })
+    const input = screen.getByRole('textbox', { name: '搜索快捷指令' })
+    expect(input).toHaveFocus()
+    fireEvent.change(input, { target: { value: '/store' } })
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    expect(input).toHaveFocus()
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    const target = within(screen.getByRole('dialog', { name: '全局搜索与命令' })).getByRole('button', { name: /能力市场/ })
+    expect(target).toHaveFocus()
+    fireEvent.keyDown(target, { key: 'Escape' })
+    expect(trigger).toHaveFocus()
+  })
+
   it('快捷指令面板按分组展示卡片并提供斜杠指令参考', async () => {
     renderApp('/chat')
     await waitFor(() => expect(screen.getAllByText('kesepain').length).toBeGreaterThan(0))
@@ -4558,6 +4593,7 @@ describe('AppShell navigation', () => {
   })
 
   it('样例侧栏提供最近对话，完整历史仍由顶栏抽屉查看', async () => {
+    vi.stubGlobal('innerWidth', 1366)
     server.use(http.get('/api/users/kesepain/sessions', () => HttpResponse.json({
       user: 'kesepain', source: 'web', sessions: [session('s1', '历史 1', 1)],
     })))

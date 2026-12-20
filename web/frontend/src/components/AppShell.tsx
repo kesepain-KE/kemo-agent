@@ -1,3 +1,5 @@
+import { CommandPalette } from './CommandPalette'
+import { densities, sessionShortcuts, useLayoutPreferences } from '../hooks/useLayoutPreferences'
 import { t as tr, useLanguage } from '../i18n'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { normalizeLanguage } from '../i18n/locales'
@@ -5,7 +7,6 @@ import { AppBackground } from './AppBackground'
 import { WorkspaceLauncher, WorkspaceLayout } from './workspace/WorkspaceLayout'
 import { useIsMutating, useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import {
-  ArrowLeft,
   BookOpen,
   Bot,
   BrainCircuit,
@@ -20,7 +21,6 @@ import {
   Moon,
   Settings,
   Shapes,
-  Slash,
   Sun,
   Wrench,
   X,
@@ -85,7 +85,6 @@ import { CompressionStatusIndicator } from './CompressionStatusIndicator'
 import { useCompressionStatus } from '../store/compressionStatus'
 import { useKnowledgeClipboard } from '../store/knowledgeClipboard'
 import {
-  CONVERSATION_COMMAND_EVENT,
   chatRunKey,
   fontSizeLabels,
   formatTokens,
@@ -96,8 +95,6 @@ import {
   readLastActiveUser,
   resolveCurrentUser,
   sessionLabel,
-  slashCommands,
-  type ConversationCommandAction,
 } from './appShellConfig'
 export * from './appShellConfig'
 export type * from './appShellTypes'
@@ -119,6 +116,10 @@ function SidebarNavLink({ to, icon, label, collapsed, count }: {
   </NavLink>
 }
 
+function viewportMode() {
+  return window.innerWidth <= 900 ? 'mobile' : window.innerWidth < 1200 ? 'tablet' : 'desktop'
+}
+
 export function AppShell() {
   useLanguage()
   const location = useLocation()
@@ -126,18 +127,37 @@ export function AppShell() {
   const [params, setParams] = useSearchParams()
   const ui = useUiStore()
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
-  const [narrowScreen, setNarrowScreen] = useState(() => window.innerWidth <= 900)
+  const [viewport, setViewport] = useState(viewportMode)
+  const narrowScreen = viewport === 'mobile'
+  const sidebar = useRef<HTMLElement>(null)
+  const menuButton = useRef<HTMLButtonElement>(null)
   useEffect(() => {
-    const update = () => setNarrowScreen(window.innerWidth <= 900)
+    const update = () => setViewport(viewportMode())
     window.addEventListener('resize', update)
     return () => window.removeEventListener('resize', update)
   }, [])
-  useEffect(() => { setMobileSidebarOpen(false) }, [location.pathname, location.search])
+  useEffect(() => { setMobileSidebarOpen(false) }, [location.pathname, location.search, narrowScreen])
   useEffect(() => {
     if (!mobileSidebarOpen) return
-    const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setMobileSidebarOpen(false) }
-    window.addEventListener('keydown', close)
-    return () => window.removeEventListener('keydown', close)
+    const trigger = menuButton.current
+    sidebar.current?.querySelector<HTMLButtonElement>('button.mobile-only')?.focus()
+    const handle = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.isComposing) setMobileSidebarOpen(false)
+      if (event.key !== 'Tab' || !sidebar.current?.contains(document.activeElement)) return
+      const targets = Array.from(sidebar.current.querySelectorAll<HTMLElement>('button:enabled, a[href]'))
+        .filter(item => item.tabIndex >= 0 && item.getClientRects().length)
+      const first = targets[0], last = targets[targets.length - 1]
+      if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
+        event.preventDefault()
+        const target = event.shiftKey ? last : first
+        target?.focus()
+      }
+    }
+    window.addEventListener('keydown', handle)
+    return () => {
+      window.removeEventListener('keydown', handle)
+      if (document.activeElement === document.body || sidebar.current?.contains(document.activeElement)) trigger?.focus()
+    }
   }, [mobileSidebarOpen])
   const queryClient = useQueryClient()
   const clientId = useMemo(() => getPageClientId(), [])
@@ -151,6 +171,11 @@ export function AppShell() {
   const versionQuery = useQuery({ queryKey: ['version'], queryFn: ({ signal }) => getVersion(signal), staleTime: 60_000 })
   const [rememberedUser, setRememberedUser] = useState(readLastActiveUser)
   const user = isMember ? authStatus.profile || '' : resolveCurrentUser(params.get('user') || '', rememberedUser || authStatus?.profile || '', usersQuery.data?.users)
+  const [layout, changeLayout] = useLayoutPreferences(user)
+  const mode = narrowScreen ? 'expanded' : layout.sidebar ?? (viewport === 'tablet' ? 'rail' : 'expanded')
+  const rail = mode === 'rail'
+  const hidden = mode === 'hidden'
+  const sidebarInactive = hidden || (narrowScreen && !mobileSidebarOpen)
   const sessionId = params.get('session') || ''
   const compressionStatus = useCompressionStatus((state) => state.entries[chatRunKey(user, sessionId)])
   const newUserTab = params.get('new_session') === '1' && !sessionId
@@ -174,6 +199,7 @@ export function AppShell() {
   const webSessions = (sessionsQuery.data?.sessions ?? []).filter(
     (session) => (session.source || 'web') === 'web',
   )
+  const { pinned, recent } = sessionShortcuts(webSessions, sessionId)
   const activeSessionQuery = useQuery({
     queryKey: ['active-session', user, clientId, newUserTab ? 'new-tab' : 'restore'],
     queryFn: ({ signal }) => newUserTab ? createSession(user, clientId) : restoreWebSession(user, clientId, signal),
@@ -244,8 +270,6 @@ export function AppShell() {
 
   const [fontSizeMenuOpen, setFontSizeMenuOpen] = useState(false)
   const [commandOpen, setCommandOpen] = useState(false)
-  const [commandQuery, setCommandQuery] = useState('')
-  const [commandMode, setCommandMode] = useState<'main' | 'slash'>('main')
   const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false)
   const [historySwitchingSessionId, setHistorySwitchingSessionId] = useState('')
   const [historySwitchError, setHistorySwitchError] = useState('')
@@ -255,7 +279,16 @@ export function AppShell() {
   const sessionChannelRef = useRef<ReturnType<typeof createSessionChannel> | null>(null)
   const fontSizeRef = useRef<HTMLDivElement>(null)
   const modelMenuRef = useRef<HTMLDivElement>(null)
-  const commandInputRef = useRef<HTMLInputElement>(null)
+  const commandTrigger = useRef<HTMLElement | null>(null)
+  const openCommands = () => {
+    commandTrigger.current = mobileSidebarOpen ? menuButton.current : document.activeElement as HTMLElement
+    setMobileSidebarOpen(false)
+    setHistoryDrawerOpen(false)
+    setFontSizeMenuOpen(false)
+    setModelMenuOpen(false)
+    ui.setDrawerOpen(false)
+    setCommandOpen(true)
+  }
   const historyBrowser = useHistoryBrowser(user, historyDrawerOpen, sessionsQuery)
   const { archiveDate: historyArchiveDate, setArchiveDate: setHistoryArchiveDate,
     loadingMore: historyLoadingMore, query: historyQuery } = historyBrowser
@@ -314,12 +347,12 @@ export function AppShell() {
     const handler = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
-        setHistoryDrawerOpen(false)
-        ui.setDrawerOpen(false)
-        setCommandOpen((value) => !value)
+        if (event.isComposing || event.repeat) return
+        if (commandOpen) setCommandOpen(false)
+        else openCommands()
       }
-      if (event.key === 'Escape') {
-        setCommandOpen(false)
+      if (event.key === 'Escape' && !event.isComposing) {
+        if (commandOpen) { setCommandOpen(false); return }
         setHistoryDrawerOpen(false)
         setFontSizeMenuOpen(false)
         setModelMenuOpen(false)
@@ -328,14 +361,13 @@ export function AppShell() {
     }
     document.addEventListener('keydown', handler)
     return () => document.removeEventListener('keydown', handler)
-  }, [ui])
+  }, [ui, commandOpen, mobileSidebarOpen])
 
-  useEffect(() => {
-    if (commandOpen) requestAnimationFrame(() => commandInputRef.current?.focus())
-    else {
-      setCommandQuery('')
-      setCommandMode('main')
-    }
+  useLayoutEffect(() => {
+    if (commandOpen || !commandTrigger.current) return
+    const trigger = commandTrigger.current
+    commandTrigger.current = null
+    if (trigger.isConnected && document.activeElement === document.body) trigger.focus({ preventScroll: true })
   }, [commandOpen])
 
   useEffect(() => {
@@ -595,11 +627,6 @@ export function AppShell() {
     return promise
   }
 
-  const runCommand = (action: () => void) => {
-    setCommandOpen(false)
-    action()
-  }
-
   const openContextDrawer = () => {
     setCommandOpen(false)
     setHistoryDrawerOpen(false)
@@ -607,6 +634,7 @@ export function AppShell() {
   }
 
   const openHistoryDrawer = () => {
+    setMobileSidebarOpen(false)
     setCommandOpen(false)
     ui.setDrawerOpen(false)
     setHistorySwitchError('')
@@ -616,6 +644,7 @@ export function AppShell() {
 
   const selectHistorySession = async (targetSessionId: string) => {
     if (!user || historySwitchingSessionId) return
+    setMobileSidebarOpen(false)
     if (targetSessionId === sessionId) {
       setHistoryDrawerOpen(false)
       navigate(withContext('/chat', targetSessionId))
@@ -719,41 +748,6 @@ export function AppShell() {
     }
   }
 
-  const dispatchConversationCommand = (action: ConversationCommandAction) => {
-    window.dispatchEvent(new CustomEvent<ConversationCommandAction>(CONVERSATION_COMMAND_EVENT, { detail: action }))
-  }
-  const conversationCommands = useMemo(() => [
-    { id: 'new', label: tr('直接新建对话'), detail: tr('不等待保存或关闭，旧对话由后台空闲回收处理'), keywords: 'new conversation 直接 新建 多窗口', icon: 'newChat', action: () => dispatchConversationCommand('new') },
-    { id: 'save', label: '保存此对话，创建新对话', detail: '提取记忆、保存当前归档并开启新上下文', keywords: 'save new conversation 保存 新建', icon: 'save', action: () => dispatchConversationCommand('save') },
-    { id: 'clear', label: '清空此对话', detail: '删除当前归档，然后创建一个新对话', keywords: 'clear delete conversation 清空 删除', icon: 'trash', tone: 'danger', action: () => dispatchConversationCommand('clear') },
-    { id: 'compress', label: '手动进行一次上下文压缩', detail: '按有效历史 Token 压缩，RAW 原文完整保留', keywords: 'compress context token 压缩 上下文', icon: 'compress', action: () => dispatchConversationCommand('compress') },
-    { id: 'retry', label: '重新发送一次消息', detail: '撤销上一轮并重放原消息，不增加对话轮数', keywords: 'retry regenerate resend 重新发送 重新生成', icon: 'refresh', action: () => dispatchConversationCommand('retry') },
-  ], [])
-  const navigationCommands = useMemo(() => [
-    { id: 'chat', label: '打开对话', detail: '回到当前聊天与消息输入界面', keywords: 'chat conversation 对话', action: () => navigate(withContext('/chat')) },
-    { id: 'tasks', label: '查看任务中枢', detail: '计划、Cron 与执行记录', keywords: 'task plan cron 任务', action: () => navigate(withContext('/tasks')) },
-    { id: 'knowledge', label: '查询文件知识库', detail: '用户、共享与全局知识文件', keywords: 'knowledge file search 知识库', action: () => navigate(withContext('/knowledge')) },
-    { id: 'memory', label: '打开记忆管理', detail: '查看和管理全部记忆层级', keywords: 'memory improve 记忆', action: () => navigate(withContext('/memory')) },
-    { id: 'agents', label: '查看子智能体', detail: '内置与用户子代理', keywords: 'agents subagent 子智能体', action: () => navigate(withContext('/agents')) },
-    { id: 'skills', label: '查看工具与技能', detail: '工具与技能注册来源', keywords: 'skills tools 技能 工具', action: () => navigate(withContext('/skills')) },
-    { id: 'sense', label: '查看全局感知', detail: '感知来源与注入闸门', keywords: 'sense perception 感知', action: () => navigate(withContext('/sense')) },
-    { id: 'expand', label: '查看拓展库存', detail: '用户、共享与全局拓展模块', keywords: 'expand extensions 拓展', action: () => navigate(withContext('/expand')) },
-    { id: 'files', label: '浏览文件空间', detail: '上传文件、生成产物与临时目录', keywords: 'files upload download tmp 文件', action: () => navigate(withContext('/files')) },
-    { id: 'messages', label: '查看外部消息', detail: '身份绑定与传输插件', keywords: 'message transport 外部消息', action: () => navigate(withContext('/messages')) },
-    { id: 'status', label: '打开运行状态', detail: '上下文、Provider 与后台组件', keywords: 'runtime status context 运行状态', action: () => navigate(withContext('/status')) },
-    { id: 'settings', label: '打开配置', detail: 'Provider、上下文、权限与运行限制', keywords: 'settings config provider 配置', action: () => navigate(withContext('/settings')) },
-    { id: 'profile', label: '编辑用户资料', detail: '头像、用户人格与全局人格', keywords: 'profile avatar soul 身份 人格', action: () => navigate(withContext('/profile')) },
-  ], [navigate, sessionId, user])
-  const normalizedCommandQuery = commandQuery.trim().toLocaleLowerCase()
-  const matchesCommand = (command: { label: string; detail: string; keywords: string }) => (
-    !normalizedCommandQuery
-    || `${command.label} ${command.detail} ${command.keywords}`.toLocaleLowerCase().includes(normalizedCommandQuery)
-  )
-  const filteredConversationCommands = conversationCommands.filter(matchesCommand)
-  const filteredNavigationCommands = navigationCommands.filter(command => (!isMember || memberPages.has('/' + command.id)) && matchesCommand(command))
-  const showSlashCommand = !normalizedCommandQuery || `查看斜杠指令 cli 外部消息 slash / 命令 参考`.toLocaleLowerCase().includes(normalizedCommandQuery)
-  const filteredSlashCommands = slashCommands.filter((item) => !normalizedCommandQuery || `${item.command} ${item.description}`.toLocaleLowerCase().includes(normalizedCommandQuery))
-
   const overview = overviewQuery.data
   const contextWindow = overview?.context_window
   const hasContextSnapshot = overview?.context_snapshot !== undefined
@@ -831,57 +825,73 @@ export function AppShell() {
     return `${path}${path.includes('?') ? '&' : '?'}tab=${tab}`
   }
 
+  const renderSessions = (items: SessionSummary[]) => <RecentSessionList sessions={items} activeSessionId={sessionId}
+    switching={Boolean(historySwitchingSessionId)} running={false}
+    onOpen={target => void selectHistorySession(target)}
+    onMark={markHistorySession} onRename={renameHistorySession} onDelete={deleteHistorySession} />
+  const toggleGroup = (id: string) => changeLayout({ folded: layout.folded.includes(id)
+    ? layout.folded.filter(item => item !== id) : [...layout.folded, id] })
   return (
-    <div className={`app-shell ${ui.sidebarCollapsed ? 'sidebar-collapsed' : ''} ${mobileSidebarOpen ? 'mobile-sidebar-open' : ''}`}>
+    <div data-density={layout.density} data-home={layout.compactHome ? 'compact' : 'regular'} className={`app-shell ${hidden ? 'sidebar-collapsed' : rail ? 'sidebar-rail' : ''} ${mobileSidebarOpen ? 'mobile-sidebar-open' : ''}`}>
       <AppBackground key={user} user={user} />
-      {mobileSidebarOpen && <button className="mobile-nav-backdrop mobile-only" aria-label={tr("关闭导航遮罩")} onClick={() => setMobileSidebarOpen(false)} />}
-      <aside className="sidebar" aria-label={tr("主导航")} inert={(narrowScreen || ui.sidebarCollapsed) && !mobileSidebarOpen} aria-hidden={(narrowScreen || ui.sidebarCollapsed) && !mobileSidebarOpen}>
+      {mobileSidebarOpen && <button tabIndex={-1} className="mobile-nav-backdrop mobile-only" aria-label={tr("关闭导航遮罩")} onClick={() => setMobileSidebarOpen(false)} />}
+      <aside ref={sidebar} className="sidebar" aria-label={tr("主导航")} inert={sidebarInactive || commandOpen} aria-hidden={sidebarInactive || commandOpen}>
         <div className="sidebar-brand">
           <div className="brand-mark"><KemoLogo /></div>
           <div className="brand-name">kemo-agent</div>
           {versionQuery.data?.version && <span className="badge badge-outline mono">v{versionQuery.data.version}</span>}
-          <button className="icon-btn desktop-only" onClick={ui.toggleSidebar}
-            aria-label={ui.sidebarCollapsed ? tr('展开侧边栏') : tr('收缩侧边栏')} title={tr("折叠侧栏")}><ReferenceIcon name="panelLeft" /></button>
+          <button className="icon-btn desktop-only" onClick={() => changeLayout({ sidebar: rail ? 'expanded' : 'rail' })}
+            aria-label={rail ? tr('展开侧边栏') : tr('收缩侧边栏')} title={tr(rail ? '展开侧边栏' : '仅显示图标')}><ReferenceIcon name="panelLeft" /></button>
           <button className="icon-btn mobile-only" onClick={() => setMobileSidebarOpen(false)} aria-label={tr("关闭侧栏")}><X size={18} /></button>
         </div>
+        <button className="nav-search" onClick={openCommands} aria-label={tr('全局搜索与命令')} title={tr('全局搜索与命令')}>
+          <KemoIcon name="search" /><span>{tr('全局搜索与命令')}</span><kbd>Ctrl K</kbd>
+        </button>
         <div className="sidebar-scroll">
-          {navGroups.filter(group => !isMember || group.items.some(item => memberPages.has(item.path))).map(group => <div className="sidebar-group" key={group.label}>
-            <div className="section-label nav-section-divider" role="separator" aria-label={group.label} />
-            {group.items.filter(item => !isMember || memberPages.has(item.path)).map(({ path, label }) => <SidebarNavLink key={path} to={withContext(path)}
-              icon={path.slice(1)} label={tr(label)} collapsed={ui.sidebarCollapsed}
-              count={path === '/tasks' ? overview?.counts.active_tasks : undefined} />)}
-          </div>)}
-          {location.pathname === '/chat' && <div className="sidebar-group sidebar-recent-group">
-            <div className="section-label">{tr("最近对话")}
-              <button className="icon-btn" style={{ width: 20, height: 20, marginLeft: 'auto' }} onClick={openHistoryDrawer}
-                aria-label={tr("浏览全部历史")}><ReferenceIcon name="history" small /></button>
+          {navGroups.map(group => {
+            const entries = group.items.filter(item => !isMember || memberPages.has(item.path))
+            if (!entries.length) return null
+            const expanded = rail || !layout.folded.includes(group.id)
+            const active = entries.some(item => location.pathname === item.path || location.pathname.startsWith(item.path + '/'))
+            return <div className="sidebar-group" key={group.id}>
+              {!rail && <button className="nav-heading" aria-expanded={expanded} data-current={active}
+                onClick={() => toggleGroup(group.id)}>{tr(group.label)}<span aria-hidden="true">⌄</span></button>}
+              {expanded && entries.map(({ path, label }) => <SidebarNavLink key={path} to={withContext(path)}
+                icon={path.slice(1)} label={tr(label)} collapsed={rail || hidden}
+                count={path === '/tasks' ? overview?.counts.active_tasks : undefined} />)}
             </div>
-            <div className="sidebar-session">
-              <div className="sidebar-session-list">
-                <RecentSessionList sessions={webSessions} activeSessionId={sessionId}
-                  switching={Boolean(historySwitchingSessionId)} running={false}
-                  onOpen={(target) => { void selectHistorySession(target) }}
-                  onMark={markHistorySession} onRename={renameHistorySession} onDelete={deleteHistorySession} />
+          })}
+          {location.pathname === '/chat' && !rail && <>
+            {!!pinned.length && <div className="sidebar-group">
+              <button className="nav-heading" aria-expanded={!layout.folded.includes('pinned')} onClick={() => toggleGroup('pinned')}>
+                {tr('已置顶')} · {pinned.length}<span aria-hidden="true">⌄</span></button>
+              {!layout.folded.includes('pinned') && renderSessions(pinned)}
+            </div>}
+            <div className="sidebar-group sidebar-recent-group">
+              <div className="section-label">{tr("最近对话")}</div>
+              <div className="sidebar-session">
+                <div className="sidebar-session-list">{renderSessions(recent)}</div>
+                <button className="btn btn-ghost btn-sm" onClick={openHistoryDrawer}><ReferenceIcon name="history" small />{tr("浏览全部历史")}</button>
               </div>
-              <button className="btn btn-ghost btn-sm" onClick={openHistoryDrawer}><ReferenceIcon name="history" small />{tr("浏览全部历史")}</button>
             </div>
-          </div>}
+          </>}
         </div>
         <div className="sidebar-foot">
           <UserProfileCard username={user || tr('未选择用户')} userPath={authStatus?.actor ? [authStatus.actor, tr(isMember ? '会员' : '主人')].join(' · ') : user ? `users/${user}` : 'users/—'}
             avatarUrl={user ? getUserAvatarUrl(user, avatarRevision) : undefined}
             users={usersQuery.data?.users.map(item => ({ username: item.name, userPath: `users/${item.name}`, avatarUrl: getUserAvatarUrl(item.name, avatarRevision) }))}
-            compact={ui.sidebarCollapsed} logoutPending={logoutPending} switchingDisabled={chatRunning}
+            compact={rail || hidden} logoutPending={logoutPending} switchingDisabled={chatRunning}
             switchingDisabledReason="当前对话正在运行，结束或停止后才能切换用户" onSelectUser={setUser}
             newUserTabHref={user ? `/chat?${new URLSearchParams({ user, new_session: '1' })}` : undefined}
             onOpenProfile={isMember ? undefined : () => navigate(withContext('/profile'))} onOpenUserSwitch={isMember ? undefined : () => navigate(settingsPath('users'))}
             onOpenSettings={isMember ? undefined : () => navigate(settingsPath('provider'))} onLogout={authStatus?.enabled ? () => { void logout() } : undefined} />
         </div>
       </aside>
-      <div className="app-main">
+      <div className="app-main" inert={mobileSidebarOpen || commandOpen}>
         <header className="topbar">
-          <button className="icon-btn mobile-only" onClick={() => setMobileSidebarOpen(value => !value)} aria-label={tr('切换导航')} aria-expanded={mobileSidebarOpen}><Menu size={18} /></button>
-          {ui.sidebarCollapsed && <button className="icon-btn desktop-only" onClick={ui.toggleSidebar} aria-label={tr("展开侧边栏")}><ReferenceIcon name="panelLeft" /></button>}
+          <button ref={menuButton} className="icon-btn mobile-only" onClick={() => setMobileSidebarOpen(value => !value)} aria-label={tr('切换导航')} aria-expanded={mobileSidebarOpen}><Menu size={18} /></button>
+          {rail && <button className="icon-btn desktop-only" aria-label={tr('隐藏侧边栏')} title={tr('隐藏侧边栏')} onClick={() => changeLayout({ sidebar: 'hidden' })}><ReferenceIcon name="panelLeft" /></button>}
+          {hidden && <button className="icon-btn desktop-only" onClick={() => changeLayout({ sidebar: 'expanded' })} aria-label={tr("展开侧边栏")}><ReferenceIcon name="panelLeft" /></button>}
           <div className="topbar-title">{tr(pageTitles[location.pathname.startsWith('/store/') ? '/store' : location.pathname] || '对话')}
             {location.pathname === '/chat' && <span className="topbar-sub">{webSessions.find(item => item.session_id === sessionId)?.title || tr('新对话')}</span>}
           </div>
@@ -893,7 +903,7 @@ export function AppShell() {
               <ReferenceIcon name="gauge" small /><span className="sp-val">{formatContextPercent(usage.fraction, ui.language)}</span>
               <span className="faint">{contextPercent !== undefined ? `${formatContextTokens(contextTotal)} / ${formatContextTokens(usage.capacity)}` : tr('暂不可用')}</span>
             </button>
-            <div className="reference-menu-anchor" ref={modelMenuRef}>
+            <div className="reference-menu-anchor topbar-model" ref={modelMenuRef}>
               <button className={`status-pill ${modelStyles.trigger}`} onClick={() => setModelMenuOpen(value => !value)}
                 aria-expanded={modelMenuOpen} aria-haspopup="dialog" aria-controls={modelMenuOpen ? 'model-runtime-popover' : undefined} title={tr('模型与思考档位')}>
                 <span className={`dot ${provider?.configured ? 'dot-success' : 'dot-warning'}`} /><span className="mono">{provider?.model || tr('未配置模型')}</span>
@@ -955,6 +965,12 @@ export function AppShell() {
               {fontSizeMenuOpen && <div className="menu reference-top-menu" role="menu"><div className="menu-label">{tr("界面字号")}</div>
                 {(['small', 'medium', 'large'] as const).map(size => <button className={`menu-item ${ui.fontSize === size ? 'is-active' : ''}`}
                   role="menuitem" key={size} onClick={() => { ui.setFontSize(size); if (user) void patchPreferences(user, { font_size: size }); setFontSizeMenuOpen(false) }}>{tr(fontSizeLabels[size])}{ui.fontSize === size ? ' ✓' : ''}</button>)}
+                <div className="menu-label">{tr('界面密度')}</div>
+                {(Object.keys(densities) as (keyof typeof densities)[]).map(density => <button key={density}
+                  role="menuitemradio" aria-checked={layout.density === density} className="menu-item"
+                  onClick={() => changeLayout({ density })}>{tr(densities[density])}{layout.density === density ? ' ✓' : ''}</button>)}
+                <button role="menuitemcheckbox" aria-checked={layout.compactHome} className="menu-item"
+                  onClick={() => changeLayout({ compactHome: !layout.compactHome })}>{tr('精简首页')}{layout.compactHome ? ' ✓' : ''}</button>
               </div>}
             </div>
             <button className="icon-btn" onClick={() => { const theme = ui.theme === 'dark' ? 'light' : 'dark'; ui.setTheme(theme); if(user) void patchPreferences(user, { theme }) }}
@@ -1102,50 +1118,10 @@ export function AppShell() {
         onLoadMore={() => { void historyBrowser.loadMore().catch((error: unknown) => setHistorySwitchError(error instanceof Error ? error.message : '加载历史对话失败')) }}
       />
 
-      {commandOpen && <div className="command-layer show" onMouseDown={(event) => { if (event.target === event.currentTarget) setCommandOpen(false) }}>
-        <div className="command-box" role="dialog" aria-label={tr('全局搜索与命令')} aria-modal="true">
-          <div className="command-search-row">
-            {commandMode === 'slash'
-              ? <button type="button" className="command-back" onClick={() => { setCommandMode('main'); setCommandQuery('') }} aria-label={tr('返回快捷指令')}><ArrowLeft size={18} /></button>
-              : <KemoIcon name="search" size={19} /> }
-            <input
-              ref={commandInputRef}
-              className="command-input"
-              value={commandQuery}
-              onChange={(event) => setCommandQuery(event.target.value)}
-              placeholder={commandMode === 'slash' ? tr('搜索斜杠指令…') : tr('搜索对话操作、指令或页面…')}
-              aria-label={commandMode === 'slash' ? tr('搜索斜杠指令') : tr('搜索快捷指令')}
-            />
-          </div>
-          {commandMode === 'slash' ? <div className="command-list command-slash-list">
-            <div className="command-reference-head"><span className="command-reference-icon"><Slash size={20} /></span><span><strong>{tr('斜杠指令参考')}</strong><small>{tr('CLI 与外部消息链路使用的“/”指令')}</small></span></div>
-            <div className="command-card-grid command-reference-grid">
-              {filteredSlashCommands.map((item) => <article className="command-slash-card" key={item.command}><code>{item.command}</code><span>{item.description}</span></article>)}
-            </div>
-            {!filteredSlashCommands.length && <div className="command-empty">{tr('没有匹配的斜杠指令')}</div>}
-          </div> : <div className="command-list">
-            {filteredConversationCommands.length > 0 && <section className="command-section" aria-labelledby="conversation-command-title">
-              <h3 id="conversation-command-title">{tr("对话操作")}</h3>
-              <div className="command-card-grid">{filteredConversationCommands.map((command) => {
-                return <button className={`command-item ${command.tone || ''}`} type="button" key={command.id}
-                  disabled={chatRunning || location.pathname !== '/chat' || Boolean(sessionId && !sessionReady && command.id !== 'new')}
-                  onClick={() => runCommand(command.action)}><span className="command-item-icon"><KemoIcon name={command.icon} size={18} /></span><span><strong>{tr(command.label)}</strong><small>{location.pathname !== '/chat' ? tr('请先进入对话页面') : tr(command.detail)}</small></span></button>
-              })}</div>
-            </section>}
-            {showSlashCommand && <section className="command-section" aria-labelledby="slash-command-title">
-              <h3 id="slash-command-title">{tr('查看指令')}</h3>
-              <div className="command-card-grid"><button className="command-item command-reference-entry" type="button" onClick={() => { setCommandMode('slash'); setCommandQuery(''); requestAnimationFrame(() => commandInputRef.current?.focus()) }}><span className="command-item-icon"><Slash size={18} /></span><span><strong>{tr('查看斜杠指令')}</strong><small>{tr('浏览 CLI 与外部消息链路使用的“/”指令')}</small></span></button></div>
-            </section>}
-            {filteredNavigationCommands.length > 0 && <section className="command-section" aria-labelledby="navigation-command-title">
-              <h3 id="navigation-command-title">{tr('侧边栏功能')}</h3>
-              <div className="command-card-grid">{filteredNavigationCommands.map((command) => {
-                return <button className="command-item" type="button" key={command.id} onClick={() => runCommand(command.action)}><span className="command-item-icon"><KemoIcon name={command.id} size={18} /></span><span><strong>{command.label}</strong><small>{command.detail}</small></span></button>
-              })}</div>
-            </section>}
-            {!filteredConversationCommands.length && !showSlashCommand && !filteredNavigationCommands.length && <div className="command-empty">{tr('没有匹配的快捷指令')}</div>}
-          </div>}
-        </div>
-      </div>}
+      {commandOpen && <CommandPalette member={isMember} inChat={location.pathname === '/chat'} running={chatRunning}
+        ready={!sessionId || sessionReady} switching={Boolean(historySwitchingSessionId)} recent={webSessions.slice(0, 5)}
+        onClose={() => setCommandOpen(false)} onNavigate={path => navigate(withContext(path))}
+        onSession={target => void selectHistorySession(target)} />}
     </div>
   )
 }

@@ -84,6 +84,38 @@
   flex-direction: column;
   gap: var(--s-4);
 }
+.nav-search, .nav-heading {
+  flex: none;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  color: var(--text-secondary);
+  border-radius: var(--r-sm);
+}
+.nav-search {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  margin: var(--s-1) var(--s-3) var(--s-2);
+  padding-inline: var(--s-3);
+  min-height: max(34px, var(--nav-h));
+  font-size: var(--t-sm);
+}
+.nav-search span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nav-search kbd { margin-inline-start: auto; white-space: nowrap; font: 500 var(--t-xs) var(--font-sans); color: var(--text-faint); }
+.nav-heading { font-weight: var(--wght-label); font-size: var(--t-xs); color: var(--text-faint); min-height: 26px; padding-inline: var(--s-2); }
+.nav-heading span { margin-inline-start: auto; transform: translateY(-2px); }
+.nav-heading[aria-expanded="false"] span { transform: rotate(-90deg); }
+.nav-heading[aria-expanded="false"][data-current="true"] { color: var(--info); background: var(--info-soft); }
+.nav-search:hover, .nav-heading:hover { background: var(--bg-hover); color: var(--text-primary); }
+.sidebar-rail { grid-template-columns: var(--rail-w) minmax(0, 1fr); }
+.sidebar-rail :is(.brand-name, .brand-mark, .sidebar-brand .badge, .nav-label, .nav-search span, .nav-search kbd) { display: none; }
+.sidebar-rail :is(.sidebar-brand, .nav-item, .nav-search, .sidebar-foot) { justify-content: center; }
+.sidebar-rail .nav-search { padding: 0; }
+.sidebar-rail .sidebar-group + .sidebar-group { padding-top: var(--s-2); border-top: 1px solid var(--border); }
+.sidebar-rail .nav-count { position: absolute; right: 0; top: 0; padding-inline: 3px; }
+.sidebar-rail .nav-item { min-height: 38px; }
+.sidebar-rail .sidebar-foot { padding-inline: var(--s-2); }
 .sidebar-group { display: flex; flex-direction: column; gap: 1px; }
 .sidebar-session-list { display: flex; min-height: 0; flex-direction: column; gap: 1px; }
 
@@ -590,7 +622,7 @@
 /* ============================ 响应式 ============================ */
 @media (max-width: 900px) {
   .app-shell { grid-template-columns: 0 minmax(0, 1fr); }
-  .app-shell.mobile-sidebar-open { grid-template-columns: min(320px, 86vw) 1fr; }
+  .sidebar { padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom); }
   .app-shell.mobile-sidebar-open .sidebar { opacity: 1; pointer-events: auto; }
   .sidebar { position: fixed; left: 0; top: 0; bottom: 0; width: min(320px, 86vw); z-index: 70; box-shadow: var(--shadow-xl); }
   .page-inner { padding: var(--s-4) var(--s-4) var(--s-10); }
