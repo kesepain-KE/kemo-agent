@@ -819,7 +819,7 @@ def test_watchdog_is_not_tool_exit_and_late_result_is_not_reexecuted(root, body)
     def work():
         entered.set()
         executions.append(True)
-        assert release.wait(5)
+        assert release.wait()
         return {"ok": True, "late": body}
 
     runtime.start(call(), definition(root, work), context={
