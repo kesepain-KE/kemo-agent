@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import * as api from '../api/client'
 import { t as tr } from '../i18n'
@@ -12,7 +12,7 @@ import { CRON_TYPE_LABEL } from './cronEditor.js'
 
 type Execution = TasksResponse['executions'][number]
 type EditCron = (id: string, reenable?: boolean) => void
-type Row = { id: string; title: string; status: string; kind: string; icon: string; taskId: string; meta: ReactNode; detail: ReactNode }
+type Row = { failure?: string; id: string; title: string; status: string; kind: string; icon: string; taskId: string; meta: ReactNode; detail: ReactNode }
 const next = (t: CronTaskSummary) => t.status === 'retry_wait' ? t.retry_at : t.next_run_at
 const beijing = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'short' })
 const retryTime = (t: CronTaskSummary) => t.status === 'retry_wait' && t.retry_at ? tr('第 {count} 次重试，预计 {time} 执行', {
@@ -20,31 +20,64 @@ const retryTime = (t: CronTaskSummary) => t.status === 'retry_wait' && t.retry_a
 }) : null
 const column = { display: 'flex', flexDirection: 'column', gap: 'var(--s-3)' } as const
 
-type Filters = { search: string; kind: string; id: string; page: number }
-type ListState = { filters: Filters; update: (changes: Partial<Filters>) => void }
-function List({ rows, category, placeholder, filters, update }: ListState & { rows: Row[]; category: TaskCleanupCategory; placeholder: string }) {
+type Filters = { size: number; failuresFirst: boolean; search: string; kind: string; id: string; page: number }
+type ListState = { emptyAction: ReactNode; filters: Filters; update: (changes: Partial<Filters>) => void }
+function List({ rows, emptyAction, category, placeholder, filters, update }: ListState & { rows: Row[]; category: TaskCleanupCategory; placeholder: string }) {
   const { search, kind, id } = filters
-  const select = (id: string) => update({ id })
+  const list = useRef<HTMLDivElement>(null)
+  const back = useRef<HTMLButtonElement>(null)
+  const [showDetail, setShowDetail] = useState(false)
+  const select = (id: string) => {
+    update({ id })
+    setShowDetail(true)
+    requestAnimationFrame(() => back.current?.focus())
+  }
+  const reset = (patch: Partial<Filters>) => {
+    setShowDetail(false)
+    update({ page: 1, id: '', ...patch })
+  }
   const [busy, setBusy] = useState(false)
   const filtered = rows.filter(r => (r.title + r.taskId).toLowerCase().includes(search.toLowerCase()) && (kind === 'all' || kind === r.kind))
-  const { visible, pager } = usePage(filtered, filters.page, page => update({ page }))
-  const active = visible.find(r => r.id === id) ?? visible[0]
+  const failed = (row: Row) => Boolean(row.failure) || ['failed', 'error', 'timed_out', 'exhausted'].includes(row.status)
+  if (filters.failuresFirst) filtered.sort((a, b) => Number(failed(b)) - Number(failed(a)))
+  const { visible, pager } = usePage(filtered, filters.page, page => {
+    reset({ page })
+    list.current?.scrollIntoView?.({ block: 'start' })
+  }, filters.size)
+  const active = id ? visible.find(r => r.id === id) : visible[0]
+  const emptyTitle = { plans: '还没有任务计划', crons: '还没有定时任务', executions: '还没有执行记录' }
   const label = tr('清理已完成的' + LABELS[category])
-  return <div className="split task-hub-split"><div style={column}>
-    <div className="toolbar task-cleanup-toolbar"><SearchBox value={search} placeholder={placeholder} update={q => { update({ search: q, page: 1 }) }} />
+  return <div className="split task-hub-split" data-detail={Boolean(showDetail && active)}><div ref={list} style={column}>
+    <div className="toolbar task-cleanup-toolbar"><SearchBox value={search} placeholder={placeholder} update={q => { reset({ search: q }) }} />
       <button className="btn btn-outline btn-sm" aria-label={label} disabled={busy} onClick={async () => {
         setBusy(true)
-        try { await cleanupTasks(category, () => { update({ page: 1, id: '' }) }) } finally { setBusy(false) }
+        try { await cleanupTasks(category, () => { reset({}) }) } finally { setBusy(false) }
       }}><Icon name="trash" small />{tr('清理已完成')}</button>
       {category === 'executions' && <div className="segments">{[['all', '全部'], ['plan_step', '计划步骤'], ['cron', '调度']].map(([key, title]) =>
-        <button key={key} className={'segment' + (kind === key ? ' is-active' : '')} onClick={() => { update({ kind: key, page: 1 }) }}>{tr(title)}</button>)}</div>}</div>
-    {visible.map(r => <div key={r.id} className={'entry' + (active === r ? ' is-active' : '')} role="button" tabIndex={0} data-kind={r.kind}
+        <button key={key} className={'segment' + (kind === key ? ' is-active' : '')} onClick={() => { reset({ kind: key }) }}>{tr(title)}</button>)}</div>}</div>
+    {!!rows.length && <div className="task-options">
+      <label><input type="checkbox" checked={filters.failuresFirst} onChange={e => reset({ failuresFirst: e.target.checked })} />{tr('失败优先')}</label>
+      <select className="select" aria-label={tr('每页条数')} value={filters.size} onChange={e => reset({ size: Number(e.target.value) })}>
+        {[20, 50, 100].map(n => <option key={n} value={n}>{n}</option>)}
+      </select>
+    </div>}
+    {visible.map(r => <div key={r.id} className={'entry' + (active === r ? ' is-active' : '')} role="button" aria-pressed={active === r} tabIndex={0} data-kind={r.kind}
       onClick={() => select(r.id)} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(r.id) } }}>
-      <div className={'entry-icon ' + (['enabled','completed'].includes(r.status) ? 'success' : ['failed','timed_out'].includes(r.status) ? 'warning' : r.status === 'running' ? 'accent' : '')}
+      <div className={'entry-icon ' + (failed(r) ? 'warning' : ['enabled','completed'].includes(r.status) ? 'success' : r.status === 'running' ? 'accent' : '')}
         style={{ width: 30, height: 30 }}><Icon name={r.icon} small /></div>
-      <div style={{ flex: 1, minWidth: 0 }}><div className="entry-title">{r.title}</div><div className="entry-meta"><Status value={r.status} />{r.meta}</div></div></div>)}
-    {filtered.length ? <div className="faint" style={{ fontSize: 'var(--t-2xs)' }}>{tr('共 {count} 条 · 每页 6 条', { count: filtered.length })}</div> : <Empty title={tr('暂无匹配记录')} />}{pager}</div>
-    <div>{active?.detail ?? <Empty title={tr('暂无可查看的详情')} />}</div></div>
+      <div style={{ flex: 1, minWidth: 0 }}><div className="entry-title">{r.title}</div><div className="entry-meta"><Status value={r.status} />{r.meta}</div>
+        {r.failure && <div className="task-error truncate">{r.failure}</div>}</div></div>)}
+    {filtered.length ? <div className="faint" style={{ fontSize: 'var(--t-2xs)' }}>{tr('共 {count} 条 · 每页 {size} 条', { count: filtered.length, size: filters.size })}</div>
+      : <Empty icon="tasks" title={tr(search || kind !== 'all' ? '暂无匹配记录' : emptyTitle[category])} action={search || kind !== 'all'
+        ? <button className="btn btn-outline" onClick={() => reset({ search: '', kind: 'all' })}>{tr('清除筛选')}</button>
+        : emptyAction} />}{pager}</div>
+    {active ? <div className="task-inspector">
+      <button ref={back} className="btn btn-ghost task-back" onClick={() => {
+        setShowDetail(false)
+        requestAnimationFrame(() => list.current?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus())
+      }}>{tr('返回列表')}</button>
+      {active.detail}
+    </div> : id && <div role="status">{tr('暂无可查看的详情')}</div>}</div>
 }
 
 function Panel({ item, subtitle, children, foot }: { item: { title: string; status: string }; subtitle?: string; children: ReactNode; foot: ReactNode }) {
@@ -152,11 +185,11 @@ function ExecutionDetail({ items }: { items: Execution[] }) {
     {!!ex.result && <div><div className="doc-label">{tr('结果摘要')}</div><div className="doc-content"><Doc readOnly content={typeof ex.result === 'string' ? ex.result : '```json\n' + JSON.stringify(ex.result, null, 2) + '\n```'} /></div></div>}</Panel>
 }
 
-export function TaskViews({ user, tasks, tab, edit, enter, running, revision }: {
-  user: string; tasks: TasksResponse; tab: string; edit: EditCron; enter: (p: PlanSummary) => void; running: boolean; revision: number
+export function TaskViews({ user, tasks, emptyAction, tab, edit, enter, running, revision }: {
+  user: string; tasks: TasksResponse; emptyAction: ReactNode; tab: string; edit: EditCron; enter: (p: PlanSummary) => void; running: boolean; revision: number
 }) {
   const [views, setViews] = useState<Record<string, Filters>>({})
-  const filters = views[tab] ?? { search: '', kind: 'all', id: '', page: 1 }
+  const filters = views[tab] ?? { search: '', kind: 'all', id: '', page: 1, size: 20, failuresFirst: false }
   const update = (changes: Partial<Filters>) => setViews(previous => ({ ...previous, [tab]: { ...filters, ...changes } }))
   const groups = useMemo(() => {
     const result = new Map<string, Execution[]>()
@@ -167,20 +200,22 @@ export function TaskViews({ user, tasks, tab, edit, enter, running, revision }: 
     }
     return result
   }, [tasks.executions])
-  if (tab === 'exec') return <List key={tab} filters={filters} update={update} category="executions" placeholder={tr('搜索执行记录…')} rows={Array.from(groups, ([id, items]) => {
+  if (tab === 'exec') return <List key={tab} emptyAction={emptyAction} filters={filters} update={update} category="executions" placeholder={tr('搜索执行记录…')} rows={Array.from(groups, ([id, items]) => {
     const ex = items[0]
     return { id, taskId: ex.task_id, title: ex.title, kind: ex.kind, icon: ex.kind === 'cron' ? 'clock' : 'play', status: ex.status,
+      failure: ex.status === 'failed' && typeof ex.error === 'string' ? ex.error.slice(0, 160) : undefined,
       meta: <><span>{tr(ex.kind === 'cron' ? '定时调度' : '计划步骤')}</span>{items.length > 1 && <span>{tr('{count} 次执行', { count: items.length })}</span>}
         {!!ex.duration_ms && <span>{fmtDuration(ex.duration_ms)}</span>}<span>{fmtRelative(ex.updated_at)}</span></>, detail: <ExecutionDetail items={items} /> }
   })} />
-  if (tab === 'cron') return <List key={tab} filters={filters} update={update} category="crons" placeholder={tr('搜索定时任务…')} rows={[...tasks.cron_tasks].sort((a,b) => {
+  if (tab === 'cron') return <List key={tab} emptyAction={emptyAction} filters={filters} update={update} category="crons" placeholder={tr('搜索定时任务…')} rows={[...tasks.cron_tasks].sort((a,b) => {
     const x = next(a), y = next(b)
     return x && y ? Date.parse(x) - Date.parse(y) : Number(!x) - Number(!y)
   }).map(t => ({ id: t.task_id, taskId: t.task_id, title: t.title, status: t.status, kind: 'cron', icon: 'clock',
+    failure: t.last_state === 'failed' ? [tr('失败'), t.last_failure?.category, t.last_failure?.code].filter(Boolean).join(' · ') : undefined,
     meta: <>{t.last_failure?.retry_exhausted && <span className="badge badge-danger">{tr('重试耗尽')}</span>}<span className="badge badge-outline">{tr(CRON_TYPE_LABEL[t.type] || t.type)}</span>
       {!t.user_defined && <span className="badge">{tr('系统维护')}</span>}<span>{retryTime(t) || (t.next_run_at ? tr('下次') + ' ' + fmtRelative(t.next_run_at).replace('后','') : tr('无下次执行'))}</span></>,
     detail: <CronDetail key={t.task_id} user={user} task={t} edit={edit} revision={revision} /> }))} />
-  return <List key={tab} filters={filters} update={update} category="plans" placeholder={tr('搜索计划标题或 ID…')} rows={tasks.plans.map(p => ({ id: p.plan_id, taskId: p.plan_id, title: p.title, status: p.status, kind: 'plan', icon: 'tasks',
+  return <List key={tab} emptyAction={emptyAction} filters={filters} update={update} category="plans" placeholder={tr('搜索计划标题或 ID…')} rows={tasks.plans.map(p => ({ id: p.plan_id, taskId: p.plan_id, title: p.title, status: p.status, kind: 'plan', icon: 'tasks',
     meta: <><span className="mono">{p.plan_id}</span><span>{p.progress.completed}/{p.progress.total}</span><span>{fmtRelative(p.updated_at)}</span></>,
     detail: <PlanDetail user={user} plan={p} running={running} enter={enter} /> }))} />
 }

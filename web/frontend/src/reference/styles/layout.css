@@ -41,8 +41,8 @@
 .sidebar-brand {
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 0 var(--s-4);
+  gap: 6px;
+  padding: 0 12px;
   height: var(--header-h);
   flex: none;
   min-width: 0;
@@ -60,6 +60,7 @@
   box-shadow: 0 1px 3px rgba(59, 59, 59, 0.28);
 }
 .brand-name {
+  white-space: nowrap;
   font-size: var(--t-md);
   font-weight: 620;
   letter-spacing: -0.02em;
@@ -257,6 +258,7 @@
   min-width: 0;
 }
 .topbar-sub {
+  overflow: hidden; text-overflow: ellipsis;
   font-size: var(--t-xs);
   color: var(--text-faint);
   padding-left: var(--s-2);
@@ -328,13 +330,28 @@
 .page-head-actions { display: flex; align-items: center; gap: var(--s-2); flex-wrap: wrap; }
 
 /* 统计磁贴行 */
+.diagnosis-summary {
+  display: flex; gap: var(--s-2); flex-wrap: wrap; align-items: center;
+  padding: var(--list-pad); border-radius: var(--r-md); font-size: var(--t-sm);
+  border-inline-start: 3px solid currentColor; background: var(--bg-inset); color: var(--text-secondary);
+}
+.diagnosis-summary[data-tone="success"] { color: var(--success); background: var(--success-soft); }
+.diagnosis-summary[data-tone="warning"] { color: var(--warning); background: var(--warning-soft); }
+.diagnosis-summary time { margin-inline-start: auto; font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
+.context-progress { width: 100%; height: 6px; accent-color: var(--info); }
 .stat-row {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(158px, 1fr));
   gap: var(--s-3);
 }
+@media (max-width: 540px) {
+  .stat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-2); }
+  .stat-row .stat { padding: 10px; overflow-wrap: anywhere; }
+  .stat-row .stat-value { font-size: var(--t-lg); }
+  .stat-row .stat-label { white-space: normal; }
+}
 .stat {
-  padding: var(--s-4);
+  padding: var(--list-pad);
   border-radius: var(--r-md);
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
@@ -350,6 +367,7 @@
   display: flex; align-items: center; gap: 5px;
 }
 .stat-value {
+  overflow-wrap: anywhere;
   font-size: var(--t-2xl);
   font-weight: 620;
   letter-spacing: -0.025em;
@@ -387,7 +405,7 @@
   display: flex;
   align-items: flex-start;
   gap: var(--s-3);
-  padding: var(--s-4);
+  padding: var(--list-pad);
   border-radius: var(--r-md);
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);

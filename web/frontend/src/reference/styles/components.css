@@ -8,7 +8,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 32px;
+  height: var(--control-h);
   padding: 0 12px;
   border-radius: var(--r-sm);
   font-size: var(--t-sm);
@@ -248,7 +248,7 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--s-5);
-  padding: var(--s-4) 0;
+  padding: var(--list-pad) 0;
   border-bottom: 1px solid var(--border-subtle);
 }
 .setting-row:last-child { border-bottom: none; }
@@ -370,6 +370,7 @@ button.chip:hover { background: var(--bg-hover); color: var(--text-primary); bor
 }
 .tabs::-webkit-scrollbar { display: none; }
 .tab {
+  display: inline-flex; align-items: center; gap: 5px; flex: none;
   position: relative;
   padding: 9px 12px;
   font-size: var(--t-sm);

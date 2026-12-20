@@ -225,6 +225,9 @@ export function ReferencePage() {
         {pageQuery.data && route === '/knowledge' && <KnowledgeView user={user} data={pageQuery.data.knowledge} />}
         {pageQuery.data && route === '/memory' && <MemoryView user={user} initial={params.tier} data={pageQuery.data.memory} />}
         {pageQuery.data && route === '/tasks' && <TaskViews user={user} tasks={pageQuery.data.tasks} tab={tab} running={Boolean(chatRunning)}
+          emptyAction={tab === 'plans' ? <button className="btn btn-outline" onClick={() => navigate('/chat?' + new URLSearchParams({ user, session: sessionId }))}>{tr('去对话描述目标')}</button>
+            : tab === 'exec' ? <button className="btn btn-outline" onClick={() => setSelected({ viewState, tab: 'cron' })}>{tr('定时任务')}</button>
+            : <button className="btn btn-outline" onClick={() => setCronEditor({ viewState, reenable: false })}>+ {tr('定时任务')}</button>}
           revision={cronDetailRevision} edit={(taskId, reenable = false) => setCronEditor({ viewState, taskId, reenable })}
           enter={plan => {
             if (chatRunning) return toast(tr('请先结束当前运行，再切换计划会话'), { kind: 'error' })

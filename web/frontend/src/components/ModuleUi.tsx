@@ -1,3 +1,4 @@
+import { statusTone, statusText } from '../utils/status'
 import type { ReactNode } from 'react'
 import { t, useLanguage } from '../i18n'
 import { useUiStore } from '../store/ui'
@@ -97,13 +98,7 @@ export function MetricCard({
 
 export function StatusChip({ status, children }: { status: string; children?: ReactNode }) {
   useLanguage()
-  const tone = ['failed', 'cancelled', 'error', 'missing'].includes(status)
-    ? 'danger'
-    : ['paused', 'pending', 'warning', 'not_connected'].includes(status)
-      ? 'amber'
-      : ['completed', 'enabled', 'running', 'approved', 'saved', 'configured'].includes(status)
-        ? 'success'
-        : 'gray'
+  const tone = statusTone(status)
   return <span className={`status-chip ${tone}`}>{children || statusLabel(status)}</span>
 }
 
@@ -135,22 +130,11 @@ export function ModuleError({ message = '读取运行态失败，请稍后重试
 }
 
 export function statusLabel(status: string) {
-  const labels: Record<string, string> = {
-    pending: '等待确认',
-    approved: '已批准',
-    running: '运行中',
-    paused: '已暂停',
-    completed: '已完成',
-    failed: '失败',
-    cancelled: '已取消',
-    skipped: '已跳过',
-    enabled: '已启用',
-    saved: '已保存',
-    never: '尚未运行',
-    not_connected: '未连接',
-    registered: '已注册',
-  }
-  return labels[status] ? t(labels[status]) : status || t('未知')
+  // Pending here represents an approval, not a pending background job.
+  if (status === 'pending') return t('等待确认')
+  if (status === 'running') return t('运行中')
+  if (status === 'never') return t('尚未运行')
+  return status ? statusText(status) : t('未知')
 }
 
 export function formatDateTime(value: string | number) {

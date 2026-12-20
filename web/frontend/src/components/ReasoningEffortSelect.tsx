@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useAnchoredPopover } from '../hooks/useAnchoredPopover'
@@ -113,7 +114,7 @@ export function ReasoningEffortSelect({
       }}
     >
       {variant === 'composer' ? <KemoIcon name="gauge" size={14} /> : null}
-      <span>{variant === 'composer' ? '思考档位 · ' : ''}{selected ? (variant === 'settings' ? selected.settingsLabel : selected.label) : emptyLabel}</span>
+      <span>{variant === 'composer' && <span className="reasoning-prefix">{t('思考档位')} · </span>}{selected ? (variant === 'settings' ? selected.settingsLabel : selected.label) : emptyLabel}</span>
       <KemoIcon name="chevronDown" size={variant === 'composer' ? 13 : 16} />
     </button>
     {popover ? createPortal(popover, document.body) : null}

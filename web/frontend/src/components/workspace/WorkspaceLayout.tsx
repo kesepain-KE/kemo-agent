@@ -25,6 +25,11 @@ function tabTitle(tab: WorkspaceTab) {
   return ['file', 'job', 'agent-task'].includes(tab.type) ? tab.title : t(tab.title)
 }
 
+function tabSource(tab: WorkspaceTab) {
+  if (tab.type === 'file') return tab.source?.workspacePath || [tab.area, tab.file.relative_path].filter(Boolean).join(' / ')
+  if (tab.type === 'job' || tab.type === 'agent-task') return [tab.source, tab.sessionId].filter(Boolean).join(' · ')
+}
+
 export function WorkspaceLauncher({ user }: { user: string }) {
   useLanguage()
   const current = useWorkspaceStore(state => state.users[user])
@@ -60,6 +65,8 @@ export function WorkspaceLayout({ user, sessionId, isMember = false, children }:
   const overlay = Boolean(open && (size < 1000 || workspace?.maximized))
   const maxWidth = Math.max(360, Math.min(800, size - 540))
   const width = Math.max(360, Math.min(workspace?.width || 480, maxWidth))
+  const activeTab = workspace?.tabs.find(tab => tab.id === workspace.activeId)
+  const origin = activeTab && tabSource(activeTab)
   const tabs = [...(workspace?.tabs || [])].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
 
   useEffect(() => { setConsoleDirtyUser(''); setConfirmCloseUser('') }, [user])
@@ -152,7 +159,7 @@ export function WorkspaceLayout({ user, sessionId, isMember = false, children }:
       <div className={styles.tabs} role="tablist" aria-label={t('工作面板标签')}>
         {tabs.map((tab, index) => <div className={styles.tab} key={tab.id} data-active={tab.id === workspace?.activeId}>
           <button className={styles.tabButton} role="tab" id={`workspace-tab-${index}`} aria-controls={`workspace-pane-${index}`} aria-selected={tab.id === workspace?.activeId}
-            tabIndex={tab.id === workspace?.activeId ? 0 : -1} title={tabTitle(tab)} onClick={() => useWorkspaceStore.getState().select(user, tab.id)} onKeyDown={event => tabKey(event, index)}>
+            tabIndex={tab.id === workspace?.activeId ? 0 : -1} title={[tabTitle(tab), tabSource(tab)].filter(Boolean).join(' · ')} onClick={() => useWorkspaceStore.getState().select(user, tab.id)} onKeyDown={event => tabKey(event, index)}>
             <KemoIcon name={tabIcons[tab.type]} size={14} /><span>{tabTitle(tab)}</span>
           </button>
           <button className={styles.icon} aria-label={`${tab.pinned ? t('取消固定标签') : t('固定标签')} ${tabTitle(tab)}`} aria-pressed={Boolean(tab.pinned)}
@@ -161,6 +168,7 @@ export function WorkspaceLayout({ user, sessionId, isMember = false, children }:
         </div>)}
       </div>
       {workspace?.notice && <div className={styles.notice} role="status"><span>{t(workspace.notice)}</span><button className={styles.icon} aria-label={t('关闭')} onClick={() => useWorkspaceStore.getState().patch(user, { notice: '' })}><KemoIcon name="close" size={14} /></button></div>}
+      {origin && <div className={styles.origin} title={origin} dir="auto">{origin}</div>}
       <div className={styles.body}>
         {tabs.map((tab, index) => {
           const active = Boolean(open && tab.id === workspace?.activeId)

@@ -142,7 +142,7 @@ function captureHistoryScroll(element: HTMLDivElement) {
 
 export function ChatPage() {
   useLanguage()
-  const { isMember, reasoningControl, sessionReady, sessionReadable, persistedRunStatus, runStatusChecking } = useOutletContext<ShellOutletContext>()
+  const { firstVisit, isMember, reasoningControl, sessionReady, sessionReadable, persistedRunStatus, runStatusChecking } = useOutletContext<ShellOutletContext>()
   const { user, userAvatarUrl, sessionId, clientId, chatRunning: chatRunningForSession, chatStopping: stopping, setChatRunning: setRunning, setChatStopping: setStopping, chatRunId: activeRunId, chatRunSessionId, chatRunToken, setChatRunId: setActiveRunId, setChatAbortController, abortChatRun, chatRuns, beginChatRun, updateChatRunItems, queueNextTurnMessage, setNextTurnMessageStatus, removeNextTurnMessage, finishChatRun, clearChatRun, restoreChatRun, setSessionId, detachSession, notifySessionDeleted, sessions, refreshSessions, createNewSession, overview, refreshOverview } = useOutletContext<ShellOutletContext>()
   // AppShell resolves controls for the displayed conversation.  Keep the
   // session check as a defensive guard for an in-flight route transition.
@@ -1293,7 +1293,7 @@ export function ChatPage() {
   const showWelcome = sessionWritable && items.length === 0 && !editingSource
 
   return <><ChatPageView {...{
-    showWelcome, scrollRef, handleChatScroll, handleHistoryWheel, handleChatContentClick, sessionId, historyQuery, sessionWritable, persistedRunStatus, effectiveRunId,
+    firstVisit, isMember, showWelcome, scrollRef, handleChatScroll, handleHistoryWheel, handleChatContentClick, sessionId, historyQuery, sessionWritable, persistedRunStatus, effectiveRunId,
     user, overview, reasoningControl, activePlan, dockedPlan, activeTaskOpen, setActiveTaskOpen, navigate, setDraft,
     recentTasks,
     tokenTotal: runtimeTokensQuery.data?.tokens.total_tokens,

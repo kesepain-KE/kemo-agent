@@ -308,7 +308,9 @@ export function KnowledgeView({ user, data }: { user: string; data: KnowledgeRes
             <button className="knowledge-entry-open" onClick={e => click(e, entry)}><span className="knowledge-entry-icon"><Icon name={entryIcon(entry)} /></span>
               <span className="knowledge-entry-copy"><strong title={entry.name}>{entry.name}</strong><small>{entry.root ? entry.label : entry.document ? fmtBytes(entry.document.size) + ' · ' + fmtRelative(entry.document.updated_at * 1000) : tr('文件夹')}</small></span></button>
             <button className="icon-btn" title={tr('更多操作')} aria-label={tr('操作 {name}', { name: entry.name })} onClick={e => showMenu(e,entry)}><Icon name="moreH" small /></button></div>)}
-          {!folder && !rows.length && <Empty title={tr(query ? '没有匹配的知识文件' : '此文件夹为空')} icon="folder" />}</div></section>
+          {!folder && !rows.length && <Empty title={tr(query ? '没有匹配的知识文件' : '此文件夹为空')} icon="folder"
+            action={query ? <button className="btn btn-outline" onClick={() => search('')}>{tr('清除筛选')}</button>
+              : <button className="btn btn-outline" onClick={() => void upload()}>{tr('导入文件')} +</button>} />}</div></section>
       <Separator index={1} /><section className="knowledge-preview-panel" aria-label={tr('知识文件预览')}>
         {file?.document ? <DocumentLinksContext.Provider value={{
           user, base: { area: 'knowledge', scope: file.scope, path: file.relative_path }, onOpen: openLink,

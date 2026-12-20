@@ -134,10 +134,9 @@ function Important({ user }: { user: string }) {
   </section>
 }
 
-function MemorySearch({ submit }: { submit: (q: string) => void }) {
+function MemorySearch({ submit, input }: { input: React.RefObject<HTMLInputElement | null>; submit: (q: string) => void }) {
   const [value, setValue] = useState('')
   const composing = useRef(false)
-  const input = useRef<HTMLInputElement>(null)
   const apply = (text: string) => { submit(text.trim()); input.current?.focus() }
   return <form className="search-box memory-search-box" role="search" aria-label={tr('搜索记忆内容…')}
     onSubmit={e => { e.preventDefault(); if (!composing.current) apply(value) }}>
@@ -153,6 +152,7 @@ export function MemoryView({ user, initial, data }: {
 }) {
   const [, setParams] = useSearchParams()
   const [tier, setTier] = useState<Tier>(Object.hasOwn(tiers, initial) ? initial as Tier : 'seven_days')
+  const searchInput = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState('updated_at')
   const [filename, select] = useState('')
@@ -199,7 +199,7 @@ export function MemoryView({ user, initial, data }: {
               ? `${results.summary[key] ?? 0} / ${data.summary[key] ?? 0}` : data.summary[key] ?? 0}</span></button>)}</div></div>
       <div>{isImportant && <Important key={user} user={user} />}<div hidden={isImportant} className="card" style={{ overflow: 'hidden' }}>
         <div className="card-head memory-list-head"><div className="section-title">{tr(tiers[tier][0])}<span className="section-count">{items.length}</span></div>
-          <div className="memory-list-controls"><MemorySearch submit={q => {
+          <div className="memory-list-controls"><MemorySearch input={searchInput} submit={q => {
             if (q && q === query) void search.refetch()
             else setQuery(q)
             reset()
@@ -210,10 +210,14 @@ export function MemoryView({ user, initial, data }: {
           : query && search.isError ? <div className="banner banner-danger" role="alert">{search.error.message}
             <button onClick={() => void search.refetch()}>{tr('重新读取')}</button></div>
           : !visible.length && (query
-            ? <Empty title={tr('没有匹配的{kind}', { kind: tr(tiers[tier][0]) })} icon="memory" />
-            : <Empty title={tr('当前记忆栏暂无内容')} desc="可以切换其他记忆栏或重新读取数据。" icon="memory" />)}
+            ? <Empty title={tr('没有匹配的{kind}', { kind: tr(tiers[tier][0]) })} icon="memory"
+                action={<button className="btn btn-outline" onClick={() => searchInput.current?.select()}>{tr('搜索')}</button>} />
+            : <Empty title={tr('当前记忆栏暂无内容')} desc="可以切换其他记忆栏或重新读取数据。" icon="memory"
+                action={<button className="btn btn-outline" onClick={() => void refreshPage()}>{tr('刷新')}</button>} />)}
         <div className="list memory-fragment-list" style={{ padding: 'var(--s-2)' }}>{visible.map(m => <div key={m.filename} className={'list-row' + (selected === m ? ' is-active' : '')}
-          style={{ alignItems: 'flex-start', padding: '10px var(--s-3)' }} onClick={() => { if (m !== selected) choose(m.filename) }}>
+          role="button" tabIndex={0} aria-pressed={selected === m}
+          onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); if (m !== selected) choose(m.filename) } }}
+          style={{ alignItems: 'flex-start', padding: 'var(--list-pad) var(--s-3)' }} onClick={() => { if (m !== selected) choose(m.filename) }}>
           <div style={{ flex: 1, minWidth: 0 }}><div style={{ display: 'flex', gap: 8 }}><span className="lr-title">{m.paused ? tr('已暂停') : Array.from(m.preview).slice(0, 34).join('')}{Array.from(m.preview).length > 34 && '…'}</span>
             {weighted(tier) && m === selected && item?.weighted_today && <span className="badge badge-warning" title={tr('今日权重已锁定')}>{tr('权重锁')}</span>}</div>
             <div style={{ fontSize: 'var(--t-xs)', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{m.preview}</div>

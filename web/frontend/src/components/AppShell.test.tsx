@@ -2396,7 +2396,8 @@ describe('AppShell navigation', () => {
     fireEvent.click(providerButton)
     expect(screen.queryByRole('combobox', { name: '顶部模型思考强度' })).not.toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: '输入框思考档位' })).toBeDisabled()
-    expect(await screen.findByText('模型未声明推理档位')).toBeInTheDocument()
+    expect(await within(screen.getByRole('dialog', { name: '模型与上下文' })).findByText('模型未声明推理档位')).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: '输入框思考档位' })).toHaveTextContent('模型未声明推理档位')
   })
 
   it('Chat 协议保持固定五档且不请求 Kemo 能力接口', async () => {
@@ -4641,8 +4642,10 @@ describe('AppShell navigation', () => {
     expect(master).not.toBeChecked()
     expect(tiered).not.toBeChecked()
     expect(important).toBeChecked()
-    expect(tiered).not.toBeDisabled()
-    expect(important).not.toBeDisabled()
+    expect(tiered).toBeDisabled()
+    expect(important).toBeDisabled()
+    expect(screen.getByRole('spinbutton', { name: '周记忆上限' })).toBeDisabled()
+    expect(screen.getByRole('group', { name: '热画像取材' }).querySelector('input')).toBeEnabled()
     expect(screen.getByText(/关闭后仍可通过工具检索/)).toBeInTheDocument()
     expect(screen.getByText(/普通变化按段标记失效；遗忘、暂停使用或来源异常时阻止注入。/)).toBeInTheDocument()
     expect(screen.getByRole('spinbutton', { name: '周记忆上限' })).toHaveValue(7)
@@ -4651,7 +4654,11 @@ describe('AppShell navigation', () => {
     expect(within(master.closest('.setting-row') as HTMLElement).getByText('全局')).toBeInTheDocument()
 
     fireEvent.click(master)
+    expect(tiered).toBeEnabled()
+    expect(important).toBeEnabled()
+    expect(screen.getByRole('spinbutton', { name: '周记忆上限' })).toBeDisabled()
     fireEvent.click(tiered)
+    expect(screen.getByRole('spinbutton', { name: '周记忆上限' })).toBeEnabled()
     fireEvent.click(important)
     for (const [name, value] of [['周记忆上限', '11'], ['月记忆上限', '22'], ['半年记忆上限', '33']]) {
       fireEvent.change(screen.getByRole('spinbutton', { name }), { target: { value } })
@@ -4668,8 +4675,10 @@ describe('AppShell navigation', () => {
     }]))
     await waitFor(() => expect(screen.getByRole('button', { name: '保存记忆与上下文' })).not.toBeDisabled())
 
-    fireEvent.click(master)
     fireEvent.click(important)
+    fireEvent.click(master)
+    expect(important).toBeDisabled()
+    expect(important).toBeChecked()
     fireEvent.click(screen.getByRole('button', { name: '保存记忆与上下文' }))
     await waitFor(() => expect(globalSaves).toHaveLength(2))
     await waitFor(() => expect(userSaves).toHaveLength(2))

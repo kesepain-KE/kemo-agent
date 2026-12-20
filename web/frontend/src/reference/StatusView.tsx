@@ -1,3 +1,4 @@
+import { useVisibleSelection } from '../hooks/useVisibleSelection'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -45,7 +46,8 @@ function useRuntimeView(user: string, sessionId: string, tab: string) {
     ['tokens', tokens], ['external', external], ['storage', storage]])
   const detail = reads.get(tab)
   return {
-    tab, provider,
+    tab, provider, apiError: apiRead.error?.message, apiPending: apiRead.isPending,
+    updatedAt: detail?.dataUpdatedAt,
     context: included(prompt.data, 'summary')?.context,
     routes: included(external.data, 'external')?.message_routes.summary,
     maintenance: included(maintenance.data, 'maintenance')?.system_cron,
@@ -69,6 +71,7 @@ export function StatusView({ user, sessionId, initialTab }: { user: string; sess
   const client = useQueryClient()
   const navigate = useNavigate()
   const panel = useRef<HTMLDivElement>(null)
+  const tabs = useVisibleSelection<HTMLDivElement>(tab + ':' + language)
   const markdown = useMemo(() => document.createElement('div'), [])
   const viewState = useRef({})
   const logs = useRef<(() => Promise<void>) | undefined>(undefined)
@@ -96,9 +99,23 @@ export function StatusView({ user, sessionId, initialTab }: { user: string; sess
   const refresh = () => Promise.all([
     client.refetchQueries({ queryKey: ['runtime-status', user, sessionId], type: 'active' }), logs.current?.(),
   ])
+  const failedMaintenance = view.maintenance?.tasks?.filter(task => task.last_state === 'failed' || task.status === 'failed').length
+  const issues = [
+    view.apiError && { key: 'api', text: tr('读取失败') + ' · ' + tr('API 配置') },
+    maintenanceError && { key: 'maintenance', text: tr('系统维护任务状态读取失败') },
+    detailError && !['api', 'maintenance'].includes(tab) && { key: tab, text: tr('读取失败') + ' · ' + tr(RUNTIME_TABS.find(item => item.key === tab)!.label) },
+    view.capabilityError && { key: 'api', text: tr('模型能力读取失败') },
+    !view.apiError && provider && !provider.configured && { key: 'api', text: tr('API 配置') + ' · ' + tr('待配置') },
+    !!routes?.error_transports && { key: 'external', text: tr('消息路由') + ' · ' + tr('部分异常') },
+    !!failedMaintenance && { key: 'maintenance', text: tr('调度与维护') + ' · ' + tr('失败') + ' ' + failedMaintenance },
+    !!count && { key: 'maintenance', text: tr('系统维护任务待确认') + ' ' + count },
+  ].filter((item): item is { key: string; text: string } => !!item)
+  const incomplete = !provider || count == null || (tab !== 'logs' && !runtime)
+  const checking = view.apiPending || view.maintenancePending || view.detailPending || view.capabilityPending
   const cards = [
-    { key: 'api', label: 'API 配置', icon: 'cpu', value: provider?.model, foot: provider && provider.type + ' · ' + tr(provider.configured ? '已配置' : '待配置') },
-    { key: 'tokens', label: '上下文占用', icon: 'gauge', value: context?.available ? Number(context.percent).toFixed(1) + '%' : '—',
+    { key: 'api', label: 'API 配置', icon: 'cpu', value: provider?.model,
+      foot: view.apiError ? tr('读取失败') : provider && provider.type + ' · ' + tr(provider.configured ? '已配置' : '待配置') },
+    { key: 'tokens', label: '上下文占用', icon: 'gauge', value: context?.available ? Number(context.percent).toFixed(1) + '%' : undefined,
       foot: context && (context.available ? fmtNum(context.used_tokens) + ' / ' + fmtNum(context.max_tokens) + ' tokens' : tr('暂不可用')) },
     { key: 'prompt', label: '上下文卡片', icon: 'chat', value: context && context.cards_active + ' / ' + context.last_seq,
       foot: context && (context.available && context.compression_threshold != null ? tr('压缩阈值') + ' ' + fmtNum(context.compression_threshold) + ' tokens' : tr('压缩阈值暂不可用')) },
@@ -106,19 +123,27 @@ export function StatusView({ user, sessionId, initialTab }: { user: string; sess
       foot: routes && tr(routes.error_transports ? '部分异常' : '无错误通道') },
   ]
   return <div className="reference-page-host"><div className="page"><div className="page-inner wide">
+    <div className="page-head"><div><h1 className="page-title">{tr('运行诊断')}</h1>
+      <div className="page-desc">{tr('查看上下文、模型与组件配置、任务调度、存储占用和运行日志。')}</div></div>
+      <button className="btn btn-outline" onClick={() => void refresh()}><ReferenceIcon name="refresh" small />{tr('刷新')}</button></div>
+    <div className="diagnosis-summary" data-tone={issues.length ? 'warning' : incomplete ? 'neutral' : 'success'}>
+      <strong role="status">{tr(issues.length ? '部分异常' : checking ? '正在读取真实数据…' : incomplete ? '检查未完成' : '已检查的项目未见异常')}</strong>
+      {issues.map(item => <button className="btn btn-outline btn-sm" key={item.key + item.text}
+        onClick={() => select(item.key)}>{item.text}</button>)}
+      {!!view.updatedAt && <time dateTime={new Date(view.updatedAt).toISOString()}>{new Date(view.updatedAt).toLocaleTimeString(language)}</time>}
+    </div>
     {count != null && count > 0 && <div role="status" className="banner banner-warning" aria-label={tr('系统维护任务待确认')}>
       {tr('有 {count} 个系统维护任务因中断暂停，等待确认后恢复。', { count })} {tr('请先核对已执行操作，再显式恢复任务。')}</div>}
     {maintenanceError ? <div role="alert" className="banner banner-warning">{tr('系统维护任务状态读取失败')}: {maintenanceError}</div>
       : count == null && <div className="runtime-muted" role="status">{tr(view.maintenancePending ? '正在读取系统维护任务状态…' : '系统维护任务状态未提供')}</div>}
-    <div className="page-head"><div><h1 className="page-title">{tr('运行诊断')}</h1>
-      <div className="page-desc">{tr('查看上下文、模型与组件配置、任务调度、存储占用和运行日志。')}</div></div>
-      <button className="btn btn-outline" onClick={() => void refresh()}><ReferenceIcon name="refresh" small />{tr('刷新')}</button></div>
-    <div className="stat-row">{cards.map(item => <button key={item.key} className="stat ki-trigger"
+    <div className="stat-row">{cards.map(item => <button key={item.key} className="stat ki-trigger" title={item.value || tr(item.label)}
       style={{ textAlign: 'left', borderColor: tab === item.key ? 'var(--accent)' : undefined }} onClick={() => select(item.key)}>
       <div className="stat-label"><ReferenceIcon name={item.icon} small />{tr(item.label)}</div>
       <div className="stat-value" style={item.key === 'api' ? { fontSize: 'var(--t-md)', marginTop: 8 } : undefined}>{item.value || '—'}</div>
+      {item.key === 'tokens' && context?.available && Number.isFinite(context.percent) &&
+        <progress className="context-progress" aria-label={tr('上下文占用')} value={Math.min(100, Math.max(0, context.percent))} max={100} />}
       <div className="stat-foot">{item.foot || tr('未读取')}</div></button>)}</div>
-    <div className="tabs">{RUNTIME_TABS.map(item => <button key={item.key} aria-pressed={tab === item.key}
+    <div ref={tabs} className="tabs">{RUNTIME_TABS.map(item => <button key={item.key} aria-pressed={tab === item.key}
       className={'tab ki-trigger' + (tab === item.key ? ' is-active' : '')} onClick={() => select(item.key)}>
       <ReferenceIcon name={item.icon} small />{tr(item.label)}</button>)}</div>
     {tab === 'maintenance' && <RuntimeCongestion user={user} sessionId={sessionId} />}

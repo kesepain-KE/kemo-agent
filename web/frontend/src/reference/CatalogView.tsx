@@ -34,7 +34,10 @@ function useCatalog<T>(items: T[], labels: Record<string, string>, counts: Recor
     className={'tab' + (key === group ? ' is-active' : '')} aria-pressed={key === group}
     onClick={() => { setGroup(key); reset() }}>{tr(label)}<span className="tab-count">{counts[key === 'all' ? 'total' : key] ?? 0}</span></button>)}</div>
   const input = <SearchBox value={query} placeholder={tr(placeholder)} update={q => { setQuery(q); reset() }} />
-  return { visible, current, select, pager, tabs, input, count: rows.length, query }
+  const emptyAction = group !== 'all' || query
+    ? <button className="btn btn-outline" onClick={() => { setGroup('all'); setQuery(''); reset() }}>{tr('清除筛选')}</button>
+    : <button className="btn btn-outline" onClick={() => void refreshPage()}>{tr('重新读取')}</button>
+  return { visible, current, select, pager, tabs, input, emptyAction, count: rows.length, query }
 }
 
 function Refresh() {
@@ -55,9 +58,11 @@ export function AgentsView({ user, data }: { user: string; data: AgentsResponse 
     <Stats rows={[['已发现', s.total, 'agents', '全局层 + 用户层'], ['已启用', s.enabled, 'checkCircle', '参与主智能体调度'],
       ['全局层', s.global, 'globe', '内置，不可删除'], ['用户层', s.user, 'user', '可删除整包']]} />
     <div className="split agents-split"><div><div className="toolbar">{list.input}</div>
-      {!a && <Empty title={tr('没有找到匹配的子智能体')} desc="调整搜索词或切换层级后重试。" icon="agents" />}
+      {!a && <Empty action={list.emptyAction} title={tr('没有找到匹配的子智能体')} desc="调整搜索词或切换层级后重试。" icon="agents" />}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--s-3)' }}>{list.visible.map(item =>
-        <div key={agentId(item)} className={'agent-item' + (item === a ? ' is-active' : '')} onClick={() => list.select(agentId(item))}>
+        <div key={agentId(item)} role="button" tabIndex={0} aria-pressed={item === a}
+          onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); list.select(agentId(item)) } }}
+          className={'agent-item' + (item === a ? ' is-active' : '')} onClick={() => list.select(agentId(item))}>
           <div className="agent-avatar"><Icon name={item.source === 'global' ? 'globe' : 'user'} small /></div>
           <div style={flex}><div style={line}><span>{item.name}</span><span className="badge badge-outline">v{item.version}</span><Enabled value={item.enabled} /></div>
             <div style={muted}>{item.description}</div><div style={{ ...line, ...muted }}><span className={'scope-tag scope-' + item.source}>{tr(layers[item.source])}</span>
@@ -98,7 +103,7 @@ export function SkillsView({ user, data }: { user: string; data: SkillsResponse 
     <Stats rows={[[ '注册总数', summary.total, 'package', '工具 + Prompt 技能'], ['已启用', summary.enabled, 'checkCircle'], ['可执行工具', summary.builtin, 'terminal', 'builtin 插件'], ['Prompt 技能', data.prompt_summary.registered, 'sparkles', `${data.prompt_summary.active} 项已激活`]]} />
     {list.tabs}<div className="split skills-split"><div><div className="card" style={{ overflow: 'hidden' }}>
       <div className="card-head"><div className="section-title">{tr('技能列表')}<span className="section-count">{tr('当前显示')} {list.visible.length} / {list.count} {tr('个项目')}</span></div>{list.input}</div>
-      {!list.count && <Empty title={tr(list.query ? '没有找到匹配的技能' : '当前分类暂无技能')} desc={list.query ? '请尝试其他名称、描述或路径关键词。' : '该技能目录中尚未注册有效的 SKILL.md。'} icon="skills" />}
+      {!list.count && <Empty action={list.emptyAction} title={tr(list.query ? '没有找到匹配的技能' : '当前分类暂无技能')} desc={list.query ? '请尝试其他名称、描述或路径关键词。' : '该技能目录中尚未注册有效的 SKILL.md。'} icon="skills" />}
       <div className="list" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--s-2)', padding: 'var(--s-2)' }}>{list.visible.map(s =>
         <div className={'skill-item' + (s === list.current ? ' is-active' : '')} key={s.id} onClick={() => list.select(s.id)}>
           <div className={s.category === 'builtin' ? 'file-icon' : 'file-icon is-image'}><Icon name={s.category === 'builtin' ? 'terminal' : 'sparkles'} small /></div>

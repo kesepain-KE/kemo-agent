@@ -253,7 +253,7 @@ export const ToolCallCard = memo(function ToolCallCard({ item, user = '', sessio
             {item.status === 'running' && <KemoIcon name="spinner" className="tool-running-spinner" />}
             {item.status === 'success' && <CheckCircle2 size={17} />}
             {item.status === 'handed_off' && statusLabel}
-            {item.status === 'error' && <AlertCircle size={17} />}
+            {item.status === 'error' && <><AlertCircle size={17} />{statusLabel}</>}
             {item.status === 'still_running' && <AlertCircle size={17} />}
             {item.status === 'cancelling' && <KemoIcon name="spinner" className="tool-running-spinner" />}
             {item.status === 'cancelled' && <KemoIcon name="stop" size={14} />}

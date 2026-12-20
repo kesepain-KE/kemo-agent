@@ -64,6 +64,23 @@ describe('样例替换后的生产路由', () => {
     await waitFor(() => expect(calls).toBe(3))
   })
 
+  it('诊断不把未提供的维护状态视作正常，确认项可以定位至维护页', async () => {
+    const runtime = await getRuntimeStatus('kesepain', 's1')
+    let pending: number | undefined
+    server.use(http.get('/api/users/kesepain/runtime/status', ({ request }) =>
+      HttpResponse.json({ ...runtime, included_sections: new URL(request.url).searchParams.get('sections')?.split(','),
+        system_cron: { ...runtime.system_cron, pending_confirmation_count: pending } })))
+    renderPage('/status?tab=api')
+    expect(await screen.findByText('检查未完成')).toBeVisible()
+    pending = 2
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    fireEvent.click(await screen.findByRole('button', { name: '系统维护任务待确认 2' }))
+    expect(screen.getByRole('button', { name: '调度与维护', pressed: true })).toBeVisible()
+    pending = 0
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    expect(await screen.findByText('已检查的项目未见异常')).toBeVisible()
+  })
+
   it('调度页独立刷新共享请求池，不重建页面或请求完整提示词，切页后停止轮询', async () => {
     const runtime = await getRuntimeStatus('kesepain', 's1')
     let active = 4
@@ -920,13 +937,13 @@ describe('样例替换后的生产路由', () => {
     expect(data.tasks.executions[0].record_id).toContain('daily')
   })
 
-  it('任务独立六条分页，选中定时任务后读取实际 prompt', async () => {
+  it('任务独立可调分页，选中定时任务后读取实际 prompt', async () => {
     server.use(
       http.get('/api/users/kesepain/tasks', () => HttpResponse.json({ user: 'kesepain',
-        summary: { active_plans: 0, waiting_plans: 0, enabled_crons: 8, completed_plans: 0 },
-        plans: [], executions: [], cron_tasks: Array.from({ length: 8 }, (_, i) => ({
+        summary: { active_plans: 0, waiting_plans: 0, enabled_crons: 30, completed_plans: 0 },
+        plans: [], executions: [], cron_tasks: Array.from({ length: 30 }, (_, i) => ({
           task_id: `cron-${i}`, title: `调度-${i}`, user_defined: true, type: 'daily', time: '18:00', status: 'enabled',
-          next_run_at: `2026-10-${String(11 + i).padStart(2, '0')}T18:00:00+08:00`, latest_run_at: '', created_at: '', last_state: 'never',
+          next_run_at: `2026-10-${String(1 + i).padStart(2, '0')}T18:00:00+08:00`, latest_run_at: '', created_at: '', last_state: i === 29 ? 'failed' : 'never',
         })),
       })),
       http.get('/api/users/kesepain/tasks/crons/:taskId', ({ params }) => HttpResponse.json({
@@ -934,11 +951,16 @@ describe('样例替换后的生产路由', () => {
       })),
     )
     renderPage('/tasks?tab=cron')
-    await screen.findByText('共 8 条 · 每页 6 条')
+    await screen.findByText('共 30 条 · 每页 20 条')
     expect(await screen.findByText('真实任务正文')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /调度-7/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /调度-29/ })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '下一页' }))
-    expect(screen.getByRole('button', { name: /调度-7/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /调度-29/ })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('checkbox', { name: '失败优先' }))
+    expect(screen.getAllByRole('button', { name: /调度-/ })[0]).toHaveTextContent('调度-29')
+    fireEvent.change(screen.getByLabelText('每页条数'), { target: { value: '50' } })
+    expect(screen.getAllByRole('button', { name: /调度-/ })).toHaveLength(30)
+    expect(screen.queryByRole('button', { name: '下一页' })).not.toBeInTheDocument()
   })
 
   it('定时创建检查必填字段并提交分钟精度时间', async () => {

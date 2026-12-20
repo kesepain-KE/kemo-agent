@@ -84,3 +84,7 @@
   .background-setting-body { padding: var(--s-4); }
   .background-actions .btn { flex: 1 1 calc(50% - var(--s-2)); }
 }
+
+.background-range:has(input:disabled) { color: var(--text-tertiary); }
+.background-range input:disabled { opacity: .55; cursor: not-allowed; }
+#background-reason { padding: 6px 10px; border-radius: var(--r-sm); background: var(--bg-inset); }

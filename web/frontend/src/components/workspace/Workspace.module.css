@@ -119,3 +119,10 @@
 @media (max-width: 390px) {
   .head .icon { width: 32px; }
 }
+
+.origin {
+  flex: none; min-width: 0; padding: 6px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: var(--t-xs) var(--font-mono); color: var(--text-secondary);
+}

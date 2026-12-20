@@ -435,9 +435,9 @@ export function VisionRoutingSelect({ value, onChange }: { value: VisionRoutingM
 
 export { ModelSelectField } from './SettingsModelSelect'
 
-export function NumberInput({ label, value, min = 0, max, step = 1, onChange }: { label: string; value: number; min?: number; max?: number; step?: number; onChange: (value: number) => void }) {
+export function NumberInput({ label, value, min = 0, max, step = 1, onChange, disabled }: { disabled?: boolean; label: string; value: number; min?: number; max?: number; step?: number; onChange: (value: number) => void }) {
   useLanguage()
-  return <input className="config-field config-number" type="number" aria-label={label} value={value} min={min} max={max} step={step} onChange={(event) => onChange(Number(event.target.value))} />
+  return <input className="config-field config-number" type="number" disabled={disabled} aria-label={label} value={value} min={min} max={max} step={step} onChange={(event) => onChange(Number(event.target.value))} />
 }
 
 export function TagInput({ label, value, onChange }: { label: string; value: string[]; onChange: (value: string[]) => void }) {

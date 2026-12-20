@@ -41,13 +41,23 @@ describe('background settings', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
+  it('locks dependent controls but keeps replacement available when the background is off', () => {
+    mount()
+    expect(screen.getAllByRole('slider')).toHaveLength(4)
+    for (const slider of screen.getAllByRole('slider')) {
+      expect(slider).toBeDisabled()
+      expect(slider).toHaveAccessibleDescription('先启用上方开关')
+    }
+    expect(screen.getByRole('button', { name: '更换背景' })).toBeEnabled()
+  })
+
   it('shows metadata and saves only background settings without invalidating provider drafts', async () => {
     let body: unknown
     server.use(http.patch('/api/users/alice/config', async ({ request }) => {
       body = await request.json()
       return HttpResponse.json({ updated: true })
     }))
-    const { client } = mount()
+    const { client } = mount({ ...status(), settings: { ...defaultBackground, enabled: true } })
     expect(screen.getByText('background.webp')).toBeInTheDocument()
     expect(screen.getByRole('img', { name: '背景预览' })).toHaveAttribute('src', '/api/users/alice/background?v=v1')
     fireEvent.change(screen.getByRole('slider', { name: /遮罩强度/ }), { target: { value: '42' } })
@@ -56,7 +66,7 @@ describe('background settings', () => {
     fireEvent.change(screen.getByRole('slider', { name: /UI 毛玻璃/ }), { target: { value: '12' } })
     fireEvent.click(screen.getByRole('button', { name: '应用背景设置' }))
     expect(await screen.findByText('背景设置已保存')).toBeInTheDocument()
-    expect(body).toEqual({ changes: { web_ui: { background: { enabled: false, overlay_opacity: 0.42, blur: 7, ui_opacity: 0.65, ui_blur: 12 } } } })
+    expect(body).toEqual({ changes: { web_ui: { background: { enabled: true, overlay_opacity: 0.42, blur: 7, ui_opacity: 0.65, ui_blur: 12 } } } })
     expect(client.getQueryData(['background', 'alice'])).toMatchObject({ settings: { overlay_opacity: 0.42, blur: 7 } })
     expect(client.getQueryData(['user-config', 'alice'])).toEqual({ config: { provider: { model: 'unsaved-draft' } } })
   })

@@ -392,7 +392,7 @@ interface ChatPageViewProps {
 export function ChatPageView(props: ChatPageViewProps) {
   useLanguage()
   const {
-    showWelcome, scrollRef, handleChatScroll, handleHistoryWheel, handleChatContentClick, sessionId, historyQuery,
+    firstVisit, isMember, showWelcome, scrollRef, handleChatScroll, handleHistoryWheel, handleChatContentClick, sessionId, historyQuery,
     sessionWritable = true, persistedRunStatus, effectiveRunId,
     user, overview, reasoningControl, activePlan, dockedPlan, activeTaskOpen, setActiveTaskOpen, navigate, setDraft,
     recentTasks, tokenTotal, tokenCacheRate, outputTokens, liveItems, items, historyData, conversationBlocks, userAvatarUrl, revealItems, followReveal,
@@ -503,6 +503,12 @@ return (
             <div className="welcome-mark"><KemoLogo /></div>
             <h1 className="welcome-hi">{greetingLabel()}，<span className="welcome-user">{user || tr('用户')}</span></h1>
             <p className="welcome-sub">{tr("kemo-agent 已就绪。描述目标即可开始，需要计划的任务会先生成草案再等确认。")}</p>
+            {firstVisit && sessionWritable && <div className="welcome-start">
+              {!isMember && !overview?.provider?.configured && <button className="btn btn-primary"
+                onClick={() => navigate('/settings?' + new URLSearchParams({ user, tab: 'provider' }))}>{tr('编辑 Provider 配置')}</button>}
+              <button className="btn btn-outline" onClick={() => setKnowledgeDrawerOpen(true)}><ReferenceIcon name="knowledge" small />{tr('知识库')}</button>
+              <button className="btn btn-outline" onClick={() => setCapabilityDrawerOpen(true)}><ReferenceIcon name="blocks" small />{tr('能力引用')}</button>
+            </div>}
           </div>
           {activePlan && !dockedPlan && <div className="card card-pad">
             <div className="section-title"><ReferenceIcon name="tasks" small />{activePlan.title}<span className="badge">{statusLabel(activePlan.status)}</span></div>
@@ -711,7 +717,12 @@ return (
         onStop={() => { void stopCurrentRun() }}
       />
       </div>
-      <div className="composer-hint"><span><kbd>Enter</kbd> {running ? tr('下一轮跟进') : tr('发送')}</span><span><kbd>Shift</kbd> + <kbd>Enter</kbd> {tr("换行")}</span><span><kbd>Ctrl</kbd> + <kbd>Enter</kbd> {tr('本轮引导')}</span><span><kbd>Alt</kbd> + <kbd>Enter</kbd> {tr('延迟引导')}</span><span><kbd>Ctrl</kbd> + <kbd>K</kbd> {tr("命令面板")}</span></div>
+      <details className="composer-hint" onKeyDown={e => {
+        if (e.key === 'Escape') {
+          e.currentTarget.open = false
+          e.currentTarget.querySelector('summary')?.focus()
+        }
+      }}><summary>{tr('快捷键')}</summary><div className="shortcut-list"><span><kbd>Enter</kbd> {running ? tr('下一轮跟进') : tr('发送')}</span><span><kbd>Shift</kbd> + <kbd>Enter</kbd> {tr("换行")}</span><span><kbd>Ctrl</kbd> + <kbd>Enter</kbd> {tr('本轮引导')}</span><span><kbd>Alt</kbd> + <kbd>Enter</kbd> {tr('延迟引导')}</span><span><kbd>Ctrl</kbd> + <kbd>K</kbd> {tr("命令面板")}</span></div></details>
     </div>
     <KnowledgeReferenceDrawer
       open={knowledgeDrawerOpen}

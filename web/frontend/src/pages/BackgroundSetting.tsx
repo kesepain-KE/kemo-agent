@@ -55,6 +55,7 @@ export function BackgroundSetting({ user }: { user: string }) {
   })
   const pending = save.isPending || upload.isPending || clear.isPending
   const disabled = pending || !data || query.isFetching
+  const locked = disabled || !data?.available || !draft.enabled
   const source = data?.available ? backgroundUrl(user, data.revision) : ''
   const failed = previewError === source && Boolean(source)
     || playback.data?.revision === data?.revision && playback.data?.failed
@@ -73,34 +74,35 @@ export function BackgroundSetting({ user }: { user: string }) {
             disabled={disabled || (!data?.available && !draft.enabled)}
             onClick={() => { const next = { ...draft, enabled: !draft.enabled }; setDraft(next); save.mutate(next) }} />
         </div>
+        {!draft.enabled && <p className="background-hint" id="background-reason">{t(data?.available ? '先启用上方开关' : '未设置可用背景')}</p>}
         <label className="background-range" htmlFor="background-overlay">
           <span>{t('遮罩强度')}<output>{Math.round(draft.overlay_opacity * 100)}%</output></span>
-          <input id="background-overlay" type="range" min="0" max="100" step="1" disabled={disabled}
+          <input id="background-overlay" type="range" min="0" max="100" step="1" disabled={locked} aria-describedby={!draft.enabled ? "background-reason" : undefined}
             value={Math.round(draft.overlay_opacity * 100)}
             onChange={event => setDraft({ ...draft, overlay_opacity: Number(event.target.value) / 100 })} />
         </label>
         <label className="background-range" htmlFor="background-blur">
           <span>{t('背景模糊')}<output>{draft.blur} px</output></span>
-          <input id="background-blur" type="range" min="0" max="20" step="1" disabled={disabled} value={draft.blur}
+          <input id="background-blur" type="range" min="0" max="20" step="1" disabled={locked} aria-describedby={!draft.enabled ? "background-reason" : undefined} value={draft.blur}
             onChange={event => setDraft({ ...draft, blur: Number(event.target.value) })} />
         </label>
         <div className="background-ui-controls">
           <label className="background-range" htmlFor="background-ui-transparency">
             <span>{t('UI 透明度')}<output>{Math.round((1 - draft.ui_opacity) * 100)}%</output></span>
-            <input id="background-ui-transparency" type="range" min="0" max="100" step="1" disabled={disabled}
+            <input id="background-ui-transparency" type="range" min="0" max="100" step="1" disabled={locked} aria-describedby={!draft.enabled ? "background-reason" : undefined}
               value={Math.round((1 - draft.ui_opacity) * 100)}
               onChange={event => setDraft({ ...draft, ui_opacity: (100 - Number(event.target.value)) / 100 })} />
           </label>
           <label className="background-range" htmlFor="background-ui-blur">
             <span>{t('UI 毛玻璃')}<output>{draft.ui_blur} px</output></span>
-            <input id="background-ui-blur" type="range" min="0" max="30" step="1" disabled={disabled} value={draft.ui_blur}
+            <input id="background-ui-blur" type="range" min="0" max="30" step="1" disabled={locked} aria-describedby={!draft.enabled ? "background-reason" : undefined} value={draft.ui_blur}
               onChange={event => setDraft({ ...draft, ui_blur: Number(event.target.value) })} />
           </label>
           <p className="background-hint">{t('UI 透明度越高，面板底色越透明；毛玻璃只模糊面板后方，不模糊文字。')}</p>
           <p className="background-hint">{t('启用背景时生效；拖动即时预览，点击应用后保存。透明度 0% 为不透明。')}</p>
         </div>
         <div className="background-actions">
-          <button className="btn btn-primary" disabled={disabled || !changed}
+          <button className="btn btn-primary" disabled={locked || !changed}
             onClick={() => save.mutate(draft)}>{t('应用背景设置')}</button>
           <button className="btn" disabled={disabled} onClick={() => input.current?.click()}>
             <KemoIcon name="upload" size={14} />{data?.available ? t('更换背景') : t('上传背景')}</button>

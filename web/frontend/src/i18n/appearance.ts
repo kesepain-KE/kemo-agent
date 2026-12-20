@@ -49,4 +49,11 @@ export const appearanceMessages = `
 失败优先|Failures first|Fallos primero|Échecs en premier|Fehler zuerst|Falhas primeiro|Сначала ошибки|失敗を優先|실패 우선
 返回列表|Back to list|Volver a la lista|Retour à la liste|Zurück zur Liste|Voltar à lista|К списку|一覧に戻る|목록으로 돌아가기
 先启用上方开关|Enable the switch above first|Active primero la opción superior|Activez d’abord l’option ci-dessus|Zuerst oben aktivieren|Ative a opção acima primeiro|Сначала включите опцию выше|先に上の設定を有効化|위 옵션을 먼저 켜세요
+快捷键|Keyboard shortcuts|Atajos de teclado|Raccourcis clavier|Tastenkürzel|Atalhos de teclado|Горячие клавиши|ショートカット|단축키
+已检查的项目未见异常|No issues in checked items|Sin problemas en lo comprobado|Aucun problème détecté sur les éléments vérifiés|Geprüfte Bereiche ohne Befund|Sem problemas nos itens verificados|В проверенных разделах проблем нет|確認した項目に異常なし|확인된 항목에 이상 없음
+检查未完成|Check incomplete|Comprobación incompleta|Vérification incomplète|Prüfung unvollständig|Verificação incompleta|Проверка не завершена|確認未完了|확인 미완료
+还没有任务计划|No plans yet|Aún no hay planes|Aucun plan pour le moment|Noch keine Pläne|Nenhum plano ainda|Планов пока нет|計画はまだありません|아직 계획이 없습니다
+还没有定时任务|No scheduled tasks yet|Aún no hay tareas programadas|Aucune tâche programmée|Noch keine geplanten Aufgaben|Nenhuma tarefa agendada|Нет запланированных задач|スケジュールはまだありません|예약 작업이 없습니다
+还没有执行记录|No runs yet|Aún no hay ejecuciones|Aucune exécution|Noch keine Ausführungen|Nenhuma execução|Пока нет запусков|実行履歴はありません|실행 기록이 없습니다
+去对话描述目标|Describe your goal in chat|Describe tu objetivo en el chat|Décrire votre objectif dans le chat|Ziel im Chat beschreiben|Descreva seu objetivo no chat|Опишите цель в чате|チャットで目標を説明|채팅에서 목표 설명
 `

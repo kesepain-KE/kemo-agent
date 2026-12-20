@@ -1,3 +1,5 @@
+import { useVisibleSelection } from '../hooks/useVisibleSelection'
+import { MemoryInjectionSettings } from './MemoryInjectionSettings'
 import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useRef, useState } from 'react'
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -338,6 +340,8 @@ function SettingsForm() {
     },
   })
 
+  const navRef = useVisibleSelection<HTMLElement>(tab + ':' + ui.language)
+
   const switchTab = (nextTab: SettingsTab) => {
     setTab(nextTab)
     setFormError('')
@@ -643,7 +647,7 @@ function SettingsForm() {
       {receipts.user && receipts.global?.status === 'saved' && <div role="status">{tr('全局配置已保存')}</div>}
     </>}
     <div className="settings-layout">
-      <nav className="settings-nav" aria-label={tr("配置分类")}>
+      <nav ref={navRef} className="settings-nav" aria-label={tr("配置分类")}>
         {settingsTabs.map((item) => <button type="button" key={item.id} aria-current={tab === item.id ? 'page' : undefined} className={`settings-nav-item ${tab === item.id ? 'active is-active' : ''}`} onClick={() => switchTab(item.id)}>
           <ReferenceIcon name={item.icon} /><span>{tr(item.label)}</span></button>)}
       </nav>
@@ -836,36 +840,9 @@ function SettingsForm() {
             <SettingRow title="历史压缩比例" description="按当前历史和可用预算计算软目标；容量允许时保留必要的近期上下文。" source="global" control={<div className="config-range"><input type="range" aria-label={tr('历史压缩比例')} min="0.05" max="0.95" step="0.05" value={globalDraft.agents.token_compression_ratio} onChange={(event) => setGlobalDraft({ ...globalDraft, agents: { ...globalDraft.agents, token_compression_ratio: Number(event.target.value) } })} /><b>{Math.round(globalDraft.agents.token_compression_ratio * 100)}%</b></div>} />
             <SettingRow title="输出预留" description="为主模型生成预留的 Token；独立输入上限不会被重复扣减" source="global" control={<NumberInput label={tr('输出预留')} value={globalDraft.agents.output_reserve} min={1} onChange={(value) => setGlobalDraft({ ...globalDraft, agents: { ...globalDraft.agents, output_reserve: value } })} />} />
           </article>
-          <article className="setting-section">
-            <div className="setting-section-head"><strong>{tr('记忆注入')}</strong><span>{tr('按文件数量截断单次 Prompt，不限制磁盘中的记忆库存。')}</span></div>
-            <SettingRow title="记忆模式" description="仅影响当前用户；可继承全局默认，或单独选择陪伴模式和工作模式。" source="user" control={<select className="config-field settings-choice" aria-label={tr('记忆模式')} value={userDraft.memory.profile || ''} onChange={(event) => setUserDraft({ ...userDraft, memory: { ...userDraft.memory, profile: event.target.value || undefined } })}>
-              <option value="">{tr('继承全局默认')} · {record(globalConfigQuery.data?.config.memory).profile === 'work' ? tr('工作模式') : tr('陪伴模式')}</option>
-              <option value="companion">{tr('陪伴模式')}</option><option value="work">{tr('工作模式')}</option>
-            </select>} />
-            <div className="memory-injection-card">
-              <SettingRow title="自动注入记忆" description="关闭后仍可通过工具检索记忆。" source="global" control={<Toggle checked={globalDraft.memory.prompt_injection} label="自动注入记忆" onChange={(value) => setGlobalDraft({ ...globalDraft, memory: { ...globalDraft.memory, prompt_injection: value } })} />} />
-              {!globalDraft.memory.prompt_injection ? <p className="settings-injection-status" role="status">{tr('总开关已关闭，用户选择将在开启后生效。')}</p> : null}
-              <div className="memory-injection-options" role="group" aria-label={tr('记忆注入')}>
-                <SettingRow title="注入层级记忆" description="周、月、半年及永久记忆。" source="user" control={<Toggle checked={userDraft.memory.tiered_prompt_injection} label="注入层级记忆" onChange={(value) => setUserDraft({ ...userDraft, memory: { ...userDraft.memory, tiered_prompt_injection: value } })} />} />
-                <SettingRow title="注入临时重要记忆" description="普通变化按段标记失效；遗忘、暂停使用或来源异常时阻止注入。" source="user" control={<Toggle checked={userDraft.memory.important_prompt_injection} label="注入临时重要记忆" onChange={(value) => setUserDraft({ ...userDraft, memory: { ...userDraft.memory, important_prompt_injection: value } })} />} />
-              </div>
-            </div>
-            <SettingRow title="热画像取材" description="与分层注入独立。永久层只取稳定的关系偏好，不会注入整层正文。" source="user" control={
-              <div role="group" aria-label={tr('热画像取材')} style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-                {Object.entries({ seven_days: '七日', one_month: '一月', half_year: '半年', permanent: '永久偏好' }).map(([tier, label]) => {
-                  const selected = userDraft.memory.portrait_sources ?? []
-                  return <label key={tier} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                    <input type="checkbox" checked={selected.includes(tier)} onChange={event => setUserDraft({ ...userDraft, memory: {
-                      ...userDraft.memory, portrait_sources: event.target.checked ? [...selected, tier] : selected.filter(t => t !== tier),
-                    } })} />{tr(label)}
-                  </label>
-                })}
-              </div>
-            } />
-            <SettingRow title="周记忆上限" description="seven_days 层单次最多注入的文件数量" source="user" control={<NumberInput label={tr('周记忆上限')} value={userDraft.memory.temporary_injection_limits.seven_days} onChange={(value) => setUserDraft({ ...userDraft, memory: { ...userDraft.memory, temporary_injection_limits: { ...userDraft.memory.temporary_injection_limits, seven_days: value } } })} />} />
-            <SettingRow title="月记忆上限" description="one_month 层单次最多注入的文件数量" source="user" control={<NumberInput label={tr('月记忆上限')} value={userDraft.memory.temporary_injection_limits.one_month} onChange={(value) => setUserDraft({ ...userDraft, memory: { ...userDraft.memory, temporary_injection_limits: { ...userDraft.memory.temporary_injection_limits, one_month: value } } })} />} />
-            <SettingRow title="半年记忆上限" description="half_year 层单次最多注入的文件数量" source="user" control={<NumberInput label={tr('半年记忆上限')} value={userDraft.memory.temporary_injection_limits.half_year} onChange={(value) => setUserDraft({ ...userDraft, memory: { ...userDraft.memory, temporary_injection_limits: { ...userDraft.memory.temporary_injection_limits, half_year: value } } })} />} />
-          </article>
+          <MemoryInjectionSettings userDraft={userDraft} globalDraft={globalDraft}
+            inheritedProfile={record(globalConfigQuery.data?.config.memory).profile}
+            setUserDraft={setUserDraft} setGlobalDraft={setGlobalDraft} />
         </> : null}
 
         {tab === 'permissions' && userDraft ? <>

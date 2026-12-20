@@ -116,3 +116,9 @@
 .cache > div > span { color: var(--text-secondary); }
 .cache strong { font-weight: 550; }
 .cache small { display: block; margin-top: 4px; color: var(--text-tertiary); font-size: var(--t-xs); }
+
+@container (max-width: 540px) {
+  .controls { height: 38px; }
+  .cacheTrigger { display: none; }
+  .trigger { width: 36px; height: 36px; }
+}

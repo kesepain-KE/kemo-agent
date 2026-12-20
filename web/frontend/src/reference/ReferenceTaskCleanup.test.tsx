@@ -10,7 +10,7 @@ import type { ShellOutletContext } from '../components/appShellTypes'
 type Category = 'plans' | 'crons' | 'executions'
 const labels = { plans: '任务计划', crons: '定时任务', executions: '任务执行记录' }
 const tabs = { plans: 'plans', crons: 'cron', executions: 'exec' }
-const candidates = Array.from({ length: 8 }, (_, i) => ({
+const candidates = Array.from({ length: 28 }, (_, i) => ({
   id: `fixture-${i}`, title: `待清理项目 ${i + 1}`, version: `version-${i}`,
 }))
 
@@ -41,16 +41,16 @@ function mount(category: Category, options: { empty?: boolean; previewError?: bo
       previews.push(new URL(request.url))
       return options.previewError
         ? HttpResponse.json({ error: { message: '预览失败，未作修改' } }, { status: 500 })
-        : HttpResponse.json({ user: 'alice', category, count: options.empty ? 0 : 8,
+        : HttpResponse.json({ user: 'alice', category, count: options.empty ? 0 : 28,
           items: options.empty ? [] : candidates })
     }),
     http.post('/api/users/alice/tasks/cleanup', async ({ request }) => {
       posts.push(await request.json())
       return options.writeError
         ? HttpResponse.json({ error: { message: '清理失败，请重试' } }, { status: 500 })
-        : HttpResponse.json({ user: 'alice', category, removed_count: options.partial ? 7 : 8,
-          removed: candidates.slice(0, options.partial ? 7 : 8).map(item => item.id),
-          skipped: options.partial ? ['fixture-7'] : [], errors: [] })
+        : HttpResponse.json({ user: 'alice', category, removed_count: options.partial ? 27 : 28,
+          removed: candidates.slice(0, options.partial ? 27 : 28).map(item => item.id),
+          skipped: options.partial ? ['fixture-27'] : [], errors: [] })
     }),
   )
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
@@ -68,16 +68,16 @@ describe('任务中枢清理已完成项目', () => {
     fireEvent.click(button)
     fireEvent.click(button)
     const list = await screen.findByRole('list', { name: '待清理项目' })
-    expect(within(list).getAllByRole('listitem')).toHaveLength(8)
-    expect(within(list).getByText('待清理项目 8')).toBeInTheDocument()
+    expect(within(list).getAllByRole('listitem')).toHaveLength(28)
+    expect(within(list).getByText('待清理项目 28')).toBeInTheDocument()
     expect(state.previews).toHaveLength(1)
     expect(state.previews[0].searchParams.get('category')).toBe(category)
     expect(state.previews[0].searchParams.get('session_id')).toBe('s1')
     expect(state.posts).toHaveLength(0)
     if (category === 'executions') expect(screen.getByText(/原始运行日志及计划步骤结果保留/)).toBeInTheDocument()
     if (category === 'plans') expect(screen.getByText(/所属步骤、修订记录/)).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '确认清理 8 项' }))
-    expect(await screen.findByText('已清理 8 项')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '确认清理 28 项' }))
+    expect(await screen.findByText('已清理 28 项')).toBeInTheDocument()
     await waitFor(() => expect(state.reads()).toBeGreaterThan(1))
     expect(state.posts).toEqual([{ category, source: 'web', session_id: 's1',
       items: candidates.map(({ id, version }) => ({ id, version })) }])
@@ -115,9 +115,9 @@ describe('任务中枢清理已完成项目', () => {
   it('提交失败明确报错且不触发成功刷新', async () => {
     const state = mount('executions', { writeError: true })
     fireEvent.click(await screen.findByRole('button', { name: '清理已完成的任务执行记录' }))
-    fireEvent.click(await screen.findByRole('button', { name: '确认清理 8 项' }))
+    fireEvent.click(await screen.findByRole('button', { name: '确认清理 28 项' }))
     expect(await screen.findByText('清理失败，请重试')).toBeInTheDocument()
-    expect(screen.queryByText('已清理 8 项')).not.toBeInTheDocument()
+    expect(screen.queryByText('已清理 28 项')).not.toBeInTheDocument()
     expect(state.reads()).toBe(1)
     expect(screen.getByRole('button', { name: '清理已完成的任务执行记录' })).toBeEnabled()
   })
@@ -125,9 +125,9 @@ describe('任务中枢清理已完成项目', () => {
   it('部分项目变化时，刷新后仍展示真实清理数与警告', async () => {
     const state = mount('crons', { partial: true })
     fireEvent.click(await screen.findByRole('button', { name: '清理已完成的定时任务' }))
-    fireEvent.click(await screen.findByRole('button', { name: '确认清理 8 项' }))
+    fireEvent.click(await screen.findByRole('button', { name: '确认清理 28 项' }))
     await waitFor(() => expect(state.reads()).toBeGreaterThan(1))
-    expect(screen.getByText('已清理 7 项；1 项已变化或未清理，请刷新后重试')).toBeInTheDocument()
+    expect(screen.getByText('已清理 27 项；1 项已变化或未清理，请刷新后重试')).toBeInTheDocument()
     expect(screen.queryByText('已处理所选的已完成项目')).not.toBeInTheDocument()
   })
 
@@ -135,14 +135,14 @@ describe('任务中枢清理已完成项目', () => {
     const state = mount('crons', { populated: true })
     const button = await screen.findByRole('button', { name: '清理已完成的定时任务' })
     fireEvent.click(screen.getByRole('button', { name: '下一页' }))
-    fireEvent.click(screen.getByText('待清理项目 8', { selector: '.entry-title' }))
-    await screen.findByText('待清理项目 8', { selector: '.editor-title' })
+    fireEvent.click(screen.getByText('待清理项目 28', { selector: '.entry-title' }))
+    await screen.findByText('待清理项目 28', { selector: '.editor-title' })
     fireEvent.click(button.isConnected ? button : screen.getByRole('button', { name: '清理已完成的定时任务' }))
-    fireEvent.click(await screen.findByRole('button', { name: '确认清理 8 项' }))
+    fireEvent.click(await screen.findByRole('button', { name: '确认清理 28 项' }))
     await waitFor(() => expect(state.reads()).toBeGreaterThan(1))
     expect(await screen.findByText('保留失败任务', { selector: '.editor-title' })).toBeInTheDocument()
-    expect(screen.queryByText('待清理项目 8', { selector: '.editor-title' })).not.toBeInTheDocument()
-    expect(screen.getByText('共 1 条 · 每页 6 条')).toBeInTheDocument()
+    expect(screen.queryByText('待清理项目 28', { selector: '.editor-title' })).not.toBeInTheDocument()
+    expect(screen.getByText('共 1 条 · 每页 20 条')).toBeInTheDocument()
     expect(screen.getByText('保留失败任务', { selector: '.entry-title' })).toBeVisible()
   })
 })
