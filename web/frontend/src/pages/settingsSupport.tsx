@@ -2,6 +2,7 @@ import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useAnchoredPopover } from '../hooks/useAnchoredPopover'
+import { SaveButton } from '../components/SaveButton'
 import { KemoIcon } from '../components/KemoIcon'
 import type { ContextCompressionMode, KemoModelCapabilitiesResponse } from '../types/api'
 import { normalizeKemoReasoningEffort, normalizeReasoningEffort, type ReasoningEffort } from '../reasoningEffort'
@@ -468,14 +469,12 @@ export function TagInput({ label, value, onChange }: { label: string; value: str
   </div>
 }
 
-export function ConfigSaveBar({ label, description, pending, saved, onSave }: { label: string; description: string; pending: boolean; saved: boolean; onSave: () => void }) {
+export function ConfigSaveBar({ label, description, pending, saved, onSave }: { label: string; description: string; pending: boolean; saved: boolean; onSave: () => Promise<boolean> | void }) {
   useLanguage()
   const localizedLabel = tr(label)
   const savedLabel = label.replace(/^保存/, '') + ' 已保存'
   return <div className="settings-savebar">
     <span><strong>{saved ? tr(savedLabel) : localizedLabel}</strong><small>{tr(description)}</small></span>
-    <button type="button" className="module-btn primary" disabled={pending} aria-busy={pending} onClick={onSave}>
-      <KemoIcon name={pending ? 'spinner' : 'save'} size={14} />{pending ? tr('保存中…') : localizedLabel}
-    </button>
+    <SaveButton key={label} label={localizedLabel} disabled={pending} onSave={onSave} />
   </div>
 }

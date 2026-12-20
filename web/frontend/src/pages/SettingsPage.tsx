@@ -332,12 +332,14 @@ function SettingsForm() {
           void client.invalidateQueries({ queryKey: ['runtime-status', user] })
         }),
       ])
-      if (results.every(result => result !== false)) setSavedLabel(request.label)
+      const saved = results.some(result => result === true) && !results.includes(false)
+      if (saved) setSavedLabel(request.label)
       if (results[0] === true && providerDiscovery) {
         void client.resetQueries({ queryKey: ['provider-model-capabilities', user] })
         void client.resetQueries({ queryKey: ['composer-provider-models', user] })
         void client.resetQueries({ queryKey: ['provider-models', user, providerDiscovery], exact: true })
       }
+      return saved
     },
   })
 
@@ -420,18 +422,18 @@ function SettingsForm() {
   const submit = (request: SaveRequest, validationError = '') => {
     const providerWrite = Boolean(request.userChanges?.provider)
     if (saveMutation.isPending || stagedSave.current || (providerWrite && client.isMutating(providerSaveFilter(user)))) return
+    setSavedLabel('')
     if (validationError) {
       setFormError(validationError)
       return
     }
-    setSavedLabel('')
     setFormError('')
     setReceipts({
       ...(request.userChanges && { user: { status: 'pending' } }),
       ...(request.globalChanges && { global: { status: 'pending' } }),
     })
     stagedSave.current = { request, submittedUser: userDraft, submittedGlobal: globalDraft }
-    saveMutation.mutate(providerWrite)
+    return saveMutation.mutateAsync(providerWrite)
   }
 
   const saveProvider = () => {
@@ -468,7 +470,7 @@ function SettingsForm() {
     const changed = Object.entries(connection).filter(([key, value]) =>
       value !== (stored[key] ?? '') && (key !== 'api_key' || value !== '***'))
     for (const [key, value] of changed) provider[key] = value
-    submit({
+    return submit({
       label: '保存模型与 Provider',
       providerDiscovery: changed.length ? userDraft.provider.type : undefined,
       userChanges: {
@@ -492,7 +494,7 @@ function SettingsForm() {
     if (!validation && (agents.token_compression_ratio <= 0 || agents.token_compression_ratio >= 1)) validation = '历史压缩比例必须大于 0 且小于 1。'
     if (!validation && (agents.output_reserve <= 0 || agents.output_reserve >= agents.token_limit)) validation = '输出预留必须大于 0 且小于总 Token 上限。'
     if (!validation && Object.values(memoryLimits).some((value) => value < 0)) validation = '记忆注入上限不能小于 0。'
-    submit({
+    return submit({
       label: '保存记忆与上下文',
       globalChanges: { agents, memory: globalDraft.memory },
       userChanges: { memory: {
@@ -504,7 +506,7 @@ function SettingsForm() {
 
   const savePermissions = () => {
     if (!userDraft) return
-    submit({
+    return submit({
       label: '保存权限边界',
       userChanges: {
         knowledge: userDraft.knowledge,
@@ -528,7 +530,7 @@ function SettingsForm() {
     if (!validation && (globalDraft.cron.congestion_threshold_ratio <= 0 || globalDraft.cron.congestion_threshold_ratio > 1)) validation = 'Cron 退避阈值必须大于 0 且不超过 1。'
     if (!validation && (!Number.isInteger(globalDraft.cron.history_retention_days) || globalDraft.cron.history_retention_days < 0 || globalDraft.cron.history_retention_days > 3650)) validation = '定时任务历史保留天数必须是 0 到 3650 的整数；0 表示永久保留。'
     if (!validation && (!Number.isInteger(globalDraft.cron.session_idle_close_seconds) || globalDraft.cron.session_idle_close_seconds < 3600)) validation = '闲置会话兜底阈值必须是至少 3600 秒的整数。'
-    submit({
+    return submit({
       label: '保存运行限制',
       userChanges: { task_plan: userDraft.task_plan, interactive_decisions: userDraft.interactive_decisions },
       globalChanges: {

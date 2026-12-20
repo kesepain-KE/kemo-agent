@@ -1,3 +1,4 @@
+import { SaveButton } from '../components/SaveButton'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import * as api from '../api/client'
@@ -141,5 +142,6 @@ function SkillDetail({ user, item: s }: { user: string; item: SkillCatalogItem }
         if (await Overlay.confirm({ title: tr('删除技能包'), description: tr('删除的是整个技能包目录，不只是 SKILL.md。'), detail: s.path, confirmLabel: tr('删除整包'), tone: 'danger' }))
           await mutate(() => api.deleteSkill(user, s.category, s.name), tr('技能包已删除'))
       }}><Icon name="trash" small />{tr('删除')}</button>}
-      <button className="btn btn-primary btn-sm" disabled={locked} onClick={() => void mutate(() => api.putSkillDocument(user, s.category, s.name, content), tr('SKILL.md 已保存'))}>{tr('保存')}</button></div></div>
+      <SaveButton size="small" label={tr('保存')} disabled={locked}
+        onSave={() => mutate(() => api.putSkillDocument(user, s.category, s.name, content), tr('SKILL.md 已保存'))} /></div></div>
 }

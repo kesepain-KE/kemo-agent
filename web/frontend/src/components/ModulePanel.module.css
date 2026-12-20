@@ -1,11 +1,9 @@
 .panel { position: relative; min-width: 0; display: grid; gap: 1rem; container-type: inline-size; }
 .panelHeader { min-height: 52px; display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
-.panelHeader > span { min-width: 0; display: flex; align-items: center; gap: .55rem; color: var(--brand); }
-.panelHeader > span > span { min-width: 0; display: grid; gap: .1rem; }
+.panelHeader > span:first-child { min-width: 0; display: flex; align-items: center; gap: .55rem; color: var(--brand); }
+.panelHeader > span:first-child > span { min-width: 0; display: grid; gap: .1rem; }
 .panelHeader strong { color: var(--text); font-size: .9rem; }
 .panelHeader small { color: var(--muted); font-size: .75rem; }
-.saveButton { min-height: 40px; padding: .5rem .75rem; display: inline-flex; align-items: center; gap: .35rem; border: 1px solid var(--brand); border-radius: 9px; background: var(--brand); color: var(--accent-contrast, #fff); font: inherit; font-size: .8rem; font-weight: 750; cursor: pointer; }
-.saveButton:disabled { opacity: .55; cursor: wait; }
 .grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 1rem; }
 .card { min-width: 0; min-height: var(--module-panel-card-min-height, 0); height: var(--module-panel-card-height, auto); max-height: var(--module-panel-card-max-height, none); overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); }
 .card:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }

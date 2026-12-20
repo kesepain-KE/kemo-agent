@@ -74,6 +74,7 @@ Web、APP、CLI、定时任务及外部消息的完整历史（含未加载记�
 读取失败|Could not load|Error al cargar|Échec du chargement|Laden fehlgeschlagen|Falha ao carregar|Ошибка загрузки|読み込み失敗|불러오기 실패
 操作失败|Operation failed|Operación fallida|Échec de l’opération|Aktion fehlgeschlagen|Falha na operação|Ошибка операции|操作失敗|작업 실패
 刷新失败|Refresh failed|Error al actualizar|Échec de l’actualisation|Aktualisierung fehlgeschlagen|Falha ao atualizar|Ошибка обновления|更新失敗|새로 고침 실패
+保存配置|Save settings|Guardar ajustes|Enregistrer les réglages|Konfiguration speichern|Salvar ajustes|Сохранить настройки|設定を保存|설정 저장
 已保存|Saved|Guardado|Enregistré|Gespeichert|Salvo|Сохранено|保存済み|저장됨
 等待确认|Awaiting approval|Pendiente de aprobación|En attente d’approbation|Wartet auf Bestätigung|Aguardando aprovação|Ожидает подтверждения|確認待ち|승인 대기
 已批准|Approved|Aprobado|Approuvé|Genehmigt|Aprovado|Одобрено|承認済み|승인됨

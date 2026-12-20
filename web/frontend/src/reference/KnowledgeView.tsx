@@ -1,3 +1,4 @@
+import { SaveButton } from '../components/SaveButton'
 import { Fragment, useContext, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import * as api from '../api/client'
@@ -75,11 +76,11 @@ function KnowledgeEditor({ user, file, editor, setEditor, close, canLeave }: {
           if (mounted.current && result.isSuccess) setEditor({ editing, draft: result.data.content, saved: result.data.content })
         } finally { setBusy(false) }
       }}>{tr('撤销')}</button>
-      <button className="btn btn-primary btn-sm" disabled={busy} onClick={async () => {
+      <SaveButton size="small" label={tr('保存')} disabled={busy} onSave={async () => {
         setBusy(true)
-        try { await mutate(() => api.putKnowledgeDocument(user, file.scope, file.relative_path, draft), tr('知识文件已保存'), () => { if (mounted.current) setEditor({ ...editor, saved: draft }) }) }
+        try { return await mutate(() => api.putKnowledgeDocument(user, file.scope, file.relative_path, draft), tr('知识文件已保存'), () => { if (mounted.current) setEditor({ ...editor, saved: draft }) }) }
         finally { setBusy(false) }
-      }}>{tr('保存')}</button></div>{doc.error && <div role="alert">{doc.error.message}</div>}</>
+      }} /></div>{doc.error && <div role="alert">{doc.error.message}</div>}</>
 }
 
 export function KnowledgeView({ user, data }: { user: string; data: KnowledgeResponse }) {

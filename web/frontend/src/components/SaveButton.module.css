@@ -1,0 +1,99 @@
+/* 原文案撑住布局，按钮本身从右侧收拢，命中区域同步缩小。 */
+.frame {
+  --height: 36px;
+  --pad: 12px;
+  flex: none;
+  position: relative;
+  display: inline-grid;
+  min-width: var(--height);
+  max-width: 100%;
+  height: var(--height);
+  font-size: var(--t-xs);
+  font-weight: 550;
+  vertical-align: middle;
+}
+.frame[data-size="small"] { --height: 28px; --pad: 8px; }
+.frame[data-size="large"] { --height: 40px; font-size: var(--t-sm); }
+.frame::before {
+  content: attr(data-label);
+  visibility: hidden;
+  padding-inline: calc(var(--pad) + 10px);
+  white-space: nowrap;
+}
+.action {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: var(--r-sm);
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font: inherit;
+  /* 位移与圆角按相同进度插值，展开时原路返回。 */
+  transition: inset-inline-start 320ms ease-in-out, border-radius 320ms ease-in-out,
+    background-color 250ms ease-in-out, box-shadow 320ms ease-in-out;
+}
+.action:where(:enabled:hover) { background-color: var(--accent-hover); }
+.action:disabled[data-phase="idle"] { opacity: .45; }
+.action[data-phase="pending"] { cursor: wait; opacity: 1; }
+.action[data-phase="saved"] {
+  inset-inline-start: calc(100% - var(--height));
+  border-radius: calc(var(--height) / 2);
+  opacity: 1;
+  background-color: color-mix(in srgb, var(--success) 16%, var(--bg-surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--success) 25%, transparent);
+}
+.label {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  transition: opacity 120ms ease-in 200ms, transform 130ms ease-in-out 190ms;
+}
+.action[data-phase="saved"] .label {
+  opacity: 0;
+  transform: scale(.86);
+  transition-delay: 0ms;
+  transition-timing-function: ease-out, ease-in-out;
+}
+.check {
+  position: absolute;
+  width: calc(var(--height) * .64);
+  height: calc(var(--height) * .64);
+  fill: none;
+  stroke: var(--success);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 3;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  opacity: 0;
+  transition: opacity 70ms 115ms, stroke-dashoffset 150ms ease-in 50ms;
+}
+.action[data-phase="saved"] .check {
+  opacity: 1;
+  stroke-dashoffset: 0;
+  transition: opacity 65ms 95ms, stroke-dashoffset 220ms var(--ease-out) 95ms;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .action:enabled:active .label { transform: scale(.96); transition-delay: 0ms; }
+  .action[data-phase="saved"]::after {
+    content: '';
+    position: absolute;
+    width: var(--height);
+    height: var(--height);
+    border-radius: 50%;
+    pointer-events: none;
+    background: var(--success-soft);
+    animation: ripple 420ms ease-out 180ms both;
+  }
+}
+@keyframes ripple {
+  from { transform: scale(.2); }
+  to { transform: scale(1.25); opacity: 0; }
+}

@@ -14,6 +14,7 @@ import {
 import type { ShellOutletContext } from '../components/AppShell'
 import { formatBytes, formatDateTime, ModuleError, RefreshActionButton } from '../components/ModuleUi'
 import { DocumentMarkdown } from '../components/DocumentMarkdown'
+import { SaveButton } from '../components/SaveButton'
 import { KemoIcon } from '../components/KemoIcon'
 
 const MAX_SOUL_CHARS = 65_536
@@ -141,7 +142,7 @@ export function ProfilePage() {
           updatedAt={userSoulQuery.data?.updated_at}
           saving={userSoulMutation.isPending}
           changed={userChanged}
-          onSave={() => userSoulMutation.mutate(userDraft)}
+          onSave={() => userSoulMutation.mutateAsync(userDraft).then(() => true)}
         />
         <SoulEditor
           icon={<Globe2 size={16} />}
@@ -182,7 +183,7 @@ function SoulEditor({
   updatedAt?: number
   saving?: boolean
   changed?: boolean
-  onSave?: () => void
+  onSave?: () => Promise<boolean>
 }) {
   useLanguage()
   const [mode, setMode] = useState<'edit' | 'preview'>('preview')
@@ -206,7 +207,8 @@ function SoulEditor({
       <span className="profile-editor-meta"><FilePenLine size={13} />{draft.length.toLocaleString()} / {MAX_SOUL_CHARS.toLocaleString()} {tr('字符 ·')} {updatedAt ? tr('更新于 {time}', { time: formatDateTime(updatedAt) }) : tr('尚无文件')}</span>
       <div className="profile-editor-actions">
       <button className="btn btn-ghost btn-sm" type="button" aria-label={tr('下载{title}', { title })} onClick={download}><KemoIcon name="download" size={14} />{tr('下载草稿')}</button>
-      {editable && <button type="button" className="btn btn-primary btn-sm" disabled={!changed || invalid || saving} onClick={onSave}><KemoIcon name="save" size={14} />{saving ? tr('正在保存…') : missing ? tr('创建人格文件') : tr('保存用户人格')}</button>}
+      {editable && onSave && <SaveButton size="small" label={missing ? tr('创建人格文件') : tr('保存用户人格')}
+        disabled={!changed || invalid || saving} onSave={onSave} />}
       </div>
     </div>
   </article>

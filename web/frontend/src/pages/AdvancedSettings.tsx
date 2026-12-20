@@ -80,7 +80,7 @@ function readField(config: Record<string, unknown>, field: Field): string | bool
 export function AdvancedSettings({ config, pending, saved, onSave, active = true }: {
   active?: boolean
   config: Record<string, unknown>; pending: boolean; saved: boolean
-  onSave: (request: SaveRequest, error?: string) => void
+  onSave: (request: SaveRequest, error?: string) => Promise<boolean> | void
 }) {
   useLanguage()
   const [edits, setEdits] = useState<Record<string, string | boolean>>({})
@@ -118,7 +118,7 @@ export function AdvancedSettings({ config, pending, saved, onSave, active = true
       }
       target[parts.at(-1)!] = value
     }
-    if (Object.keys(changes).length) onSave({ label: '保存高级配置', globalChanges: changes })
+    if (Object.keys(changes).length) return onSave({ label: '保存高级配置', globalChanges: changes })
   }
   return <>
     <ConfigSaveBar label="保存高级配置" description="仅保存修改过的全局字段；后台调度、并发和连接参数需要重启后生效。" pending={pending} saved={saved} onSave={save} />

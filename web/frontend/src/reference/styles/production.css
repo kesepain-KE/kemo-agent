@@ -1314,16 +1314,15 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 .config-switch i, .config-switch span { display: block; width: 14px; height: 14px; border-radius: 50%; background: var(--accent-contrast); box-shadow: 0 0 0 1px color-mix(in srgb, var(--text-primary) 16%, transparent); }
 .config-switch.on { background: var(--accent); } .config-switch.on i, .config-switch.on span { transform: translateX(12px); }
 .settings-savebar { order: 20; display: flex; gap: 16px; padding: 14px 0; align-items: center; justify-content: space-between; }
-.settings-savebar > span { display: flex; flex-direction: column; gap: 5px; font-size: var(--t-sm); }
+.settings-savebar > span:first-child { display: flex; flex-direction: column; gap: 5px; font-size: var(--t-sm); }
 .settings-savebar small { color: var(--text-tertiary); font-size: var(--t-xs); }
 .settings-savebar {
   margin-top: 2px;
   padding: 18px 0 4px;
   border-top: 1px solid var(--border-subtle);
 }
-.settings-savebar > span { min-width: 0; }
+.settings-savebar > span:first-child { min-width: 0; }
 .settings-savebar > span > strong { font-weight: 620; }
-.settings-savebar > .module-btn { flex: none; }
 .settings-restart-card {
   position: relative;
   display: grid;

@@ -1,7 +1,7 @@
 import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { DocumentMarkdown } from './DocumentMarkdown'
-import { Copy, Eye, EyeOff, Play, RotateCcw, Save, Settings2, Trash2 } from 'lucide-react'
+import { Copy, Eye, EyeOff, Play, RotateCcw, Settings2, Trash2 } from 'lucide-react'
 import type {
   ModulePanelConfigContainer,
   ModulePanelControl,
@@ -12,6 +12,7 @@ import type {
 } from '../types/api'
 import { HoverPreview } from './HoverPreview'
 import { copyText } from '../utils/clipboard'
+import { SaveButton } from './SaveButton'
 import styles from './ModulePanel.module.css'
 
 interface ModulePanelProps {
@@ -232,8 +233,10 @@ export function ModulePanel({ kind, data, loading = false, busy = false, error =
         key, panel?.containers.some(c => c.kind === 'config' && c.fields.some(f => f.key === key && f.masked)) ? '' : value,
       ])))
       setFeedback('配置已保存并触发刷新')
+      return true
     } catch (caught) {
       setLocalError(caught instanceof Error ? caught.message : '配置保存失败')
+      return false
     }
   }
   const runAction = async ({ command, inputs = [], type, confirm }: ModulePanelControl) => {
@@ -259,7 +262,7 @@ export function ModulePanel({ kind, data, loading = false, busy = false, error =
   if (!panel) return <div className={`${styles.state} ${styles.empty}`}><Settings2 size={19} />{emptyText}</div>
 
   return <section className={styles.panel} aria-label={panel.title} aria-busy={busy}>
-    <header className={styles.panelHeader}><span><Settings2 size={16} /><span><strong>{panel.title}</strong><small>{kind === 'expand' ? '拓展模块用户配置与快捷操作' : kind === 'message' ? '消息模块用户配置与快捷操作' : '感知模块用户配置与手动采集'}</small></span></span>{hasConfig ? <button type="button" className={styles.saveButton} disabled={busy} onClick={() => { void save() }}>{busy ? <RotateCcw className={styles.spinning} size={14} /> : <Save size={14} />}保存配置</button> : null}</header>
+    <header className={styles.panelHeader}><span><Settings2 size={16} /><span><strong>{panel.title}</strong><small>{kind === 'expand' ? '拓展模块用户配置与快捷操作' : kind === 'message' ? '消息模块用户配置与快捷操作' : '感知模块用户配置与手动采集'}</small></span></span>{hasConfig && <SaveButton key={identity} size="large" label={tr('保存配置')} disabled={busy} onSave={save} />}</header>
     {(localError || feedback) ? <div className={`${styles.feedback} ${localError ? styles.error : styles.saved}`} role={localError ? 'alert' : 'status'}>{localError || feedback}</div> : null}
     <div className={styles.grid}>{panel.containers.map((container, index) => <HoverPreview
       key={`${container.kind}-${container.title}-${index}`}

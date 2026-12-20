@@ -4767,7 +4767,8 @@ describe('AppShell navigation', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存权限边界' }))
     await waitFor(() => expect(userSaves).toHaveLength(2))
     expect(userSaves[1]).toMatchObject({ plugins: { permissions: ['read'] } })
-    await waitFor(() => expect(screen.getByRole('button', { name: '保存权限边界' })).not.toBeDisabled())
+    await waitFor(() => expect(screen.getByRole('button', { name: '保存权限边界' })).toHaveAttribute('data-phase', 'saved'))
+    expect(screen.getByRole('button', { name: '保存权限边界' })).not.toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: '模型与 Provider' }))
     fireEvent.change(await screen.findByRole('combobox', { name: '密钥环境变量' }), { target: { value: 'OPENAI_API_KEY' } })
     fireEvent.click(screen.getByRole('button', { name: '保存模型与 Provider' }))
@@ -4846,6 +4847,7 @@ describe('AppShell navigation', () => {
     expect(model).toHaveValue('retry-model')
     expect(key).toHaveValue('retry-key-fixture')
     expect(screen.queryByText('模型与 Provider 已保存')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '保存模型与 Provider' })).toHaveAttribute('data-phase', 'idle')
   })
 
   it('用户配置已确认而全局写失败时分开显示结果并保留失败侧草稿', async () => {
@@ -4874,6 +4876,7 @@ describe('AppShell navigation', () => {
       expect(await screen.findByRole('alert')).toHaveTextContent('全局配置保存失败：全局写入失败')
       expect(screen.getByText('用户配置已保存')).toBeVisible()
       expect(screen.queryByText('记忆与上下文 已保存')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '保存记忆与上下文' })).toHaveAttribute('data-phase', 'idle')
       expect(client.getQueryData(['user-config', 'kesepain'])).toMatchObject({ config: { memory: { temporary_injection_limits: { seven_days: 47 } } } })
       expect(limit).toHaveValue(701000)
     } finally { releaseGlobal() }

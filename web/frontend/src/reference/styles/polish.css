@@ -330,12 +330,12 @@
     mix-blend-mode: normal;
   }
   :root[data-theme-reveal]::view-transition-new(root) {
-    animation: kemo-theme-reveal 420ms var(--ease) both;
+    animation: kemo-theme-reveal 480ms cubic-bezier(.32, 0, .18, 1) both;
   }
 }
 @keyframes kemo-theme-reveal {
   from { clip-path: circle(0 at var(--theme-origin)); }
-  to { clip-path: circle(var(--theme-radius) at var(--theme-origin)); }
+  to { clip-path: circle(var(--theme-radius) at var(--theme-edge)); }
 }
 
 @keyframes kemo-polish-pop {
