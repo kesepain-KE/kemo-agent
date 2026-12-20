@@ -6265,6 +6265,13 @@ class WebBackendTests(unittest.TestCase):
         )
         self.assertEqual(token_payload["tokens"]["total_tokens"], 1500)
         self.assertEqual(token_payload["tokens"]["request_count"], 1)
+        totals = token_payload["tokens"]
+        self.assertEqual(len(totals["hourly"]), 24)
+        self.assertEqual(totals["trend"], [
+            hour["sent_tokens"] + hour["received_tokens"] for hour in totals["hourly"]
+        ])
+        for key in ("sent_tokens", "received_tokens", "cached_tokens", "request_count"):
+            self.assertEqual(sum(hour[key] for hour in totals["hourly"]), totals[key])
         self.assertEqual(token_payload["prompt"]["content"], "")
         self.assertEqual(token_payload["runtime_host"]["state"], "not_requested")
         tokens_only = self.request(

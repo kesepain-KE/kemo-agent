@@ -165,8 +165,10 @@ class RuntimeStatusServiceMixin:
 
     def _today_token_statistics(self, user, *, now):
         today = now.astimezone(_BEIJING).date()
-        sent = received = cached = requests = 0
-        trend = [0] * 24
+        hourly = [
+            {"sent_tokens": 0, "received_tokens": 0, "cached_tokens": 0, "request_count": 0}
+            for _ in range(24)
+        ]
         estimated = False
         start = datetime.combine(today, datetime.min.time(), tzinfo=_BEIJING)
         for row in integration_usage_rows(
@@ -181,16 +183,21 @@ class RuntimeStatusServiceMixin:
                 continue
             incoming = _nonnegative_int(usage.get("input_tokens") or usage.get("prompt_tokens"))
             outgoing = _nonnegative_int(usage.get("output_tokens") or usage.get("completion_tokens"))
-            sent += incoming
-            received += outgoing
-            cached += _usage_cache_tokens(usage)
-            requests += _nonnegative_int(usage.get("provider_request_count"))
-            trend[stamp.astimezone(_BEIJING).hour] += incoming + outgoing
+            hour = hourly[stamp.astimezone(_BEIJING).hour]
+            hour["sent_tokens"] += incoming
+            hour["received_tokens"] += outgoing
+            hour["cached_tokens"] += _usage_cache_tokens(usage)
+            hour["request_count"] += _nonnegative_int(usage.get("provider_request_count"))
             estimated = True  # Integration aggregate timestamp, not fabricated per-request timing.
+        trend = [hour["sent_tokens"] + hour["received_tokens"] for hour in hourly]
+        sent = sum(hour["sent_tokens"] for hour in hourly)
+        received = sum(hour["received_tokens"] for hour in hourly)
+        cached = sum(hour["cached_tokens"] for hour in hourly)
+        requests = sum(hour["request_count"] for hour in hourly)
         return {"date": today.isoformat(), "timezone": "Asia/Shanghai", "sent_tokens": sent,
                 "received_tokens": received, "total_tokens": sent + received, "cached_tokens": cached,
                 "cache_rate": round(cached * 100 / sent, 2) if sent else 0.0,
-                "request_count": requests, "estimated": estimated, "trend": trend}
+                "request_count": requests, "estimated": estimated, "trend": trend, "hourly": hourly}
 
     def _system_cron_status(self, user: str, *, now: datetime) -> dict[str, Any]:
         tasks = [

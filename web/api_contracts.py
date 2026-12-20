@@ -61,6 +61,13 @@ class ContextResponse(ResponseObject):
     max_tokens: int
 
 
+class HourlyTokens(ResponseObject):
+    sent_tokens: int
+    received_tokens: int
+    cached_tokens: int
+    request_count: int
+
+
 class TokenResponse(ResponseObject):
     date: str
     timezone: str
@@ -72,6 +79,7 @@ class TokenResponse(ResponseObject):
     request_count: int
     estimated: bool
     trend: list[int]
+    hourly: list[HourlyTokens] = Field(default_factory=list)
 
 
 class PromptComponentResponse(ResponseObject):
