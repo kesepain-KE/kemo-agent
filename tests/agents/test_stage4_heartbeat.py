@@ -6,6 +6,7 @@ import threading
 import time
 from importlib import import_module
 from types import SimpleNamespace
+from typing import TypedDict
 
 import pytest
 
@@ -20,7 +21,12 @@ from tests.agents.test_subagent_continuation import OUTPUT, Provider, call, even
 from tests.agents.test_subagent_input_preflight import setup_agents
 
 
-SCOPE = {"source": "web", "session_id": "stage4"}
+class Scope(TypedDict):
+    source: str
+    session_id: str
+
+
+SCOPE: Scope = {"source": "web", "session_id": "stage4"}
 
 
 def registry(root):
