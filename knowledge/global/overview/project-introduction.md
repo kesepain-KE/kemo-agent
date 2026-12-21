@@ -244,10 +244,11 @@ cd kemo-agent
 python setup.py
 ```
 
-`setup.py` 引导依赖安装、环境配置、前端构建和用户创建。非交互默认部署：
+`setup.py` 引导依赖安装、环境配置、前端构建和用户创建。非交互部署必须显式选择记忆模式：
 
 ```bash
-python setup.py --yes
+python setup.py --yes --profile companion
+# 或 python setup.py --yes --profile work
 ```
 
 可选参数包括：

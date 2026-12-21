@@ -74,7 +74,8 @@ python3 "$HOME/.kemo-agent/deploy/deploy.py" start
 
 管道安装使用非交互安装确认；`start` 默认仍走首次配置向导。Windows/Linux 安装脚本
 只安装，不自动常驻启动。首次 `start` 调用 `setup.py --skip-deps --skip-web` 初始化配置与用户，
-之后启动 `start_web.py`；`init` 只初始化，`start --yes` 使用原向导的默认用户设置。
+之后启动 `start_web.py`；`init` 只初始化。首次 `start --yes` 仍需显式指定
+`--yes --profile companion` 或 `--yes --profile work`，不再存在隐式默认记忆模式。
 默认 Web 地址为 `http://127.0.0.1:1357`，首次使用仍应完成模型服务及访问凭据配置。
 
 ### npm
