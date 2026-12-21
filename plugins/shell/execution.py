@@ -88,9 +88,13 @@ def _process_command(
         ]
     elif resolved_shell_type == "sh":
         process_command = [executable, "-c", command]
-    elif resolved_shell_type in {"bash", "bash_login"}:
-        launch = [executable]
-        if _is_windows() and (system_root := os.environ.get("SystemRoot")):
+    elif resolved_shell_type in {"bash", "bash_login", "wsl", "git_bash"}:
+        launch = [executable, "--exec", "bash"] if resolved_shell_type == "wsl" else [executable]
+        if (
+            resolved_shell_type in {"bash", "bash_login"}
+            and _is_windows()
+            and (system_root := os.environ.get("SystemRoot"))
+        ):
             legacy_launcher = Path(system_root) / "System32" / "bash.exe"
             if Path(executable) == legacy_launcher:
                 # The WSL bash.exe shim reparses the payload in the default

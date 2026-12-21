@@ -5,8 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from typing import Any
-
+from run.infra import detached_subprocess_kwargs
 from web.app_factory import create_app
 from web.schemas import (
     ChatBody,
@@ -54,19 +53,9 @@ def _spawn_restart_helper(base: Path, port: int) -> int:
         f"--port={port}",
         f"--parent-pid={os.getpid()}",
     ]
-    kwargs: dict[str, Any] = {
-        "cwd": str(base),
-        "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.DEVNULL,
-        "stderr": subprocess.DEVNULL,
-        "close_fds": True,
-    }
-    if sys.platform == "win32":
-        kwargs["creationflags"] = (
-            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            | getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
-        )
-    else:
-        kwargs["start_new_session"] = True
-    process = subprocess.Popen(command, **kwargs)
+    process = subprocess.Popen(
+        command, cwd=str(base), stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+        **detached_subprocess_kwargs(),
+    )
     return process.pid

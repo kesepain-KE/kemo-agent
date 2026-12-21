@@ -130,7 +130,8 @@ def _start_web(port: int) -> subprocess.Popen[bytes]:
     if sys.platform == "win32":
         kwargs["creationflags"] = (
             getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            | getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            # A detached venv launcher can open a console for the real Python.
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         )
     else:
         kwargs["start_new_session"] = True

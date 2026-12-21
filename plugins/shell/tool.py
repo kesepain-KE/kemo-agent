@@ -34,6 +34,7 @@ from run.infra import (
     visible_subprocess_kwargs,
 )
 from run.infra import process_snapshot
+from plugins.shell.windows_shell import bash_working_dir, windows_interpreter
 from plugins.shell.job_operations import run_job_operation, terminal_options
 from plugins.shell.process_runtime import ProcessRuntimeDependencies, run_process, start_background
 from plugins.shell.shell_detection import (
@@ -81,21 +82,6 @@ _BUILTIN_NAMES = frozenset(
 )
 _SESSION_LOCK = threading.RLock()
 _SESSION_CACHE: dict[tuple[str, str, str, str], dict[str, Any]] = {}
-_SHELL_TYPES = frozenset(
-    {
-        "auto",
-        "cmd",
-        "powershell",
-        "pwsh",
-        "sh",
-        "bash",
-        "bash_login",
-        "zsh",
-        "zsh_login",
-        "fish",
-        "fish_login",
-    }
-)
 _SHELL_EXECUTABLE_NAMES: dict[str, tuple[str, ...]] = {
     "cmd": ("cmd.exe", "cmd"),
     "powershell": ("powershell.exe", "powershell"),
@@ -103,11 +89,14 @@ _SHELL_EXECUTABLE_NAMES: dict[str, tuple[str, ...]] = {
     "sh": ("sh",),
     "bash": ("bash",),
     "bash_login": ("bash",),
+    "wsl": (),
+    "git_bash": (),
     "zsh": ("zsh",),
     "zsh_login": ("zsh",),
     "fish": ("fish",),
     "fish_login": ("fish",),
 }
+_SHELL_TYPES = frozenset({"auto", *_SHELL_EXECUTABLE_NAMES})
 
 
 def _is_windows() -> bool:
@@ -198,13 +187,20 @@ def _find_shell_executable(
         comspec_path = Path(comspec.strip()).expanduser()
         if comspec_path.is_absolute() and comspec_path.is_file():
             return str(comspec_path.resolve())
-    for directory in _shell_search_directories(search_path, cwd=cwd):
+    directories = _shell_search_directories(search_path, cwd=cwd)
+    if shell_type in {"wsl", "git_bash"}:
+        if not _is_windows():
+            raise ValueError(f"{shell_type} 仅适用于 Windows")
+        return windows_interpreter(shell_type, directories)
+    for directory in directories:
         for candidate in _SHELL_EXECUTABLE_NAMES[shell_type]:
             # Supplying an explicit directory component prevents Windows'
             # shutil.which from silently searching the Web service cwd first.
             resolved = shutil.which(str(directory / candidate), path="")
             if resolved:
                 return str(Path(resolved).resolve())
+    if shell_type == "pwsh" and _is_windows():
+        return windows_interpreter(shell_type, directories)
     return None
 
 
@@ -233,6 +229,10 @@ def _resolve_shell(
         raise RuntimeError(
             "当前平台没有可用的命令解释器；已检查: " + ", ".join(candidates)
         )
+    if shell_type == "wsl":
+        raise ValueError("未找到系统 wsl.exe，请检查 Windows 的 WSL 安装")
+    if shell_type == "git_bash":
+        raise ValueError("未找到 Git Bash，请将 Git for Windows 的 cmd 或 bin 目录加入 PATH，或配置插件便携运行时")
     raise ValueError(f"指定的命令解释器不可用或不在 PATH 中: {shell_type}")
 
 
@@ -246,7 +246,7 @@ def _isolate_shell_environment(
     # Non-login shells must not silently execute startup files inherited from
     # the Web service account.  A caller can still opt in explicitly through
     # env=..., while *_login remains the clear profile-loading mode.
-    if resolved_shell_type in {"sh", "bash", "zsh", "fish"}:
+    if resolved_shell_type in {"sh", "bash", "wsl", "git_bash", "zsh", "fish"}:
         _remove_environment_value(isolated, "BASH_ENV")
         _remove_environment_value(isolated, "ENV")
         for name, value in env_extra.items():
@@ -727,11 +727,10 @@ def run(
 
     def invoke() -> dict[str, Any]:
         base_cwd = Path(str(session["cwd"])) if session is not None else root
-        cwd = (
-            _resolve_cwd(working_dir, root)
-            if working_dir
-            else _resolve_cwd(str(base_cwd), root)
-        )
+        directory = working_dir or str(base_cwd)
+        if _is_windows() and shell_type in {"wsl", "bash", "bash_login"}:
+            directory = bash_working_dir(directory)
+        cwd = _resolve_cwd(directory, root)
         environment = dict(session.get("env", {})) if session is not None else {}
         for name, value in (env or {}).items():
             if not _ENV_KEY_RE.fullmatch(str(name)):

@@ -78,28 +78,10 @@ def cancellable_subprocess_kwargs(*, show_terminal: bool = False) -> dict[str, A
 
 
 def detached_subprocess_kwargs(*, show_terminal: bool = False) -> dict[str, Any]:
-    """Start a long-lived child detached from the launching tool process.
-
-    The management process remains hidden by default.  Explicit visible mode
-    creates a new console for the managed command and omits
-    ``DETACHED_PROCESS`` because that flag would suppress the console.
-    """
-
-    if sys.platform == "win32":
-        if show_terminal:
-            options = visible_subprocess_kwargs()
-            options["creationflags"] = int(options.get("creationflags", 0)) | getattr(
-                subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
-            )
-            return options
-        options = hidden_subprocess_kwargs()
-        options["creationflags"] = (
-            int(options.get("creationflags", 0))
-            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
-            | getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
-        )
-        return options
-    return {"start_new_session": True}
+    """Start a long-lived child in its own process group or session."""
+    # DETACHED_PROCESS overrides CREATE_NO_WINDOW. The Windows venv redirector
+    # can then open a new console when it starts the actual interpreter.
+    return cancellable_subprocess_kwargs(show_terminal=show_terminal)
 
 
 def terminate_process_tree(process: subprocess.Popen[Any], *, grace_seconds: float = 0.5) -> None:

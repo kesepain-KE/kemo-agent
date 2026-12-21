@@ -30,6 +30,12 @@ def _windows_pythonw_executable() -> str | None:
 
     if os.name != "nt":
         return None
+    # CPython bypasses the Windows venv redirector only when spawn uses
+    # sys.executable. Selecting the sibling pythonw.exe would duplicate
+    # Event/Pipe handles into the launcher, not the actual worker.
+    base = getattr(sys, "_base_executable", sys.executable)
+    if os.path.normcase(base) != os.path.normcase(sys.executable):
+        return None
     candidate = Path(sys.executable).with_name("pythonw.exe")
     try:
         return str(candidate.resolve()) if candidate.is_file() else None
@@ -47,9 +53,8 @@ def _configure_isolated_process_context(context: Any) -> str | None:
 
 
 _PROCESS_CONTEXT = multiprocessing.get_context("spawn")
-# ``multiprocessing``'s Windows spawn implementation otherwise starts
-# ``python.exe`` with no creation flags.  A console-less interpreter keeps
-# every framework-managed process-mode plugin from flashing a console.
+# A venv worker inherits the host's hidden console; a standalone install
+# can also use pythonw directly without introducing an intermediate PID.
 _ISOLATED_EXECUTABLE = _configure_isolated_process_context(_PROCESS_CONTEXT)
 
 

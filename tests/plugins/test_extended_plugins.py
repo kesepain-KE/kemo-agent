@@ -1112,7 +1112,7 @@ class ShellPluginTests(unittest.TestCase):
     def test_shell_manifest_exposes_managed_background_actions(self) -> None:
         definition = discover_tools(PROJECT_ROOT, "alice").get("shell")
         schema = definition.input_schema
-        self.assertEqual(definition.version, "1.6.0")
+        self.assertEqual(definition.version, "1.7.0")
         self.assertEqual(schema["required"], [])
         self.assertEqual(
             schema["properties"]["action"]["enum"],
@@ -1133,6 +1133,8 @@ class ShellPluginTests(unittest.TestCase):
                 "sh",
                 "bash",
                 "bash_login",
+                "wsl",
+                "git_bash",
                 "zsh",
                 "zsh_login",
                 "fish",

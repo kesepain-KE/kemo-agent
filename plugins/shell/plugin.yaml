@@ -73,7 +73,7 @@ input_schema:
       description: status 等终态，read 等新输出或终态；默认不等
     working_dir:
       type: string
-      description: 工作目录，默认继承会话 cwd 或项目根
+      description: 工作目录，默认继承会话 cwd 或项目根。Windows 使用宿主路径，wsl、bash、bash_login 也接受 /mnt/d/目录 形式
     timeout:
       type: integer
       minimum: 1
@@ -105,12 +105,14 @@ input_schema:
       - sh
       - bash
       - bash_login
+      - wsl
+      - git_bash
       - zsh
       - zsh_login
       - fish
       - fish_login
       default: auto
-      description: 命令解释器：auto=按平台与命令语法安全选择；cmd / powershell / pwsh / sh / bash / zsh / fish 为隔离的非登录模式；*_login 仅在明确需要登录配置时使用
+      description: auto 按平台与命令语法选择；Windows 可明确选 wsl（默认发行版 Bash）或 git_bash（Git for Windows）；bash 依 PATH 解析。仅 *_login 加载登录配置
     chain_timeout_mode:
       type: string
       enum:
@@ -120,7 +122,7 @@ input_schema:
       description: 框架内置命令链超时策略：total=全链共享 timeout，per_command=每段独立使用 timeout；外部脚本始终整体计时
   required: []
   additionalProperties: false
-version: 1.6.0
+version: 1.7.0
 enabled: true
 entrypoint: tool.py:run
 permission: write

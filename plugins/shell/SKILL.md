@@ -71,7 +71,18 @@ cat / type、ls / dir、mkdir、echo、rm / del 的简单字面量形式也以�
 - 自动模式只选非登录解释器。`cmd` 禁用 AutoRun，PowerShell 禁用 Profile，`bash` / `zsh` / `fish` 禁用个人启动配置；只有显式选择 `bash_login`、`zsh_login`、`fish_login` 才加载登录环境。
 - 显式指定但系统未安装的解释器会立即返回清晰错误，不会静默换成另一种语法。`shell_type` 指命令解释器，不是 Windows Terminal、GNOME Terminal 等可见终端程序。
 
-Windows 下显式选择 `bash` / `bash_login` 命中系统自带的 WSL `bash.exe` 时，使用 `wsl.exe --exec` 将内联命令直接交给 Bash，不经过 WSL 默认 Shell 的预展开。Git Bash 等原生解释器不变。
+### Windows 解释器
+
+| 需求 | shell_type | working_dir 示例 |
+|---|---|---|
+| 在 WSL 默认发行版运行 Linux 命令 | `wsl` | `/mnt/d/kemo-agent` |
+| 在 Windows 上用 Git for Windows 的 Bash | `git_bash` | `D:/kemo-agent` |
+| 现代 PowerShell / Windows PowerShell | `pwsh` / `powershell` | `D:/kemo-agent` |
+| 使用 PATH 上首个 Bash / 加载其登录配置 | `bash` / `bash_login` | `D:/kemo-agent` |
+
+- `wsl` 直接使用系统 `wsl.exe --exec bash`；`bash` / `bash_login` 命中系统 WSL 的 `bash.exe` 时也走直传，避免二次解释。三者把工作目录中的标准盘符挂载 `/mnt/d/…` 映射到 Windows 目录；不改命令正文。仅 Linux 可见的目录请在命令中用 `cd /home/... && …`，不要作为宿主工作目录。
+- `git_bash` 从 PATH 中 Git 的 `cmd` 或 `bin` 定位同一安装的 `bin/bash.exe`，不启动图形终端。没有匹配的 Git 安装或 PATH 中找不到 `pwsh` 时，分别查找插件内 `runtimes/windows/git/bin/bash.exe`、`runtimes/windows/pwsh/pwsh.exe`。只用可信、完整的便携发行包；插件不自动下载，不重试到另一种 Bash。
+- 探活时不要只测 `auto` 的 `echo`：它可走内置命令。指定目标解释器，分别核验输出、退出码与工作目录。若多种解释器与拓展同时报 WinError 5/6，先检查隔离进程的启动门和取消事件，不要直接提权或重放原命令。
 
 Windows CMD 的同步工具回执按行兼容 UTF-8 和系统默认编码，不改变 CMD 的代码页。同一行内混用编码或子进程已输出替换字符时，无法可靠还原。
 

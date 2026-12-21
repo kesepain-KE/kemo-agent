@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 from unittest.mock import patch
@@ -18,6 +20,25 @@ import run.infra.process_execution as process_execution
 
 
 class HiddenSubprocessKwargsTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "requires the Windows venv redirector")
+    def test_detached_venv_worker_does_not_open_a_second_console(self) -> None:
+        options = detached_subprocess_kwargs()
+        flags = options["creationflags"]
+        self.assertTrue(flags & subprocess.CREATE_NEW_PROCESS_GROUP)
+        self.assertTrue(flags & subprocess.CREATE_NO_WINDOW)
+        self.assertFalse(flags & (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_CONSOLE))
+        with tempfile.TemporaryDirectory() as directory:
+            subprocess.run(
+                [sys.executable, "-m", "venv", "--without-pip", directory],
+                check=True, timeout=60, **hidden_subprocess_kwargs(),
+            )
+            python = Path(directory) / "Scripts" / "python.exe"
+            result = subprocess.run(
+                [str(python), "-c", "import ctypes; print(ctypes.windll.kernel32.GetConsoleWindow())"],
+                stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=15, **options,
+            )
+            self.assertEqual(result.stdout.strip(), b"0")
+
     def test_background_processes_are_hidden_on_windows_only(self) -> None:
         kwargs = hidden_subprocess_kwargs()
         if sys.platform != "win32":

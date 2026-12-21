@@ -95,6 +95,10 @@ class RestartHelperTests(unittest.TestCase):
             ):
                 restart._start_web(1360)
             self.assertIn("creationflags", popen.call_args.kwargs)
+            flags = popen.call_args.kwargs["creationflags"]
+            self.assertTrue(flags & 0x08000000)  # CREATE_NO_WINDOW
+            self.assertTrue(flags & 0x00000200)  # CREATE_NEW_PROCESS_GROUP
+            self.assertFalse(flags & 0x00000008)  # DETACHED_PROCESS
             self.assertNotIn("start_new_session", popen.call_args.kwargs)
 
 
