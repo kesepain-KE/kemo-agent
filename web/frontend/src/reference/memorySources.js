@@ -1,3 +1,4 @@
+import { manualRefresh } from './shared.js'
 import { t as tr } from '../i18n'
 import { ApiError } from '../api/transport'
 import { Api, fill, h, makeCopyButton } from './shared.js'
@@ -10,7 +11,7 @@ export function mountMemorySources(host, user, memoryRef, isActive) {
   let abort = new AbortController();
   const status = h('p.memory-source-note', { role: 'status' });
   const archives = h('div.memory-source-archives');
-  const refresh = h('button.btn.btn-outline.btn-sm', { type: 'button', onclick: () => loadArchives(0) }, tr('刷新来源'));
+  const refresh = h('button.btn.btn-outline.btn-sm', { type: 'button', onclick: () => manualRefresh(() => loadArchives(0)) }, tr('刷新来源'));
   const more = h('button.btn.btn-ghost.btn-sm', { type: 'button', hidden: true }, tr('更多历史来源'));
   host.append(status, archives, h('div.memory-source-actions', refresh, more));
 
@@ -20,11 +21,14 @@ export function mountMemorySources(host, user, memoryRef, isActive) {
     fill(notice, tr('正在读取来源…'));
     try {
       const result = await Api.getMemorySources(user, memoryRef, query, signal);
-      if (!signal.aborted && isActive()) render(result);
+      if (signal.aborted || !isActive()) return false;
+      render(result);
+      return true;
     } catch (error) {
       if (!signal.aborted && isActive()) {
         fill(notice, tr(error instanceof ApiError && error.status === 404 ? '记忆不存在或引用已失效' : '来源读取失败，请重试'));
       }
+      return false;
     } finally {
       button.disabled = false;
     }

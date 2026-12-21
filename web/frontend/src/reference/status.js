@@ -1,3 +1,4 @@
+import { manualRefresh } from './shared.js'
 import { t as tr } from '../i18n'
 import { icon, h, fmtRelative, fill, fmtThousands, copyText, statusBadge, Api, emptyState, clamp, fmtDateTime, fmtDuration, makePager, fmtBytes } from './shared.js'
 /* ============================================================================
@@ -370,7 +371,7 @@ export function renderStatusPanel(ctx, view) {
         h('div', { style: { flex: '1' } }),
         h('span', { style: { fontSize: 'var(--t-2xs)', color: 'var(--text-faint)' } },
           category === 'terminal' ? '每 2 秒刷新' : '每 10 秒刷新'),
-        h('button.btn.btn-outline.btn-sm', { onclick: () => { void load(true); } },
+        h('button.btn.btn-outline.btn-sm', { onclick: () => { void manualRefresh(() => load(true)); } },
           h('span', { html: icon('refresh', 'icon-sm') }), tr('刷新')),
       ));
 

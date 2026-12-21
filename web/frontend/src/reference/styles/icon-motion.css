@@ -12,6 +12,27 @@
   transform-origin: center;
 }
 .ki-orbit-group, .ki-spin-arc, .ki-refresh-ring { transform-box: view-box; }
+.theme-orbit { display: grid; place-items: center; }
+.theme-orbit > span { display: grid; grid-area: 1/1; }
+.theme-orbit > span:first-child { opacity: 0; transform: rotate(-90deg) scale(.4); }
+[data-theme="dark"] .theme-orbit > span:first-child { opacity: 1; transform: none; }
+[data-theme="dark"] .theme-orbit > span:last-child { opacity: 0; transform: rotate(90deg) scale(.4); }
+@keyframes ki-matrix-wave {
+  40% { opacity: .25; transform: scale(.52); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .theme-orbit > span { transition: transform 360ms var(--ease-pop), opacity 210ms ease; }
+  .theme-orbit:hover { animation: ki-moon-rock 460ms var(--ease-out); }
+  .ki-anim-matrix rect { transform-box: fill-box; transform-origin: center; }
+  .ki-anim-matrix rect:is(:nth-child(2), :nth-child(4)) { --lag: 55ms; }
+  .ki-anim-matrix rect:is(:nth-child(3), :nth-child(5), :nth-child(7)) { --lag: 110ms; }
+  .ki-anim-matrix rect:is(:nth-child(6), :nth-child(8)) { --lag: 165ms; }
+  .ki-anim-matrix rect:last-child { --lag: 220ms; }
+  label:is(:hover, :focus-within) .ki-anim-matrix rect {
+    animation: ki-matrix-wave 460ms var(--ease-out) var(--lag, 0ms);
+  }
+  .ki-anim-spin-unified .ki-spin-arc { animation-timing-function: steps(10); }
+}
 
 :is([aria-expanded="true"], details[open] > summary) > .ki-anim-chevron-down { transform: rotate(180deg); }
 :is([aria-expanded="true"], details[open] > summary) > .ki-anim-chevron-right { transform: rotate(90deg); }

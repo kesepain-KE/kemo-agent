@@ -7,19 +7,19 @@ export const densities = { comfortable: '舒适', compact: '紧凑', dense: '高
 interface Layout {
   sidebar?: Sidebar
   density: keyof typeof densities
-  compactHome: boolean
   pinnedCollapsed: boolean
+  followLatest: boolean
 }
 
 function read(user: string): Layout {
-  const fallback: Layout = { density: 'comfortable', compactHome: false, pinnedCollapsed: false }
+  const fallback: Layout = { density: 'comfortable', pinnedCollapsed: false, followLatest: true }
   try {
     const saved = JSON.parse(localStorage.getItem('kemo-layout:' + user) || '{}')
     return {
       sidebar: ['expanded', 'rail', 'hidden'].includes(saved.sidebar) ? saved.sidebar
         : localStorage.getItem('kemo-sidebar') === 'collapsed' ? 'hidden' : undefined,
       density: Object.hasOwn(densities, saved.density) ? saved.density : fallback.density,
-      compactHome: saved.compactHome === true,
+      followLatest: saved.followLatest !== false,
       pinnedCollapsed: saved.pinnedCollapsed === true || (Array.isArray(saved.folded) && saved.folded.includes('pinned')),
     }
   } catch { return fallback }

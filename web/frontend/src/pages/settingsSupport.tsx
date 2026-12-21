@@ -1,6 +1,7 @@
 import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { usePopoverMotion } from '../hooks/useTransitionPresence'
 import { useAnchoredPopover } from '../hooks/useAnchoredPopover'
 import { SaveButton } from '../components/SaveButton'
 import { KemoIcon } from '../components/KemoIcon'
@@ -314,6 +315,7 @@ export function ProviderSelect({ value, onChange }: { value: ProviderType; onCha
   const rootRef = useRef<HTMLDivElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
   const position = useAnchoredPopover(open, rootRef, { minWidth: 260, maxHeight: 360 })
+  const popup = usePopoverMotion(open, position.top === 'auto' ? 'bottom-center' : 'top-center', popoverRef)
   const options: Array<{ value: ProviderType; label: string; description: string }> = [
     { value: 'chat', label: 'chat', description: '兼容 /v1/chat/completions' },
     { value: 'kemo', label: 'kemo', description: '完整 Kemo Provider 协议' },
@@ -348,7 +350,7 @@ export function ProviderSelect({ value, onChange }: { value: ProviderType; onCha
     >
       <span><strong>{value}</strong><small>{value === 'chat' ? 'OpenAI Chat 兼容' : 'Kemo 原生协议'}</small></span><KemoIcon name="chevronDown" size={16} />
     </button>
-    {open && createPortal(<div ref={popoverRef} style={{ ...position, zIndex: 85 }} className="config-select-popover" id="provider-type-options" role="listbox" aria-label="Provider 类型选项">
+    {popup && createPortal(<div {...popup} style={{ ...position, zIndex: 85 }} className="config-select-popover" id="provider-type-options" role="listbox" aria-label={tr('Provider 类型选项')}>
       {options.map((option) => <button
         type="button"
         role="option"
@@ -376,6 +378,7 @@ export function VisionRoutingSelect({ value, onChange }: { value: VisionRoutingM
   const rootRef = useRef<HTMLDivElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
   const position = useAnchoredPopover(open, rootRef, { minWidth: 260, maxHeight: 360 })
+  const popup = usePopoverMotion(open, position.top === 'auto' ? 'bottom-center' : 'top-center', popoverRef)
   const listboxId = useId()
   const selected = visionRoutingOptions.find((option) => option.value === value) ?? visionRoutingOptions[0]
 
@@ -415,7 +418,7 @@ export function VisionRoutingSelect({ value, onChange }: { value: VisionRoutingM
     >
       <span><strong>{selected.label}</strong><small>{selected.description}</small></span><KemoIcon name="chevronDown" size={16} />
     </button>
-    {open ? createPortal(<div ref={popoverRef} style={{ ...position, zIndex: 85 }} className="config-select-popover vision-routing-popover" id={listboxId} role="listbox" aria-label="图片路由选项">
+    {popup ? createPortal(<div {...popup} style={{ ...position, zIndex: 85 }} className="config-select-popover vision-routing-popover" id={listboxId} role="listbox" aria-label={tr('图片路由选项')}>
       {visionRoutingOptions.map((option) => <button
         type="button"
         role="option"

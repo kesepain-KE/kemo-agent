@@ -1,6 +1,7 @@
 import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { usePopoverMotion } from '../hooks/useTransitionPresence'
 import type { SettingsModelOption } from './settingsSupport'
 import { useAnchoredPopover } from '../hooks/useAnchoredPopover'
 import { KemoIcon } from '../components/KemoIcon'
@@ -28,6 +29,7 @@ export function ModelSelectField({
   const popoverRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const position = useAnchoredPopover(open, rootRef, { minWidth: 360, maxHeight: 430 })
+  const popup = usePopoverMotion(open, position.top === 'auto' ? 'bottom-center' : 'top-center', popoverRef)
   const listboxId = useId()
   const pickerLabel = label === '模型' ? tr('主模型') : label
   const availableModels = models
@@ -104,7 +106,7 @@ export function ModelSelectField({
         <span>选择模型</span><KemoIcon name="chevronDown" size={14} />
       </button>
     </div>
-    {open ? createPortal(<div ref={popoverRef} className="model-select-popover config-select-popover"
+    {popup ? createPortal(<div {...popup} className="model-select-popover config-select-popover"
       style={{ ...position, position: 'fixed', zIndex: 85 }} role="dialog" aria-label={`${pickerLabel}模型选择`}>
       <div className="model-select-popover-head">
         <span><strong>{pickerLabel}选择</strong><small>{models[0]?.source === 'chat' ? 'Chat · Provider 模型 API' : tr('KEMO · 内置模型目录')}</small></span>

@@ -1,3 +1,4 @@
+import { manualRefresh } from '../../reference/shared.js'
 import { useQuery } from '@tanstack/react-query'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { t, useLanguage } from '../../i18n'
@@ -68,8 +69,8 @@ export function ModuleConsole({ user, active, onDirtyChange }: {
     <div className={styles.toolbar}><KemoIcon name="panelsTopLeft" /><strong>{t('模块操控台')}</strong>
       {dirty && <span className={styles.status}>{t('未保存')}</span>}
       <button type="button" className={styles.icon} aria-label={t('刷新')} title={t('刷新')} disabled={query.isFetching}
-        onClick={() => void refresh()}><KemoIcon name="refresh" size={15} /></button></div>
-    <div id={selectorsId} className={`${styles.toolbar} ${styles.consoleSelectors}`} hidden={!selectorsOpen}>
+        onClick={() => void manualRefresh(refresh)}><KemoIcon name="refresh" size={15} /></button></div>
+    <div id={selectorsId} className={`${styles.toolbar} ${styles.consoleSelectors}`} hidden={!selectorsOpen} inert={!selectorsOpen}>
       <label>{t('类型')}<select disabled={busy} value={kind} onChange={event => select({
         ...initial, kind: event.target.value as Selection['kind'], scope: event.target.value === 'sense' ? 'global' : 'all',
       })}><option value="expand">{t('拓展')}</option><option value="sense">{t('感知')}</option></select></label>

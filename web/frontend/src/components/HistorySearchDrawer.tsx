@@ -1,4 +1,5 @@
 import { SideDrawer } from './SideDrawer'
+import { usePopoverMotion } from '../hooks/useTransitionPresence'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -162,6 +163,7 @@ export function HistorySearchDrawer({
   const dateToggleRef = useRef<HTMLButtonElement>(null)
   const tagToggleRef = useRef<HTMLButtonElement>(null)
   const calendarRef = useRef<HTMLDivElement>(null)
+  const calendarPopup = usePopoverMotion(open && calendarOpen, 'top-right', calendarRef)
   const backdropRef = useRef<HTMLButtonElement>(null)
   const calendarId = useId()
   const [calendarPosition, setCalendarPosition] = useState({ left: 12, top: 12, width: 300 })
@@ -497,7 +499,7 @@ export function HistorySearchDrawer({
         {actionError && <div className={styles.errorNotice}>{actionError}</div>}
         {mutationError && !deleteTarget && !deleteAllOpen && <div className={styles.errorNotice}>{mutationError}</div>}
 
-        <div className={styles.results} data-tag-picker-open={Boolean(tagPicker)} onScroll={() => setSummaryPreview(null)}>
+        <div className={styles.results} data-history-results data-tag-picker-open={Boolean(tagPicker)} onScroll={() => setSummaryPreview(null)}>
           {loading && <div className={styles.empty}><LoaderCircle className={styles.spinning} size={22} /><strong>{t('正在加载历史对话')}</strong></div>}
           {error && !loading && <div className={styles.empty}><History size={22} /><strong>{t('历史对话加载失败')}</strong><span>{t("关闭后重新打开即可再次加载。")}</span></div>}
           {!loading && !error && filteredSessions.map((session) => {
@@ -626,8 +628,8 @@ export function HistorySearchDrawer({
       onSelect={selected => { onTagChange(selected); closeTagPicker() }}
       onRename={renamed => { if (tag?.id === renamed.id) onTagChange(renamed) }}
       onDelete={id => { if (tag?.id === id) onTagChange(null) }} />}
-    {open && calendarOpen && createPortal(
-      <div ref={calendarRef} id={calendarId} className={styles.calendar}
+    {calendarPopup && createPortal(
+      <div {...calendarPopup} id={calendarId} className={styles.calendar}
         style={calendarPosition} role="dialog" aria-label={t('选择历史归档日期')}>
         <header className={styles.calendarHeader}>
           <button type="button" onClick={() => moveCalendarMonth(-1)} aria-label={t('上一个月')}><ChevronLeft size={21} /></button>

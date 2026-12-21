@@ -482,6 +482,7 @@ export function KnowledgeReferenceDrawer({
     const clipboardMatchesTarget = destination && canPasteInto(destination)
     return createPortal(<div
       ref={menuRef}
+      data-popover="top-left"
       className={styles.menu}
       style={menuPosition}
       role="menu"
@@ -585,7 +586,7 @@ export function KnowledgeReferenceDrawer({
     {preview && createPortal(<div className={styles.previewOverlay} onMouseDown={(event) => {
       if (event.target === event.currentTarget) { previewKeyRef.current = ''; setPreview(null) }
     }}>
-      <section className={styles.previewDialog} role="dialog" aria-modal="true" aria-label={preview.title}>
+      <section className={styles.previewDialog} data-popover="top-center" role="dialog" aria-modal="true" aria-label={preview.title}>
         {!preview.document && <header className={styles.previewHeader}>
           <div><strong>{preview.title}</strong><small>{preview.path}</small></div>
           <button type="button" className="icon-btn" aria-label={tr('关闭预览')} onClick={() => { previewKeyRef.current = ''; setPreview(null) }}><X size={17} /></button>

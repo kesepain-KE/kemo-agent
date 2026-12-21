@@ -1,3 +1,5 @@
+import { useWorkbenchMotion } from './useWorkbenchMotion'
+import { manualRefresh, countRefresh } from '../reference/shared.js'
 import { useQuery } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useBlocker, useLocation, useOutletContext, useSearchParams } from 'react-router-dom'
@@ -36,7 +38,7 @@ function Workbench({ user, kind }: { user: string; kind: ModuleKind }) {
   const [search, setSearch] = useState('')
   const selected = params.get('module') || remembered.module || ''
   const pageId = params.get('page') || remembered.page || ''
-  const [expanded, setExpanded] = useState(false)
+  const { panel, workspace, expanded, fullscreen, resize: resizeWorkspace, capture } = useWorkbenchMotion()
   const [dirty, setDirty] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -47,10 +49,8 @@ function Workbench({ user, kind }: { user: string; kind: ModuleKind }) {
   const [installScope, setInstallScope] = useState<Scope>(kind === 'sense' ? 'global' : 'user')
   const [preview, setPreview] = useState<ImportPreview | null>(null)
   const [widths, setWidths] = useState(remembered.widths || [168, 270])
-  const workspace = useRef<HTMLDivElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const dirtyRef = useRef(false)
-  const [fullscreen, setFullscreen] = useState(false)
   const blocker = useBlocker(() => dirtyRef.current)
   const query = useQuery({
     queryKey: ['module-workspaces', user, kind],
@@ -85,10 +85,8 @@ function Workbench({ user, kind }: { user: string; kind: ModuleKind }) {
     const beforeUnload = (event: BeforeUnloadEvent) => {
       if (dirtyRef.current) { event.preventDefault(); event.returnValue = '' }
     }
-    const onFullscreen = () => setFullscreen(document.fullscreenElement === workspace.current)
     window.addEventListener('beforeunload', beforeUnload)
-    document.addEventListener('fullscreenchange', onFullscreen)
-    return () => { window.removeEventListener('beforeunload', beforeUnload); document.removeEventListener('fullscreenchange', onFullscreen) }
+    return () => { window.removeEventListener('beforeunload', beforeUnload) }
   }, [])
 
   const navigate = (action: () => void) => {
@@ -122,12 +120,13 @@ function Workbench({ user, kind }: { user: string; kind: ModuleKind }) {
     '模块已删除',
   )
   const requestFullscreen = async () => {
+    capture()
     try {
       if (document.fullscreenElement) await document.exitFullscreen()
       else if (workspace.current?.requestFullscreen) await workspace.current.requestFullscreen()
-      else setExpanded(true)
+      else resizeWorkspace(true)
     } catch (cause) {
-      setExpanded(true)
+      resizeWorkspace(true)
       setFeedback(t('浏览器未允许原生全屏，已放大工作区：{reason}', { reason: cause instanceof Error ? cause.message : t('无法进入全屏') }))
     }
   }
@@ -149,11 +148,11 @@ function Workbench({ user, kind }: { user: string; kind: ModuleKind }) {
 
   return <main className={`${styles.workbench} ${expanded ? styles.expanded : ''}`}>
     <header className={styles.pageHeader}>
-      <div><h1>{kind === 'sense' ? t('感知') : t('拓展')}</h1><p>{t('选择模块与功能，在工作区中完成配置、监控与管理。')}</p></div>
+      <h1>{kind === 'sense' ? t('感知') : t('拓展')}</h1>
       <div className={styles.headerActions}>
         <label className={styles.search}><Search size={16} /><input aria-label={t('搜索模块')} placeholder={t('搜索模块')} value={search}
           onChange={event => setSearch(event.target.value)} /></label>
-        <button type="button" onClick={() => { void refresh() }} disabled={query.isFetching}><RefreshCw size={15} className={query.isFetching ? styles.spinning : ''} />{t('刷新')}</button>
+        <button type="button" onClick={() => { void manualRefresh(() => query.refetch()) }} disabled={query.isFetching}><RefreshCw size={15} className={query.isFetching ? styles.spinning : ''} />{t('刷新')}</button>
         <button type="button" onClick={() => navigate(() => setShowImport(true))}><Plus size={15} />{t('导入模块')}</button>
       </div>
     </header>
@@ -216,7 +215,7 @@ function Workbench({ user, kind }: { user: string; kind: ModuleKind }) {
               <div className={styles.tags}><span>{item.health}</span><span>{item.active_for_main_agent ? t('已注入') : t('未注入')}</span><span>{item.injected_tokens || 0} tok</span>{item.recent_update ? <span>{item.recent_update}</span> : null}</div>
             </div>
             <div className={styles.headerActions}>
-              <button type="button" disabled={busy || !item.valid} onClick={() => { void collect() }}><RefreshCw size={14} />{t('刷新采集')}</button>
+              <button type="button" disabled={busy || !item.valid} onClick={() => { countRefresh(); void collect() }}><RefreshCw size={14} />{t('刷新采集')}</button>
               {(kind === 'sense' || item.scope !== 'user') ? <button type="button" disabled={busy || !item.valid} onClick={toggle}>{item.enabled ? t('停用') : t('启用')}</button> : null}
               {(kind === 'sense' || item.scope === 'user') ? <button type="button" disabled={busy} onClick={() => navigate(() => setDialog('delete'))}><Trash2 size={14} />{t('删除')}</button> : null}
             </div>
@@ -228,15 +227,17 @@ function Workbench({ user, kind }: { user: string; kind: ModuleKind }) {
           {item.ui_error ? <div className={styles.error} role="alert">{item.ui_error}</div> : null}
           {needsPagePermission(item, page) ? <PagePermission page={page} disabled={busy} onGrant={() => setDialog('grant')} />
             : <div ref={workspace} className={styles.workspace}>
-            <div className={styles.workspaceToolbar}><strong>{t(page.label)}{dirty ? <span className={styles.unsaved}> · {t('未保存')}</span> : null}</strong>
-              <div className={styles.headerActions}>
-                {page.type === 'web' && item.granted_permissions.length ? <button type="button" onClick={() => setDialog('revoke')} title={t('撤销页面权限')}><ShieldCheck size={14} /></button> : null}
-                <button type="button" onClick={() => setExpanded(value => !value)} title={expanded ? t('恢复布局') : t('放大工作区')} aria-label={expanded ? t('恢复布局') : t('放大工作区')}>{expanded ? <><ArrowLeft size={14} />{t('恢复')}</> : <Expand size={14} />}</button>
-                <button type="button" onClick={() => { void requestFullscreen() }} aria-label={fullscreen ? t('退出全屏') : t('全屏')} title={fullscreen ? t('退出全屏') : t('全屏')}>{fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</button>
-              </div>
-            </div>
-            <div className={styles.workspaceBody}><WorkspaceContent key={`${item.key}:${page.id}`} user={user} item={item} page={page}
-              refresh={refresh} onDirtyChange={changeDirty} onExpand={() => setExpanded(true)} /></div>
+              <section ref={panel} className={styles.workspaceFrame}>
+                <div className={styles.workspaceToolbar}><strong>{t(page.label)}{dirty ? <span className={styles.unsaved}> · {t('未保存')}</span> : null}</strong>
+                  <div className={styles.headerActions}>
+                    {page.type === 'web' && item.granted_permissions.length ? <button type="button" onClick={() => setDialog('revoke')} title={t('撤销页面权限')}><ShieldCheck size={14} /></button> : null}
+                    <button type="button" onClick={() => resizeWorkspace(!expanded)} title={expanded ? t('恢复布局') : t('放大工作区')} aria-label={expanded ? t('恢复布局') : t('放大工作区')}>{expanded ? <><ArrowLeft size={14} />{t('恢复')}</> : <Expand size={14} />}</button>
+                    <button type="button" onClick={() => { void requestFullscreen() }} aria-label={fullscreen ? t('退出全屏') : t('全屏')} title={fullscreen ? t('退出全屏') : t('全屏')}>{fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</button>
+                  </div>
+                </div>
+                <div key={`${item.key}:${page.id}`} className={styles.workspaceBody}><WorkspaceContent user={user} item={item} page={page}
+                  refresh={refresh} onDirtyChange={changeDirty} onExpand={() => resizeWorkspace(true)} /></div>
+              </section>
           </div>}
         </> : <div className={styles.empty}><Boxes size={36} /><h2>{t('选择一个模块开始管理')}</h2><p>{t('支持通用配置面板和模块专属网页。')}</p></div>}
       </section>

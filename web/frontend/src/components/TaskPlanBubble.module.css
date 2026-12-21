@@ -166,6 +166,11 @@ details[open] > .stepTitle > span { -webkit-line-clamp: unset; }
 .stepStatus_running .stepNumber { animation: taskStepBreath 1.9s var(--ease, ease) infinite; }
 .stepStatus_completed .stepNumber { color: var(--green); background: color-mix(in srgb, var(--green) 13%, var(--surface)); }
 .stepStatus_completed .stepTitle { color: var(--muted); }
+@keyframes stepDone { from { scale: .8; } 60% { scale: 1.09; } }
+@media (prefers-reduced-motion: no-preference) {
+  .stepNumber { transition: color 220ms, background-color 220ms; }
+  .stepStatus_completed .stepNumber svg { animation: stepDone 280ms var(--ease-pop); }
+}
 .stepStatus_failed { background: color-mix(in srgb, var(--red) 7%, var(--surface)); border-color: color-mix(in srgb, var(--red) 28%, var(--line)); }
 .stepStatus_failed .stepNumber { color: var(--red); background: color-mix(in srgb, var(--red) 13%, var(--surface)); }
 

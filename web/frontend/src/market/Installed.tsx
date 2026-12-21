@@ -1,3 +1,4 @@
+import { manualRefresh } from '../reference/shared.js'
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
@@ -111,7 +112,7 @@ export function Installed({ user, sessionId, chatRunning, search, onPreview }: P
       onCancel={() => { setResume(null); setError(null) }} onConfirm={() => void continueSetup()} />
     <div className={styles.sectionHeading}><div><h2>{t('已安装')}</h2><p>{t('管理通过能力市场安装的项目。')}</p></div>
       <button type="button" disabled={query.isFetching} aria-busy={query.isFetching || undefined}
-        onClick={() => void query.refetch()}><KemoIcon name="refresh" size={15} />{t('刷新')}</button>
+        onClick={() => void manualRefresh(() => query.refetch())}><KemoIcon name="refresh" size={15} />{t('刷新')}</button>
     </div>
     {query.isPending && <p role="status">{t('加载中…')}</p>}
     {query.isError && <MarketProblem error={query.error} retry={() => void query.refetch()} />}

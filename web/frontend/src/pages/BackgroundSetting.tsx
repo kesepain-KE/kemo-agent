@@ -1,3 +1,4 @@
+import { manualRefresh } from '../reference/shared.js'
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { backgroundImageMaxBytes, backgroundVideoMaxBytes, backgroundUrl, defaultBackground, deleteBackground, uploadBackground } from '../api/background'
@@ -109,7 +110,7 @@ export function BackgroundSetting({ user }: { user: string }) {
           <button className="btn" disabled={disabled || (!data?.available && !data?.error)}
             onClick={() => setConfirm(true)}><KemoIcon name="trash" size={14} />{t('清除背景')}</button>
           <RefreshActionButton className="btn" iconSize={14} pending={query.isFetching} disabled={pending}
-            label={t('重新读取')} pendingLabel={t('读取中…')} onClick={() => { setPreviewError(''); void query.refetch() }} />
+            label={t('重新读取')} pendingLabel={t('读取中…')} onClick={() => { setPreviewError(''); void manualRefresh(() => query.refetch(), 'read') }} />
         </div>
         <input ref={input} type="file" className="sr-only" aria-label={t('上传背景')}
           accept=".jpg,.jpeg,.png,.webp,.mp4,.webm" disabled={disabled}

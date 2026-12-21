@@ -29,8 +29,6 @@
 }
 .app-shell[data-background="on"] > .app-main { background: transparent; }
 .app-shell[data-background="on"] .topbar { background: var(--bg-surface); }
-/* The old dock gradient painted an opaque white/black strip over the wallpaper. */
-.app-shell[data-background="on"] .composer-dock { background: transparent; }
 .app-shell[data-background="on"] .settings-nav {
   background: var(--bg-surface); border-radius: var(--r-md);
 }

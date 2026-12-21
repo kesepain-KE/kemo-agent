@@ -1,4 +1,4 @@
-import { Fragment, useId, useState } from 'react'
+import { Fragment, useId, useRef, useState } from 'react'
 import { ArrowDownLeft, ArrowUpRight, CheckCircle2, ChevronDown, CircleAlert, Download, FileText, MessageSquare, Terminal } from 'lucide-react'
 import { messageFileDownloadUrl } from '../api/client'
 import { workspaceFileSource } from '../components/workspace/workspaceFileLink'
@@ -7,6 +7,7 @@ import { t } from '../i18n'
 import { FilePreview, fileKind } from '../reference/FilePreview'
 import type { FileListEntry, MessageLogEntry, MessageTransportSummary } from '../types/api'
 import { workspaceFilePath } from '../utils/filePath'
+import { useTransitionPresence } from '../hooks/useTransitionPresence'
 import styles from './Messages.module.css'
 
 export function formatMessageTime(value: string | number | null) {
@@ -31,7 +32,7 @@ export function MessagePager({ page, total, onChange }: { page: number; total: n
 }
 
 function Facts({ rows }: { rows: Array<[string, React.ReactNode]> }) {
-  return <dl className={styles.facts}>{rows.map(([label, value]) => <div key={label}><dt>{t(label)}</dt><dd>{value}</dd></div>)}</dl>
+  return <dl className={styles.facts} data-cascade>{rows.map(([label, value]) => <div key={label}><dt>{t(label)}</dt><dd>{value}</dd></div>)}</dl>
 }
 
 export function MessageStatus({ transport: item, bindings }: {
@@ -100,7 +101,7 @@ export function MessageFiles({ user, transport: item }: { user: string; transpor
       : !files.length ? <div className={styles.empty}><FileText size={30} /><h3>{t('暂无临时文件')}</h3></div>
         : <><div className={styles.tableScroll}><table className={styles.table}>
           <thead><tr>{['文件名', '大小', '更新时间', '操作'].map(label => <th key={label}>{t(label)}</th>)}</tr></thead>
-          <tbody>{files.slice((page - 1) * 12, page * 12).map(file => {
+          <tbody data-cascade>{files.slice((page - 1) * 12, page * 12).map(file => {
             const entry = previewEntry(file)
             const open = file.relative_path === previewPath
             return <Fragment key={file.relative_path}>
@@ -185,6 +186,8 @@ function MessageExchangeCard({ exchange, direction, user, transport }: {
 }) {
   const [expanded, setExpanded] = useState(false)
   const contentId = useId()
+  const reveal = useRef<HTMLDivElement>(null)
+  const present = useTransitionPresence(expanded, reveal, 'opacity')
   const latest = exchange.entries[0]
   const directions = [
     { direction: 'receive', label: '接收', short: '收', Icon: ArrowDownLeft },
@@ -206,12 +209,14 @@ function MessageExchangeCard({ exchange, direction, user, transport }: {
         <span className={styles.previewText}>{preview}</span>
       </span>)}
     </button>
-    {expanded ? <div id={contentId} className={styles.exchangeBody}>
-      {directions.map(({ direction, label, Icon, entries }) => <section key={direction} className={styles.exchangeSide} aria-label={t(label)}>
-        <header><Icon size={15} />{t(label)}</header>
-        <div className={styles.exchangeEntries}>{entries.map(entry => <MessageRecord key={entry.id} entry={entry}
-          user={user} transport={transport} />)}</div>
-      </section>)}
+    {present ? <div ref={reveal} id={contentId} className={styles.reveal} inert={!expanded}>
+      <div className={styles.exchangeBody}>
+        {directions.map(({ direction, label, Icon, entries }) => <section key={direction} className={styles.exchangeSide} aria-label={t(label)}>
+          <header><Icon size={15} />{t(label)}</header>
+          <div className={styles.exchangeEntries} data-cascade>{entries.map(entry => <MessageRecord key={entry.id} entry={entry}
+            user={user} transport={transport} />)}</div>
+        </section>)}
+      </div>
     </div> : null}
   </article>
 }
@@ -241,7 +246,7 @@ export function MessageHistory({ user, transport: item, mode }: {
     </div>
     {item.logs_truncated ? <div className={styles.notice} role="status">{t('日志已截断：每个模块最多返回 500 条记录，这里不代表完整历史。')}</div> : null}
     {!count ? <div className={styles.empty}>{mode === 'messages' ? <MessageSquare size={30} /> : <Terminal size={30} />}
-      <h3>{t('当前分类暂无记录')}</h3></div> : <div className={styles.history}>
+      <h3>{t('当前分类暂无记录')}</h3></div> : <div className={styles.history} data-cascade>
       {mode === 'messages' ? exchanges.slice((page - 1) * 10, page * 10).map(exchange => <MessageExchangeCard key={exchange.id}
         exchange={exchange} direction={filter === 'receive' || filter === 'send' ? filter : undefined} user={user} transport={item} />)
         : visible.map(entry => <MessageRecord key={entry.id} entry={entry} user={user} transport={item} log />)}

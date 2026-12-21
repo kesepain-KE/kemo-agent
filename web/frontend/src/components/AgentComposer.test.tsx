@@ -21,6 +21,48 @@ function renderComposer(overrides: Partial<ComponentProps<typeof AgentComposer>>
 }
 
 describe('AgentComposer', () => {
+  it('圆形动作随上传、异常和停止切换，错误不代替可用的发送或停止操作', () => {
+    const { rerender, props } = renderComposer({ onStop: vi.fn() })
+    const action = screen.getByRole('button', { name: '发送' })
+    expect(action).toHaveAttribute('data-action', 'idle')
+    rerender(<AgentComposer {...props} uploading />)
+    expect(action).toHaveAttribute('data-action', 'upload')
+    expect(action).toBeDisabled()
+    rerender(<AgentComposer {...props} hasError />)
+    expect(action).toHaveAttribute('data-action', 'error')
+    rerender(<AgentComposer {...props} hasError value="继续" />)
+    expect(action).toHaveAttribute('data-action', 'send')
+    expect(action).toBeEnabled()
+    rerender(<AgentComposer {...props} running uploading hasError />)
+    expect(action).toHaveAttribute('data-action', 'stop')
+    expect(action).toBeEnabled()
+    rerender(<AgentComposer {...props} running stopping />)
+    expect(action).toHaveAttribute('data-action', 'stopping')
+    expect(action).toBeDisabled()
+  })
+
+  it('运行时引导菜单支持本轮、延迟及排队，停止按钮独立，停止过渡关闭菜单', () => {
+    const onGuide = vi.fn()
+    const onSubmit = vi.fn()
+    const onStop = vi.fn()
+    const { rerender, props } = renderComposer({ value: '补充', running: true, onGuide, onSubmit, onStop })
+    const trigger = screen.getByRole('button', { name: '引导当前轮' })
+    for (const name of ['本轮引导', '延迟引导', '下一轮跟进']) {
+      fireEvent.click(trigger)
+      fireEvent.click(screen.getByRole('button', { name }))
+    }
+    expect(onGuide.mock.calls).toEqual([['interrupt'], ['background']])
+    expect(onSubmit).toHaveBeenCalledOnce()
+    expect(onStop).not.toHaveBeenCalled()
+    fireEvent.click(trigger)
+    fireEvent.keyDown(trigger, { key: 'Escape' })
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(trigger)
+    rerender(<AgentComposer {...props} stopping />)
+    expect(screen.queryByRole('button', { name: '本轮引导' })).toBeNull()
+    expect(screen.getByRole('button', { name: '正在停止' })).toBeDisabled()
+  })
+
   it('shows the matching send and stop glyphs without changing the accessible actions', () => {
     const { rerender, props } = renderComposer({ value: '检查状态', onStop: vi.fn() })
     expect(screen.getByRole('button', { name: '发送' }).querySelector('.ki-lift-arrow')).not.toBeNull()

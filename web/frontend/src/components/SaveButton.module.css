@@ -57,7 +57,7 @@
 }
 .action[data-phase="saved"] .label {
   opacity: 0;
-  transform: scale(.86);
+  transform: translateY(-65%) scale(.86);
   transition-delay: 0ms;
   transition-timing-function: ease-out, ease-in-out;
 }
@@ -78,22 +78,35 @@
 .action[data-phase="saved"] .check {
   opacity: 1;
   stroke-dashoffset: 0;
-  transition: opacity 65ms 95ms, stroke-dashoffset 220ms var(--ease-out) 95ms;
+  transition: opacity 65ms 215ms, stroke-dashoffset 220ms var(--ease-out) 215ms;
 }
 @media (prefers-reduced-motion: no-preference) {
   .action:enabled:active .label { transform: scale(.96); transition-delay: 0ms; }
-  .action[data-phase="saved"]::after {
-    content: '';
+  .burst {
     position: absolute;
+    top: 0;
+    inset-inline-end: 0;
     width: var(--height);
     height: var(--height);
     border-radius: 50%;
     pointer-events: none;
-    background: var(--success-soft);
-    animation: ripple 420ms ease-out 180ms both;
+    color: var(--success);
+    font-size: var(--height);
+  }
+  .burst::before, .burst::after {
+    position: absolute;
+    content: '';
+    border-radius: 50%;
+    animation: ripple 650ms ease-out 400ms both;
+  }
+  .burst::before { inset: 0; border: 1px solid currentColor; }
+  .burst::after {
+    inset: calc(50% - 1.5px);
+    box-shadow: 0 -.6em, .45em -.45em, .6em 0, .45em .45em, 0 .6em, -.45em .45em, -.6em 0, -.45em -.45em;
   }
 }
 @keyframes ripple {
-  from { transform: scale(.2); }
-  to { transform: scale(1.25); opacity: 0; }
+  from { transform: scale(.82); opacity: 0; }
+  16% { opacity: .76; }
+  to { transform: scale(1.5); opacity: 0; }
 }

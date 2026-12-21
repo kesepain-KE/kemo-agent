@@ -51,8 +51,41 @@ export async function mutate(fn, message, after) {
     ctx.busy=false; ctx.host?.removeAttribute('aria-busy');
   }
 }
-export async function refreshPage() {
+// 只有手动入口计数，轮询、保存后的失效刷新不参与。
+let lastRefresh = 0;
+let refreshCount = 0;
+let latestRefresh = 0;
+export function countRefresh() {
+  const now = performance.now();
+  if (now - lastRefresh > 2000) refreshCount = 0;
+  lastRefresh = now;
+  if (++refreshCount === 5) {
+    refreshCount = 0;
+    toast(tr('我已经很努力在刷新了Σ(ﾟДﾟ)！！！'), { slot: 'refresh-egg', ttl: 3200 });
+  }
+}
+
+export async function manualRefresh(work, mode = 'refresh') {
+  countRefresh();
+  const id = ++latestRefresh;
+  $('.toast-stack [data-slot="refresh-result"]')?.remove();
+  const read = mode === 'read';
+  let ok;
+  try {
+    const result = await work();
+    // React Query 默认会 resolve 一个失败结果，而非 reject。
+    ok = [result].flat().every(value => value === undefined || value === true || value?.isSuccess === true);
+  } catch {
+    ok = false;
+  }
+  if (id !== latestRefresh) return;
+  toast(ok ? tr(read ? '重新读取成功' : '刷新成功') : tr(read ? '读取失败' : '刷新失败'),
+    { kind: ok ? 'success' : 'error', slot: 'refresh-result', ttl: ok ? 1700 : 3200 });
+}
+
+export async function refreshPage(mode) {
   const ctx = Current;
+  if (mode) return manualRefresh(() => ctx.refresh(), mode);
   try { await ctx.refresh(); }
   catch(error) { if(ctx.active) toast(error.message || tr('刷新失败'),{kind:'error'}); }
 }
@@ -396,19 +429,19 @@ export function onClickOutside(el, fn) {
 export function toast(message, opts = {}) {
   let stack = $('.toast-stack');
   if (!stack) {
-    stack = h('div.toast-stack', { role: 'status', 'aria-live': 'polite' });
+    stack = h('div.toast-stack', { 'aria-live': 'polite' });
     document.body.appendChild(stack);
   }
   const kind = opts.kind || 'default';
   const iconName = kind === 'success' ? 'checkCircle' : kind === 'error' ? 'xCircle' : kind === 'warning' ? 'alertTriangle' : 'info';
   const color = kind === 'success' ? 'var(--success)' : kind === 'error' ? 'var(--danger)' : kind === 'warning' ? 'var(--warning)' : 'var(--text-tertiary)';
-  const el = h('div.toast',
+  const el = h('div.toast', opts.slot ? {} : { role: 'status' },
     h('span', { style: { color, marginTop: '1px' }, html: icon(iconName) }),
     h('div', { style: { flex: '1', minWidth: '0' } },
       h('div', { style: { fontWeight: '540' } }, message),
       opts.detail ? h('div', { style: { fontSize: 'var(--t-xs)', color: 'var(--text-tertiary)', marginTop: '2px', lineHeight: '1.5' } }, opts.detail) : null,
     ),
-    h('button.icon-btn', {
+    opts.slot ? null : h('button.icon-btn', {
       style: { width: '20px', height: '20px', marginTop: '-1px' },
       onclick: () => dismiss(),
       'aria-label': tr('关闭通知'),
@@ -418,6 +451,10 @@ export function toast(message, opts = {}) {
     el.classList.add('is-leaving');
     setTimeout(() => el.remove(), 200);
   };
+  if (opts.slot) {
+    el.dataset.slot = opts.slot;
+    stack.querySelector(`[data-slot="${opts.slot}"]`)?.remove();
+  }
   stack.appendChild(el);
   const ttl = opts.ttl || 3600;
   if (ttl > 0) setTimeout(dismiss, ttl);
@@ -568,10 +605,7 @@ export function emptyState(opts = {}) {
 /* ---------------------------- 页头 ---------------------------- */
 export function pageHead(opts) {
   return h('div.page-head',
-    h('div', { style: { minWidth: '0' } },
-      h('h1.page-title', opts.title),
-      opts.desc ? h('div.page-desc', opts.desc) : null,
-    ),
+    h('div.page-head-copy', h('h1.page-title', opts.title)),
     opts.actions ? h('div.page-head-actions', opts.actions) : null,
   );
 }

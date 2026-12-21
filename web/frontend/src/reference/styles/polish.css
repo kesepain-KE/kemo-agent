@@ -19,7 +19,6 @@
 /* 弹层底色走变量：壁纸模式下面板本身已经是半透明的，
    再叠一层透明度会糊掉，所以那里直接回落到主题面板色。 */
 :root {
-  --popover-enter: kemo-polish-pop var(--dur-pop) var(--ease-out) backwards;
   --polish-float-surface: color-mix(in srgb, var(--bg-raised) 92%, transparent);
 }
 .app-shell[data-background="on"] { --polish-float-surface: var(--bg-raised); }
@@ -67,21 +66,34 @@
     color var(--dur-fast) var(--ease);
 }
 
-/* 斜杠菜单从输入框上沿"长出来"，方向与它的锚点一致。
-   填充模式用 backwards 而不是 both：动画结束后必须回到
-   transform:none，否则残留的 transform 会让弹层成为 fixed 子元素的
-   包含块（菜单里嵌套浮层时会错位）。 */
-.composer-slash-menu {
-  transform-origin: bottom center;
-  animation: var(--popover-enter);
+.reference-top-menu { background: var(--background-solid-raised); }
+
+/* 弹层以触发点为原点，静止时不保留变换，避免影响嵌套浮层的定位。 */
+[data-popover] { animation: none; }
+[data-popover][inert] { pointer-events: none; }
+@media (prefers-reduced-motion: no-preference) {
+  [data-popover] {
+    --popover-offset: -5px;
+    transform-origin: top center;
+    transition: opacity var(--dur-pop) var(--ease-out), scale var(--dur-pop) var(--ease-out),
+      translate var(--dur-pop) var(--ease-out);
+  }
+  [data-popover^="bottom"] { --popover-offset: 5px; transform-origin: bottom center; }
+  [data-popover="top-left"] { transform-origin: top left; }
+  [data-popover="top-right"] { transform-origin: top right; }
+  [data-popover="bottom-left"] { transform-origin: bottom left; }
+  [data-popover="bottom-right"] { transform-origin: bottom right; }
+  [data-popover][inert] {
+    opacity: 0;
+    scale: .95;
+    translate: 0 var(--popover-offset);
+    transition-duration: 150ms;
+    transition-timing-function: var(--ease);
+  }
+  @starting-style {
+    [data-popover] { opacity: 0; scale: .95; translate: 0 var(--popover-offset); }
+  }
 }
-.conversation-menu,
-.reasoning-effort-popover,
-.reference-top-menu {
-  transform-origin: bottom right;
-  animation: var(--popover-enter);
-}
-.reference-top-menu { transform-origin: top right; }
 
 /* ----------------------------------------------------------------------------
    2. 输入坞：焦点、发送与上下文环
@@ -188,15 +200,10 @@
    底色与文字已在 chat.css 里改用主题令牌，这里只补交互语言。
    -------------------------------------------------------------------------- */
 .welcome-mark {
-  transition:
-    transform var(--dur-slow) var(--ease-out),
-    box-shadow var(--dur-slow) var(--ease),
-    border-color var(--dur-slow) var(--ease);
+  transition: transform var(--dur-slow) var(--ease-out);
 }
 .welcome-mark:hover {
   transform: translateY(-2px);
-  border-color: color-mix(in srgb, var(--accent) 30%, var(--border-subtle));
-  box-shadow: var(--shadow-lg);
 }
 
 .welcome-hi {
@@ -337,42 +344,7 @@
   to { clip-path: circle(var(--theme-radius) at var(--theme-edge)); }
 }
 
-@keyframes kemo-polish-pop {
-  from {
-    opacity: 0;
-    transform: scale(.92);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-/* 只在挂载时展开固定数量的概览卡，长列表与流式正文不参与。 */
-@media (prefers-reduced-motion: no-preference) {
-  :is(.stat-row > .stat, .welcome-metric, .recent-task, .token-summary) {
-    animation: kemo-unfold var(--dur-slow) var(--ease-out) backwards;
-    transform-origin: center top;
-  }
-  :is(.stat-row > .stat, .welcome-metric, .recent-task):nth-child(2) { animation-delay: 40ms; }
-  :is(.stat-row > .stat, .welcome-metric, .recent-task):nth-child(3) { animation-delay: 80ms; }
-  .stat-row > .stat:nth-child(n+4) { animation-delay: 120ms; }
-  .app-shell:not(.sidebar-rail) .nav-label { animation: kemo-polish-fade var(--dur) var(--ease) 60ms backwards; }
-}
-@keyframes kemo-unfold {
-  from { opacity: 0; transform: translateY(8px) scale(.975); }
-}
-@keyframes kemo-polish-fade {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .composer-slash-menu,
-  .conversation-menu,
-  .reasoning-effort-popover,
-  .reference-top-menu {
-    animation: none !important;
-  }
   .drawer[role="dialog"], .drawer-backdrop { transition: none !important; }
   .welcome-mark:hover,
   .recent-task:hover,

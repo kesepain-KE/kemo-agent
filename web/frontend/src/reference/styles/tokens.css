@@ -166,28 +166,29 @@
 /* =========================== 深色 =========================== */
 [data-theme="dark"] {
   color-scheme: dark;
-  --icon-stroke: 1.68;
+  --wght-body: 440;
+  --icon-stroke: 1.82;
   --icon-depth: 0.16;
   --icon-depth-hover: 0.28;
 
-  --wght-strong: 560;
-  --wght-heading: 580;
-  --wght-label: 600;
-  --wght-medium: 480;
-  --wght-stat: 520;
-  --wght-value: 500;
+  --wght-strong: 620;
+  --wght-heading: 650;
+  --wght-label: 650;
+  --wght-medium: 540;
+  --wght-stat: 580;
+  --wght-value: 560;
 
-  --bg-app: #16181d;
-  --bg-surface: #20232b;
-  --bg-raised: #292d36;
-  --bg-sunken: #111318;
+  --bg-app: #191816;
+  --bg-surface: #201f1d;
+  --bg-raised: #262523;
+  --bg-sunken: #141312;
   --bg-sidebar: var(--bg-sunken);
-  --sidebar-active: var(--bg-active);
-  --bg-inset: #292c35;
-  --canvas-start: #181c29;
-  --canvas-end: #14171b;
-  --meter-start: #80adff;
-  --meter-end: #ca97ff;
+  --sidebar-active: #292726;
+  --bg-inset: #2b2927;
+  --canvas-start: #191816;
+  --canvas-end: #201e1b;
+  --meter-start: #e9e7e3;
+  --meter-end: #b3ada6;
   --bg-hover: rgba(250, 249, 247, 0.055);
   --bg-active: rgba(250, 249, 247, 0.09);
   --bg-selected: rgba(250, 249, 247, 0.08);
@@ -197,10 +198,10 @@
   --border: rgba(255, 255, 255, 0.18);
   --border-strong: rgba(255, 255, 255, 0.28);
 
-  --text-primary: #edf0f6;
-  --text-secondary: #c0c7d4;
-  --text-tertiary: #adb6c5;
-  --text-faint: #a4adbd;
+  --text-primary: #e9e7e3;
+  --text-secondary: #b3ada6;
+  --text-tertiary: #aaa49d;
+  --text-faint: #958f89;
   --text-inverse: #1a1917;
 
   --accent: #f0f0f0;
@@ -211,14 +212,14 @@
   --accent-text: #f0f0f0;
   --accent-contrast: #191919;
 
-  --success: #80d9ac;
-  --success-soft: color-mix(in srgb, var(--success) 9%, transparent);
-  --warning: #efbd78;
-  --warning-soft: color-mix(in srgb, var(--warning) 9%, transparent);
-  --danger: #ff9990;
-  --danger-soft: color-mix(in srgb, var(--danger) 9%, transparent);
-  --info: #91bdff;
-  --info-soft: color-mix(in srgb, var(--info) 9%, transparent);
+  --success: #aeaeae;
+  --success-soft: rgba(174, 174, 174, 0.12);
+  --warning: #aeaeae;
+  --warning-soft: rgba(174, 174, 174, 0.12);
+  --danger: #f0f0f0;
+  --danger-soft: rgba(240, 240, 240, 0.12);
+  --info: #aeaeae;
+  --info-soft: rgba(174, 174, 174, 0.12);
   --neutral-soft: rgba(250, 249, 247, 0.07);
 
   --code-bg: #0d0d0d;

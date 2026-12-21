@@ -1,4 +1,8 @@
+import { SelectionPill } from './SelectionPill'
 import { SideDrawer } from './SideDrawer'
+import { usePopoverMotion } from '../hooks/useTransitionPresence'
+import { ScaleControl } from './ScaleControl'
+import { useRailHint } from './useRailHint'
 import { revealTheme } from '../utils/revealTheme'
 import { CommandPalette } from './CommandPalette'
 import { densities, sessionShortcuts, useLayoutPreferences } from '../hooks/useLayoutPreferences'
@@ -105,8 +109,9 @@ function SidebarNavLink({ to, icon, label, collapsed, count }: {
   to: string; icon: string; label: string; collapsed: boolean; count?: number
 }) {
   const { iconKey, playing, replay } = useIconReplay()
+  const { trigger, hint } = useRailHint(collapsed, label, count)
 
-  return <NavLink to={to} aria-label={label} title={collapsed ? label : undefined}
+  return <NavLink to={to} aria-label={label} {...trigger}
     className={({ isActive }) => `nav-item${isActive ? ' is-active' : ''}`}
     data-icon-playing={playing || undefined}
     onClick={event => {
@@ -115,6 +120,7 @@ function SidebarNavLink({ to, icon, label, collapsed, count }: {
     }}>
     <ReferenceIcon key={iconKey} name={icon === 'store' ? 'package' : icon} /><span className="nav-label">{label}</span>
     {count ? <span className="nav-count">{count}</span> : null}
+    {hint}
   </NavLink>
 }
 
@@ -176,6 +182,7 @@ export function AppShell() {
   const [layout, changeLayout] = useLayoutPreferences(user)
   const mode = narrowScreen ? 'expanded' : layout.sidebar ?? (viewport === 'tablet' ? 'rail' : 'expanded')
   const rail = mode === 'rail'
+  const expandHint = useRailHint(rail, tr('展开侧边栏'))
   const hidden = mode === 'hidden'
   const sidebarInactive = hidden || (narrowScreen && !mobileSidebarOpen)
   const sessionId = params.get('session') || ''
@@ -271,6 +278,8 @@ export function AppShell() {
   })
 
   const [fontSizeMenuOpen, setFontSizeMenuOpen] = useState(false)
+  const scalePopup = usePopoverMotion(fontSizeMenuOpen, 'top-right')
+  const modelPopup = usePopoverMotion(modelMenuOpen, 'top-right')
   const [commandOpen, setCommandOpen] = useState(false)
   const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false)
   const [historySwitchingSessionId, setHistorySwitchingSessionId] = useState('')
@@ -786,6 +795,8 @@ export function AppShell() {
     contextWindow?.injection_policy?.expand,
   )
   const provider = overview?.provider
+  const modelLabel = provider ? provider.model || tr('未配置模型') : tr('未读取模型')
+  const modelDot = !provider ? 'dot' : provider.configured ? 'dot dot-success' : 'dot dot-warning'
   const kemoReasoning = providerCapabilitiesQuery.data?.capabilities.reasoning
   const kemoReasoningOptions = kemoReasoning?.supported
     ? reasoningEffortOptionsFor(kemoReasoning.efforts)
@@ -832,7 +843,7 @@ export function AppShell() {
     onOpen={target => void selectHistorySession(target)}
     onMark={markHistorySession} onRename={renameHistorySession} onDelete={deleteHistorySession} />
   return (
-    <div data-density={layout.density} data-home={layout.compactHome ? 'compact' : 'regular'} className={`app-shell ${hidden ? 'sidebar-collapsed' : rail ? 'sidebar-rail' : ''} ${mobileSidebarOpen ? 'mobile-sidebar-open' : ''}`}>
+    <div data-density={layout.density} className={`app-shell ${hidden ? 'sidebar-collapsed' : rail ? 'sidebar-rail' : ''} ${mobileSidebarOpen ? 'mobile-sidebar-open' : ''}`}>
       <AppBackground key={user} user={user} />
       {mobileSidebarOpen && <button tabIndex={-1} className="mobile-nav-backdrop mobile-only" aria-label={tr("关闭导航遮罩")} onClick={() => setMobileSidebarOpen(false)} />}
       <aside ref={sidebar} className="sidebar" aria-label={tr("主导航")} inert={sidebarInactive || commandOpen} aria-hidden={sidebarInactive || commandOpen}>
@@ -843,12 +854,14 @@ export function AppShell() {
             {versionQuery.data?.version && <span className="badge badge-outline mono">v{versionQuery.data.version}</span>}
           </>}
           <button className="icon-btn desktop-only" onClick={() => changeLayout({ sidebar: rail ? 'expanded' : 'rail' })}
-            aria-label={rail ? tr('展开侧边栏') : tr('收缩侧边栏')} title={tr(rail ? '展开侧边栏' : '仅显示图标')}>
+            aria-label={rail ? tr('展开侧边栏') : tr('收缩侧边栏')} title={tr('仅显示图标')} {...expandHint.trigger}>
             {rail ? <span className="brand-mark"><KemoLogo /></span> : <ReferenceIcon name="panelLeft" />}
           </button>
+          {expandHint.hint}
           <button className="icon-btn mobile-only" onClick={() => setMobileSidebarOpen(false)} aria-label={tr("关闭侧栏")}><X size={18} /></button>
         </div>
-        <div className="sidebar-body">
+        <div className="sidebar-body pill-host">
+          <SelectionPill value={location.pathname + ':' + mode + ':' + isMember} />
           {navGroups.map(group => {
             const entries = group.items.filter(item => !isMember || memberPages.has(item.path))
             if (!entries.length) return null
@@ -886,7 +899,7 @@ export function AppShell() {
         <header className="topbar">
           <button ref={menuButton} className="icon-btn mobile-only" onClick={() => setMobileSidebarOpen(value => !value)} aria-label={tr('切换导航')} aria-expanded={mobileSidebarOpen}><Menu size={18} /></button>
           {hidden && <button className="icon-btn desktop-only" onClick={() => changeLayout({ sidebar: 'expanded' })} aria-label={tr("展开侧边栏")}><ReferenceIcon name="panelLeft" /></button>}
-          <div className="topbar-title">{tr(pageTitles[location.pathname.startsWith('/store/') ? '/store' : location.pathname] || '对话')}
+          <div key={location.pathname} className="topbar-title">{tr(pageTitles[location.pathname.startsWith('/store/') ? '/store' : location.pathname] || '对话')}
             {location.pathname === '/chat' && <span className="topbar-sub">{webSessions.find(item => item.session_id === sessionId)?.title || tr('新对话')}</span>}
           </div>
           <div className="topbar-actions">
@@ -900,26 +913,26 @@ export function AppShell() {
             <div className="reference-menu-anchor topbar-model" ref={modelMenuRef}>
               <button className={`status-pill ${modelStyles.trigger}`} onClick={() => setModelMenuOpen(value => !value)}
                 aria-expanded={modelMenuOpen} aria-haspopup="dialog" aria-controls={modelMenuOpen ? 'model-runtime-popover' : undefined} title={tr('模型与思考档位')}>
-                <Bot className="model-compact-icon" size={17} aria-hidden="true" /><span className={`dot ${provider?.configured ? 'dot-success' : 'dot-warning'}`} /><span className="mono">{provider?.model || tr('未配置模型')}</span>
+                <Bot className="model-compact-icon" size={17} aria-hidden="true" /><span className={modelDot} /><span className="mono">{modelLabel}</span>
               </button>
-              {modelMenuOpen && <div className={modelStyles.popover} role="dialog" aria-labelledby="model-runtime-title" id="model-runtime-popover">
+              {modelPopup && <div {...modelPopup} className={modelStyles.popover} role="dialog" aria-labelledby="model-runtime-title" id="model-runtime-popover">
                 <div className={modelStyles.header}>
                   <span id="model-runtime-title"><Bot size={16} />{tr('模型与上下文')}</span>
                   <button className="icon-btn" aria-label={tr('关闭模型与上下文')} onClick={() => setModelMenuOpen(false)}><X size={15} /></button>
                 </div>
                 <div className={modelStyles.route}>
-                  <div className={modelStyles.routeLabel}><span>{tr('当前模型')}</span><span className={modelStyles.protocol}>{provider?.type || tr('未配置')}</span></div>
-                  <strong>{provider?.model || tr('未读取模型')}</strong>
-                  <small title={provider?.base_url}>{provider?.base_url || tr('未配置兼容端点')}</small>
+                  <div className={modelStyles.routeLabel}><span>{tr('当前模型')}</span>{provider && <span className={modelStyles.protocol}>{provider.type || tr('未配置')}</span>}</div>
+                  <strong>{modelLabel}</strong>
+                  {provider && <small title={provider.base_url}>{provider.base_url || tr('未配置兼容端点')}</small>}
                 </div>
-                <div className={modelStyles.reasoning}>
+                {provider && <div className={modelStyles.reasoning}>
                   <span><BrainCircuit size={15} />{tr('思考强度')}</span>
                   {provider?.type === 'chat' || (provider?.type === 'kemo' && kemoReasoningAvailable)
                     ? <ReasoningEffortSelect ariaLabel={tr('顶部模型思考强度')} variant="compact" value={displayedReasoningEffort}
                         options={provider?.type === 'kemo' ? kemoReasoningOptions : undefined} disabled={isMember || providerConfigSaving}
                         onChange={reasoningEffort => reasoningEffortMutation.mutate({ targetUser: user, reasoningEffort })} />
                     : <small>{providerCapabilitiesQuery.isPending ? tr('读取能力中…') : tr('模型未声明推理档位')}</small>}
-                </div>
+                </div>}
                 {reasoningCapabilityNotice && <p className={modelStyles.notice}>{reasoningCapabilityNotice}</p>}
                 {providerCapabilitiesQuery.isError && <div className="banner banner-warning">{tr("模型能力读取失败")}</div>}
                 {reasoningEffortMutation.isError && <div className="banner banner-danger" role="alert">{tr("思考强度保存失败，请重试。")}</div>}
@@ -956,17 +969,21 @@ export function AppShell() {
             <button className="icon-btn" onClick={openHistoryDrawer} aria-label={tr("搜索历史对话")} title={tr("搜索历史对话")}><ReferenceIcon name="search" /></button>
             <div className="reference-menu-anchor" ref={fontSizeRef}>
               <button className="icon-btn" onClick={() => setFontSizeMenuOpen(value => !value)} aria-label={tr("调整界面字号")} title={tr("界面比例")} aria-expanded={fontSizeMenuOpen}><ReferenceIcon name="type" /></button>
-              {fontSizeMenuOpen && <div className="menu reference-top-menu" role="menu"><div className="menu-label">{tr("界面字号")}</div>
-                {(['small', 'medium', 'large'] as const).map(size => <button className={`menu-item ${ui.fontSize === size ? 'is-active' : ''}`}
-                  role="menuitem" key={size} onClick={() => { ui.setFontSize(size); if (user) void patchPreferences(user, { font_size: size }); setFontSizeMenuOpen(false) }}>{tr(fontSizeLabels[size])}{ui.fontSize === size ? ' ✓' : ''}</button>)}
-                <div className="menu-label">{tr('界面密度')}</div>
-                {(Object.keys(densities) as (keyof typeof densities)[]).map(density => <button key={density}
-                  role="menuitemradio" aria-checked={layout.density === density} className="menu-item"
-                  onClick={() => changeLayout({ density })}>{tr(densities[density])}{layout.density === density ? ' ✓' : ''}</button>)}
-                {!narrowScreen && !hidden && <button role="menuitem" className="menu-item"
-                  onClick={() => { changeLayout({ sidebar: 'hidden' }); setFontSizeMenuOpen(false) }}>{tr('隐藏侧边栏')}</button>}
-                <button role="menuitemcheckbox" aria-checked={layout.compactHome} className="menu-item"
-                  onClick={() => changeLayout({ compactHome: !layout.compactHome })}>{tr('精简首页')}{layout.compactHome ? ' ✓' : ''}</button>
+              {scalePopup && <div {...scalePopup} className="menu reference-top-menu" role="group" aria-label={tr('界面比例')}>
+                <ScaleControl label={tr('界面字号')} icon="type" value={ui.fontSize}
+                  choices={['small', 'medium', 'large'] as const} describe={size => tr(fontSizeLabels[size])}
+                  onSelect={size => { ui.setFontSize(size); if (user) void patchPreferences(user, { font_size: size }) }} />
+                <ScaleControl label={tr('界面密度')} icon="dotMatrix" value={layout.density}
+                  choices={['comfortable', 'compact', 'dense'] as const} describe={density => tr(densities[density])}
+                  onSelect={density => changeLayout({ density })} />
+                <button type="button" className="menu-item" role="switch" aria-checked={layout.followLatest}
+                  onClick={() => changeLayout({ followLatest: !layout.followLatest })}>
+                  {tr('跟随最新输出')}<span aria-hidden="true" className={layout.followLatest ? 'switch is-on' : 'switch'} />
+                </button>
+                {!narrowScreen && <button type="button" className="menu-item"
+                  onClick={() => changeLayout({ sidebar: hidden ? 'expanded' : 'hidden' })}>
+                  {hidden ? tr('显示侧边栏') : tr('隐藏侧边栏')}<ReferenceIcon name="panelLeft" small />
+                </button>}
               </div>}
             </div>
             <button className="icon-btn" onClick={event => {
@@ -974,7 +991,9 @@ export function AppShell() {
               revealTheme(event.currentTarget, () => ui.setTheme(theme), 'fan')
               if (user) void patchPreferences(user, { theme })
             }}
-              aria-label={ui.theme === 'dark' ? tr('切换为高级白主题') : tr('切换为高级黑主题')} title={tr("切换主题")}><ReferenceIcon name={ui.theme === 'dark' ? 'sun' : 'moon'} /></button>
+              aria-label={ui.theme === 'dark' ? tr('切换为高级白主题') : tr('切换为高级黑主题')} title={tr("切换主题")}>
+              <span className="theme-orbit" aria-hidden="true"><ReferenceIcon name="sun" /><ReferenceIcon name="moon" /></span>
+            </button>
             {!isMember && <button className="icon-btn" onClick={() => navigate(withContext('/status'))} aria-label={tr("运行状态")} title={tr("运行诊断")}><ReferenceIcon name="activity" /></button>}
             <WorkspaceLauncher user={user} />
           </div>
@@ -1002,7 +1021,7 @@ export function AppShell() {
             && (activeSessionQuery.isPending || activeSessionQuery.isFetching || activeSessionQuery.isError
               || Boolean(activeSessionQuery.data?.session?.session_id))) ? <div className={lifecycleStyles.pending} role={activeSessionQuery.isError ? 'alert' : 'status'}>
             {activeSessionQuery.isError ? <>{newUserTab ? tr('创建独立对话失败，请重试。') : tr('恢复对话失败，请重试。')}<button onClick={() => { void activeSessionQuery.refetch() }}>{newUserTab ? tr('重试创建对话') : tr('重试恢复对话')}</button></> : newUserTab ? tr('正在为此用户创建独立对话…') : tr('正在恢复最近的对话…')}
-          </div> : <Outlet context={{ isMember, firstVisit: !layout.compactHome && sessionsQuery.isSuccess && !webSessions.length, user, userAvatarUrl: user ? getUserAvatarUrl(user, avatarRevision) : undefined, sessionId, sessionReady, sessionReadable, persistedRunStatus, runStatusChecking, clientId, chatRunning, chatStopping, setChatRunning, setChatStopping, chatRunId, chatRunSessionId, chatRunToken, setChatRunId, setChatAbortController, abortChatRun, chatRuns, beginChatRun, updateChatRunItems, queueNextTurnMessage, setNextTurnMessageStatus, removeNextTurnMessage, reorderNextTurnMessages, finishChatRun, clearChatRun, restoreChatRun, setSessionId, detachSession, notifySessionDeleted, sessions: webSessions, refreshSessions, createNewSession, overview, reasoningControl, refreshOverview } satisfies ShellOutletContext} />}
+          </div> : <Outlet context={{ isMember, followLatest: layout.followLatest, setFollowLatest: followLatest => changeLayout({ followLatest }), firstVisit: sessionsQuery.isSuccess && !webSessions.length, user, userAvatarUrl: user ? getUserAvatarUrl(user, avatarRevision) : undefined, sessionId, sessionReady, sessionReadable, persistedRunStatus, runStatusChecking, clientId, chatRunning, chatStopping, setChatRunning, setChatStopping, chatRunId, chatRunSessionId, chatRunToken, setChatRunId, setChatAbortController, abortChatRun, chatRuns, beginChatRun, updateChatRunItems, queueNextTurnMessage, setNextTurnMessageStatus, removeNextTurnMessage, reorderNextTurnMessages, finishChatRun, clearChatRun, restoreChatRun, setSessionId, detachSession, notifySessionDeleted, sessions: webSessions, refreshSessions, createNewSession, overview, reasoningControl, refreshOverview } satisfies ShellOutletContext} />}
         </main></WorkspaceLayout>
       </div>
 

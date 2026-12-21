@@ -1,3 +1,4 @@
+import { manualRefresh } from '../../reference/shared.js'
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { getSessionSummary, sessionSummaryKey } from '../../api/sessionSummary'
@@ -41,7 +42,7 @@ export function SessionSummaryCard({ user, sessionId }: { user: string; sessionI
       <strong className={styles.summaryTitle}>{t('摘要卡片')}</strong>
       <span className={styles.status} role="status">{feedback ? t(feedback) : ''}</span>
       <button type="button" className={styles.icon} aria-label={t('刷新')} title={t('刷新')}
-        onClick={() => void query.refetch()} disabled={query.isFetching}><KemoIcon name="refresh" /></button>
+        onClick={() => void manualRefresh(() => query.refetch())} disabled={query.isFetching}><KemoIcon name="refresh" /></button>
       <button type="button" className={styles.icon} aria-label={copyLabel} title={copyLabel}
         onClick={() => void copy()} disabled={!summary}><KemoIcon name="copy" /></button>
     </div>

@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
 import { createPortal } from 'react-dom'
+import { usePopoverMotion } from '../hooks/useTransitionPresence'
 import { t, useLanguage } from '../i18n'
 import type { OverviewResponse } from '../types/api'
 import { contextUsage, formatContextPercent, formatContextTokens as compact, isTokenCount } from '../utils/contextUsage'
@@ -23,6 +24,7 @@ export function ComposerContextUsage({ snapshot, capacityTokens, cacheHitRate }:
   const [position, setPosition] = useState({
     left: 12, bottom: 12 as number | undefined, top: undefined as number | undefined, width: 340, maxHeight: 420,
   })
+  const popup = usePopoverMotion(open, position.bottom != null ? 'bottom-center' : 'top-center', popoverRef)
   const { capacity, capacityLabel, inputLimit, total, fraction } = contextUsage(snapshot, capacityTokens)
   const available = snapshot?.available === true && total !== undefined && capacity !== undefined
   const ringPercent = Math.min(100, (fraction ?? 0) * 100)
@@ -131,9 +133,9 @@ export function ComposerContextUsage({ snapshot, capacityTokens, cacheHitRate }:
         </span>
       </button>
     </div>
-    {open && createPortal(
-      <div ref={popoverRef} id={popoverId} className={styles.popover} style={position}
-        data-above={position.bottom != null} role="dialog" aria-label={t('上下文用量')} tabIndex={-1}>
+    {popup && createPortal(
+      <div {...popup} id={popoverId} className={styles.popover} style={position}
+        role="dialog" aria-label={t('上下文用量')} tabIndex={-1}>
         <div className={styles.heading}>
           <span>{available && <UsageArc percent={ringPercent} />}{t('上下文已用')} <strong>{percent}</strong></span>
           <div className={styles.readout}>

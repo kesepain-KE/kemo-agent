@@ -5,7 +5,7 @@
 }
 .total strong { display: block; font-size: var(--t-2xl); color: var(--text-primary); letter-spacing: -.025em; }
 .total small { font-size: var(--t-sm); font-weight: 500; letter-spacing: normal; }
-.total span { margin-inline-start: 8px; }
+.total .badge { margin-inline-start: 8px; }
 .metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s-3); }
 .metrics > div { padding: var(--list-pad); background: var(--bg-inset); border-radius: var(--r-lg); }
 .metrics dd { color: var(--text-primary); font-size: var(--t-lg); font-weight: var(--wght-stat); }
@@ -29,6 +29,21 @@
 .line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; font-size: var(--t-sm); }
 .line > span:last-child { margin-inline-start: auto; font-size: var(--t-xs); color: var(--text-tertiary); }
 .chart { container-type: inline-size; font-variant-numeric: tabular-nums; }
+:global(.metric-detail) .chart { display: flex; flex-direction: column; }
+:global(.metric-detail) .legend {
+  order: 1; align-self: center; justify-content: center; margin-top: 12px;
+  background: var(--bg-inset); padding: 4px; border-radius: var(--r-xl);
+}
+:global(.metric-detail) .legend button[aria-pressed=true] { background: var(--bg-raised); box-shadow: var(--shadow-sm); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px; }
+.legend button {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px;
+  border-radius: var(--r-full); font-size: var(--t-xs); color: var(--text-secondary);
+  transition: background-color var(--dur) ease, color var(--dur) ease;
+}
+.legend i { width: 9px; height: 9px; border-radius: 50%; }
+.legend button:hover { background: var(--bg-hover); }
+.legend button[aria-pressed=true] { background: var(--bg-active); color: var(--text-primary); }
 .axes {
   display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px;
   margin: 30px 10px 32px 0; color: var(--text-tertiary); font-size: var(--t-2xs);
@@ -37,6 +52,24 @@
 .scale span { height: 0; display: flex; align-items: center; }
 .plot { height: clamp(248px, 26cqw, 310px); position: relative; cursor: crosshair; touch-action: pan-y; }
 .plot > svg { color: var(--meter-start); overflow: visible; display: block; }
+@keyframes metric-up { from { opacity: 0; translate: 0 12px; } }
+@keyframes plot-reveal { from { clip-path: inset(-8px 100% -8px -8px); } to { clip-path: inset(-8px); } }
+@keyframes tip-reveal { from { opacity: 0; scale: .96; } }
+@media (prefers-reduced-motion: no-preference) {
+  .plot > svg > svg > path { animation: plot-reveal 450ms var(--ease-out) 160ms backwards; }
+  .plot .curve[data-series=sent_tokens] { animation-delay: 210ms; }
+  .plot .curve[data-series=received_tokens] { animation-delay: 260ms; }
+  .plot .curve[data-series=cached_tokens] { animation-delay: 310ms; }
+  .curve { transition: opacity 220ms ease, stroke-width 180ms ease; }
+  .plot circle {
+    animation: tip-reveal 150ms var(--ease-out) backwards; transform-origin: center; transform-box: fill-box;
+    transition: r 135ms var(--ease-out), fill 135ms var(--ease), cy 220ms var(--ease-out);
+  }
+  .metrics > div { animation: metric-up 300ms var(--ease-out) 125ms backwards; }
+  .metrics > div:nth-child(2) { animation-delay: 175ms; }
+  .metrics > div:nth-child(3) { animation-delay: 225ms; }
+  .tooltip { animation: tip-reveal 140ms var(--ease-out); }
+}
 .ticks span { position: absolute; top: calc(100% + 10px); transform: translateX(-50%); }
 .tooltip {
   --tip-width: min(218px, 100%);
@@ -50,6 +83,7 @@
 .tooltip dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; border-top: 1px solid var(--border-subtle); padding-top: 8px; margin-top: 8px; }
 .tooltip dt { color: var(--text-tertiary); }
 .tooltip dd { text-align: end; font-weight: 550; }
+.tooltip dd[data-focused=true], .tooltip dt:has(+ dd[data-focused=true]) { color: var(--info); font-weight: 650; }
 @container (max-width: 650px) {
   .ticks span:nth-child(even):not(:last-child), .ticks span:nth-last-child(2) { display: none; }
 }

@@ -125,7 +125,6 @@ function StoreContent({ context, tab, search }: {
   return <div className={styles.market} data-capability-market>
     <header className={styles.pageHeading}>
       <h1>{t('能力市场')}</h1>
-      <p>{t('发现、收藏和管理适合你的 Kemo 能力。')}</p>
     </header>
     <div className={styles.layout}>
       <nav className={styles.nav} aria-label={t('能力市场')}>

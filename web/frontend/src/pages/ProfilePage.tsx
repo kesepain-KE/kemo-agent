@@ -1,3 +1,4 @@
+import { manualRefresh } from '../reference/shared.js'
 import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -106,9 +107,8 @@ export function ProfilePage() {
 
   return (
     <div className="page profile-page"><div className="page-inner">
-      <div className="page-head"><div className="page-head-copy"><h1 className="page-title">{tr("身份与人格")}</h1>
-        <p className="page-desc">{tr('用户人格可编辑，全局人格在界面上只读。下载的是浏览器本地的当前草稿，不是服务端文件。')}</p></div>
-        <div className="page-head-actions"><RefreshActionButton pending={soulRefreshing} label={tr("重新读取")} pendingLabel={tr("读取中…")} onClick={() => { void userSoulQuery.refetch(); void globalSoulQuery.refetch(); setAvatarRevision(Date.now()) }} /></div></div>
+      <div className="page-head"><div className="page-head-copy"><h1 className="page-title">{tr("身份与人格")}</h1></div>
+        <div className="page-head-actions"><RefreshActionButton pending={soulRefreshing} label={tr("重新读取")} pendingLabel={tr("读取中…")} onClick={() => { setAvatarRevision(Date.now()); void manualRefresh(() => Promise.all([userSoulQuery.refetch(), globalSoulQuery.refetch()]), 'read') }} /></div></div>
       {((userSoulQuery.isError && !userMissing) || (globalSoulQuery.isError && !globalMissing)) && <ModuleError message="人格文件读取失败，请检查文件编码和访问权限。" />}
       {saveNotice && <div className="banner banner-info" role="status">{saveNotice}<button className="icon-btn" onClick={() => setSaveNotice('')}>×</button></div>}
 

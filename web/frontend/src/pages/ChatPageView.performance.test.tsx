@@ -538,6 +538,8 @@ describe('ChatPageView streaming render boundaries', () => {
     expect(avatar).toHaveAttribute('aria-expanded', 'false')
     const process = body.querySelector<HTMLDivElement>('.assistant-processing')!
     expect(avatar).toHaveAttribute('aria-controls', process.id)
+    expect(process).toHaveAttribute('data-foldable')
+    expect(process).toHaveAttribute('inert')
     expect(process.hidden).toBe(true)
     const guidance = within(process).getByText('保留的引导')
     expect(guidance).not.toBeVisible()
@@ -567,6 +569,7 @@ describe('ChatPageView streaming render boundaries', () => {
     expect(avatar).toHaveAccessibleName('折叠处理过程')
     expect(avatar.querySelector('.lucide-chevron-up')).not.toBeNull()
     expect(process).toBeVisible()
+    expect(process).not.toHaveAttribute('inert')
     expect(guidance).toBeVisible()
     const reasoning = body.querySelector('.trace-head')!
     const tool = body.querySelector('.tool-call-head')!
@@ -584,6 +587,7 @@ describe('ChatPageView streaming render boundaries', () => {
     expect(screen.getByText('临时正文')).toBeVisible()
     expect(screen.getByText('最终正文')).toBeVisible()
     fireEvent.click(avatar)
+    expect(process).toHaveAttribute('inert')
     expect(guidance).not.toBeVisible()
     expect(screen.getByText('最终正文')).toBeVisible()
   })
@@ -665,6 +669,7 @@ describe('ChatPageView streaming render boundaries', () => {
     const body = view.container.querySelector('.msg-body')!
     const process = body.querySelector<HTMLDivElement>('.assistant-processing')!
     expect(process.hidden).toBe(false)
+    expect(process).not.toHaveAttribute('data-foldable')
     expect(view.container.querySelector('.assistant-process-toggle')).toBeNull()
     expect(Array.from(process.children, (element) => element.classList[0])).toEqual([
       'trace', 'tool-call', 'assistant-response', 'trace', 'assistant-response',

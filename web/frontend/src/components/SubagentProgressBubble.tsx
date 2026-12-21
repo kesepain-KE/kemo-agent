@@ -106,7 +106,7 @@ function DispatchCard({ item, args, user, sessionId }: {
         : item.status === 'running' ? t('等待提交') : t('已提交，等待执行状态')
   const input = args?.input
   const summary = input && typeof input === 'object' ? String((input as Record<string, unknown>).task || (input as Record<string, unknown>).instruction || '') : ''
-  return <article className="tool-call" data-subagent-call-id={item.callId}>
+  return <article className="tool-call" data-output-id={item.id} data-subagent-call-id={item.callId}>
     <div className={styles.toolbar}><Bot size={16} /><strong>{agent}</strong>
       <span className={styles.badge}>{status}</span>
       <button className={styles.button} disabled={!user || !sessionId} onClick={() => taskId

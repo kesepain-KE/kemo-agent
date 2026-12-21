@@ -1,5 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react'
 import { KemoIcon } from '../components/KemoIcon'
+import { ExitFrame } from '../components/ExitFrame'
+import { usePopoverMotion } from '../hooks/useTransitionPresence'
 import { t, useLanguage } from '../i18n'
 import { searchSettings, type SearchScope, type SettingHit } from './settingsSearchIndex'
 import type { SettingsTab } from './settingsSupport'
@@ -36,6 +38,7 @@ export function SettingsSearch({ tab, onNavigate, contentRef, windows, provider,
   const results = useMemo(() => searchSettings(query, { windows, provider, compression }),
     [query, windows, provider, compression, language])
   const visible = open && Boolean(query.trim())
+  const popup = usePopoverMotion(visible, 'top-center')
   const active = index < results.length ? index : 0
 
   useEffect(() => {
@@ -112,16 +115,18 @@ export function SettingsSearch({ tab, onNavigate, contentRef, windows, provider,
     {query && <button type="button" className={styles.clear} aria-label={t('清除搜索')}
       onMouseDown={event => event.preventDefault()}
       onClick={() => { setQuery(''); setIndex(0); input.current?.focus() }}><KemoIcon name="close" size={14} /></button>}
-    {visible && <div className={styles.popup}>
-      <div id={id} ref={list} role="listbox" aria-label={t('搜索全部配置')}>
-        {results.map((hit, i) => <div key={hit.tab + ':' + hit.section + ':' + hit.title}
-          role="option" id={id + i} aria-selected={active === i} className={styles.option}
-          onMouseDown={event => event.preventDefault()} onClick={() => choose(hit)}>
-          <span>{t(hit.title)}</span>
-          {hit.title !== hit.category && <small>{[hit.category, hit.section].filter(Boolean).map(label => t(label)).join(' › ')}</small>}
-        </div>)}
-      </div>
-      {!results.length && <div className={styles.empty} role="status">{t('没有匹配的配置项')}</div>}
+    {popup && <div {...popup} className={styles.popup}>
+      <ExitFrame exiting={!visible}>
+        <div id={id} ref={list} role="listbox" aria-label={t('搜索全部配置')}>
+          {results.map((hit, i) => <div key={hit.tab + ':' + hit.section + ':' + hit.title}
+            role="option" id={id + i} aria-selected={active === i} className={styles.option}
+            onMouseDown={event => event.preventDefault()} onClick={() => choose(hit)}>
+            <span>{t(hit.title)}</span>
+            {hit.title !== hit.category && <small>{[hit.category, hit.section].filter(Boolean).map(label => t(label)).join(' › ')}</small>}
+          </div>)}
+        </div>
+        {!results.length && <div className={styles.empty} role="status">{t('没有匹配的配置项')}</div>}
+      </ExitFrame>
     </div>}
   </div>
 }

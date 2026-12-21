@@ -233,7 +233,7 @@ export function HistoryTagPicker({ user, target, selectedTag, backdrop, onSelect
 
   return <>
     {createPortal(
-      <section ref={panel} role="dialog" aria-label={target.archive ? t('给对话打标签') : t('按标签筛选')}
+      <section ref={panel} data-popover={position.top < target.rect.top ? 'bottom-left' : 'top-left'} role="dialog" aria-label={target.archive ? t('给对话打标签') : t('按标签筛选')}
         className={styles.panel} style={position} onKeyDown={navigateOptions}>
         <header className={styles.heading}>
           <strong>{t(target.archive ? '给对话打标签' : '按标签筛选')}</strong>

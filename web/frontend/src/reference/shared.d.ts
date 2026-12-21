@@ -7,7 +7,10 @@ export function setContext(ctx: object): void
 export function statusTone(value: string): string
 export function navigate(path: string, params?: Record<string, string>): void
 export function copyText(text: string): Promise<void>
-export function refreshPage(): Promise<void>
+type RefreshResult = void | boolean | { isSuccess: boolean }
+export function manualRefresh(work: () => Promise<RefreshResult | RefreshResult[]>, mode?: 'refresh' | 'read'): Promise<void>
+export function countRefresh(): void
+export function refreshPage(mode?: 'refresh' | 'read'): Promise<void>
 export function mutate(fn: () => Promise<unknown>, message: string, after?: () => void): Promise<boolean>
 export function chooseFile(accept: string, maxMiB: number, fn: (file: File) => void): void
 export function downloadUrl(url: string): void

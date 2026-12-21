@@ -1,3 +1,6 @@
+import { manualRefresh } from './shared.js'
+import { SelectionPill } from '../components/SelectionPill'
+import { CountUp } from '../components/MetricMotion'
 import { SaveButton } from '../components/SaveButton'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -19,7 +22,7 @@ const muted = { fontSize: 'var(--t-xs)', color: 'var(--text-tertiary)', marginTo
 function Stats({ rows }: { rows: [string, number, string, string?][] }) {
   return <div className="stat-row">{rows.map(([label, value, icon, foot]) => <div className="stat" key={label}>
     <div className="stat-label"><Icon name={icon} small />{tr(label)}</div>
-    <div className="stat-value" style={{ color: icon === 'checkCircle' ? 'var(--success)' : undefined }}>{value}</div>
+    <div className="stat-value" style={{ color: icon === 'checkCircle' ? 'var(--success)' : undefined }}><CountUp value={value} /></div>
     {foot && <div className="stat-foot">{tr(foot)}</div>}</div>)}</div>
 }
 
@@ -31,18 +34,18 @@ function useCatalog<T>(items: T[], labels: Record<string, string>, counts: Recor
   const rows = items.filter(item => (group === 'all' || category(item) === group) && search(item).toLowerCase().includes(query.toLowerCase()))
   const { visible, pager, reset } = usePage(rows)
   const current = visible.find(item => id(item) === selected) ?? visible[0]
-  const tabs = <div className="tabs">{Object.entries(labels).map(([key, label]) => <button key={key}
+  const tabs = <div className="tabs pill-host"><SelectionPill value={group} />{Object.entries(labels).map(([key, label]) => <button key={key}
     className={'tab' + (key === group ? ' is-active' : '')} aria-pressed={key === group}
     onClick={() => { setGroup(key); reset() }}>{tr(label)}<span className="tab-count">{counts[key === 'all' ? 'total' : key] ?? 0}</span></button>)}</div>
   const input = <SearchBox value={query} placeholder={tr(placeholder)} update={q => { setQuery(q); reset() }} />
   const emptyAction = group !== 'all' || query
     ? <button className="btn btn-outline" onClick={() => { setGroup('all'); setQuery(''); reset() }}>{tr('清除筛选')}</button>
-    : <button className="btn btn-outline" onClick={() => void refreshPage()}>{tr('重新读取')}</button>
+    : <button className="btn btn-outline" onClick={() => void refreshPage('read')}>{tr('重新读取')}</button>
   return { visible, current, select, pager, tabs, input, emptyAction, count: rows.length, query }
 }
 
 function Refresh() {
-  return <button className="btn btn-outline" onClick={() => void refreshPage()}><Icon name="refresh" small />{tr('刷新')}</button>
+  return <button className="btn btn-outline" onClick={() => void refreshPage('refresh')}><Icon name="refresh" small />{tr('刷新')}</button>
 }
 
 function Enabled({ value }: { value: boolean }) {
@@ -54,7 +57,7 @@ export function AgentsView({ user, data }: { user: string; data: AgentsResponse 
   const list = useCatalog(data.agents, layers, s, a => a.source, agentId, a => a.name + a.description, '搜索子智能体名称或描述…')
   const a = list.current
   return <>
-    <PageHead title={tr('子智能体')} desc="全局层内置子智能体与用户层自定义子智能体。网页没有创建或修改子智能体的接口，用户层可以删除整包。"><Refresh /></PageHead>
+    <PageHead title={tr('子智能体')}><Refresh /></PageHead>
     {list.tabs}
     <Stats rows={[['已发现', s.total, 'agents', '全局层 + 用户层'], ['已启用', s.enabled, 'checkCircle', '参与主智能体调度'],
       ['全局层', s.global, 'globe', '内置，不可删除'], ['用户层', s.user, 'user', '可删除整包']]} />
@@ -99,7 +102,7 @@ function Toggle({ user, item, label }: { user: string; item: SkillCatalogItem; l
 export function SkillsView({ user, data }: { user: string; data: SkillsResponse }) {
   const summary = data.catalog_summary
   const list = useCatalog(data.items, categories, summary, s => s.category, s => s.id, s => [s.name, s.title, s.description, s.path].join(' '), '按名称、描述或路径搜索…')
-  return <><PageHead title={tr('工具与技能')} desc="builtin 是可执行工具，其余分类主要是 Prompt 技能。是否可编辑、可切换、可下载由每项的 editable / toggleable / downloadable 决定，不能用一个开关统管。">
+  return <><PageHead title={tr('工具与技能')}>
     <button className="btn btn-outline" onClick={() => chooseFile('.zip', 32, file => mutate(() => api.uploadUserSkills(user, file), tr('技能 ZIP 已导入')))}><Icon name="upload" small />{tr('导入技能 ZIP')}</button><Refresh /></PageHead>
     <Stats rows={[[ '注册总数', summary.total, 'package', '工具 + Prompt 技能'], ['已启用', summary.enabled, 'checkCircle'], ['可执行工具', summary.builtin, 'terminal', 'builtin 插件'], ['Prompt 技能', data.prompt_summary.registered, 'sparkles', `${data.prompt_summary.active} 项已激活`]]} />
     {list.tabs}<div className="split skills-split"><div><div className="card" style={{ overflow: 'hidden' }}>
@@ -135,7 +138,7 @@ function SkillDetail({ user, item: s }: { user: string; item: SkillCatalogItem }
       {editing && s.editable ? <textarea className="textarea mono" rows={16} spellCheck={false} value={content} onChange={e => setDraft(e.target.value)} /> :
         <div role="region" aria-label={tr('SKILL.md 预览')} aria-busy={doc.isLoading} className="doc-content skill-document-preview" tabIndex={0}>
           {doc.isLoading ? <div role="status">{tr('正在读取 SKILL.md…')}</div> : doc.error ? <div role="alert" className="banner banner-danger"><div>{doc.error.message}</div>
-            <button className="btn btn-outline btn-sm" onClick={() => void doc.refetch()}>{tr('重新读取')}</button></div> : <Doc content={content || tr('SKILL.md 文件为空。')} />}</div>}</div>
+            <button className="btn btn-outline btn-sm" onClick={() => void manualRefresh(() => doc.refetch(), 'read')}>{tr('重新读取')}</button></div> : <Doc content={content || tr('SKILL.md 文件为空。')} />}</div>}</div>
     <div className="editor-foot"><div className="spacer" />
       {s.downloadable && <button className="btn btn-ghost btn-sm" onClick={() => downloadUrl(api.getSkillDownloadUrl(user, s.category, s.name))}><Icon name="download" small />{tr('下载 ZIP')}</button>}
       {s.editable && <button className="btn btn-danger btn-sm" onClick={async () => {

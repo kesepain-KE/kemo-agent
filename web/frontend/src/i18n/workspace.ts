@@ -73,6 +73,9 @@ Web、APP、CLI、定时任务及外部消息的完整历史（含未加载记�
 正在读取日志…|Loading logs…|Cargando registros…|Chargement des journaux…|Protokolle werden geladen…|Carregando logs…|Загрузка журналов…|ログを読み込み中…|로그를 불러오는 중…
 读取失败|Could not load|Error al cargar|Échec du chargement|Laden fehlgeschlagen|Falha ao carregar|Ошибка загрузки|読み込み失敗|불러오기 실패
 操作失败|Operation failed|Operación fallida|Échec de l’opération|Aktion fehlgeschlagen|Falha na operação|Ошибка операции|操作失敗|작업 실패
+刷新成功|Refreshed|Actualización correcta|Actualisation réussie|Aktualisiert|Atualizado|Обновлено|更新しました|새로 고침 완료
+重新读取成功|Reloaded|Recarga correcta|Rechargement réussi|Neu geladen|Recarregado|Загружено повторно|再読み込みしました|다시 불러오기 완료
+我已经很努力在刷新了Σ(ﾟДﾟ)！！！|I'm refreshing as fast as I can Σ(ﾟДﾟ)!!!|¡Actualizo lo más rápido que puedo Σ(ﾟДﾟ)!!!|Je fais de mon mieux pour actualiser Σ(ﾟДﾟ) !!!|Ich aktualisiere schon so schnell ich kann Σ(ﾟДﾟ)!!!|Estou atualizando o mais rápido que posso Σ(ﾟДﾟ)!!!|Я обновляю так быстро, как могу Σ(ﾟДﾟ)!!!|もう全力で更新してるよΣ(ﾟДﾟ)！！！|열심히 새로 고치는 중이에요 Σ(ﾟДﾟ)!!!
 刷新失败|Refresh failed|Error al actualizar|Échec de l’actualisation|Aktualisierung fehlgeschlagen|Falha ao atualizar|Ошибка обновления|更新失敗|새로 고침 실패
 保存配置|Save settings|Guardar ajustes|Enregistrer les réglages|Konfiguration speichern|Salvar ajustes|Сохранить настройки|設定を保存|설정 저장
 已保存|Saved|Guardado|Enregistré|Gespeichert|Salvo|Сохранено|保存済み|저장됨

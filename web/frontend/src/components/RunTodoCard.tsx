@@ -63,17 +63,25 @@ export function RunTodoCard({ board, error, historical = false }: {
   const id = useId()
   const current = board?.items.filter(item => item.status !== 'superseded') ?? []
   const completed = current.filter(item => item.status === 'completed').length
+  const done = board?.finished && board.run_status === 'completed' && !board.needs_review && !error
   const reason = board?.gate_reason ?? (board?.needs_review ? 'todo_goal_review' : null)
   const endReason = reason === 'todo_ended' ? board?.end_reason : null
   const notice = reason && gateLabels[reason] ? t(gateLabels[reason]) : ''
   const endText = endReason ? t('结束原因') + '：' + endReason : ''
   return <section className={`${shared.taskPlanBubble} ${styles.card}${historical ? ' ' + styles.historical : ''}`}
-    aria-label={t('Todo 清单')}>
+    aria-label={t('Todo 清单')} data-complete={done || undefined}>
     <header className={styles.header}>
       <div className={styles.heading}>
         <ListTodo size={17} aria-hidden="true" />
         <strong title={!historical || collapsed ? board?.goal : undefined}>{t('Todo 清单')}</strong>
-        {board && <span className={styles.count}>{completed}/{current.length}</span>}
+        {board && <span className={styles.count}>
+          {!!current.length && <svg className={styles.ring} viewBox="0 0 20 20" aria-hidden="true">
+            <circle cx="10" cy="10" r="8" />
+            <circle cx="10" cy="10" r="8" pathLength="100" strokeDasharray="100"
+              strokeDashoffset={100 - completed / current.length * 100} />
+          </svg>}
+          <span key={completed}>{completed}/{current.length}</span>
+        </span>}
         {board && <button type="button" className={shared.iconButton} aria-expanded={!collapsed}
           aria-controls={id} aria-label={t(collapsed ? '展开 Todo 清单' : '收起 Todo 清单')}
           onClick={() => setCollapsed(value => !value)}>
@@ -101,7 +109,9 @@ export function RunTodoCard({ board, error, historical = false }: {
       {board && <ol className={styles.list} aria-label={t('Todo 事项')}>
         {board.items.map(item => {
           const heading = <>
-            <span className={styles.dot} aria-hidden="true" />
+            <span className={styles.dot} aria-hidden="true">
+              <svg viewBox="0 0 16 16"><path d="m3.5 8 3 3 6-6" pathLength="1" /></svg>
+            </span>
             <span className={styles.title}>{item.title}</span>
             <small>{t(itemLabels[item.status])}</small>
             <ChevronDown className={styles.chevron} size={14} aria-hidden="true" />

@@ -1,3 +1,4 @@
+import { manualRefresh, countRefresh } from '../reference/shared.js'
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation } from 'react-router-dom'
@@ -6,7 +7,7 @@ import { GlobalConfirmDialog } from '../components/GlobalConfirmDialog'
 import { t, useLanguage } from '../i18n'
 import { KemoIcon } from '../components/KemoIcon'
 import * as api from './api'
-import { DownloadAction, MarketDialog, MarketPanel, MarketPanelRow, MarketProblem } from './shared'
+import { DownloadAction, MarketDialog, MarketDismiss, MarketPanel, MarketPanelRow, MarketProblem } from './shared'
 import styles from './market.module.css'
 
 const emptySource: api.SourceInput = { name: '', url: '', enabled: true }
@@ -48,7 +49,7 @@ function SourceEditor({ user, source, onClose, onSaved }: {
       {invalidUrl && <p role="alert" className={styles.fieldError}>{t('请填写不含凭据的 HTTP 或 HTTPS 地址；内网来源须填写 IP，不能使用域名。')}</p>}
       {error != null && <MarketProblem error={error} />}
       <footer className={styles.dialogActions}>
-        <button type="button" disabled={busy} onClick={onClose}>{t('取消')}</button>
+        <MarketDismiss disabled={busy}>{t('取消')}</MarketDismiss>
         <button type="submit" className={styles.primaryButton} disabled={busy || !draft.name.trim()}>{t(busy ? '保存中…' : '保存')}</button>
       </footer>
     </form>
@@ -186,7 +187,7 @@ export function Advanced({ user }: { user: string }) {
         {sources.data?.sources.map(source => <MarketPanelRow key={source.id} control={<div className={styles.inlineActions}>
           <button type="button" disabled={!!busy} onClick={() => setEditing(source)}>{t('编辑')}</button>
           <button type="button" disabled={!!busy} onClick={() => void modify(source, 'toggle')}>{t(source.enabled ? '停用' : '启用')}</button>
-          <button type="button" disabled={!!busy || !source.enabled} onClick={() => void modify(source, 'refresh')}>{t('刷新')}</button>
+          <button type="button" disabled={!!busy || !source.enabled} onClick={() => { countRefresh(); void modify(source, 'refresh') }}>{t('刷新')}</button>
           <button type="button" disabled={!!busy} onClick={() => { setError(null); setRemove(source) }}>{t('删除')}</button>
         </div>}>
           <strong>{source.name}</strong>
@@ -234,7 +235,7 @@ export function Advanced({ user }: { user: string }) {
         {stats.isError && <MarketProblem error={stats.error} retry={() => void stats.refetch()} />}
       </MarketPanel>
       <MarketPanel icon="gauge" title={t('诊断')} id="store-diagnostics" description={t('诊断只读，不会自动修复或重放任务。')}
-        action={<button type="button" disabled={!available || diagnostics.isFetching} onClick={() => void diagnostics.refetch()}>{t('刷新')}</button>}>
+        action={<button type="button" disabled={!available || diagnostics.isFetching} onClick={() => void manualRefresh(() => diagnostics.refetch())}>{t('刷新')}</button>}>
         {diagnostics.data?.checks.map((item, i) => <MarketPanelRow key={i} control={<small className={styles.muted}>{item.status}</small>}>
           <strong>{item.name}</strong>
           {item.detail && <span>{item.detail}</span>}{item.suggestion && <span>{item.suggestion}</span>}
@@ -255,7 +256,7 @@ export function Advanced({ user }: { user: string }) {
           <ul>{backup.conflicts.map((conflict, i) => <li key={i}>{conflict}</li>)}</ul></div>}
         {error != null && <MarketProblem error={error} />}
         <footer className={styles.dialogActions}>
-          <button type="button" disabled={!!busy} onClick={() => { setError(null); setBackup(null) }}>{t('取消')}</button>
+          <MarketDismiss disabled={!!busy}>{t('取消')}</MarketDismiss>
           <button type="button" className={styles.primaryButton} disabled={!!busy || !!backup.conflicts.length}
             onClick={() => void run('import', async () => {
               await api.importBackup(user, backup.preview_id); setBackup(null); setNotice('配置已导入。'); refresh()

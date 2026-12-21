@@ -111,7 +111,7 @@ function UiNodeView({ node, values, setValue, onAction, namespace }: {
   if (node.type === 'title') return <h4 className={`${styles.uiTitle} ${toneClass(node.tone)}`}>{node.text}</h4>
   if (node.type === 'text') return <p className={`${styles.uiText} ${toneClass(node.tone)}`}>{node.text}</p>
   if (node.type === 'caption') return <small className={`${styles.uiCaption} ${toneClass(node.tone)}`}>{node.text}</small>
-  if (node.type === 'markdown') return <div className={`${styles.uiMarkdown} ${toneClass(node.tone)}`}><ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]} components={{ a: WorkspaceAnchor, img: ({ src, alt }) => typeof src === 'string' && /^\/(?!\/)/.test(src) ? <img src={src} alt={alt || ''} loading="lazy" referrerPolicy="no-referrer" /> : <span>[外部图片已阻止]</span> }}>{node.text}</ReactMarkdown></div>
+  if (node.type === 'markdown') return <div className={`${styles.uiMarkdown} ${toneClass(node.tone)}`}><ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]} components={{ a: WorkspaceAnchor, img: ({ src, alt }) => typeof src === 'string' && /^\/(?!\/)/.test(src) ? <img src={src} alt={alt || ''} loading="lazy" referrerPolicy="no-referrer" /> : <span>{tr('[外部图片已阻止]')}</span> }}>{node.text}</ReactMarkdown></div>
   if (node.type === 'badge') return <span className={`${styles.uiBadge} ${toneClass(node.tone)}`}>{node.label}{node.value ? <b>{node.value}</b> : null}</span>
   if (node.type === 'icon') {
     const Icon = iconMap[node.name]
@@ -168,7 +168,7 @@ function FileListLink({ url, name }: { url: string; name: string }) {
 function FileListWidget({ widget, onAction }: { widget: Extract<InlineWidgetDefinition, { component: 'file-list' }>; onAction?: (action: InlineWidgetAction) => void }) {
   useLanguage()
   const { title, description, files } = widget.props
-  return <section className={styles.widget} aria-label={title || '文件列表'}>
+  return <section className={styles.widget} aria-label={title || tr('文件列表')}>
     <Header title={title} description={description} badge={files.length + ' 个文件'} />
     <div className={styles.fileList}>{files.map((file, index) => {
       return <article key={file.name + '-' + index}>

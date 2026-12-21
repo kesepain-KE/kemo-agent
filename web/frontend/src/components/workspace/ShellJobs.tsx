@@ -1,3 +1,4 @@
+import { manualRefresh } from '../../reference/shared.js'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { RefreshCw, Terminal } from 'lucide-react'
@@ -36,7 +37,7 @@ function ConversationShellJobs({ user, sessionId, active }: { user: string; sess
     <div className={styles.toolbar}>
       <Terminal size={16} aria-hidden="true" /><strong>{t('当前对话任务')}</strong>
       <span className={styles.status}>{t('运行中')} {query.data?.active_count ?? '—'} · {t('全部')} {query.data?.total ?? '—'}</span>
-      <button className={styles.icon} aria-label={t('刷新任务')} onClick={() => { if (bound) void query.refetch() }} disabled={!bound || query.isFetching}><RefreshCw size={15} className={query.isFetching ? 'spin' : undefined} /></button>
+      <button className={styles.icon} aria-label={t('刷新任务')} onClick={() => { if (bound) void manualRefresh(() => query.refetch()) }} disabled={!bound || query.isFetching}><RefreshCw size={15} className={query.isFetching ? 'spin' : undefined} /></button>
     </div>
     <p className={styles.hint}>{t('仅显示当前对话空间的后台作业；关闭标签不会停止任务。')}</p>
     {query.isError && <div className={styles.notice} role="alert">{query.error.message}<button className={styles.button} onClick={() => void query.refetch()}>{t('重试')}</button></div>}
@@ -100,6 +101,6 @@ export function ShellJobView({ user, jobId, sessionId, source, active }: {
       ? <div key={name} className={styles.notice} role="alert">{name}: {info.error}</div>
       : info.truncated || info.text.split('\n').length > 1000
         ? <p key={name} className={styles.hint}>{name}: {t('每个输出流最多显示最近 64 KiB、1000 行')}</p> : null)}
-    <TerminalView lines={lines} active={active} pending={query.isFetching} onRefresh={() => void query.refetch()} />
+    <TerminalView lines={lines} active={active} pending={query.isFetching} onRefresh={() => void manualRefresh(() => query.refetch())} />
   </>
 }

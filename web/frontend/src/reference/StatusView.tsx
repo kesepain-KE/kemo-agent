@@ -1,3 +1,4 @@
+import { manualRefresh } from './shared.js'
 import { useVisibleSelection } from '../hooks/useVisibleSelection'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -8,6 +9,7 @@ import type { RuntimeStatusResponse } from '../types/api'
 import { RuntimeCongestion } from '../components/RuntimeCongestion'
 import { RuntimePrompt } from './RuntimePrompt'
 import { UsageArc } from '../components/UsageArc'
+import { SelectionPill } from '../components/SelectionPill'
 import { RuntimeTokens } from './RuntimeTokens'
 import { fmtNum } from './shared.js'
 import { ReferenceIcon } from '../components/KemoIcon'
@@ -110,7 +112,9 @@ export function StatusView({ user, sessionId, initialTab }: { user: string; sess
     ])
     if (sequence.current === id && read.status === 'fulfilled' && log.status === 'fulfilled' && log.value !== false) {
       setRefreshed(id)
+      return true
     }
+    return false
   }
   const failedMaintenance = view.maintenance?.tasks?.filter(task => task.last_state === 'failed' || task.status === 'failed').length
   const issues = [
@@ -143,9 +147,8 @@ export function StatusView({ user, sessionId, initialTab }: { user: string; sess
       foot: routes && tr(routes.error_transports ? '部分异常' : '无错误通道') },
   ]
   return <div className="reference-page-host"><div className="page"><div className="page-inner wide">
-    <div className="page-head"><div><h1 className="page-title">{tr('运行诊断')}</h1>
-      <div className="page-desc">{tr('查看上下文、模型与组件配置、任务调度、存储占用和运行日志。')}</div></div>
-      <button className="btn btn-outline" onClick={() => void refresh()}><ReferenceIcon name="refresh" small />{tr('刷新')}</button></div>
+    <div className="page-head"><div className="page-head-copy"><h1 className="page-title">{tr('运行诊断')}</h1></div>
+      <button className="btn btn-outline" onClick={() => void manualRefresh(refresh)}><ReferenceIcon name="refresh" small />{tr('刷新')}</button></div>
     {(showProblems || refreshed > 0) && <div className="diagnosis-summary" key={showProblems ? 'issues' : refreshed}
       data-tone={issues.length ? 'warning' : showProblems ? 'neutral' : 'success'}>
       <strong role="status">{tr(issues.length ? '部分异常' : checking ? '正在读取真实数据…' : incomplete ? '检查未完成' : '已检查的项目未见异常')}</strong>
@@ -168,7 +171,7 @@ export function StatusView({ user, sessionId, initialTab }: { user: string; sess
         {item.value || '—'}
       </div>
       <div className="stat-foot">{item.foot || tr('未读取')}</div></button>)}</div>
-    <div ref={tabs} className="tabs">{RUNTIME_TABS.map(item => <button key={item.key} aria-pressed={tab === item.key}
+    <div ref={tabs} className="tabs pill-host"><SelectionPill value={tab} />{RUNTIME_TABS.map(item => <button key={item.key} aria-pressed={tab === item.key}
       className={'tab ki-trigger' + (tab === item.key ? ' is-active' : '')} onClick={() => select(item.key)}>
       <ReferenceIcon name={item.icon} small />{tr(item.label)}</button>)}</div>
     {tab === 'maintenance' && <RuntimeCongestion user={user} sessionId={sessionId} />}

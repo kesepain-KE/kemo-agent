@@ -1,3 +1,4 @@
+import { manualRefresh } from '../reference/shared.js'
 import { revealTheme } from '../utils/revealTheme'
 import { useVisibleSelection } from '../hooks/useVisibleSelection'
 import { MemoryInjectionSettings } from './MemoryInjectionSettings'
@@ -404,18 +405,16 @@ function SettingsForm() {
     setSavedLabel('')
     setFormError('')
     setReceipts({})
-    void Promise.all([
-      userConfigQuery.refetch(),
-      globalConfigQuery.refetch(),
-    ]).then(([userResult, globalResult]) => {
+    void manualRefresh(async () => {
+      const results = await Promise.all([
+        userConfigQuery.refetch(), globalConfigQuery.refetch(), settingsQuery.refetch(), versionQuery.refetch(),
+        ...(tab === 'provider' ? [providerModelsQuery.refetch()] : []),
+      ] as const)
+      const [userResult, globalResult] = results
       if (userResult.isSuccess && globalResult.isSuccess) setUserDraft(buildUserDraft(userResult.data.config, globalResult.data.config))
       if (globalResult.isSuccess) setGlobalDraft(buildGlobalDraft(globalResult.data.config))
-    })
-    void Promise.all([
-      settingsQuery.refetch(),
-      versionQuery.refetch(),
-      ...(tab === 'provider' ? [providerModelsQuery.refetch()] : []),
-    ])
+      return results.every(result => result.isSuccess)
+    }, 'read')
   }
   const settingsRefreshing = settingsQuery.isFetching || userConfigQuery.isFetching || globalConfigQuery.isFetching || versionQuery.isFetching
 
@@ -631,8 +630,7 @@ function SettingsForm() {
           : '控制主对话和子智能体的推理深度；不可关闭，缺省使用中度'
 
   return <div className="page settings-page"><div className="page-inner wide">
-    <div className="page-head"><div className="page-head-copy"><h1 className="page-title">{tr("配置")}</h1>
-      {!infoTab && <p className="page-desc">{tr('主题、语言与字号仅改变网页界面；其他分类分别保存运行配置。')}</p>}</div>
+    <div className="page-head"><div className="page-head-copy"><h1 className="page-title">{tr("配置")}</h1></div>
       <div className="page-head-actions">
         <SettingsSearch tab={tab} onNavigate={switchTab} contentRef={contentRef} windows={windowsDesktop}
           provider={userDraft?.provider.type} compression={globalDraft?.agents.context_compression_mode} />

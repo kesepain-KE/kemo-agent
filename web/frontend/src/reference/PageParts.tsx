@@ -11,9 +11,11 @@ export function Doc({ content, readOnly }: { content: string; readOnly?: boolean
   }} />
 }
 
-export function PageHead({ title, desc, children }: { title: string; desc?: string; children: ReactNode }) {
-  return <div className="page-head"><div style={{ minWidth: 0 }}><h1 className="page-title">{title}</h1>
-    {desc && <div className="page-desc">{tr(desc)}</div>}</div><div className="page-head-actions">{children}</div></div>
+export function PageHead({ title, children }: { title: string; children: ReactNode }) {
+  return <div className="page-head">
+    <div className="page-head-copy"><h1 className="page-title">{title}</h1></div>
+    <div className="page-head-actions">{children}</div>
+  </div>
 }
 
 export function Empty({ title, desc, icon, action }: { action?: ReactNode; title: string; desc?: string; icon?: string }) {

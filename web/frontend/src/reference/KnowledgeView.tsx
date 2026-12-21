@@ -283,7 +283,7 @@ export function KnowledgeView({ user, data }: { user: string; data: KnowledgeRes
       if (!await canLeave()) return
       setEditor(undefined)
       setReloadRevision(value => value + 1)
-      void refreshPage()
+      void refreshPage('read')
     }}><Icon name="refresh" small />{tr('重新读取')}</button>
     <button className="btn btn-outline" onClick={() => void upload()}><Icon name="upload" small />{tr('导入文件')}</button>
     <button className="btn btn-primary" disabled={!roots.length} onClick={e => showMenu(e, directory || roots[0])}><Icon name="plus" small />{tr('新建')}</button></PageHead>

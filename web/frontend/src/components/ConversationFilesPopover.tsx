@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { usePopoverMotion } from '../hooks/useTransitionPresence'
 import { useQuery } from '@tanstack/react-query'
 import { Download, File, FileImage, FileMusic, FileVideo, PanelRight, Quote, X } from 'lucide-react'
 import { getHistory } from '../api/client'
@@ -244,6 +245,7 @@ function ScopedConversationFilesPopover({ user, sessionId, liveRun }: Conversati
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLElement>(null)
+  const popup = usePopoverMotion(open, 'top-right', panelRef)
   const refreshMarkerRef = useRef('')
   const draftKey = chatDraftKey(user, sessionId)
   const draftSnapshot = useChatDraftStore((state) => state.drafts[draftKey] ?? EMPTY_CHAT_DRAFT)
@@ -331,10 +333,10 @@ function ScopedConversationFilesPopover({ user, sessionId, liveRun }: Conversati
         <KemoIcon name="folder" />
         {count > 0 && <span className={styles.count} aria-hidden="true">{count}</span>}
       </button>
-      {open && createPortal(
+      {popup && createPortal(
         <aside
           id="conversation-files-panel"
-          ref={panelRef}
+          {...popup}
           className={styles.panel}
           role="region"
           aria-label={t('当前对话文件历史')}

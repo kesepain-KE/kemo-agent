@@ -15,6 +15,8 @@ export interface ProviderReasoningControl {
 
 export interface ShellOutletContext {
   firstVisit?: boolean
+  followLatest?: boolean
+  setFollowLatest?: (enabled: boolean) => void
   isMember?: boolean
   user: string
   userAvatarUrl?: string

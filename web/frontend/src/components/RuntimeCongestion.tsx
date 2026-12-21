@@ -1,5 +1,6 @@
+import { manualRefresh } from '../reference/shared.js'
 import { useQuery } from '@tanstack/react-query'
-import { Activity, RefreshCw } from 'lucide-react'
+import { KemoIcon } from './KemoIcon'
 import { getRuntimeStatus } from '../api/client'
 import { t, useLanguage } from '../i18n'
 import styles from './RuntimeCongestion.module.css'
@@ -31,19 +32,24 @@ export function RuntimeCongestion({ user, sessionId }: { user: string; sessionId
   ] : []
   return <section className="card card-pad" aria-label={t('拥塞与并发')}>
     <div className={styles.heading}>
-      <h3 className="section-title"><Activity size={16} aria-hidden="true" />{t('拥塞与并发')}</h3>
+      <h3 className="section-title"><KemoIcon name="status" />{t('拥塞与并发')}</h3>
       <button className="btn btn-ghost btn-sm" aria-label={t('刷新并发状态')}
-        disabled={query.isFetching} onClick={() => void query.refetch()}><RefreshCw size={14} aria-hidden="true" /></button>
+        disabled={query.isFetching} aria-busy={query.isFetching} onClick={() => void manualRefresh(() => query.refetch())}><KemoIcon name="refresh" size={14} /></button>
     </div>
     {cg && <div className={styles.grid}>
       {pools.map(pool => {
         const pct = pool.max > 0 ? pool.used / pool.max * 100 : 0
+        const tone = pct > 80 ? 'var(--danger)' : pct > 55 ? 'var(--warning)' : 'var(--meter-start)'
         return <div className={styles.pool} key={pool.name} role="group" aria-label={t(pool.name)}>
-          <div className={styles.title}><strong>{t(pool.name)}</strong><span>{pool.used} / {pool.max}</span></div>
+          <div className={styles.title}><strong>{t(pool.name)}</strong><span>
+            <span className={styles.bars} aria-hidden="true" style={{ color: tone }}>
+              {[0, 20, 40, 60, 80].map((level, i) => <i key={level} data-lit={pct > level}
+                style={{ height: 4 + 2 * i, transitionDelay: 35 * i + 'ms' }} />)}
+            </span>{pool.used} / {pool.max}</span></div>
           <div className="progress-track" role="progressbar" aria-label={t(pool.name)}
             aria-valuemin={0} aria-valuemax={pool.max} aria-valuenow={pool.used}>
             <div className="progress-fill" style={{ width: `${Math.min(100, Math.max(0, pct))}%`,
-              background: pct > 80 ? 'var(--danger)' : pct > 55 ? 'var(--warning)' : 'var(--accent)' }} />
+              background: tone }} />
           </div>
           <div className={styles.foot}><span>{t('占用')} {pct.toFixed(0)}%</span>
             {pool.available != null && <span>{t('可用')} {pool.available}</span>}

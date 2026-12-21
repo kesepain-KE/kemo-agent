@@ -1,3 +1,5 @@
+import { SelectionPill } from '../components/SelectionPill'
+import { CountUp } from '../components/MetricMotion'
 import { fmtRelative } from './shared.js'
 import { t as tr } from '../i18n'
 import type { TasksResponse } from '../types/api'
@@ -24,17 +26,16 @@ export function TaskHeader({ tasks, tab, select, create, refresh }: {
     { label: '下次', value: nextRun ? fmtRelative(nextRun) : '—', icon: 'tasks', foot: '定时任务' },
   ]
   return <>
-    <div className="page-head"><div><h1 className="page-title">{tr('任务中枢')}</h1>
-      <div className="page-desc">{tr('任务计划、定时调度与执行记录是三个独立视图。计划由对话生成后等待确认，执行中约 1.2 秒轮询一次状态。')}</div></div>
+    <div className="page-head"><div className="page-head-copy"><h1 className="page-title">{tr('任务中枢')}</h1></div>
       <div className="page-head-actions">
         <button className="btn btn-outline" onClick={refresh}><ReferenceIcon name="refresh" small />{tr('刷新')}</button>
         <button className="btn btn-primary" onClick={create}><ReferenceIcon name="plus" small />{tr('创建定时任务')}</button>
       </div></div>
     <div className="stat-row">{stats.map(item => <div className="stat" key={item.icon}>
       <div className="stat-label"><ReferenceIcon name={item.icon} small />{tr(item.label)}</div>
-      <div className="stat-value" style={{ color: item.color, fontSize: typeof item.value === "string" ? "var(--t-lg)" : undefined }}>{item.value}</div><div className="stat-foot">{tr(item.foot)}</div>
+      <div className="stat-value" style={{ color: item.color, fontSize: typeof item.value === "string" ? "var(--t-lg)" : undefined }}>{typeof item.value === 'number' ? <CountUp value={item.value} /> : item.value}</div><div className="stat-foot">{tr(item.foot)}</div>
     </div>)}</div>
-    <div className="tabs">{tabs.map(item => <button key={item.key} aria-pressed={tab === item.key}
+    <div className="tabs pill-host"><SelectionPill value={tab} />{tabs.map(item => <button key={item.key} aria-pressed={tab === item.key}
       className={tab === item.key ? 'tab is-active' : 'tab'} onClick={() => select(item.key)}>
       {tr(item.label)}<span className="tab-count">{item.count}</span></button>)}</div>
   </>

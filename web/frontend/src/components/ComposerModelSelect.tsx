@@ -1,6 +1,8 @@
+import { manualRefresh } from '../reference/shared.js'
 import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { usePopoverMotion } from '../hooks/useTransitionPresence'
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Search } from 'lucide-react'
 import { ApiError, getChatProviderModels, getKemoProviderModels } from '../api/client'
@@ -29,6 +31,7 @@ export function ComposerModelSelect({ user, provider, disabled = false }: Compos
   const [position, setPosition] = useState({
     left: 12, bottom: 12 as number | undefined, top: undefined as number | undefined, width: 320, maxHeight: 420,
   })
+  const popup = usePopoverMotion(open, position.bottom != null ? 'bottom-left' : 'top-left', popoverRef)
   const protocol = provider?.type
   const available = Boolean(user && provider?.configured && (protocol === 'chat' || protocol === 'kemo'))
   const configSaving = useIsMutating(providerSaveFilter(user)) > 0
@@ -137,7 +140,7 @@ export function ComposerModelSelect({ user, provider, disabled = false }: Compos
   }
   const refreshModels = async () => {
     forceRefreshRef.current = true
-    try { await modelsQuery.refetch() } finally { forceRefreshRef.current = false }
+    try { return await modelsQuery.refetch() } finally { forceRefreshRef.current = false }
   }
 
   return <>
@@ -154,14 +157,14 @@ export function ComposerModelSelect({ user, provider, disabled = false }: Compos
     </button>
     {pendingModel && <span className={styles.status} role="status">{tr('正在切换到 {model}', { model: pendingModel })}</span>}
     {save.isError && <span className={styles.error} role="alert">{tr('模型切换失败，已保留原模型，请重试。')}</span>}
-    {open && createPortal(
-      <div ref={popoverRef} id={listId} className={styles.popover} style={position}
+    {popup && createPortal(
+      <div {...popup} id={listId} className={styles.popover} style={position}
         role="dialog" aria-label={tr("切换对话模型")}>
         <header className={styles.header}>
           <div><strong>{tr("切换模型")}</strong><small>{protocol === 'kemo' ? tr('KEMO · 内置模型目录') : tr('Chat · 模型 API 列表')}</small></div>
           <button type="button" className={styles.refresh} aria-label={tr("刷新模型列表")} title={tr("刷新模型列表")}
             aria-busy={modelsQuery.isFetching || undefined} disabled={modelsQuery.isFetching || configSaving}
-            onClick={() => { void refreshModels() }}>
+            onClick={() => { void manualRefresh(refreshModels) }}>
             <KemoIcon name="refresh" />
           </button>
         </header>

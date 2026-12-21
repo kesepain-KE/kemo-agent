@@ -1,3 +1,4 @@
+import { innerScrollConsumesWheel, useBottomFollow } from './useBottomFollow'
 import { Fragment, Suspense, lazy, type MouseEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useIsMutating, useQuery, useQueryClient } from '@tanstack/react-query'
 import { copyFeedbackDuration } from '../utils/copyFeedback'
@@ -118,6 +119,7 @@ import {
 export { buildScheduledTaskItems, buildSenseDataItems, formatSenseUpdateInterval, mediaArtifactUrl } from './chatPresentation'
 import { createPlanWorkflow, createSendHandler } from './chatWorkflows'
 import { providerSaveFilter } from '../providerConfigSave'
+import { useOutputMotion } from '../hooks/useOutputMotion'
 import { ChatPageView } from './ChatPageView'
 
 const MarkdownMessage = lazy(async () => ({
@@ -142,7 +144,7 @@ function captureHistoryScroll(element: HTMLDivElement) {
 
 export function ChatPage() {
   useLanguage()
-  const { firstVisit, isMember, reasoningControl, sessionReady, sessionReadable, persistedRunStatus, runStatusChecking } = useOutletContext<ShellOutletContext>()
+  const { firstVisit, isMember, followLatest = true, setFollowLatest, reasoningControl, sessionReady, sessionReadable, persistedRunStatus, runStatusChecking } = useOutletContext<ShellOutletContext>()
   const { user, userAvatarUrl, sessionId, clientId, chatRunning: chatRunningForSession, chatStopping: stopping, setChatRunning: setRunning, setChatStopping: setStopping, chatRunId: activeRunId, chatRunSessionId, chatRunToken, setChatRunId: setActiveRunId, setChatAbortController, abortChatRun, chatRuns, beginChatRun, updateChatRunItems, queueNextTurnMessage, setNextTurnMessageStatus, removeNextTurnMessage, finishChatRun, clearChatRun, restoreChatRun, setSessionId, detachSession, notifySessionDeleted, sessions, refreshSessions, createNewSession, overview, refreshOverview } = useOutletContext<ShellOutletContext>()
   // AppShell resolves controls for the displayed conversation.  Keep the
   // session check as a defensive guard for an in-flight route transition.
@@ -194,15 +196,19 @@ export function ChatPage() {
   const [collapsedPlans, setCollapsedPlans] = useState<Set<string>>(() => new Set())
   const [planOverrides, setPlanOverrides] = useState<Record<string, PlanSummary>>({})
   const [planMutationNotices, setPlanMutationNotices] = useState<Record<string, string>>({})
-  const [showFollowOutput, setShowFollowOutput] = useState(false)
   const [runRetryNotice, setRunRetryNotice] = useState<RunRetryNotice | null>(null)
   const [runErrorNotice, setRunErrorNotice] = useState<RunErrorNotice | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const taskPlanDockRef = useRef<HTMLDivElement | null>(null)
-  const followOutputRef = useRef(true)
+  const followOutputRef = useRef(followLatest)
+  const stopFollowing = useCallback(() => {
+    if (!followOutputRef.current) return
+    followOutputRef.current = false
+    setFollowLatest?.(false)
+  }, [setFollowLatest])
   const lastScrollTopRef = useRef(0)
-  const readingPositionsRef = useRef(new Map<string, { top: number; follow: boolean }>())
-  const restorePositionRef = useRef<{ top: number; follow: boolean } | undefined>(undefined)
+  const readingPositionsRef = useRef(new Map<string, { top: number }>())
+  const restorePositionRef = useRef<{ top: number } | undefined>(undefined)
   const historyLoadRef = useRef<{
     pageCount: number; snapshot: ReturnType<typeof captureHistoryScroll>
     pages?: HistoryResponse[]; direction: HistoryDirection
@@ -372,6 +378,7 @@ export function ChatPage() {
     && (!liveRun.recovered || historyQuery.dataUpdatedAt >= (liveRun.historyUpdatedAfter || 0))
     && persistedUserMessages > liveRun.historyUserMessages
   const visibleLiveItems = handoffReady || hasNewer ? EMPTY_CHAT_ITEMS : liveItems
+  useOutputMotion(scrollRef, liveItems, seenOnEntry, stopping || hasNewer || handoffReady)
   const liveIntegrationNumbers = useMemo(() => new Set(liveRun?.recovered ? [] : visibleLiveItems.flatMap((item) => (
     (item.kind === 'execution_marker' || item.kind === 'message' && item.role === 'user')
       && item.integrationNumber !== undefined
@@ -386,19 +393,31 @@ export function ChatPage() {
     () => mergeHistoryAndLiveItems(historyItems, visibleLiveItems),
     [historyItems, visibleLiveItems],
   )
+  const { cancel: cancelResume, gesture, check: checkBottom } = useBottomFollow(
+    historyScope, !hasNewer && !navigationTarget && items.length > 0, followLatest, setFollowLatest,
+  )
+  const pauseFollowing = useCallback(() => {
+    cancelResume()
+    stopFollowing()
+  }, [cancelResume, stopFollowing])
+  const handleScrollIntent = (delta?: number) => {
+    stopFollowing()
+    if ((delta ?? 0) < 0) cancelResume()
+    else if (!historyLoadRef.current && !navigationTargetRef.current) gesture()
+  }
+
   useLayoutEffect(() => {
     const conversationKey = `${user}\u0000${sessionId}`
     if (conversationKeyRef.current === conversationKey) return
     const positions = readingPositionsRef.current
     positions.delete(conversationKeyRef.current)
-    positions.set(conversationKeyRef.current, { top: lastScrollTopRef.current, follow: followOutputRef.current })
+    positions.set(conversationKeyRef.current, { top: lastScrollTopRef.current })
     if (positions.size > 6) positions.delete(positions.keys().next().value!)
     restorePositionRef.current = positions.get(conversationKey)
     conversationKeyRef.current = conversationKey
     if (!running) lastAttemptSessionRef.current = sessionId
-    followOutputRef.current = restorePositionRef.current?.follow ?? true
+    followOutputRef.current = followLatest
     lastScrollTopRef.current = restorePositionRef.current?.top ?? 0
-    setShowFollowOutput(!followOutputRef.current)
     undoneRoundBaselineRef.current = null
     setEditedSources(new Set())
     setCopiedItem('')
@@ -438,7 +457,7 @@ export function ChatPage() {
     const position = restorePositionRef.current
     const element = scrollRef.current
     if (!position || !element || !historyQuery.data) return
-    element.scrollTop = position.follow ? element.scrollHeight : position.top
+    element.scrollTop = followOutputRef.current ? element.scrollHeight : position.top
     lastScrollTopRef.current = element.scrollTop
     restorePositionRef.current = undefined
   }, [sessionId, historyQuery.data])
@@ -497,9 +516,9 @@ export function ChatPage() {
     draft, packageReferences, user, running, stopping, uploading, sessionId, draftKey, clientId,
     persistedUserMessages, editingSource, lastAttemptSessionRef, currentUserRef,
     currentLiveSessionRef, undoneRoundBaselineRef,
-    followOutputRef, locallyCommittedSessionRef, queryClient, beginChatRun, restoreChatRun,
+    locallyCommittedSessionRef, queryClient, beginChatRun, restoreChatRun,
     setRunRetryNoticeFor, setRunErrorNoticeFor, setConversationBusy, setDraft, setPendingUploads,
-    setRunning, setActiveRunId, setShowFollowOutput,
+    setRunning, setActiveRunId,
     setEditedSources, updateChatRunItems, setChatAbortController,
     playCompletionSoundOnce, playFailureSoundOnce,
     refreshSessions, isCurrentConversation, moveDraft, setSessionId,
@@ -990,10 +1009,10 @@ export function ChatPage() {
   const recentTasks = useMemo(() => buildScheduledTaskItems(tasksQuery.data?.cron_tasks || []), [tasksQuery.data])
   const { commandPlanStatus, planActions: writablePlanActions } = createPlanWorkflow({
     user, running, sessionId, clientId, persistedUserMessages, planMutationNotices,
-    lastAttemptSessionRef, currentUserRef, currentLiveSessionRef, followOutputRef,
+    lastAttemptSessionRef, currentUserRef, currentLiveSessionRef,
     locallyCommittedSessionRef, queryClient, setLiveItems, setPlanOverrides,
     setPlanMutationNotices, beginChatRun, restoreChatRun, setRunRetryNoticeFor, setRunErrorNoticeFor,
-    updateChatRunItems, setRunning, setActiveRunId, setShowFollowOutput,
+    updateChatRunItems, setRunning, setActiveRunId,
     setChatAbortController, playCompletionSoundOnce, playFailureSoundOnce,
     refreshSessions, isCurrentConversation, setSessionId, refreshOverview,
     finishChatRun, setStopping, setCollapsedPlans, navigate,
@@ -1080,8 +1099,7 @@ export function ChatPage() {
     const load = { pageCount: historyPageCount, snapshot: captureHistoryScroll(element), pages: historyPages, direction }
     historyLoadRef.current = load
     const navigation = navigationTargetRef.current
-    followOutputRef.current = false
-    setShowFollowOutput(true)
+    pauseFollowing()
     let failure: string
     try {
       if (windowed) {
@@ -1099,14 +1117,21 @@ export function ChatPage() {
     historyLoadRef.current = null
     if (navigation && navigationTargetRef.current === navigation) finishMessageNavigation(failure)
     else if (!navigation) setConversationFeedback({ tone: 'error', text: failure })
-  }, [fetchNextPage, finishMessageNavigation, hasNextPage, hasNewer, historyPageCount, historyPages, isFetching, readRange, windowed])
+  }, [pauseFollowing, fetchNextPage, finishMessageNavigation, hasNextPage, hasNewer, historyPageCount, historyPages, isFetching, readRange, windowed])
 
   const handleHistoryWheel = (event: React.WheelEvent<HTMLDivElement>) => {
-    if (event.ctrlKey || event.defaultPrevented || navigationTargetRef.current || historyLoadRef.current) return
+    if (!event.currentTarget.contains(event.target as Node) || event.ctrlKey || event.defaultPrevented || navigationTargetRef.current || historyLoadRef.current) return
     const el = event.currentTarget
     // At the boundary (including a short first page) the browser emits no scroll event.
-    if (event.deltaY < 0 && el.scrollTop <= 1) void loadHistory('older')
-    else if (event.deltaY > 0 && isNearScrollBottom(el, 1)) void loadHistory('newer')
+    const older = event.deltaY < 0 && el.scrollTop <= 1
+    const newer = event.deltaY > 0 && isNearScrollBottom(el, 1)
+    if (!older && !newer) return
+    if (innerScrollConsumesWheel(event.target, el, event.deltaY)) return cancelResume()
+    if (older) void loadHistory('older')
+    else {
+      if (hasNewer) void loadHistory('newer')
+      else checkBottom(el)
+    }
   }
 
   const handleChatScroll = () => {
@@ -1121,6 +1146,8 @@ export function ChatPage() {
       historyLoadRef.current.snapshot = captureHistoryScroll(element)
       return
     }
+    if (movingUp) cancelResume()
+    else if (!followOutputRef.current) checkBottom(element)
     if (movingDown && hasNewer && isNearScrollBottom(element, Math.max(480, element.clientHeight))) {
       void loadHistory('newer')
       return
@@ -1136,20 +1163,16 @@ export function ChatPage() {
         return
       }
     }
-    const following = !hasNewer && isNearScrollBottom(element)
-    followOutputRef.current = following
-    setShowFollowOutput(!following)
+    if (movingUp && !isNearScrollBottom(element)) pauseFollowing()
   }
   const handleChatContentClick = (event: MouseEvent<HTMLDivElement>) => {
     const target = event.target as Element
     if (!target.closest('.assistant-process-toggle, .tool-call-head, .trace-head')) return
-    followOutputRef.current = false
-    setShowFollowOutput(true)
+    pauseFollowing()
   }
   const jumpToUserMessage = ({ id }: UserMessageMarker) => {
     if (navigationTargetRef.current?.id === id) return
-    followOutputRef.current = false
-    setShowFollowOutput(true)
+    pauseFollowing()
     setConversationFeedback(null)
     if (windowed) historyLoadRef.current = null
     const target = { id }
@@ -1186,12 +1209,13 @@ export function ChatPage() {
     if (historyLoadRef.current) historyLoadRef.current.snapshot = captureHistoryScroll(element)
     finishMessageNavigation()
   }, [finishMessageNavigation, hasNextPage, isFetching, items, loadHistory, navigationTarget, userIndex, windowed, hasNewer, historyData, resetRange])
-  const resumeFollowingOutput = () => {
+  const resumeFollowingOutput = () => setFollowLatest?.(true)
+  useLayoutEffect(() => {
+    if (followLatest === followOutputRef.current) return
+    followOutputRef.current = followLatest
     const element = scrollRef.current
-    if (!element) return
+    if (!element || !followLatest) return
     finishMessageNavigation()
-    followOutputRef.current = true
-    setShowFollowOutput(false)
     if (windowed) {
       historyLoadRef.current = null
       if (hasNewer) {
@@ -1204,7 +1228,7 @@ export function ChatPage() {
       behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
     })
     else element.scrollTop = element.scrollHeight
-  }
+  }, [followLatest, finishMessageNavigation, windowed, hasNewer, resetRange])
   const referenceKnowledge = (document: KnowledgeDocumentSummary) => {
     const referenceId = `${document.scope}:${document.relative_path}`
     const root = knowledgeQuery.data!.roots.find((entry) => entry.scope === document.scope)!
@@ -1296,12 +1320,10 @@ export function ChatPage() {
     firstVisit, isMember, showWelcome, scrollRef, handleChatScroll, handleHistoryWheel, handleChatContentClick, sessionId, historyQuery, sessionWritable, persistedRunStatus, effectiveRunId,
     user, overview, reasoningControl, activePlan, dockedPlan, activeTaskOpen, setActiveTaskOpen, navigate, setDraft,
     recentTasks,
-    tokenTotal: runtimeTokensQuery.data?.tokens.total_tokens,
-    tokenCacheRate: runtimeTokensQuery.data?.tokens.cache_rate,
-    outputTokens: runtimeTokensQuery.data?.tokens.received_tokens,
+    welcomeTokens: runtimeTokensQuery.data?.tokens,
     liveItems: visibleLiveItems, items, historyData, conversationBlocks, userAvatarUrl, revealItems, followReveal,
     editedSources, running, lastUserMessage, editAndResend, conversationBusy, conversationFeedback, setConversationFeedback, copyMessage, copiedItem,
-    resolvePlan, revealPlan, showFollowOutput, resumeFollowingOutput, userMessageMarkers, totalRounds,
+    resolvePlan, revealPlan, showFollowOutput: !followLatest, handleScrollIntent, resumeFollowingOutput, userMessageMarkers, totalRounds,
     navigatingMessage: Boolean(navigationTarget), jumpToUserMessage, runRetryNotice, setRunErrorNotice, runErrorNotice,
     connectionNotice: liveRun?.connectionNotice,
     taskPlanDockRef, collapsedPlans, todoBoard, todoError,

@@ -1,12 +1,13 @@
 import { Navigate, createBrowserRouter, useLocation } from 'react-router-dom'
 import { AppShell } from './components/AppShell'
+import { LoadingRows } from './components/LoadingRows'
 import { AuthGate } from './components/AuthGate'
 import { RouteErrorPage } from './components/RouteErrorPage'
 import { t, useLanguage } from './i18n'
 
 function RouteLoading() {
   useLanguage()
-  return <div className="route-loading">{t('正在加载模块…')}</div>
+  return <LoadingRows label={t('正在加载模块…')} />
 }
 
 const routeFallback = <RouteLoading />

@@ -1,9 +1,12 @@
 import { t as tr, useLanguage } from '../i18n'
+import { usePopoverMotion } from '../hooks/useTransitionPresence'
+import { ExitFrame } from './ExitFrame'
 import type { ChangeEvent, ClipboardEvent, KeyboardEvent, ReactNode } from 'react'
 import { useId, useRef, useState } from 'react'
 import { useSpeechRecognition } from '../hooks/useSpeechRecognition'
 import { useComposerAutosize } from '../hooks/useComposerAutosize'
 import { KemoIcon } from './KemoIcon'
+import { GuidanceActions } from './GuidanceActions'
 import type { GuidanceMode } from '../types/api'
 import { composerSlashCommands, type ConversationCommandAction } from './appShellConfig'
 
@@ -20,6 +23,7 @@ export interface AgentComposerProps {
   modelBar?: ReactNode
   pendingFileCount?: number
   uploading?: boolean
+  hasError?: boolean
   onChange: (value: string) => void
   onUploadFiles?: (files: File[]) => void
   onOpenKnowledge: () => void
@@ -43,6 +47,7 @@ export function AgentComposer({
   modelBar,
   pendingFileCount = 0,
   uploading = false,
+  hasError = false,
   onChange,
   onUploadFiles,
   onOpenKnowledge,
@@ -71,6 +76,7 @@ export function AgentComposer({
   useComposerAutosize(textareaRef, value)
   const slashMatch = value.match(/^\s*\/([^\s/]*)$/)
   const slashMenuOpen = Boolean(slashMatch) && !slashMenuDismissed
+  const slashPopup = usePopoverMotion(slashMenuOpen, 'bottom-center')
   const slashQuery = (slashMatch?.[1] || '').toLocaleLowerCase()
   const filteredSlashCommands = slashMenuOpen
     ? composerSlashCommands.filter((command) =>
@@ -78,6 +84,11 @@ export function AgentComposer({
     : []
   const selectedSlashIndex = Math.min(activeSlashIndex, Math.max(0, filteredSlashCommands.length - 1))
   const slashCommandsDisabled = disabled || running || stopping || commandBusy
+  const action = stopping ? 'stopping' : running ? 'stop' : uploading ? 'upload'
+    : hasError && !canSubmit ? 'error' : canSubmit ? 'send' : 'idle'
+  const label = stopping ? tr('正在停止') : running ? tr('停止生成') : tr('发送')
+  const glyph = action === 'stopping' ? 'spinner' : action === 'stop' ? 'stop'
+    : action === 'upload' ? 'upload' : action === 'error' ? 'alertCircle' : 'send'
 
   const runSlashCommand = (action: ConversationCommandAction) => {
     if (slashCommandsDisabled) return
@@ -181,33 +192,35 @@ export function AgentComposer({
           onPaste={handlePaste}
         />
       </div>
-      {slashMenuOpen && (
-        <div id={slashMenuId} className="composer-slash-menu" role="listbox" aria-label={tr('对话操作')}>
-          <div className="composer-slash-menu-head">{tr('对话操作')}</div>
-          {filteredSlashCommands.map((command, index) => {
-            return (
-              <button
-                id={`${slashMenuId}-option-${index}`}
-                key={command.action}
-                type="button"
-                className={`composer-slash-option ${index === selectedSlashIndex ? 'is-active' : ''}`}
-                role="option"
-                aria-selected={index === selectedSlashIndex}
-                disabled={slashCommandsDisabled}
-                onMouseDown={(event) => event.preventDefault()}
-                onMouseEnter={() => setActiveSlashIndex(index)}
-                onClick={() => runSlashCommand(command.action)}
-              >
-                <span className="composer-slash-option-icon"><KemoIcon name={command.icon} size={17} /></span>
-                <span className="composer-slash-option-copy">
-                  <strong>{tr(command.label)}</strong>
-                  <small>{tr(command.description)}</small>
-                </span>
-                <code>{command.command}</code>
-              </button>
-            )
-          })}
-          {!filteredSlashCommands.length && <div className="composer-slash-empty">{tr('没有匹配的对话操作')}</div>}
+      {slashPopup && (
+        <div {...slashPopup} id={slashMenuId} className="composer-slash-menu" role="listbox" aria-label={tr('对话操作')}>
+          <ExitFrame exiting={!slashMenuOpen}>
+            <div className="composer-slash-menu-head">{tr('对话操作')}</div>
+            {filteredSlashCommands.map((command, index) => {
+              return (
+                <button
+                  id={`${slashMenuId}-option-${index}`}
+                  key={command.action}
+                  type="button"
+                  className={`composer-slash-option ${index === selectedSlashIndex ? 'is-active' : ''}`}
+                  role="option"
+                  aria-selected={index === selectedSlashIndex}
+                  disabled={slashCommandsDisabled}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onMouseEnter={() => setActiveSlashIndex(index)}
+                  onClick={() => runSlashCommand(command.action)}
+                >
+                  <span className="composer-slash-option-icon"><KemoIcon name={command.icon} size={17} /></span>
+                  <span className="composer-slash-option-copy">
+                    <strong>{tr(command.label)}</strong>
+                    <small>{tr(command.description)}</small>
+                  </span>
+                  <code>{command.command}</code>
+                </button>
+              )
+            })}
+            {!filteredSlashCommands.length && <div className="composer-slash-empty">{tr('没有匹配的对话操作')}</div>}
+          </ExitFrame>
         </div>
       )}
 
@@ -236,19 +249,15 @@ export function AgentComposer({
         <div className="reference-composer-actions">
           {contextUsage}
 
-          {running ? (
-            onStop ? <button type="button" className="send-btn is-stop" onClick={onStop}
-              aria-label={stopping ? tr("正在停止") : tr("停止生成")}
-              title={stopping ? tr("正在停止") : tr("停止生成")} disabled={stopping}>
-              <KemoIcon name="stop" size={20} />
-              <span className="sr-only">{stopping ? tr('正在停止…') : tr('停止')}</span>
-            </button> : null
-          ) : (
-            <button type="button" className="send-btn" disabled={!canSubmit} onClick={handleSubmit}>
-              <KemoIcon name="send" size={20} />
-              <span className="sr-only">{tr('发送')}</span>
-            </button>
-          )}
+          {running && !stopping && canSubmit && onGuide && !slashMenuOpen &&
+            <GuidanceActions onGuide={onGuide} onQueue={onSubmit} />}
+          {(!running || onStop) && <button type="button" className={running ? 'send-btn is-stop' : 'send-btn'}
+            data-action={action} aria-label={label} aria-busy={stopping || (!running && uploading)}
+            title={action === 'error' ? tr('异常') : action === 'upload' ? tr('上传中…') : label}
+            disabled={running ? stopping : !canSubmit} onClick={running ? onStop : handleSubmit}>
+            <span key={action} className="action-glyph"><KemoIcon name={glyph} size={20} /></span>
+            <span className="sr-only">{stopping ? tr('正在停止…') : running ? tr('停止') : tr('发送')}</span>
+          </button>}
         </div>
       </div>
     </section>

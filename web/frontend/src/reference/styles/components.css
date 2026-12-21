@@ -150,10 +150,18 @@
   /* 深色主题的开启态轨道是近白色，纯白滑块会"消失"；
      用一圈反向描边让滑块在任何轨道上都可见。 */
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--text-primary) 16%, transparent), var(--shadow-xs);
-  transition: transform var(--dur) var(--ease-out);
+  transition: transform 250ms var(--ease-pop), scale 160ms var(--ease-out);
 }
 .switch.is-on { background: var(--accent); }
 .switch.is-on::after { transform: translateX(15px); }
+.switch:not(.is-on)::after { background: var(--bg-raised); }
+@media (prefers-reduced-motion: no-preference) {
+  :is(button.switch:enabled:active, button:active > .switch)::after {
+    scale: 1.2 .92;
+    transform-origin: left center;
+  }
+  :is(button.switch.is-on:active, button:active > .switch.is-on)::after { transform-origin: right center; }
+}
 .switch:disabled { opacity: 0.45; cursor: not-allowed; }
 
 /* 复选框 */
@@ -210,6 +218,17 @@
   background: var(--bg-surface);
   color: var(--text-primary);
   box-shadow: var(--shadow-xs);
+}
+@keyframes selection-pop { from { transform: scale(.94); } 70% { transform: scale(1.025); } }
+@media (prefers-reduced-motion: no-preference) {
+  :is(.segment, button.chip, .tab).is-active { animation: selection-pop 225ms var(--ease-out); }
+  .checkbox.is-on svg, .radio.is-on::after { animation: ki-pop-kf 230ms var(--ease-pop); }
+  :is(.config-range, .background-controls) input[type="range"] {
+    transition: filter 160ms var(--ease), scale 160ms var(--ease);
+  }
+  :is(.config-range, .background-controls) input[type="range"]:active {
+    scale: 1 1.1; filter: saturate(1.25);
+  }
 }
 
 /* 滑块 */
@@ -598,7 +617,7 @@ button.chip:hover { background: var(--bg-hover); color: var(--text-primary); bor
 .toast {
   pointer-events: auto;
   display: flex; align-items: flex-start; gap: var(--s-3);
-  min-width: 260px; max-width: 400px;
+  min-width: min(260px, 88vw); max-width: min(400px, 88vw); overflow-wrap: anywhere;
   padding: 11px 13px;
   background: var(--bg-raised);
   border: 1px solid var(--border);
@@ -607,6 +626,8 @@ button.chip:hover { background: var(--bg-hover); color: var(--text-primary); bor
   animation: kemo-rise-lg var(--dur-slow) var(--ease-out) both;
   font-size: var(--t-sm);
 }
+.toast[data-slot] { min-width: 0; pointer-events: none; align-items: center; }
+.toast[data-slot="refresh-egg"] { color: var(--accent-text); border-color: var(--accent-soft-strong); }
 .toast.is-leaving { animation: kemo-fade-in var(--dur) var(--ease) reverse both; }
 
 /* ============================ 空态 / 加载 ============================ */
@@ -640,6 +661,15 @@ button.chip:hover { background: var(--bg-hover); color: var(--text-primary); bor
   flex: none;
 }
 .spinner-sm { width: 11px; height: 11px; border-width: 1.5px; }
+@supports (mask: radial-gradient(black, transparent)) {
+  .reference-loading .spinner {
+    border: 0;
+    background: conic-gradient(transparent, currentColor);
+    mask: radial-gradient(closest-side, transparent 48%, black 53%) intersect,
+      repeating-conic-gradient(black 0deg 19deg, transparent 20deg 36deg);
+    animation-timing-function: steps(10);
+  }
+}
 
 .typing-dots { display: inline-flex; gap: 3px; align-items: center; }
 .typing-dots i {

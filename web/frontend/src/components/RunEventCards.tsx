@@ -3,6 +3,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { copyFeedbackDuration } from '../utils/copyFeedback'
 import { AlertCircle, ArrowDownRight, CheckCircle2, Clock, Square, Wrench } from 'lucide-react'
 import { KemoIcon } from './KemoIcon'
+import { CopyLabel } from './CopyLabel'
 import { chooseGuidanceHandoff } from '../api/streamClient'
 import { ApiError } from '../api/transport'
 import type { ChatItem, GuidanceHandoffAction } from '../types/api'
@@ -178,9 +179,12 @@ export const ReasoningTrace = memo(function ReasoningTrace({ item, reveal = fals
     setDisclosure({ streaming, open: !open })
   }
   return (
-    <article className={`trace ${streaming ? 'streaming' : 'complete'} ${open ? 'open' : ''}`}>
+    <article data-output-id={item.id} className={`trace ${streaming ? 'streaming' : 'complete'} ${open ? 'open' : ''}`}>
       <button className="trace-head" onClick={toggle} aria-expanded={open}>
-        <span>{streaming ? tr('正在思考') : tr('思考过程')}</span><KemoIcon name="chevronDown" size={15} />
+        <span className="trace-phase">
+          <KemoIcon name="skills" size={15} />{streaming ? tr('正在思考') : tr('思考过程')}
+          {streaming && <span className="typing-dots" aria-hidden="true"><i /><i /><i /></span>}
+        </span><KemoIcon name="chevronDown" size={15} />
       </button>
       <div className="trace-collapse" inert={!open} aria-hidden={!open}><div>
       <div
@@ -195,7 +199,7 @@ export const ReasoningTrace = memo(function ReasoningTrace({ item, reveal = fals
           {item.content ? <StreamText text={item.content} from={from} /> : tr('等待内容…')}
         </pre>
         <div className="trace-body-actions">
-          <button className={`event-copy-btn ${copied ? 'copy-feedback' : ''}`} onClick={() => void copy()} disabled={!item.content} aria-label={tr('复制思考过程')}><KemoIcon name={copied ? 'check' : 'copy'} size={13} />{copied ? tr('已复制') : tr('复制')}</button>
+          <button className={`event-copy-btn ${copied ? 'copy-feedback' : ''}`} onClick={() => void copy()} disabled={!item.content} aria-label={tr('复制思考过程')}><CopyLabel copied={copied} /></button>
         </div>
       </div>
       </div></div>
@@ -241,7 +245,7 @@ export const ToolCallCard = memo(function ToolCallCard({ item, user = '', sessio
     ? `${(liveElapsedMs / 1000).toFixed(1)} s`
     : elapsedLabel(item.elapsedMs ?? liveElapsedMs)
   return (
-    <article className={`tool-call ${open ? 'open' : ''}`}>
+    <article data-output-id={item.id} className={`tool-call ${open ? 'open' : ''}`}>
       <button className="tool-call-head" onClick={() => { setMounted(true); setOpen((value) => !value) }} aria-expanded={open}>
         <span className="tool-call-icon"><Wrench size={15} /></span>
         <span className="tool-call-copy"><strong>{item.name || tr('未知工具')}</strong></span>

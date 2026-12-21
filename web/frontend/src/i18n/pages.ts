@@ -24,7 +24,6 @@ export const pageMessages = `
 外部组件与路由|External components & routing|Componentes y rutas|Composants et routage|Externe Komponenten und Routing|Componentes e rotas|Внешние компоненты и маршруты|外部コンポーネントとルーティング|외부 구성 요소 및 라우팅
 调度与维护|Scheduling & maintenance|Programación y mantenimiento|Planification et maintenance|Zeitplanung und Wartung|Agendamento e manutenção|Расписание и обслуживание|スケジュールとメンテナンス|일정 및 유지보수
 存储与性能|Storage & performance|Almacenamiento y rendimiento|Stockage et performances|Speicher und Leistung|Armazenamento e desempenho|Хранилище и производительность|ストレージと性能|저장소 및 성능
-查看上下文、模型与组件配置、任务调度、存储占用和运行日志。|Review context, model and component settings, schedules, storage usage and runtime logs.|Consulta el contexto, la configuración de modelos y componentes, la programación, el almacenamiento y los registros.|Consultez le contexte, les paramètres des modèles et composants, la planification, le stockage et les journaux.|Kontext, Modell- und Komponenteneinstellungen, Zeitpläne, Speicherbelegung und Protokolle prüfen.|Consulte o contexto, os modelos e componentes, os agendamentos, o armazenamento e os registos.|Контекст, настройки моделей и компонентов, расписание, хранилище и журналы.|コンテキスト、モデルとコンポーネントの設定、スケジュール、ストレージ使用量、実行ログを確認します。|컨텍스트, 모델과 구성 요소 설정, 작업 일정, 저장소 사용량 및 실행 로그를 확인합니다.
 数据库占用|Database sizes|Tamaño de las bases de datos|Taille des bases de données|Datenbankgrößen|Tamanho das bases de dados|Размер баз данных|データベース使用量|데이터베이스 사용량
 主文件与 WAL 合计|Main files and WAL|Archivos principales y WAL|Fichiers principaux et WAL|Hauptdateien und WAL|Ficheiros principais e WAL|Основные файлы и WAL|本体と WAL の合計|기본 파일 및 WAL 합계
 所在磁盘可用空间|Free disk space|Espacio libre en disco|Espace disque libre|Freier Speicherplatz|Espaço livre no disco|Свободно на диске|ディスク空き容量|디스크 여유 공간
@@ -64,16 +63,13 @@ API 配置|API settings|Configuración de API|Paramètres API|API-Einstellungen|
 拓展数据|Extension data|Datos de extensiones|Données des extensions|Erweiterungsdaten|Dados de extensões|Данные расширений|拡張データ|확장 데이터
 感知数据|Sensor data|Datos de sensores|Données des capteurs|Sensordaten|Dados dos sensores|Данные датчиков|センサーデータ|센서 데이터
 周记忆|Weekly memory|Memoria semanal|Mémoire hebdomadaire|Wochenspeicher|Memória semanal|Недельная память|週間メモリ|주간 메모리
-今日按小时 Token 总量趋势，完整数据见下方表格|Today’s hourly token totals, details in the table below|Tokens por hora de hoy, detalles en la tabla inferior|Tokens par heure du jour, détails ci-dessous|Heutige Tokens je Stunde, Details in der Tabelle|Tokens por hora de hoje, detalhes abaixo|Токены за сегодня по часам, таблица ниже|今日の時間別トークン数、詳細は下表を参照|오늘의 시간별 토큰 수, 아래 표 참조
+今日按小时 Token 总量趋势|Today’s hourly token totals|Tokens por hora de hoy|Tokens par heure du jour|Heutige Tokens je Stunde|Tokens por hora de hoje|Токены за сегодня по часам|今日の時間別トークン数|오늘의 시간별 토큰 수
 （本次提示词为空）|(Empty prompt)|(Prompt vacío)|(Prompt vide)|(Leerer Prompt)|(Prompt vazio)|(Пустой промпт)|（プロンプトなし）|(빈 프롬프트)
 最高|High|Máximo|Maximum|Maximum|Máximo|Максимум|最高|최고
 最低|Low|Mínimo|Minimum|Minimum|Mínimo|Минимум|最低|최저
 当日占比|Day share|Porcentaje diario|Part du jour|Tagesanteil|Parcela diária|Доля за день|当日の割合|일일 비중
 已截断|Truncated|Truncado|Tronqué|Gekürzt|Truncado|Усечено|省略あり|잘림
 24 小时趋势|24-hour trend|Tendencia de 24 horas|Tendance sur 24 heures|24-Stunden-Verlauf|Tendência de 24 horas|Тренд за 24 часа|24時間の推移|24시간 추이
-按小时明细|Hourly details|Detalle por hora|Détail horaire|Stündliche Details|Detalhes por hora|Почасовые данные|時間別の詳細|시간별 상세
-小时|Hour|Hora|Heure|Stunde|Hora|Час|時間|시간
-Token 合计|Total tokens|Tokens totales|Total des tokens|Tokens gesamt|Total de tokens|Всего токенов|合計トークン|총 토큰
 编辑配置|Edit settings|Editar configuración|Modifier les paramètres|Einstellungen bearbeiten|Editar configurações|Изменить настройки|設定を編集|설정 편집
 协议类型|Protocol|Protocolo|Protocole|Protokoll|Protocolo|Протокол|プロトコル|프로토콜
 主模型|Main model|Modelo principal|Modèle principal|Hauptmodell|Modelo principal|Основная модель|メインモデル|주 모델

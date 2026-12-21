@@ -7,7 +7,6 @@ export const moduleWorkbenchMessages = `
 模块功能|Module features|Funciones del módulo|Fonctions du module|Modulfunktionen|Funções do módulo|Функции модуля|モジュールの機能|모듈 기능
 模块列表|Module list|Lista de módulos|Liste des modules|Modulliste|Lista de módulos|Список модулей|モジュール一覧|모듈 목록
 全局感知|Global perceptions|Percepciones globales|Perceptions globales|Globale Wahrnehmung|Percepções globais|Глобальные наблюдения|グローバル感知|전역 감지
-选择模块与功能，在工作区中完成配置、监控与管理。|Select a module and manage its configuration and monitoring in the workspace.|Selecciona un módulo para configurarlo y supervisarlo en el espacio de trabajo.|Sélectionnez un module pour le configurer et le surveiller dans l’espace de travail.|Modul auswählen und im Arbeitsbereich konfigurieren und überwachen.|Selecione um módulo para configurar e monitorar no espaço de trabalho.|Выберите модуль для настройки и мониторинга в рабочей области.|モジュールを選び、ワークスペースで設定・監視・管理します。|모듈을 선택하고 작업 공간에서 설정, 모니터링, 관리를 수행하세요.
 调整作用域栏宽度|Resize scope column|Ajustar columna de ámbitos|Redimensionner les portées|Bereichsspalte anpassen|Ajustar coluna de escopos|Изменить ширину областей|範囲列の幅を調整|범위 열 너비 조절
 调整模块栏宽度|Resize module column|Ajustar columna de módulos|Redimensionner les modules|Modulspalte anpassen|Ajustar coluna de módulos|Изменить ширину модулей|モジュール列の幅を調整|모듈 열 너비 조절
 正在读取模块…|Loading modules…|Cargando módulos…|Chargement des modules…|Module werden geladen…|Carregando módulos…|Загрузка модулей…|モジュールを読み込み中…|모듈 불러오는 중…

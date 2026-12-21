@@ -1,10 +1,33 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { UserProfileCard } from './UserProfileCard'
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 describe('UserProfileCard', () => {
+  it('退出时立即禁用，快速重开不被旧过渡卸载', async () => {
+    render(<UserProfileCard />)
+    const trigger = screen.getByRole('button', { name: '切换当前用户' })
+    fireEvent.click(trigger)
+    const menu = screen.getByRole('menu')
+    let finish!: () => void
+    Object.defineProperty(menu, 'getAnimations', {
+      value: () => [{ transitionProperty: 'opacity', finished: new Promise<void>(resolve => { finish = resolve }) }],
+    })
+    fireEvent.click(trigger)
+    expect(menu).toHaveAttribute('inert')
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.click(trigger)
+    await act(async () => finish())
+    expect(screen.getByRole('menu')).toBe(menu)
+    expect(menu).not.toHaveAttribute('inert')
+    fireEvent.keyDown(menu, { key: 'Escape' })
+    expect(trigger).toHaveFocus()
+    expect(menu).toBeInTheDocument()
+    await act(async () => finish())
+    expect(menu).not.toBeInTheDocument()
+  })
+
   it('当前运行禁止切换用户时仍允许新建此用户标签页', () => {
     render(<UserProfileCard username="alice" switchingDisabled users={[{ username: 'bob' }]} newUserTabHref="/chat?user=alice&new_session=1" />)
     fireEvent.click(screen.getByRole('button', { name: '切换当前用户' }))

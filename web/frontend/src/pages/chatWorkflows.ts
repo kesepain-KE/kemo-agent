@@ -67,7 +67,6 @@ export interface SendWorkflowDependencies {
   currentUserRef: MutableValue<string>
   currentLiveSessionRef: MutableValue<string>
   undoneRoundBaselineRef: MutableValue<{ sessionId: string; remainingRounds: number } | null>
-  followOutputRef: MutableValue<boolean>
   locallyCommittedSessionRef: MutableValue<string>
   queryClient: QueryClient
   beginChatRun: AnyFn
@@ -79,7 +78,6 @@ export interface SendWorkflowDependencies {
   setPendingUploads: AnyFn
   setRunning: AnyFn
   setActiveRunId: AnyFn
-  setShowFollowOutput: AnyFn
   setEditedSources: AnyFn
   updateChatRunItems: AnyFn
   setChatAbortController: AnyFn
@@ -101,9 +99,9 @@ export function createSendHandler(dependencies: SendWorkflowDependencies) {
     draft, packageReferences, user, running, stopping, uploading, sessionId, draftKey, clientId,
     persistedUserMessages, editingSource, lastAttemptSessionRef, currentUserRef,
     currentLiveSessionRef, undoneRoundBaselineRef,
-    followOutputRef, locallyCommittedSessionRef, queryClient, beginChatRun, restoreChatRun,
+    locallyCommittedSessionRef, queryClient, beginChatRun, restoreChatRun,
     setRunRetryNoticeFor, setRunErrorNoticeFor, setConversationBusy, setDraft, setPendingUploads,
-    setRunning, setActiveRunId, setShowFollowOutput,
+    setRunning, setActiveRunId,
     setEditedSources, updateChatRunItems, setChatAbortController,
     playCompletionSoundOnce, playFailureSoundOnce,
     refreshSessions, isCurrentConversation, moveDraft, setSessionId,
@@ -227,8 +225,6 @@ return async (
   if (draftKey !== finalDraftKey) moveDraft(draftKey, finalDraftKey)
   setRunning(true, targetUser, activeSession, runId)
   setActiveRunId(runId, targetUser, activeSession)
-  followOutputRef.current = true
-  setShowFollowOutput(false)
   if (editingSource) setEditedSources((current: any) => new Set(current).add(editingSource.id))
   const displayedPrompt = prompt
   const userMessageId = options.userMessageId || eventId('user')
@@ -472,7 +468,6 @@ export interface PlanWorkflowDependencies {
   lastAttemptSessionRef: MutableValue<string>
   currentUserRef: MutableValue<string>
   currentLiveSessionRef: MutableValue<string>
-  followOutputRef: MutableValue<boolean>
   locallyCommittedSessionRef: MutableValue<string>
   queryClient: QueryClient
   setLiveItems: AnyFn
@@ -485,7 +480,6 @@ export interface PlanWorkflowDependencies {
   updateChatRunItems: AnyFn
   setRunning: AnyFn
   setActiveRunId: AnyFn
-  setShowFollowOutput: AnyFn
   setChatAbortController: AnyFn
   playCompletionSoundOnce: AnyFn
   playFailureSoundOnce: AnyFn
@@ -502,10 +496,10 @@ export interface PlanWorkflowDependencies {
 export function createPlanWorkflow(dependencies: PlanWorkflowDependencies) {
   const {
     user, running, sessionId, clientId, persistedUserMessages, planMutationNotices,
-    lastAttemptSessionRef, currentUserRef, currentLiveSessionRef, followOutputRef,
+    lastAttemptSessionRef, currentUserRef, currentLiveSessionRef,
     locallyCommittedSessionRef, queryClient, setLiveItems, setPlanOverrides,
     setPlanMutationNotices, beginChatRun, restoreChatRun, setRunRetryNoticeFor, setRunErrorNoticeFor,
-    updateChatRunItems, setRunning, setActiveRunId, setShowFollowOutput,
+    updateChatRunItems, setRunning, setActiveRunId,
     setChatAbortController, playCompletionSoundOnce, playFailureSoundOnce,
     refreshSessions, isCurrentConversation, setSessionId, refreshOverview,
     finishChatRun, setStopping, setCollapsedPlans, navigate,
@@ -571,8 +565,6 @@ const executePlan = async (plan: PlanSummary) => {
   }))
   setRunning(true, targetUser, activeSession, runId)
   setActiveRunId(runId, targetUser, activeSession)
-  followOutputRef.current = true
-  setShowFollowOutput(false)
   const controller = new AbortController()
   setChatAbortController(controller, targetUser, activeSession, runId)
   let committed = false

@@ -81,6 +81,12 @@
 
 .actions button:hover:not(:disabled) { border-color: var(--brand-line); background: var(--surface-hover); }
 .actions button:disabled { cursor: wait; opacity: .58; }
+@media (prefers-reduced-motion: no-preference) {
+  .actions button { transition: background-color 160ms, scale 150ms var(--ease-pop); }
+  .actions button:enabled:active { scale: .95; }
+  .dialog .icon { animation: confirmMark 320ms var(--ease-pop) 70ms backwards; }
+}
+@keyframes confirmMark { from { scale: .7; opacity: 0; } }
 /* 深色主题下 --brand / --red 是浅色，配 #fff 会出现白底白字，统一走对比令牌。 */
 .actions .confirm { border-color: var(--brand); color: var(--accent-contrast, #fff); background: var(--brand); }
 .danger .actions .confirm { border-color: var(--red); background: var(--red); color: var(--accent-contrast, #fff); }
@@ -97,7 +103,13 @@
 .closing .dialog { animation: dialogOut .15s ease-in forwards; }
 
 @media (max-width: 620px) {
-  .overlay { padding: 12px; }
-  .dialog { grid-template-columns: 42px minmax(0, 1fr); padding: 18px; }
+  .overlay { padding: 12px 12px max(12px, env(safe-area-inset-bottom)); align-items: end; }
+  .dialog {
+    grid-template-columns: 42px minmax(0, 1fr); padding: 18px; max-height: calc(100dvh - 48px);
+    overflow-y: auto; overscroll-behavior: contain; animation-name: sheetIn;
+  }
+  .closing .dialog { animation-name: sheetOut; }
   .icon { width: 42px; height: 42px; }
 }
+@keyframes sheetIn { from { opacity: 0; transform: translateY(36px); } }
+@keyframes sheetOut { to { opacity: 0; transform: translateY(36px); } }

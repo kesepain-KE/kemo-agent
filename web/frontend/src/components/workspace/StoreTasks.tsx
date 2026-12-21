@@ -1,3 +1,4 @@
+import { manualRefresh } from '../../reference/shared.js'
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { RotateCcw, Square, Trash2 } from 'lucide-react'
@@ -75,7 +76,7 @@ export function StoreTasks({ user, active }: { user: string; active: boolean }) 
         {query.data?.has_successful_records && <button type="button" className={styles.button} disabled={pending || previewing}
           onClick={() => ask({ action: 'clearSucceeded' })}><Trash2 size={14} />{t('清除成功记录')}</button>}
         <button type="button" className={styles.icon} aria-label={t('刷新任务')} title={t('刷新任务')}
-          disabled={query.isFetching} onClick={() => void query.refetch()}><KemoIcon name="refresh" size={15} /></button>
+          disabled={query.isFetching} onClick={() => void manualRefresh(() => query.refetch())}><KemoIcon name="refresh" size={15} /></button>
       </div>
     </div>
     <p className={styles.hint}>{t('跨对话查看当前用户的安装、更新与卸载。关闭标签不会停止任务。')}</p>

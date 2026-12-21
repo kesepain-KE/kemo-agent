@@ -4,7 +4,7 @@
   overflow-y: auto;
   display: flex;
   padding: clamp(24px, 5vh, 56px) 24px;
-  background: var(--bg-app);
+  background: var(--canvas);
   color: var(--text-primary);
 }
 

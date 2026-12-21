@@ -1,3 +1,4 @@
+import { countRefresh } from '../reference/shared.js'
 import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { DocumentMarkdown } from './DocumentMarkdown'
@@ -262,7 +263,7 @@ export function ModulePanel({ kind, data, loading = false, busy = false, error =
   if (!panel) return <div className={`${styles.state} ${styles.empty}`}><Settings2 size={19} />{emptyText}</div>
 
   return <section className={styles.panel} aria-label={panel.title} aria-busy={busy}>
-    <header className={styles.panelHeader}><span><Settings2 size={16} /><span><strong>{panel.title}</strong><small>{kind === 'expand' ? '拓展模块用户配置与快捷操作' : kind === 'message' ? '消息模块用户配置与快捷操作' : '感知模块用户配置与手动采集'}</small></span></span>{hasConfig && <SaveButton key={identity} size="large" label={tr('保存配置')} disabled={busy} onSave={save} />}</header>
+    <header className={styles.panelHeader}><span><Settings2 size={16} /><strong>{panel.title}</strong></span>{hasConfig && <SaveButton key={identity} size="large" label={tr('保存配置')} disabled={busy} onSave={save} />}</header>
     {(localError || feedback) ? <div className={`${styles.feedback} ${localError ? styles.error : styles.saved}`} role={localError ? 'alert' : 'status'}>{localError || feedback}</div> : null}
     <div className={styles.grid}>{panel.containers.map((container, index) => <HoverPreview
       key={`${container.kind}-${container.title}-${index}`}
@@ -291,7 +292,7 @@ export function ModulePanel({ kind, data, loading = false, busy = false, error =
           onClear={() => undefined}
           onChange={(value) => { markDirty(true); setActionValues((current) => ({ ...current, [`${control.command}:${field.key}`]: value })) }}
           idPrefix={`action-${control.command}`}
-        />)}<button type="button" disabled={busy} onClick={() => { void runAction(control) }}>{control.type === 'copy' ? <Copy size={14} /> : control.command === 'refresh' ? <RotateCcw size={14} /> : <Play size={14} />}{control.label}</button></section>)}</div>}</div>
+        />)}<button type="button" disabled={busy} onClick={() => { if (control.type !== 'copy' && control.command === 'refresh') countRefresh(); void runAction(control) }}>{control.type === 'copy' ? <Copy size={14} /> : control.command === 'refresh' ? <RotateCcw size={14} /> : <Play size={14} />}{control.label}</button></section>)}</div>}</div>
       </section>
     </HoverPreview>)}</div>
     {busy ? <div className={styles.busyOverlay}><RotateCcw className={styles.spinning} size={18} />正在处理…</div> : null}

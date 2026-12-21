@@ -6,7 +6,6 @@
 .workbench button:focus-visible, .separator:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .pageHeader { display: flex; gap: 20px; justify-content: space-between; align-items: center; flex-shrink: 0; }
 .pageHeader h1 { margin: 0; font-size: 26px; letter-spacing: -.6px; }
-.pageHeader p { margin: 7px 0 0; color: var(--muted); font-size: var(--t-sm); }
 .headerActions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .search { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 11px; min-width: 180px; background: var(--surface); }
 .search input { width: 170px; background: transparent; border: 0; outline: none; }
@@ -48,8 +47,8 @@
 .moduleHeader .headerActions { align-self: flex-start; }
 .moduleHeader button { font-size: var(--t-xs); padding: 6px 8px; }
 .breadcrumb { color: var(--muted); font-size: var(--t-xs); overflow-wrap: anywhere; }
-.workspace { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; background: var(--surface); }
-.workspace:fullscreen { width: 100vw; height: 100dvh; color: var(--text); }
+.workspace, .workspaceFrame { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; background: var(--surface); }
+.workspace:fullscreen { width: 100vw; height: 100dvh; color: var(--text); background: transparent; }
 .workspaceToolbar { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; gap: 12px; border-bottom: 1px solid var(--line); flex-shrink: 0; background: var(--surface-2); }
 .workspaceToolbar strong { font-size: var(--t-sm); }
 .workspaceToolbar button { padding: 6px 8px; font-size: var(--t-xs); }
@@ -139,3 +138,12 @@
   .expanded .columns { flex: 1; }
   .expanded .details { min-height: 0; }
 }
+
+.workspaceFrame { overflow: hidden; }
+.workspaceFrame[data-resizing] { position: relative; z-index: 2; border-radius: 12px; }
+.columns:has(.workspaceFrame[data-resizing]), .details:has(.workspaceFrame[data-resizing]) { overflow: visible; }
+@media (prefers-reduced-motion: no-preference) {
+  .functionTabs button { transition: color 190ms, background-color 190ms, border-color 190ms; }
+  .workspaceBody, .functionTabs [aria-current=page] { animation: page-in 295ms var(--ease-out) backwards; }
+}
+@keyframes page-in { from { opacity: .25; translate: -9px 4px; } }

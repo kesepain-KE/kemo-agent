@@ -1,4 +1,7 @@
+import { manualRefresh } from './shared.js'
 import { useEffect, useRef, useState } from 'react'
+import { SelectionPill } from '../components/SelectionPill'
+import { RatioMark } from '../components/MetricMotion'
 import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ReferenceIcon as Icon } from '../components/KemoIcon'
@@ -119,7 +122,7 @@ function Important({ user }: { user: string }) {
       </div>
     </div>
     <div className="card-body">
-      {query.isError ? <div className="banner banner-danger" role="alert">{tr('状态读取失败')} <button className="btn btn-ghost btn-sm" onClick={() => void query.refetch()}>{tr('重新读取')}</button></div>
+      {query.isError ? <div className="banner banner-danger" role="alert">{tr('状态读取失败')} <button className="btn btn-ghost btn-sm" onClick={() => void manualRefresh(() => query.refetch(), 'read')}>{tr('重新读取')}</button></div>
         : refresh.isError && !busy ? <p role="alert">{tr('无法确认更新请求，请重新读取状态。')}</p>
         : !busy && (progress === 'failed' || progress === 'interrupted') ? <p role="alert">{tr('更新未完成，已保留原内容。请重试。')}</p>
         : null}
@@ -178,12 +181,13 @@ export function MemoryView({ user, initial, data }: {
   const dirty = draft !== undefined && draft !== item?.content
   const choose = (name: string) => { selection.current++; select(name); setDraft(undefined); setMode('preview') }
   const isImportant = tier === 'important'
-  return <><PageHead title={tr('记忆')} desc="不同会话共享当前档案的记忆。独立的新证据每天最多加权一次，查看和编辑不加分。">
-    <button className="btn btn-outline" onClick={() => void refreshPage()}><Icon name="refresh" small />{tr('重新读取')}</button>
+  return <><PageHead title={tr('记忆')}>
+    <button className="btn btn-outline" onClick={() => void refreshPage('read')}><Icon name="refresh" small />{tr('重新读取')}</button>
     <button className="btn btn-primary" onClick={() => openNewMemory(user)}><Icon name="plus" small />{tr('新建长期记忆')}</button></PageHead>
     <div className={'split-narrow memory-layout' + (isImportant ? ' is-important' : '')}>
       <div className="editor-panel" style={{ position: 'sticky', top: 'var(--s-4)' }}><div className="editor-head"><div className="editor-title">{tr('记忆分栏')}</div><span className="badge">{data.summary.total} {tr('片段')}</span></div>
-        <div className="memory-tiers" style={{ padding: 'var(--s-2)' }}>{(Object.keys(tiers) as Tier[]).map(key => <button key={key} className="tier-item" aria-pressed={tier === key}
+        <div className="memory-tiers pill-host" style={{ padding: 'var(--s-2)' }}>
+          <SelectionPill value={tier} />{(Object.keys(tiers) as Tier[]).map(key => <button key={key} className="tier-item" aria-pressed={tier === key}
           onClick={() => {
             if (key === tier) return
             if (key === 'important' || isImportant) {
@@ -198,7 +202,9 @@ export function MemoryView({ user, initial, data }: {
             ? tr('1 文件') : query && results && !isImportant
               ? `${results.summary[key] ?? 0} / ${data.summary[key] ?? 0}` : data.summary[key] ?? 0}</span></button>)}</div></div>
       <div>{isImportant && <Important key={user} user={user} />}<div hidden={isImportant} className="card" style={{ overflow: 'hidden' }}>
-        <div className="card-head memory-list-head"><div className="section-title">{tr(tiers[tier][0])}<span className="section-count">{items.length}</span></div>
+        <div className="card-head memory-list-head linked-head" data-linked={!!query && !!results}>
+          <div className="section-title"><RatioMark count={items.length} total={query && tier !== 'important' ? data.summary[tier] : data.summary.total} />
+            {tr(tiers[tier][0])}<span className="section-count" key={tier + ':' + items.length}>{query && !results ? '—' : items.length}</span></div>
           <div className="memory-list-controls"><MemorySearch input={searchInput} submit={q => {
             if (q && q === query) void search.refetch()
             else setQuery(q)
@@ -208,12 +214,12 @@ export function MemoryView({ user, initial, data }: {
               <option value="updated_at">{tr('按更新时间')}</option><option value="importance">{tr('按重要度')}</option><option value="created_at">{tr('按最早时间')}</option>{weighted(tier) && <option value="weight">{tr('按权重')}</option>}</select></div></div>
         {query && search.isPending ? <p role="status">{tr('正在加载{kind}', { kind: tr('记忆') })}</p>
           : query && search.isError ? <div className="banner banner-danger" role="alert">{search.error.message}
-            <button onClick={() => void search.refetch()}>{tr('重新读取')}</button></div>
+            <button onClick={() => void manualRefresh(() => search.refetch(), 'read')}>{tr('重新读取')}</button></div>
           : !visible.length && (query
             ? <Empty title={tr('没有匹配的{kind}', { kind: tr(tiers[tier][0]) })} icon="memory"
                 action={<button className="btn btn-outline" onClick={() => searchInput.current?.select()}>{tr('搜索')}</button>} />
             : <Empty title={tr('当前记忆栏暂无内容')} desc="可以切换其他记忆栏或重新读取数据。" icon="memory"
-                action={<button className="btn btn-outline" onClick={() => void refreshPage()}>{tr('刷新')}</button>} />)}
+                action={<button className="btn btn-outline" onClick={() => void refreshPage('refresh')}>{tr('刷新')}</button>} />)}
         <div className="list memory-fragment-list" style={{ padding: 'var(--s-2)' }}>{visible.map(m => <div key={m.filename} className={'list-row' + (selected === m ? ' is-active' : '')}
           role="button" tabIndex={0} aria-pressed={selected === m}
           onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); if (m !== selected) choose(m.filename) } }}
@@ -227,7 +233,7 @@ export function MemoryView({ user, initial, data }: {
       <div hidden={isImportant}>{!isImportant && <div className="editor-panel"><div className="editor-head"><div><div className="editor-title">{selected ? Array.from(selected.preview).slice(0, 24).join('') || tr('记忆') : tr('记忆正文')}</div>
         <div className="mono faint" style={{ fontSize: 'var(--t-2xs)' }}>{selected?.filename}</div></div></div>
         <div className="editor-body">{!selected ? <Empty title={tr('选择一条记忆')} icon="penLine" /> : <>
-          {doc.error && <div className="banner banner-danger" role="alert">{doc.error.message}<button onClick={() => void doc.refetch()}>{tr('重新读取')}</button></div>}
+          {doc.error && <div className="banner banner-danger" role="alert">{doc.error.message}<button onClick={() => void manualRefresh(() => doc.refetch(), 'read')}>{tr('重新读取')}</button></div>}
           {selected?.id && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
             {!selected.paused && !dirty && <MemoryCatalog key={selected.id + ':' + selected.revision} user={user} item={selected} items={data.items} />}
             {(selected.tags ?? []).map(label => <span className="badge" key={label}>{label}</span>)}

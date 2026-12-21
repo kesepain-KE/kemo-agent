@@ -1,25 +1,12 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-
-// 关闭时业务状态可以立即重置，滑出的内容仍保持关前的筛选、滚动位置和轮廓。
-const Frame = memo(({ children }: { children: ReactNode; exiting: boolean }) => <>{children}</>,
-  (_, next) => next.exiting)
+import { useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
+import { useTransitionPresence } from '../hooks/useTransitionPresence'
+import { ExitFrame } from './ExitFrame'
 
 export function SlideContent({ open, panel, children }: {
   open: boolean; panel: RefObject<HTMLElement | null>; children: ReactNode
 }) {
-  const [present, setPresent] = useState(open)
-  useLayoutEffect(() => {
-    if (open) { setPresent(true); return }
-    if (!present) return
-    const slide = panel.current?.getAnimations?.().find(animation =>
-      'transitionProperty' in animation && animation.transitionProperty === 'transform')
-    if (!slide) { setPresent(false); return }
-    let cancelled = false
-    const release = () => { if (!cancelled) setPresent(false) }
-    void slide.finished.then(release, release)
-    return () => { cancelled = true }
-  }, [open, panel, present])
-  return <Frame exiting={!open && present}>{children}</Frame>
+  const present = useTransitionPresence(open, panel, 'transform')
+  return <ExitFrame exiting={!open && present}>{children}</ExitFrame>
 }
 
 interface Props {

@@ -3,7 +3,7 @@ import { t } from '../i18n'
 import { randomUUID } from '../randomId'
 import { KemoIcon } from '../components/KemoIcon'
 import { confirmTask, type ConfirmTask, type Preview, type Question } from './api'
-import { actionLabels, MarketDialog, MarketProblem, scopeLabels } from './shared'
+import { actionLabels, MarketDialog, MarketDismiss, MarketProblem, scopeLabels } from './shared'
 import styles from './market.module.css'
 
 type Answer = ConfirmTask['answers'][string]
@@ -182,7 +182,7 @@ export function InstallDialog({ user, preview, onClose, onQueued }: {
       {expired && <p className={styles.fieldError} role="alert">{t('预览已过期，请重新打开。')}</p>}
       {error != null && <MarketProblem error={error} />}
       <footer className={styles.dialogActions}>
-        <button type="button" disabled={busy} onClick={onClose}>{t('取消')}</button>
+        <MarketDismiss disabled={busy}>{t('取消')}</MarketDismiss>
         <button type="submit" className={styles.primaryButton} disabled={busy || expired || (!!preview.setup && !authorize)}><KemoIcon name="packageCheck" />
           {t(busy ? '正在提交…' : '确认并加入安装队列')}</button>
       </footer>

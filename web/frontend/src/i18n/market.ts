@@ -47,7 +47,6 @@ export const marketMessages = `
 给安装子智能体补充说明|Add guidance for the installer agent|Añadir indicaciones para el agente instalador|Ajouter une consigne à l’agent d’installation|Hinweis an den Installationsagenten|Adicionar orientação ao agente instalador|Уточнение для агента установки|インストールエージェントへの補足|설치 에이전트에 안내 추가
 能力市场|Capability market|Mercado de capacidades|Catalogue de capacités|Marktplatz für Funktionen|Mercado de recursos|Каталог возможностей|機能マーケット|기능 마켓
 Kemo 能力生态|Kemo ecosystem|Ecosistema Kemo|Écosystème Kemo|Kemo-Ökosystem|Ecossistema Kemo|Экосистема Kemo|Kemo エコシステム|Kemo 생태계
-发现、收藏和管理适合你的 Kemo 能力。|Discover, save, and manage capabilities for your Kemo.|Descubre, guarda y gestiona capacidades para Kemo.|Découvrez, enregistrez et gérez des capacités pour Kemo.|Funktionen für Kemo entdecken, merken und verwalten.|Descubra, salve e gerencie recursos para o Kemo.|Открывайте, сохраняйте и управляйте возможностями Kemo.|Kemo の機能を探し、お気に入りに追加して管理できます。|Kemo 기능을 찾고 즐겨찾기에 추가하고 관리하세요.
 高级|Advanced|Avanzado|Avancé|Erweitert|Avançado|Дополнительно|詳細設定|고급
 关于|About|Acerca de|À propos|Über|Sobre|О каталоге|概要|정보
 关于能力市场|About the market|Acerca del mercado|À propos du catalogue|Über den Marktplatz|Sobre o mercado|О каталоге возможностей|機能マーケットについて|기능 마켓 소개

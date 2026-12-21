@@ -3,7 +3,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
-  margin: 12px 16px 0;
+  margin: 12px 16px;
   padding: 12px 16px;
   border: 1px solid var(--line);
   border-radius: var(--radius-control);

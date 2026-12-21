@@ -1,9 +1,10 @@
-import { UsageArc } from '../components/UsageArc'
+import { RecentFan, WelcomeMetrics } from '../components/WelcomeCards'
 import { t as tr, useLanguage } from '../i18n'
 import { Fragment, Suspense, lazy, memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronUp, ListChecks, X } from 'lucide-react'
 import { KemoIcon, ReferenceIcon } from '../components/KemoIcon'
 import { AgentComposer } from '../components/AgentComposer'
+import { CopyLabel } from '../components/CopyLabel'
 import { ComposerContextUsage } from '../components/ComposerContextUsage'
 import { KemoLogo } from '../components/KemoLogo'
 import { ComposerReasoningSelect } from '../components/ComposerReasoningSelect'
@@ -22,7 +23,7 @@ import { TaskPlanBubble, taskPlanFromSummary } from '../components/TaskPlanBubbl
 import { HistoricalRunTodo, RunTodoCard } from '../components/RunTodoCard'
 import { UserDecisionCards, useUserDecisions } from '../components/UserDecisionCards'
 import { UserMessageNavigator, type UserMessageMarker } from '../components/UserMessageNavigator'
-import type { ChatItem, PlanSummary } from '../types/api'
+import type { ChatItem, PlanSummary, RuntimeStatusResponse } from '../types/api'
 import type { TodoBoard } from '../api/todo'
 import type { PendingUploadedFile } from '../store/chatDrafts'
 import {
@@ -184,7 +185,7 @@ const AssistantResponse = memo(function AssistantResponse({
 }) {
   const content = item.content || (item.streaming ? '…' : '')
   return (
-    <div className="assistant-response">
+    <div className="assistant-response" data-output-id={item.id}>
       <div className="bubble">
         <Suspense fallback={<PlainTextMessage content={content} />}>
           <MarkdownMessage
@@ -302,7 +303,7 @@ export const AssistantTurn = memo(function AssistantTurn({
                 const text = copyableAssistantText(finalAssistantMessage.content)
                 if (text) void copyMessage(finalAssistantMessage.id, text)
               }}>
-              <KemoIcon name={replyCopied ? 'check' : 'copy'} size={13} />{replyCopied ? tr('已复制') : tr('复制')}
+              <CopyLabel copied={replyCopied} />
             </button>
           )}
         </div>
@@ -355,7 +356,7 @@ export const AssistantTurn = memo(function AssistantTurn({
         {sections.map((section, index) => section.kind === 'standalone'
           ? renderItem(section.entry)
           : <div key={section.items[0].item.id} id={`${processId}-${index}`} className="assistant-processing"
-              hidden={foldProcess && !processOpen}>
+              data-foldable={foldProcess || undefined} inert={foldProcess && !processOpen} hidden={foldProcess && !processOpen}>
               {section.items.map(renderItem)}
             </div>)}
         {footer}
@@ -379,9 +380,7 @@ interface ChatPageViewProps {
   recentTasks: ScheduledTaskItem[]
   todoBoard?: TodoBoard | null
   todoError?: boolean
-  tokenTotal?: number
-  tokenCacheRate?: number
-  outputTokens?: number
+  welcomeTokens?: RuntimeStatusResponse['tokens']
   userMessageMarkers: UserMessageMarker[]
   jumpToUserMessage: (marker: UserMessageMarker) => void
   pendingUploads: PendingUploadedFile[]
@@ -396,9 +395,9 @@ export function ChatPageView(props: ChatPageViewProps) {
     firstVisit, isMember, showWelcome, scrollRef, handleChatScroll, handleHistoryWheel, handleChatContentClick, sessionId, historyQuery,
     sessionWritable = true, persistedRunStatus, effectiveRunId,
     user, overview, reasoningControl, activePlan, dockedPlan, activeTaskOpen, setActiveTaskOpen, navigate, setDraft,
-    recentTasks, tokenTotal, tokenCacheRate, outputTokens, liveItems, items, historyData, conversationBlocks, userAvatarUrl, revealItems, followReveal,
+    recentTasks, welcomeTokens, liveItems, items, historyData, conversationBlocks, userAvatarUrl, revealItems, followReveal,
     editedSources, running, lastUserMessage, editAndResend, conversationBusy, conversationFeedback, setConversationFeedback, copyMessage, copiedItem,
-    resolvePlan, revealPlan, showFollowOutput, resumeFollowingOutput, userMessageMarkers, totalRounds,
+    resolvePlan, revealPlan, showFollowOutput, handleScrollIntent, resumeFollowingOutput, userMessageMarkers, totalRounds,
     navigatingMessage, jumpToUserMessage, runRetryNotice, setRunErrorNotice, runErrorNotice, connectionNotice,
     taskPlanDockRef, collapsedPlans, todoBoard = null, todoError = false,
     planActions, guidancePreviewItem, followUpQueue, queueFollowUp, guideDraft, reorderNextTurnMessages, liveSessionId, removeNextTurnMessage,
@@ -424,16 +423,6 @@ export function ChatPageView(props: ChatPageViewProps) {
   useLayoutEffect(() => { setOpenDockScope(undefined) }, [dockScope, hasDockCards])
   const visibleFollowUpCount = followUpQueue.filter((message: { status: string }) => message.status !== 'guiding').length
   const overviewMatches = overview?.session_id === (sessionId || '')
-  const tokenLabel = (value: number | undefined) => (
-    typeof value === 'number' && Number.isFinite(value)
-      ? new Intl.NumberFormat('en-US').format(Math.max(0, Math.round(value)))
-      : '—'
-  )
-  const tokenRateLabel = (value: number | undefined) => (
-    typeof value === 'number' && Number.isFinite(value)
-      ? `${Math.max(0, value).toFixed(1)}%`
-      : '—'
-  )
   const copyMessageRef = useRef<(id: string, content: string) => void | Promise<void>>(copyMessage)
   const revealPlanRef = useRef<(plan: PlanSummary) => void>(revealPlan)
   const regenerateLastResponseRef = useRef<() => void | Promise<void>>(regenerateLastResponse)
@@ -497,9 +486,19 @@ return (
           <UserDecisionCards key={dockScope} {...decisionProps} />
         </div>
       </div>}
-      <div className="chat-scroll" ref={scrollRef} onScroll={handleChatScroll} onWheel={handleHistoryWheel} onClickCapture={handleChatContentClick}>
+      <div className="chat-scroll" ref={scrollRef} onScroll={handleChatScroll}
+        onPointerDown={event => {
+          const el = event.currentTarget
+          if (event.target === el && event.nativeEvent.offsetX >= el.clientWidth) handleScrollIntent()
+        }}
+        onWheelCapture={event => {
+          if (event.deltaY && !event.ctrlKey && event.currentTarget.contains(event.target as Node)) handleScrollIntent(event.deltaY)
+        }}
+        onTouchMove={event => {
+          if (event.currentTarget.contains(event.target as Node)) handleScrollIntent()
+        }} onWheel={handleHistoryWheel} onClickCapture={handleChatContentClick}>
       {showWelcome && (!sessionId || !historyQuery.isLoading) && (
-        <section className="welcome"><div className="welcome-inner">
+        <section key={sessionId} className="welcome"><div className="welcome-inner">
           <div className="welcome-hero">
             <div className="welcome-mark"><KemoLogo /></div>
             <h1 className="welcome-hi">{greetingLabel()}，<span className="welcome-user">{user || tr('用户')}</span></h1>
@@ -520,33 +519,12 @@ return (
             {activeTaskOpen && activePlan.steps.slice(0, 6).map((step: PlanSummary['steps'][number]) => <div className="list-row" key={step.step_id}>{step.title}<span className="badge">{statusLabel(step.status)}</span></div>)}
           </div>}
           <div className="welcome-cols">
-            <div className="welcome-section">
-              <div className="welcome-section-head"><div className="welcome-section-title"><ReferenceIcon name="clock" small />{tr("近期活动")}</div>
-                <button className="btn btn-ghost btn-sm" onClick={() => navigate(`/tasks?user=${encodeURIComponent(user)}&session=${encodeURIComponent(sessionId)}`)}>{tr("任务中枢")}</button></div>
-              <div className="reference-recent-list">{recentTasks.slice(0, 3).map(task => <button className="recent-task" key={task.id} onClick={() => navigate(`/tasks?user=${encodeURIComponent(user)}&tab=cron`)}>
-                <div className="entry-icon"><ReferenceIcon name="clock" small /></div><div className="reference-entry-copy"><div className="rt-title truncate">{task.title}</div><div className="rt-sub">{task.schedule} · {task.nextRun}</div></div><span className="badge">{statusLabel(task.status)}</span>
-              </button>)}
-              {!recentTasks.length && <div className="empty"><div className="empty-title">{tr("暂无待执行的定时任务")}</div></div>}</div>
-            </div>
+            <RecentFan tasks={recentTasks}
+              onHub={() => navigate(`/tasks?user=${encodeURIComponent(user)}&session=${encodeURIComponent(sessionId)}`)}
+              onSchedule={() => navigate(`/tasks?user=${encodeURIComponent(user)}&tab=cron`)} />
             <div className="welcome-section">
               <div className="welcome-section-head"><div className="welcome-section-title"><ReferenceIcon name="activity" small />{tr("系统状态")}</div></div>
-              <div className="welcome-metrics-panel" aria-label={tr("Token 统计")}>
-                <div className="welcome-metric">
-                  <span className="welcome-metric-label">{tr("总 Token")}</span>
-                  <strong>{tokenLabel(tokenTotal)}</strong>
-                  <small>{tr("今日累计")}</small>
-                </div>
-                <div className="welcome-metric">
-                  <span className="welcome-metric-label">{tr("Token 命中率")}</span>
-                  <strong>{tokenCacheRate != null && <UsageArc percent={tokenCacheRate} />}{tokenRateLabel(tokenCacheRate)}</strong>
-                  <small>{tr("缓存命中")}</small>
-                </div>
-                <div className="welcome-metric">
-                  <span className="welcome-metric-label">{tr("输出 Token")}</span>
-                  <strong>{tokenLabel(outputTokens)}</strong>
-                  <small>{tr("今日输出")}</small>
-                </div>
-              </div>
+              <WelcomeMetrics tokens={welcomeTokens} />
             </div>
           </div>
         </div></section>
@@ -582,7 +560,7 @@ return (
                     {item.edited ? <span className="edited-label">{tr("编辑后重发")}</span> : null}
                     {editedSources.has(item.id) ? <span className="edited-label">{tr("已用于重发")}</span> : null}
                     {sessionWritable && !running && Boolean(item.content || item.attachments?.length) && lastUserMessage?.id === item.id ? <button type="button" onClick={editAndResend} disabled={!item.integrationId || Boolean(conversationBusy) || uploading || Boolean(editingSource)} aria-label={tr("编辑后重发")}><KemoIcon name="edit" size={12} />{conversationBusy === 'edit' ? tr('正在撤销…') : tr('编辑重发')}</button> : null}
-                    <button type="button" className={copiedItem === item.id ? 'copy-feedback' : undefined} onClick={() => void copyMessage(item.id, item.content)} disabled={!item.content} aria-label={tr("复制消息")}><KemoIcon name={copiedItem === item.id ? 'check' : 'copy'} size={12} />{copiedItem === item.id ? tr('已复制') : tr('复制')}</button>
+                    <button type="button" className={copiedItem === item.id ? 'copy-feedback' : undefined} onClick={() => void copyMessage(item.id, item.content)} disabled={!item.content} aria-label={tr("复制消息")}><CopyLabel copied={copiedItem === item.id} size={12} /></button>
                   </div>
                 </article>
               </Fragment>
@@ -688,6 +666,7 @@ return (
         running={running}
         stopping={stopping}
         disabled={!user || !sessionWritable || conversationBusy === 'edit' || conversationBusy === 'retry'}
+        hasError={Boolean(runErrorNotice || uploadFeedback?.tone === 'error' || conversationFeedback?.tone === 'error')}
         commandBusy={Boolean(conversationBusy)}
         pendingFileCount={pendingUploads.length}
         uploading={uploading}
@@ -714,7 +693,7 @@ return (
           if (editingSource) setConversationFeedback(null)
           void send(undefined, { uploadedFiles: pendingUploads, editIntegrationId: editingSource?.integrationId })
         }}
-        onGuide={guideDraft}
+        onGuide={effectiveRunId && liveSessionId ? guideDraft : undefined}
         onStop={() => { void stopCurrentRun() }}
       />
       </div>

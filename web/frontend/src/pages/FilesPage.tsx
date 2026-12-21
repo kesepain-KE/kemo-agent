@@ -1,3 +1,4 @@
+import { manualRefresh } from '../reference/shared.js'
 import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -6,6 +7,9 @@ import * as api from '../api/client'
 import { requestJson } from '../api/transport'
 import type { ShellOutletContext } from '../components/appShellTypes'
 import type { FileListEntry, FileSortBy, FileSortOrder, TmpFilesResponse, UserFilesResponse } from '../types/api'
+import { LoadingRows } from '../components/LoadingRows'
+import { SelectionPill } from '../components/SelectionPill'
+import { RatioMark } from '../components/MetricMotion'
 import { GlobalConfirmDialog } from '../components/GlobalConfirmDialog'
 import { FilePreview, fileKind as kind, type FileArea } from '../reference/FilePreview'
 import { formatBytes, formatDateTime } from '../components/ModuleUi'
@@ -62,7 +66,7 @@ export function FilesPage() {
   const refresh = async () => {
     setPreview(null)
     refreshRef.current = true
-    try { await fileQuery.refetch() } finally { refreshRef.current = false }
+    try { return await fileQuery.refetch() } finally { refreshRef.current = false }
   }
   useEffect(() => {
     setPath(''); setSearch(''); setKeyword(''); setPage(1); setSelected([]); setPreview(null); setRename(null); setConfirm(null)
@@ -79,7 +83,9 @@ export function FilesPage() {
   const goPath = (value: string) => { setPath(value); setSearch(''); setKeyword(''); setPage(1); setSelected([]); setPreview(null) }
   const entries = searchPending ? [] : fileQuery.data?.entries ?? []
   const searchTruncated = !searchPending && fileQuery.data?.search_truncated
-  const allSelected = entries.length > 0 && entries.every(file => selected.includes(file.relative_path))
+  const selection = new Set(selected)
+  const onPage = entries.filter(file => selection.has(file.relative_path)).length
+  const allSelected = entries.length > 0 && onPage === entries.length
   const downloadUrl = (file: FileListEntry) => area === 'tmp' ? api.getTmpFileDownloadUrl(file.relative_path) : api.getUserFileDownloadUrl(user, area, file.relative_path)
   const doDelete = () => {
     mutation.mutate(() => confirm === 'all'
@@ -99,11 +105,11 @@ export function FilesPage() {
     mutation.mutate(() => api.moveUserFile(user, area, rename.relative_path, parent ? `${parent}/${newName.trim()}` : newName.trim()))
   }
   return <div className="page file-space-page"><div className="page-inner wide">
-    <div className="page-head"><div><div className="page-title">{tr("文件空间")}</div><div className="page-desc">{isMember ? tr('用户上传与智能体产物仅在当前档案中显示。') : tr('三个区域的影响范围不同：用户上传与产物按用户隔离，全局临时区不隔离。列表由后端排序分页。')}</div></div>
-      <div className="page-head-actions"><button className="btn btn-outline" onClick={() => void refresh()} disabled={searchPending || fileQuery.isFetching}><ReferenceIcon name="refresh" small />{tr("刷新")}</button>
+    <div className="page-head"><div className="page-head-copy"><h1 className="page-title">{tr("文件空间")}</h1></div>
+      <div className="page-head-actions"><button className="btn btn-outline" onClick={() => void manualRefresh(refresh)} disabled={searchPending || fileQuery.isFetching}><ReferenceIcon name="refresh" small />{tr("刷新")}</button>
         <button className="btn btn-primary" onClick={() => inputRef.current?.click()} disabled={area === 'tmp' || mutation.isPending}><ReferenceIcon name="upload" small />{tr("上传到当前目录")}</button></div></div>
     <input ref={inputRef} type="file" multiple hidden aria-label={tr("上传文件")} onChange={event => { if (event.target.files?.length) upload(event.target.files); event.currentTarget.value = '' }} />
-    <div className="tabs">{areas.filter(item => !isMember || item.key !== 'tmp').map(item => <button key={item.key} className={`tab ${area === item.key ? 'is-active' : ''}`} onClick={() => { setArea(item.key); goPath('') }}>{tr(item.label)}</button>)}</div>
+    <div className="tabs pill-host"><SelectionPill value={area} />{areas.filter(item => !isMember || item.key !== 'tmp').map(item => <button key={item.key} aria-pressed={area === item.key} className={`tab ${area === item.key ? 'is-active' : ''}`} onClick={() => { setArea(item.key); goPath('') }}>{tr(item.label)}</button>)}</div>
     <div className={`split files-split ${workspaceOpen ? 'workspace-file-view' : ''}`}><div className="file-list-column">
     <div className="toolbar file-toolbar"><div className="search-box"><ReferenceIcon name="search" small /><input className="input" type="search" aria-label={tr('在此空间搜索文件或文件夹')} placeholder={tr('搜索文件名、文件夹名或路径…')} value={search} onChange={event => { setPreview(null); setSearch(event.target.value); if (!event.target.value.trim()) setKeyword(''); setPage(1); setSelected([]) }} /></div>
       <select className="select filter-select" aria-label={tr("文件排序")} value={sortBy} onChange={event => { setPreview(null); setSortBy(event.target.value as FileSortBy); setPage(1) }}><option value="name">{tr("按名称")}</option><option value="updated_at">{tr("按更新时间")}</option><option value="size">{tr("按大小")}</option></select>
@@ -114,13 +120,13 @@ export function FilesPage() {
     {error && <div className="banner banner-danger" role="alert">{error}<button className="icon-btn" onClick={() => setError('')} aria-label={tr("关闭错误")}>×</button></div>}
     {!searchPending && fileQuery.isError && <div className="banner banner-danger" role="alert">{fileQuery.error instanceof Error ? fileQuery.error.message : tr('目录读取失败')}</div>}
     {searchTruncated && <div className="banner" role="status">{tr('搜索未覆盖全部条目，结果可能不完整。')}</div>}
-    {selected.length > 0 && <div className="selection-bar"><ReferenceIcon name="checkCircle" small /><strong>{tr('已选择 {count} 项', { count: selected.length })}</strong><div className="spacer" />
+    {selected.length > 0 && <div className="selection-bar" data-complete={allSelected}><strong key={selected.length}>{tr('已选择 {count} 项', { count: selected.length })}</strong><div className="spacer" />
       <button className="btn btn-ghost btn-sm" onClick={() => setSelected([])}>{tr("取消选择")}</button><button className="btn btn-danger btn-sm" onClick={() => setConfirm('selected')}>{tr("删除选中")}</button></div>}
-    <div className="card reference-file-card"><div className="card-head"><label className="reference-check-label"><input type="checkbox" aria-label={tr("选择当前页全部文件")} checked={allSelected} onChange={() => setSelected(allSelected ? [] : entries.map(file => file.relative_path))} /><strong>{keyword ? tr('搜索结果') : tr('当前目录')}</strong><span className="section-count">{tr('{count} 项', { count: (searchPending ? undefined : fileQuery.data?.pagination.total_items) ?? '—' })}</span></label>
+    <div className="card reference-file-card"><div className="card-head linked-head" data-linked={onPage > 0} data-complete={allSelected}><label className="reference-check-label"><input type="checkbox" aria-label={tr("选择当前页全部文件")} checked={allSelected} onChange={() => setSelected(allSelected ? [] : entries.map(file => file.relative_path))} /><RatioMark count={onPage} total={entries.length} /><strong>{keyword ? tr('搜索结果') : tr('当前目录')}</strong><span className="section-count">{tr('{count} 项', { count: (searchPending ? undefined : fileQuery.data?.pagination.total_items) ?? '—' })}</span></label>
       <button className="btn btn-ghost btn-sm" onClick={() => setConfirm('all')} disabled={mutation.isPending}><ReferenceIcon name="trash" small />{tr("清空空间")}</button></div>
-      {searchPending || fileQuery.isLoading ? <div className="reference-loading"><span className="spinner" />{tr("正在读取目录…")}</div> : entries.length === 0 && !fileQuery.isError ? <div className="empty"><ReferenceIcon name="folder" /><div className="empty-title">{searchTruncated ? tr('已扫描的范围内未找到匹配项') : keyword ? tr('没有匹配的文件或文件夹') : tr('当前目录是空的')}</div></div> : <div className="list reference-file-list">
-        {entries.map(file => <div className={`list-row ${selected.includes(file.relative_path) || preview?.relative_path === file.relative_path ? 'is-active' : ''}`} key={file.relative_path}>
-          <input type="checkbox" aria-label={tr('选择 {name}', { name: file.name })} checked={selected.includes(file.relative_path)} onChange={() => setSelected(current => current.includes(file.relative_path) ? current.filter(value => value !== file.relative_path) : [...current, file.relative_path])} />
+      {searchPending || fileQuery.isLoading ? <LoadingRows label={tr("正在读取目录…")} /> : entries.length === 0 && !fileQuery.isError ? <div className="empty"><ReferenceIcon name="folder" /><div className="empty-title">{searchTruncated ? tr('已扫描的范围内未找到匹配项') : keyword ? tr('没有匹配的文件或文件夹') : tr('当前目录是空的')}</div></div> : <div className="list reference-file-list">
+        {entries.map(file => <div className={`list-row ${selection.has(file.relative_path) || preview?.relative_path === file.relative_path ? 'is-active' : ''}`} key={file.relative_path}>
+          <input type="checkbox" aria-label={tr('选择 {name}', { name: file.name })} checked={selection.has(file.relative_path)} onChange={() => setSelected(current => current.includes(file.relative_path) ? current.filter(value => value !== file.relative_path) : [...current, file.relative_path])} />
           <button className="reference-file-main ki-trigger" onClick={() => file.type === 'directory' ? goPath(file.relative_path)
             : workspaceOpen ? openWorkspaceFile(user, area, file) : setPreview(file)}>
             <div className={`file-icon ${file.type === 'directory' ? 'is-dir' : `is-${kind(file)}`}`}><ReferenceIcon name={file.type === 'directory' ? 'folder' : ['text', 'document'].includes(kind(file)) ? 'fileText' : kind(file)} small /></div>

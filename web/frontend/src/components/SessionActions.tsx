@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { usePopoverMotion } from '../hooks/useTransitionPresence'
 import { MoreHorizontal, PinOff } from 'lucide-react'
 import { KemoIcon } from './KemoIcon'
 import type { SessionSummary } from '../types/api'
@@ -36,6 +37,7 @@ export function SessionActions({
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const menuRef = useRef<HTMLDivElement>(null)
+  const popup = usePopoverMotion(Boolean(anchor), 'top-left', menuRef)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const restoreRef = useRef<HTMLElement | null>(null)
@@ -154,7 +156,7 @@ export function SessionActions({
       event.stopPropagation()
       if (!pending) show(event.clientX, event.clientY)
     })}
-    {anchor && createPortal(<div ref={menuRef} className={styles.menu} style={position}
+    {popup && createPortal(<div {...popup} className={styles.menu} style={position}
       role="menu" aria-label={`${t('对话操作')} ${name}`}>
       <button role="menuitem" disabled={pending || !onMark} onClick={() => void mark({ pinned: !session.pinned })}>
         {session.pinned ? <PinOff size={16} /> : <KemoIcon name="pin" />}{session.pinned ? t('取消置顶') : t('置顶')}

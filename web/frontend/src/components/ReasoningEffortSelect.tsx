@@ -1,6 +1,7 @@
 import { t } from '../i18n'
 import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { usePopoverMotion } from '../hooks/useTransitionPresence'
 import { useAnchoredPopover } from '../hooks/useAnchoredPopover'
 import { KemoIcon } from './KemoIcon'
 import {
@@ -38,6 +39,7 @@ export function ReasoningEffortSelect({
     preferAbove: variant === 'composer',
     align: variant === 'composer' ? 'start' : 'end',
   })
+  const popup = usePopoverMotion(open, position.top === 'auto' ? 'bottom-center' : 'top-center', popoverRef)
   const listboxId = useId()
   const selected = options.find((option) => option.value === value)
     ?? options.find((option) => option.value === 'medium')
@@ -68,7 +70,7 @@ export function ReasoningEffortSelect({
     if (disabled || unavailable) setOpen(false)
   }, [disabled, unavailable])
 
-  const popover = open ? <div ref={popoverRef}
+  const popover = popup ? <div {...popup}
     className={`reasoning-effort-popover${variant === 'composer' ? ' composer-reasoning-popover' : variant === 'compact' ? ' model-reasoning-popover' : ''}`}
     style={position}
     id={listboxId} role="listbox" aria-label={`${ariaLabel}选项`}

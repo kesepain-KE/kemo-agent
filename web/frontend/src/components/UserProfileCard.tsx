@@ -1,6 +1,7 @@
 import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { usePopoverMotion } from '../hooks/useTransitionPresence'
 import { KemoIcon } from './KemoIcon'
 import styles from './UserProfileCard.module.css'
 
@@ -65,6 +66,7 @@ export function UserProfileCard({
     left: 12, top: undefined as number | undefined,
     bottom: 12 as number | undefined, width: 285, maxHeight: 400,
   })
+  const popup = usePopoverMotion(isOpen, position.bottom != null ? 'bottom-left' : 'top-left', menuRef)
   const switchableUsers = users.filter((item) => item.username !== username)
 
   useEffect(() => {
@@ -166,7 +168,7 @@ export function UserProfileCard({
         </span>
       </button>
 
-      {isOpen && createPortal(<div ref={menuRef} id={menuId} className={styles.menu}
+      {popup && createPortal(<div {...popup} id={menuId} className={styles.menu}
         style={position} role="menu" aria-label={tr('用户菜单')}
         onKeyDown={(event) => {
           if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return

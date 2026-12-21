@@ -22,11 +22,16 @@ describe('欢迎页左右卡片', () => {
     expect(panel).not.toContain('margin-top')
   })
 
-  it('数字位于卡片右侧并采用轻字重与次级灰度', () => {
+  it('短数字与命中率扇环共用中线，宽数字按内容向左伸展并保留右边距', () => {
     const value = welcomeStyles.match(/\.welcome-metric strong\s*\{([^}]*)\}/)?.[1] ?? ''
     expect(value).toContain('grid-column: 2')
     expect(value).toContain('grid-row: 1 / span 2')
-    expect(value).toContain('text-align: right')
+    expect(value).toContain('justify-self: end')
+    expect(value).toContain('min-width: var(--welcome-gauge-size)')
+    expect(value).not.toMatch(/(?:^|;)\s*width:/)
+    expect(value).toContain('text-align: center')
+    const gauge = welcomeStyles.match(/\.welcome-cache-gauge\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(gauge).toContain('width: var(--welcome-gauge-size)')
     expect(value).toContain('font-weight: 450')
     expect(value).toContain('color: var(--text-secondary)')
   })

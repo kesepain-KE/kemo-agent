@@ -34,6 +34,8 @@ export const appearanceMessages = `
 选择失败音效文件|Choose failure sound|Elegir sonido de error|Choisir le son d’échec|Fehlerton wählen|Escolher som de falha|Выбрать звук ошибки|失敗通知音ファイルを選択|실패 알림음 파일 선택
 支持 MP3、WAV、Ogg 和 WebM 音频。|Supports MP3, WAV, Ogg and WebM audio.|Admite audio MP3, WAV, Ogg y WebM.|Accepte les fichiers audio MP3, WAV, Ogg et WebM.|Unterstützt MP3, WAV, Ogg und WebM.|Compatível com áudio MP3, WAV, Ogg e WebM.|Поддерживает MP3, WAV, Ogg и WebM.|MP3・WAV・Ogg・WebM音声に対応。|MP3, WAV, Ogg, WebM 오디오를 지원합니다.
 重启服务|Restart service|Reiniciar servicio|Redémarrer le service|Dienst neu starten|Reiniciar serviço|Перезапустить службу|サービスを再起動|서비스 재시작
+展开近期活动|Expand recent activity|Expandir actividad reciente|Développer l’activité récente|Letzte Aktivitäten ausklappen|Expandir atividade recente|Развернуть последние действия|最近のアクティビティを展開|최근 활동 펼치기
+收起近期活动|Collapse recent activity|Contraer actividad reciente|Réduire l’activité récente|Letzte Aktivitäten einklappen|Recolher atividade recente|Свернуть последние действия|最近のアクティビティを折りたたむ|최근 활동 접기
 界面密度|Density|Densidad|Densité|Dichte|Densidade|Плотность|表示密度|화면 밀도
 舒适|Comfortable|Cómoda|Confortable|Komfortabel|Confortável|Обычная|標準|보통
 紧凑|Compact|Compacta|Compacte|Kompakt|Compacta|Компактная|コンパクト|좁게
@@ -43,7 +45,7 @@ export const appearanceMessages = `
 资源与系统|Resources & system|Recursos y sistema|Ressources et système|Ressourcen und System|Recursos e sistema|Ресурсы и система|リソースとシステム|리소스 및 시스템
 隐藏侧边栏|Hide sidebar|Ocultar barra lateral|Masquer le volet|Seitenleiste ausblenden|Ocultar barra lateral|Скрыть панель|サイドバーを非表示|사이드바 숨기기
 仅显示图标|Icons only|Solo iconos|Icônes seules|Nur Symbole|Apenas ícones|Только значки|アイコンのみ|아이콘만 표시
-精简首页|Compact home|Inicio compacto|Accueil compact|Kompakte Startseite|Início compacto|Компактная главная|簡易ホーム|간단한 홈
+显示侧边栏|Show sidebar|Mostrar barra lateral|Afficher le volet|Seitenleiste einblenden|Mostrar barra lateral|Показать панель|サイドバーを表示|사이드바 표시
 每页条数|Items per page|Elementos por página|Éléments par page|Einträge pro Seite|Itens por página|Записей на странице|ページごとの表示件数|페이지당 항목 수
 共 {count} 条 · 每页 {size} 条|{count} total · {size} per page|{count} en total · {size} por página|{count} au total · {size} par page|{count} gesamt · {size} pro Seite|{count} no total · {size} por página|Всего {count} · по {size}|全{count}件 · 各{size}件|총 {count}개 · 페이지당 {size}개
 失败优先|Failures first|Fallos primero|Échecs en premier|Fehler zuerst|Falhas primeiro|Сначала ошибки|失敗を優先|실패 우선

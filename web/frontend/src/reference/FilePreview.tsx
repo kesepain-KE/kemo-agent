@@ -1,3 +1,4 @@
+import { useSpatialPanel } from '../hooks/useSpatialPanel'
 import { t as tr, useLanguage } from '../i18n'
 import { lazy, Suspense, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -48,7 +49,8 @@ export function FilePreview({ file, user, area = 'file_upload', source, toolbar,
   const [retry, setRetry] = useState(0)
   const closeRef = useRef<HTMLButtonElement>(null)
   const enlargeRef = useRef<HTMLButtonElement>(null)
-  const dialogRef = useRef<HTMLDivElement>(null)
+  const origin = useRef<HTMLElement>(null)
+  const { layer: dialogRef, visible } = useSpatialPanel<HTMLDivElement>(expanded && active, origin)
   const max = media === 'text' ? 4 * 1024 * 1024 : media === 'image' ? (native ? 20 : 10) * 1024 * 1024
     : media === 'audio' ? 100 * 1024 * 1024 : media === 'video' ? (native ? 1024 : 300) * 1024 * 1024
       : OFFICE.has(ext) ? 32 * 1024 * 1024 : 64 * 1024 * 1024
@@ -137,17 +139,18 @@ export function FilePreview({ file, user, area = 'file_upload', source, toolbar,
     <ReferenceIcon name="copy" small />{tr('复制路径')}</button>}<div className="spacer" />
     <a className="btn btn-outline btn-sm" href={download} download={file.name}><ReferenceIcon name="download" small />{tr("下载")}</a></>
 
-  return <section className="editor-panel file-detail-panel" aria-label={tr("文件详情")}>
+  return <section ref={origin} className="editor-panel file-detail-panel" aria-label={tr("文件详情")}>
     <div className="editor-head"><div className="reference-entry-copy"><div className="editor-title">{file.name}</div>
       <div className="file-path">{file.relative_path}</div></div>
       <button ref={enlargeRef} className="icon-btn" aria-label={tr("放大预览")} onClick={() => setExpanded(true)}><ReferenceIcon name="maximize" /></button>
       <button className="icon-btn" aria-label={tr('关闭文件详情')} onClick={onClose}><ReferenceIcon name="close" /></button></div>
     <div className="file-detail-meta"><span>{ext.toUpperCase() || 'FILE'}{file.size || file.updated_at ? ' · ' + formatBytes(file.size) : ''}</span><span>{formatDateTime(file.updated_at)}</span></div>
     {toolbar}
-    <div className="file-detail-body reference-file-preview">{expanded
+    <div className="file-detail-body reference-file-preview">{visible
       ? <div className="empty"><ReferenceIcon name="maximize" /><div className="empty-desc">{tr('正在放大预览')}</div></div> : content()}</div>
     <div className="editor-foot">{footer}</div>
-    {expanded && createPortal(<div className="overlay overlay-center file-preview-overlay" role="dialog" aria-modal="true"
+    {visible && createPortal(<div className="overlay overlay-center file-preview-overlay spatial-layer"
+      inert={!expanded} aria-hidden={!expanded} role="dialog" aria-modal="true"
       aria-label={tr('预览 {name}', { name: file.name })} ref={dialogRef} onMouseDown={event => { if (event.target === event.currentTarget) setExpanded(false) }}>
       <div className="modal modal-xl"><div className="modal-head"><div className="reference-entry-copy"><div className="modal-title">{file.name}</div>
         <div className="modal-sub">{file.relative_path && `${file.relative_path} · `}{formatBytes(file.size)}</div></div>

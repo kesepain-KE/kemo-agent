@@ -359,6 +359,13 @@ describe('AppShell user persistence', () => {
     await delay(30)
     expect(creates).toBe(0)
     expect(screen.queryByText('不应出现在开始页的孤立计划')).not.toBeInTheDocument()
+    const modelButton = screen.getByTitle('模型与思考档位')
+    expect(modelButton).toHaveTextContent('未读取模型')
+    expect(modelButton.querySelector('.dot-warning')).toBeNull()
+    fireEvent.click(modelButton)
+    const dialog = screen.getByRole('dialog', { name: '模型与上下文' })
+    expect(dialog).toHaveTextContent('未读取模型')
+    expect(dialog).not.toHaveTextContent(/未配置|读取能力中/)
   })
 
   it('把注入策略状态码稳定映射为三个只读状态', () => {
@@ -1020,10 +1027,23 @@ describe('AppShell navigation', () => {
     const sidebar = screen.getByLabelText('主导航')
     expect(sidebar).not.toHaveAttribute('inert')
     expect(within(sidebar).getByRole('link', { name: '任务中枢' })).toHaveAttribute('title', '任务中枢')
+    const taskLink = within(sidebar).getByRole('link', { name: '任务中枢' })
+    act(() => taskLink.focus())
+    expect(screen.getByRole('tooltip')).toHaveTextContent('任务中枢')
+    expect(taskLink).not.toHaveAttribute('title')
+    fireEvent.keyDown(taskLink, { key: 'Escape' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
     expect(screen.queryByRole('button', { name: '隐藏侧边栏' })).not.toBeInTheDocument()
     expect(within(sidebar).getByRole('button', { name: '展开侧边栏' })).toBeInTheDocument()
     fireEvent.click(screen.getByTitle('界面比例'))
-    fireEvent.click(screen.getByRole('menuitem', { name: '隐藏侧边栏' }))
+    const toggle = screen.getByRole('button', { name: '隐藏侧边栏' })
+    fireEvent.click(toggle)
+    expect(sidebar).toHaveAttribute('inert')
+    expect(screen.getByRole('button', { name: '显示侧边栏' })).toBe(toggle)
+    fireEvent.click(toggle)
+    expect(sidebar).not.toHaveAttribute('inert')
+    expect(toggle).toHaveAccessibleName('隐藏侧边栏')
+    fireEvent.click(toggle)
     expect(sidebar).toHaveAttribute('inert')
     fireEvent.click(screen.getByRole('button', { name: '展开侧边栏' }))
     expect(sidebar).not.toHaveAttribute('inert')
@@ -1084,6 +1104,8 @@ describe('AppShell navigation', () => {
     expect(screen.getByText('总 Token')).toBeInTheDocument()
     expect(screen.getByText('Token 命中率')).toBeInTheDocument()
     expect(screen.getByText('输出 Token')).toBeInTheDocument()
+    const rate = await screen.findByText('45.2%')
+    expect(rate.closest('.welcome-cache-gauge')?.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
   })
 
   it('首屏后预取更早RAW到内存，向上滚动直接复用且保留首屏小页', async () => {
@@ -4234,17 +4256,108 @@ describe('AppShell navigation', () => {
     expect(cacheHitMetric).not.toHaveTextContent('45.2%')
   })
 
-  it('字号切换会同步更新文字与顶部布局比例', async () => {
+  it('主动滚到末尾满两秒才恢复跟随，离开底部或内容变高要重新计时', async () => {
+    server.use(http.get('/api/users/kesepain/sessions/s1/history', () => HttpResponse.json(cardHistory({
+      user: 'kesepain', source: 'web', session_id: 's1',
+      messages: [{ role: 'user', content: '末尾测试' }], integrations: [], integration_traces: [],
+    }))))
+    renderApp('/chat?user=kesepain&session=s1', <ChatPage />)
+    await screen.findByText('末尾测试')
+    const scroll = document.querySelector<HTMLElement>('.chat-scroll')!
+    let height = 1000
+    Object.defineProperties(scroll, { clientHeight: { value: 400 }, scrollHeight: { get: () => height } })
+    const paused = () => screen.queryByText('继续跟随最新回复')
+    const tick = (ms: number) => act(() => { vi.advanceTimersByTime(ms) })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      fireEvent.wheel(scroll, { deltaY: -30 })
+      scroll.scrollTop = 600
+      fireEvent.scroll(scroll)
+      tick(2100)
+      expect(paused()).toBeVisible()
+      const detail = document.createElement('pre')
+      detail.style.overflowY = 'auto'
+      Object.defineProperties(detail, { clientHeight: { value: 100 }, scrollHeight: { value: 300 } })
+      scroll.append(detail)
+      fireEvent.wheel(detail, { deltaY: 30 })
+      tick(2100)
+      expect(paused()).toBeVisible()
+      detail.remove()
+      fireEvent.wheel(scroll, { deltaY: 30 })
+      tick(1600)
+      scroll.scrollTop = 590
+      fireEvent.scroll(scroll)
+      tick(500)
+      expect(paused()).toBeVisible()
+      fireEvent.wheel(scroll, { deltaY: 30 })
+      scroll.scrollTop = 600
+      fireEvent.scroll(scroll)
+      height += 100
+      tick(2100)
+      expect(paused()).toBeVisible()
+      fireEvent.wheel(scroll, { deltaY: 100 })
+      scroll.scrollTop = 700
+      fireEvent.scroll(scroll)
+      tick(1500)
+      fireEvent.wheel(scroll, { deltaY: 30 })
+      tick(499)
+      expect(paused()).toBeVisible()
+      tick(1)
+      expect(paused()).toBeNull()
+      expect(JSON.parse(localStorage.getItem('kemo-layout:kesepain')!).followLatest).toBe(true)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('跟随输出只响应纵向滚轮，刚抵达底部和切换页面都不擅自改动选择', async () => {
+    const app = renderApp('/chat?user=kesepain&session=s1', <ChatPage />, <div>其他页面</div>)
+    await screen.findByRole('textbox', { name: '消息内容' })
+    const toggle = () => {
+      if (!screen.queryByRole('switch', { name: '跟随最新输出' })) fireEvent.click(screen.getByTitle('界面比例'))
+      return screen.getByRole('switch', { name: '跟随最新输出' })
+    }
+    const scroll = document.querySelector('.chat-scroll')!
+    expect(toggle()).toHaveAttribute('aria-checked', 'true')
+    fireEvent.wheel(scroll, { deltaX: 20 })
+    fireEvent.wheel(scroll, { deltaY: -20, ctrlKey: true })
+    expect(toggle()).toHaveAttribute('aria-checked', 'true')
+    for (const deltaY of [1, -1]) {
+      fireEvent.wheel(scroll, { deltaY })
+      fireEvent.scroll(scroll)
+      expect(toggle()).toHaveAttribute('aria-checked', 'false')
+      fireEvent.click(toggle())
+      expect(toggle()).toHaveAttribute('aria-checked', 'true')
+    }
+    await act(async () => { app.navigate('/settings?user=kesepain') })
+    await screen.findByText('其他页面')
+    expect(toggle()).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(toggle())
+    await act(async () => { app.navigate('/chat?user=kesepain&session=s1') })
+    await screen.findByRole('textbox', { name: '消息内容' })
+    expect(toggle()).toHaveAttribute('aria-checked', 'false')
+    expect(JSON.parse(localStorage.getItem('kemo-layout:kesepain')!).followLatest).toBe(false)
+  })
+
+  it('字号和密度仍可调整，忽略旧版精简首页偏好', async () => {
+    localStorage.setItem('kemo-layout:kesepain', JSON.stringify({ compactHome: true }))
     renderApp('/chat')
     await waitFor(() => expect(screen.getAllByText('kesepain').length).toBeGreaterThan(0))
 
     fireEvent.click(screen.getByTitle('界面比例'))
     expect(screen.getByText('界面字号')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('menuitem', { name: /^大/ }))
+    const size = screen.getByRole('slider', { name: '界面字号' })
+    fireEvent.change(size, { target: { value: '2' } })
     await waitFor(() => expect(document.documentElement.dataset.fontSize).toBe('large'))
-
-    fireEvent.click(screen.getByTitle('界面比例'))
-    fireEvent.click(screen.getByRole('menuitem', { name: /^中/ }))
+    expect(size).toHaveAttribute('aria-valuetext', '大')
+    const density = screen.getByRole('slider', { name: '界面密度' })
+    fireEvent.change(density, { target: { value: '1' } })
+    expect(density).toHaveAttribute('aria-valuetext', '紧凑')
+    expect(document.querySelector('.app-shell')).toHaveAttribute('data-density', 'compact')
+    expect(screen.queryByText('精简首页')).not.toBeInTheDocument()
+    expect(document.querySelector('.app-shell')).not.toHaveAttribute('data-home')
+    const saved = JSON.parse(localStorage.getItem('kemo-layout:kesepain')!)
+    expect(saved.density).toBe('compact')
+    expect(saved).not.toHaveProperty('compactHome')
+    fireEvent.change(size, { target: { value: '1' } })
     await waitFor(() => expect(document.documentElement.dataset.fontSize).toBe('medium'))
   })
 

@@ -1,3 +1,5 @@
+import { useWorkbenchMotion } from './useWorkbenchMotion'
+import { manualRefresh } from '../reference/shared.js'
 import { useQuery } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useBlocker, useOutletContext, useSearchParams } from 'react-router-dom'
@@ -34,7 +36,7 @@ function MessageWorkspace({ user }: { user: string }) {
     try { return JSON.parse(localStorage.getItem(storageKey) || '{}') as { module?: string; page?: string } }
     catch { return {} }
   })
-  const [expanded, setExpanded] = useState(false)
+  const { panel, expanded, resize } = useWorkbenchMotion()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [feedback, setFeedback] = useState('')
@@ -110,7 +112,7 @@ function MessageWorkspace({ user }: { user: string }) {
   return <main className={`${styles.workbench} ${expanded ? styles.expanded : ''}`} aria-label={t('外部消息工作区')}>
     <header className={styles.pageHeader}><h1>{t('外部消息')}</h1>
       <button type="button" className={styles.iconButton} title={t('刷新')} aria-label={t('刷新')} disabled={busy || status.isFetching}
-        onClick={() => { void refresh().catch(cause => setError(cause.message)) }}><RefreshCw size={16} /></button>
+        onClick={() => { void manualRefresh(() => refresh().catch(cause => { setError(cause.message); return false })) }}><RefreshCw size={16} /></button>
     </header>
     {status.error ? <div className={styles.error} role="alert">{status.data ? t('刷新失败，正在显示上次成功的数据。') : t('消息模块加载失败')}
       {' '}{status.error.message}<button type="button" onClick={() => { void status.refetch() }}>{t('重试')}</button></div> : null}
@@ -137,7 +139,7 @@ function MessageWorkspace({ user }: { user: string }) {
         </div>
         <MessagePager page={page} total={totalListPages} onChange={next => select(transports[(next - 1) * 6].id, activeId)} />
       </aside>
-        <section className={styles.details} aria-label={t('消息模块详情')}>
+        <section ref={panel} className={styles.details} aria-label={t('消息模块详情')}>
           {transport ? <>
             <header className={styles.moduleHeader}><div><h2>{transport.display_name}</h2><p>{transport.path}</p></div>
               <div className={styles.headerActions}>
@@ -150,7 +152,7 @@ function MessageWorkspace({ user }: { user: string }) {
                   void copyText(transport.path).then(() => setFeedback(t('路径已复制')), cause => setError(cause.message))
                 }}><Copy size={15} /></button>
                 <button type="button" className={styles.iconButton} title={expanded ? t('恢复布局') : t('放大工作区')} aria-label={expanded ? t('恢复布局') : t('放大工作区')}
-                  onClick={() => setExpanded(value => !value)}>{expanded ? <Minimize2 size={16} /> : <Expand size={16} />}</button>
+                  onClick={() => resize(!expanded)}>{expanded ? <Minimize2 size={16} /> : <Expand size={16} />}</button>
               </div></header>
             <nav className={styles.tabs} role="tablist" aria-label={t('消息模块功能')} onKeyDown={event => {
               if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
@@ -168,7 +170,7 @@ function MessageWorkspace({ user }: { user: string }) {
             </nav>
             {inventory.error ? <div className={styles.notice} role="alert">{t('模块自定义功能加载失败，内置查看功能仍可使用。')}
               {' '}{inventory.error.message}<button type="button" onClick={() => { void inventory.refetch() }}>{t('重试')}</button></div> : null}
-            <div className={styles.workspaceBody} role="tabpanel" id="message-tab-content" aria-labelledby={`message-tab-${activeId}`}>
+            <div key={JSON.stringify([transport.id, activeId])} className={styles.workspaceBody} role="tabpanel" id="message-tab-content" aria-labelledby={`message-tab-${activeId}`}>
               {activeId === 'status' ? <MessageStatus transport={transport} bindings={status.data?.bindings || []} /> : null}
               {activeId === 'files' ? <MessageFiles key={transport.id} user={user} transport={transport} /> : null}
               {activeId === 'messages' || activeId === 'logs' ? <MessageHistory key={`${transport.id}:${activeId}`} user={user} transport={transport} mode={activeId} /> : null}
@@ -177,7 +179,7 @@ function MessageWorkspace({ user }: { user: string }) {
                 <p>{t('由实例管理员审查后授予本模块能力。')}</p><ul>{customPage.permissions?.map(value => <li key={value}>{t(permissionLabels[value] || value)}</li>)}</ul>
                 <button type="button" onClick={() => setDialog('grant')}>{t('审查并授权')}</button></div></div>
                 : <WorkspaceContent key={`${item.key}:${customPage.id}`} user={user} item={item} page={customPage} refresh={refresh}
-                  onDirtyChange={changeDirty} onExpand={() => setExpanded(true)} /> : null}
+                  onDirtyChange={changeDirty} onExpand={() => resize(true)} /> : null}
             </div>
             <footer className={styles.footer}>
               <button type="button" className={styles.iconButton} title={t('检测连接')} aria-label={t('检测连接')} disabled={busy}

@@ -1,3 +1,4 @@
+import { manualRefresh } from './shared.js'
 import { t as tr, useLanguage } from '../i18n'
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -5,6 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate, useOutletContext } from 'react-router-dom'
 import * as api from '../api/client'
 import type { ShellOutletContext } from '../components/appShellTypes'
+import { LoadingRows } from '../components/LoadingRows'
 import { CronEditorDialog } from '../components/CronEditorDialog'
 import { DocumentMarkdown } from '../components/DocumentMarkdown'
 import { DocumentLinksContext, type DocumentLinks } from '../components/workspace/workspaceFileLink'
@@ -209,7 +211,7 @@ export function ReferencePage() {
 
   if (!user) return <div className="empty"><div className="empty-title">{tr("请先选择用户")}</div></div>
   if (isStatus) return <StatusView key={JSON.stringify([user, sessionId, location.search])} user={user} sessionId={sessionId} initialTab={params.tab} />
-  if (pageQuery.isLoading) return <div className="reference-loading" role="status"><span className="spinner" />{tr("正在读取真实数据…")}</div>
+  if (pageQuery.isLoading) return <LoadingRows label={tr("正在读取真实数据…")} />
   if (pageQuery.isError && !pageQuery.data) return <div className="page"><div className="page-inner"><div className="banner banner-danger" role="alert">
     {pageQuery.error instanceof Error ? pageQuery.error.message : tr('读取失败')}
     <button className="btn btn-outline" onClick={() => void pageQuery.refetch()}>{tr("重试")}</button>
@@ -219,7 +221,7 @@ export function ReferencePage() {
       <div className={route === '/knowledge' ? 'page knowledge-page' : 'page'}><div className="page-inner wide">
         {route === '/tasks' && pageQuery.data && <TaskHeader tasks={pageQuery.data.tasks} tab={tab}
           select={next => setSelected({ viewState, tab: next })} create={() => setCronEditor({ viewState, reenable: false })}
-          refresh={() => void pageQuery.refetch()} />}
+          refresh={() => void manualRefresh(() => pageQuery.refetch())} />}
         {pageQuery.data && route === '/agents' && <AgentsView user={user} data={pageQuery.data.agents} />}
         {pageQuery.data && route === '/skills' && <SkillsView user={user} data={pageQuery.data.skills} />}
         {pageQuery.data && route === '/knowledge' && <KnowledgeView user={user} data={pageQuery.data.knowledge} />}

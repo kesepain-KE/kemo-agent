@@ -1,3 +1,4 @@
+import { countRefresh } from './shared.js'
 import { t as tr } from '../i18n'
 import { Current, h, pageHead, refreshPage, icon, Bus, statTile, fmtNum, fill, fmtRelative, fmtDateTime, makeCopyButton, makeSwitch, mutate, Api, Store, Overlay, $$, emptyState, renderMarkdownWithWidgets, makePager, clamp } from './shared.js'
 import { expandDataContent, expandDataFragment } from './expandDataPreview.js'
@@ -35,6 +36,7 @@ function moduleRefreshButton(refresh, message) {
       const sp = h('span.spinner.spinner-sm');
       ic.replaceWith(sp);
       btn.disabled = true;
+      countRefresh();
       void mutate(refresh, message).finally(() => {
         if (btn.isConnected) {
           sp.replaceWith(h('span', { html: icon('refresh', 'icon-sm') }));
@@ -60,9 +62,8 @@ export function renderSenseContent(ctx, { sense }) {
 
   inner.appendChild(pageHead({
     title: tr('感知'),
-    desc: '全局感知模块按目录注册，一个目录一个模块，读取 sense/<module>/module.yaml。区分「采集到的数据」与「真正进入 Prompt 的片段」── 二者经常不同。',
     actions: [
-      h('button.btn.btn-outline', { onclick: () => refreshPage() },
+      h('button.btn.btn-outline', { onclick: () => refreshPage('read') },
         h('span', { html: icon('refresh', 'icon-sm') }), tr('重新读取')),
       h('button.btn.btn-outline', {
         onclick: () => Bus.emit('composer:fill', { text: '帮我创建一个新的全局感知模块。' }),
@@ -274,9 +275,8 @@ export function renderExpandContent(ctx, { expand }) {
 
   inner.appendChild(pageHead({
     title: tr('拓展'),
-    desc: '三层拓展：全局层由系统维护、共享层来自共享目录、用户层只属于当前用户。全局与共享层通过白名单准入，用户层默认进入管线。',
     actions: [
-      h('button.btn.btn-outline', { onclick: () => refreshPage() },
+      h('button.btn.btn-outline', { onclick: () => refreshPage('refresh') },
         h('span', { html: icon('refresh', 'icon-sm') }), tr('刷新')),
       h('button.btn.btn-outline', {
         onclick: () => Bus.emit('composer:fill', { text: '创建一个新的用户拓展，扩展要求为：' }),

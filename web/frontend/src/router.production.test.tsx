@@ -56,7 +56,7 @@ describe('current UI production routes', () => {
     const router = createMemoryRouter(productionRouter.routes, { initialEntries: ['/status?user=kesepain&session=s1&tab=tokens'] })
     const view = render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>)
     try {
-      expect(await screen.findByText('按小时明细')).toBeVisible()
+      expect(await screen.findByRole('slider', { name: '24 小时趋势' })).toBeVisible()
       const modelMenu = screen.getByTitle('模型与思考档位')
       await waitFor(() => expect(modelMenu).toHaveTextContent('test-model'))
       expect([...statusReads].sort()).toEqual(['api', 'maintenance', 'tokens'])
@@ -64,7 +64,7 @@ describe('current UI production routes', () => {
       expect(capabilities).toBe(0)
       fireEvent.click(modelMenu)
       await waitFor(() => expect(capabilities).toBe(1))
-      expect(screen.getByText('按小时明细')).toBeVisible()
+      expect(screen.getByRole('slider', { name: '24 小时趋势' })).toBeVisible()
     } finally {
       view.unmount(); router.dispose(); client.clear()
     }

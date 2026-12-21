@@ -138,3 +138,18 @@
   .exchangeEntries { padding: 8px; }
   .expanded .details { height: calc(100dvh - 100px); min-height: 480px; }
 }
+
+.reveal { display: grid; grid-template-rows: 1fr; }
+.reveal > .exchangeBody { min-height: 0; overflow: hidden; }
+.reveal[inert] { grid-template-rows: 0fr; opacity: 0; }
+.details[data-resizing] { position: relative; z-index: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .reveal { transition: grid-template-rows 300ms var(--ease-out), opacity 300ms var(--ease-out); }
+  @starting-style { .reveal:not([inert]) { grid-template-rows: 0fr; opacity: 0; } }
+  .workspaceBody, .empty, .table td[colspan] > * { animation: page-in 300ms var(--ease-out) backwards; }
+  .tabs button, .filters button, .exchangeSummary {
+    transition: background-color 190ms, border-color 190ms, color 190ms, box-shadow 190ms;
+  }
+  .tabs [aria-selected=true], .filters [aria-pressed=true] { animation: page-in 210ms var(--ease-out); }
+}
+@keyframes page-in { from { opacity: .25; translate: -9px 4px; } }

@@ -1,3 +1,4 @@
+import { countRefresh } from '../reference/shared.js'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
@@ -6,7 +7,7 @@ import { t, useLanguage } from '../i18n'
 import { KemoIcon } from '../components/KemoIcon'
 import * as api from './api'
 import type { CatalogEntry, CatalogFilters, Kind, Preview, Scope } from './api'
-import { availableScopes, FavoriteEmpty, kindMeta, MarketDate, MarketDialog, MarketEmpty, MarketProblem, marketPath, scopeLabels, sourceStateLabel } from './shared'
+import { availableScopes, FavoriteEmpty, kindMeta, MarketDate, MarketDialog, MarketDismiss, MarketEmpty, MarketProblem, marketPath, scopeLabels, sourceStateLabel } from './shared'
 import { useMarketRefresh } from './useMarketRefresh'
 import styles from './market.module.css'
 
@@ -62,7 +63,7 @@ function CatalogCards({ children }: { children: ReactNode }) {
       cancelAnimationFrame(frame)
     }
   }, [children])
-  return <div ref={ref} className={styles.cards}>{children}</div>
+  return <div ref={ref} className={styles.cards} data-cascade>{children}</div>
 }
 
 function PackageLinks({ item }: { item: CatalogEntry }) {
@@ -95,12 +96,13 @@ function packageAction(item: CatalogEntry) {
 }
 
 function PackageCard({ item, favorite, favoriteDisabled, onFavorite, onOpen, search }: {
-  item: CatalogEntry; favorite: boolean; favoriteDisabled: boolean; onFavorite: () => void; onOpen: (configure: boolean) => void; search: string
+  item: CatalogEntry; favorite: boolean; favoriteDisabled: boolean; onFavorite: () => void; onOpen: (configure: boolean, card: HTMLElement | null) => void; search: string
 }) {
+  const card = useRef<HTMLElement>(null)
   const [, icon] = kindMeta[item.primary_kind]
   const number = useLanguage()
   const action = packageAction(item)
-  return <article className={styles.card}>
+  return <article ref={card} className={styles.card}>
     <div className={styles.cardTop}>
       <CardImage key={item.developer?.avatar_url} src={item.developer?.avatar_url} className={styles.avatar}><KemoIcon name={icon} /></CardImage>
       <span>{item.developer?.name || item.source_name || item.source_id}</span>
@@ -111,7 +113,7 @@ function PackageCard({ item, favorite, favoriteDisabled, onFavorite, onOpen, sea
         disabled={favoriteDisabled} onClick={onFavorite}><KemoIcon name="heart" size={17} filled={favorite} /></button>
     </div>
     <div className={styles.cardContent}>
-      <h3><button type="button" title={item.name} onClick={() => onOpen(false)}><span>{item.name}</span></button></h3>
+      <h3><button type="button" title={item.name} onClick={() => onOpen(false, card.current)}><span>{item.name}</span></button></h3>
       {item.summary && <p title={item.summary}>{item.summary}</p>}
       <CardImage key={item.images[0]} src={item.images[0]} className={styles.cover} />
       <PackageTags item={item} />
@@ -126,15 +128,15 @@ function PackageCard({ item, favorite, favoriteDisabled, onFavorite, onOpen, sea
       <small title={`${t('兼容范围')} · ${item.compatibility}`}>{item.compatibility}</small>
       {action === '已安装' || action === '更新' ? <div className={styles.inlineActions}>
         <Link className={styles.button} to={marketPath('installed', search)}>{t(action)}</Link>
-        <button type="button" onClick={() => onOpen(true)}>{t('新增绑定')}</button>
+        <button type="button" onClick={() => onOpen(true, card.current)}>{t('新增绑定')}</button>
       </div>
-        : <button type="button" disabled={action !== '安装' && action !== '查看方法'} onClick={() => onOpen(true)}>{t(action)}</button>}
+        : <button type="button" disabled={action !== '安装' && action !== '查看方法'} onClick={() => onOpen(true, card.current)}>{t(action)}</button>}
     </div>
   </article>
 }
 
-function PackageDialog({ user, item, configure, onClose, onMissing, onPreview }: {
-  user: string; item: CatalogEntry; configure: boolean; onClose: () => void; onMissing: () => void
+function PackageDialog({ user, item, configure, card, onClose, onMissing, onPreview }: {
+  user: string; item: CatalogEntry; configure: boolean; card: HTMLElement | null; onClose: () => void; onMissing: () => void
   onPreview: (preview: Preview) => void
 }) {
   const [version, setVersion] = useState(item.version)
@@ -179,7 +181,7 @@ function PackageDialog({ user, item, configure, onClose, onMissing, onPreview }:
     } catch (cause) { setError(cause) }
     finally { setBusy(false) }
   }
-  if (current.method) return <MarketDialog title={current.name} onClose={onClose}>
+  if (current.method) return <MarketDialog anchor={card} title={current.name} onClose={onClose}>
     <div className={styles.dialogBody}>
       <PackageTags item={current} />
       <p className={styles.caution}>{t('仅预览第三方方法，不安装或执行。')}</p>
@@ -194,7 +196,7 @@ function PackageDialog({ user, item, configure, onClose, onMissing, onPreview }:
             </>}
     </div>
   </MarketDialog>
-  return <MarketDialog title={current.name} onClose={onClose} busy={busy}>
+  return <MarketDialog anchor={card} title={current.name} onClose={onClose} busy={busy}>
     <div className={styles.dialogBody}>
       <PackageTags item={current} />
       {detail.data?.description ? <DocumentMarkdown content={detail.data.description} /> : <p className={styles.prose}>{current.summary}</p>}
@@ -225,7 +227,7 @@ function PackageDialog({ user, item, configure, onClose, onMissing, onPreview }:
       </div>
       {error != null && <MarketProblem error={error} />}
       <div className={styles.dialogActions}>
-        <button type="button" disabled={busy} onClick={onClose}>{t('关闭')}</button>
+        <MarketDismiss disabled={busy}>{t('关闭')}</MarketDismiss>
         <button type="button" className={styles.primaryButton} disabled={busy || !scope || !bindingScope || !canPreview}
           onClick={() => void preview()}>{t(busy ? '正在验证安装包…' : configure ? '预览安装' : '查看安装选项')}</button>
       </div>
@@ -257,7 +259,7 @@ function LocalImportDialog({ user, file, onClose, onPreview }: {
       </select></label>
       {error != null && <MarketProblem error={error} />}
       <div className={styles.dialogActions}>
-        <button type="button" disabled={busy} onClick={onClose}>{t('取消')}</button>
+        <MarketDismiss disabled={busy}>{t('取消')}</MarketDismiss>
         <button type="submit" className={styles.primaryButton} disabled={busy}>{t(busy ? '正在验证安装包…' : '预览安装')}</button>
       </div>
     </form>
@@ -269,7 +271,7 @@ export function CatalogPages({ user, section, search, onPreview }: {
 }) {
   const [draft, setDraft] = useState('')
   const [filter, setFilter] = useState(initialFilter)
-  const [selected, setSelected] = useState<{ item: CatalogEntry; configure: boolean } | null>(null)
+  const [selected, setSelected] = useState<{ item: CatalogEntry; configure: boolean; card: HTMLElement | null } | null>(null)
   const [localFile, setLocalFile] = useState<File | null>(null)
   const [detailRemoved, setDetailRemoved] = useState(false)
   const [catalogLoaded, setCatalogLoaded] = useState(false)
@@ -320,7 +322,7 @@ export function CatalogPages({ user, section, search, onPreview }: {
         <div className={styles.inlineActions}>
           <button type="button" aria-label={t('刷新索引源')} aria-busy={indexRefresh.busy}
             disabled={api.marketUnavailable(catalog.error) || indexRefresh.busy}
-            onClick={() => void indexRefresh.refresh(true)}>
+            onClick={() => { countRefresh(); void indexRefresh.refresh(true) }}>
             <KemoIcon name="refresh" />
             {t(indexRefresh.busy ? '正在刷新…' : '刷新')}
           </button>
@@ -397,7 +399,7 @@ export function CatalogPages({ user, section, search, onPreview }: {
         const favorite = saved.some(row => row.source_id === item.source_id && row.package_id === item.id)
         return <PackageCard key={JSON.stringify([item.source_id, item.id])} item={item} search={search}
           favorite={favorite} favoriteDisabled={!favorites.data || toggle.isPending}
-          onOpen={configure => { setDetailRemoved(false); setSelected({ item, configure }) }}
+          onOpen={(configure, card) => { setDetailRemoved(false); setSelected({ item, configure, card }) }}
           onFavorite={() => toggle.mutate({ item, saved: favorite })} />
       })}
       {missing.map(row => <article key={JSON.stringify([row.source_id, row.package_id])} className={styles.card}>
@@ -414,7 +416,7 @@ export function CatalogPages({ user, section, search, onPreview }: {
       <span>{filter.page} / {catalog.data!.total_pages}</span>
       <button type="button" disabled={filter.page >= catalog.data!.total_pages} onClick={() => setFilters({ page: filter.page + 1 })}>{t('下一页')}<KemoIcon name="chevronRight" /></button>
     </div>}
-    {selected && <PackageDialog user={user} item={selected.item} configure={selected.configure}
+    {selected && <PackageDialog user={user} item={selected.item} configure={selected.configure} card={selected.card}
       onMissing={() => { setSelected(null); setDetailRemoved(true) }}
       onClose={() => setSelected(null)} onPreview={onPreview} />}
     {localFile && <LocalImportDialog user={user} file={localFile} onClose={() => setLocalFile(null)} onPreview={onPreview} />}

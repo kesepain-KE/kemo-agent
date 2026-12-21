@@ -27,6 +27,20 @@ function board(overrides: Partial<TodoBoard> = {}): TodoBoard {
 describe('Run Todo', () => {
   beforeEach(() => vi.mocked(getRunTodo).mockReset())
 
+  it('步骤、进度环和终态联动，不能把步骤全勾当作严格验收完成', () => {
+    const initial = board()
+    const { rerender } = render(<RunTodoCard board={initial} error={false} />)
+    const card = screen.getByRole('region', { name: 'Todo 清单' })
+    const ring = card.querySelector('circle[stroke-dashoffset]')!
+    expect(Number(ring.getAttribute('stroke-dashoffset'))).toBeCloseTo(100 - 100 / 24)
+    const full = board({ items: initial.items.slice(0, 1) })
+    rerender(<RunTodoCard board={full} error={false} />)
+    expect(ring).toHaveAttribute('stroke-dashoffset', '0')
+    expect(card).not.toHaveAttribute('data-complete')
+    rerender(<RunTodoCard board={{ ...full, run_status: 'completed', gate_reason: null }} error={false} />)
+    expect(card).toHaveAttribute('data-complete', 'true')
+  })
+
   it('expands any step to show blockers or evidence inside the collapsible list', () => {
     render(<RunTodoCard board={board()} error={false} />)
     const region = screen.getByRole('region', { name: 'Todo 清单' })

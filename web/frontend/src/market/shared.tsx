@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react'
+import { panelMotion } from '../hooks/panelMotion'
+import { createContext, useContext, useLayoutEffect, useId, useRef, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { t } from '../i18n'
 import { KemoIcon } from '../components/KemoIcon'
@@ -68,23 +69,47 @@ export function MarketPanelRow({ children, control }: { children: ReactNode; con
   </div>
 }
 
-export function MarketDialog({ title, onClose, busy = false, children }: {
-  title: string; onClose: () => void; busy?: boolean; children: ReactNode
+const DialogClose = createContext<(() => void) | undefined>(undefined)
+
+export function MarketDismiss({ disabled, children }: { disabled: boolean; children: ReactNode }) {
+  const dismiss = useContext(DialogClose)
+  return <button type="button" disabled={disabled} onClick={dismiss}>{children}</button>
+}
+
+export function MarketDialog({ title, onClose, busy = false, children, anchor }: {
+  title: string; onClose: () => void; busy?: boolean; children: ReactNode; anchor?: HTMLElement | null
 }) {
   const ref = useRef<HTMLDialogElement>(null)
+  const motion = useRef<Animation | undefined>(undefined)
   const id = useId()
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = ref.current!
     dialog.showModal()
-    return () => dialog.close()
-  }, [])
+    motion.current = panelMotion(dialog, anchor?.getBoundingClientRect(), true)
+    return () => {
+      motion.current?.cancel()
+      dialog.close()
+    }
+  }, [anchor])
+  const dismiss = () => {
+    const dialog = ref.current
+    if (!dialog || busy || dialog.inert) return
+    const entering = motion.current
+    if (entering?.playState === 'running') entering.reverse()
+    else motion.current = panelMotion(dialog, anchor?.getBoundingClientRect(), false, true)
+    const exit = motion.current
+    if (!exit) return onClose()
+    dialog.inert = true
+    const finish = () => { if (ref.current === dialog) onClose() }
+    void exit.finished.then(finish, finish)
+  }
   return <dialog ref={ref} className={styles.dialog} aria-labelledby={id} onCancel={event => {
     event.preventDefault()
-    if (!busy) onClose()
+    dismiss()
   }}>
     <header><h2 id={id}>{title}</h2><button type="button" className={styles.iconButton} aria-label={t('关闭')}
-      disabled={busy} onClick={onClose}><KemoIcon name="close" size={17} /></button></header>
-    {children}
+      disabled={busy} onClick={dismiss}><KemoIcon name="close" size={17} /></button></header>
+    <DialogClose.Provider value={dismiss}>{children}</DialogClose.Provider>
   </dialog>
 }
 

@@ -130,7 +130,14 @@ export function WorkspaceLayout({ user, sessionId, isMember = false, children }:
     <aside ref={panel} className={`${styles.panel} ${overlayLayout ? styles.overlay : ''}`} style={{ width }} inert={!open} aria-hidden={!open} data-workspace-panel
       role={overlay ? 'dialog' : 'complementary'} aria-label={t('工作面板')} aria-modal={overlay || undefined}
       onKeyDown={event => {
-        if (event.key === 'Escape') { event.stopPropagation(); useWorkspaceStore.getState().patch(user, { open: false }) }
+        if (event.key === 'Escape') {
+          event.stopPropagation()
+          // 原生选择器优先收起，下一次 Esc 才关闭工作面板。
+          if (event.defaultPrevented || event.nativeEvent.isComposing || event.target instanceof HTMLOptionElement ||
+            (event.target instanceof HTMLSelectElement && window.CSS?.supports?.('selector(:open)') && event.target.matches(':open'))) return
+          useWorkspaceStore.getState().patch(user, { open: false })
+          return
+        }
         if (event.key !== 'Tab' || !overlay) return
         const controls = [...(panel.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input,textarea,select,[tabindex="0"],a[href]') || [])].filter(element => element.getClientRects().length)
         const first = controls[0], last = controls.at(-1)
@@ -140,12 +147,12 @@ export function WorkspaceLayout({ user, sessionId, isMember = false, children }:
       <div className={styles.head}>
         <strong>{t('工作面板')}</strong>
         <div className={styles.headActions}>
-          <button type="button" className={styles.icon} aria-label={t('草稿本')} title={t('草稿本')} onClick={() => openWorkspaceBlank(user)}><KemoIcon name="notebookPen" /></button>
-          <button type="button" className={styles.icon} aria-label={t('智能体任务')} title={t('智能体任务')} onClick={() => openWorkspaceAgents(user)}><KemoIcon name="bot" /></button>
-          <button type="button" className={styles.icon} aria-label={t('Shell 后台任务')} title={t('Shell 后台任务')} onClick={() => openWorkspaceJobs(user)}><KemoIcon name="tasks" /></button>
-          {!isMember && <button type="button" className={styles.icon} aria-label={t('能力安装任务')} title={t('能力安装任务')} onClick={() => openWorkspaceStoreTasks(user)}><KemoIcon name="packageCheck" /></button>}
-          {!isMember && <button type="button" className={styles.icon} aria-label={t('模块操控台')} title={t('模块操控台')} onClick={() => openWorkspaceModuleConsole(user)}><KemoIcon name="panelsTopLeft" /></button>}
-          <button type="button" className={styles.icon} aria-label={t('摘要卡片')} title={t('摘要卡片')} onClick={() => openWorkspaceSummary(user)}><KemoIcon name="layers" /></button>
+          <button type="button" className={styles.icon} data-current={activeTab?.type === 'blank'} aria-label={t('草稿本')} title={t('草稿本')} onClick={() => openWorkspaceBlank(user)}><KemoIcon name="notebookPen" /></button>
+          <button type="button" className={styles.icon} data-current={activeTab?.type === 'agents'} aria-label={t('智能体任务')} title={t('智能体任务')} onClick={() => openWorkspaceAgents(user)}><KemoIcon name="bot" /></button>
+          <button type="button" className={styles.icon} data-current={activeTab?.type === 'jobs'} aria-label={t('Shell 后台任务')} title={t('Shell 后台任务')} onClick={() => openWorkspaceJobs(user)}><KemoIcon name="tasks" /></button>
+          {!isMember && <button type="button" className={styles.icon} data-current={activeTab?.type === 'store-tasks'} aria-label={t('能力安装任务')} title={t('能力安装任务')} onClick={() => openWorkspaceStoreTasks(user)}><KemoIcon name="packageCheck" /></button>}
+          {!isMember && <button type="button" className={styles.icon} data-current={activeTab?.type === 'module-console'} aria-label={t('模块操控台')} title={t('模块操控台')} onClick={() => openWorkspaceModuleConsole(user)}><KemoIcon name="panelsTopLeft" /></button>}
+          <button type="button" className={styles.icon} data-current={activeTab?.type === 'summary'} aria-label={t('摘要卡片')} title={t('摘要卡片')} onClick={() => openWorkspaceSummary(user)}><KemoIcon name="layers" /></button>
           <div className={styles.headControls}>
             <button type="button" className={styles.icon} aria-label={zoomLabel} title={zoomLabel} data-icon-playing={zoom.playing || undefined}
               onClick={() => {

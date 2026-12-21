@@ -93,7 +93,7 @@ export function CommandPalette({ member, inChat, running, ready, switching, rece
   const commands = slashCommands.filter(c => matches(c.command, tr(c.description)))
   const empty = slash ? !commands.length : !actions.length && !pages.length && !sessions.length && !reference
   return <div className="command-layer show" onMouseDown={e => { if (e.target === e.currentTarget) { e.preventDefault(); onClose() } }}>
-    <div className="command-box" role="dialog" aria-label={tr('全局搜索与命令')} aria-modal="true" onKeyDown={keyDown}>
+    <div className="command-box" data-popover="top-center" role="dialog" aria-label={tr('全局搜索与命令')} aria-modal="true" onKeyDown={keyDown}>
       <div className="command-search-row">
         {slash ? <button type="button" className="command-back" onClick={() => changeMode(false)} aria-label={tr('返回快捷指令')}><ArrowLeft size={18} /></button>
           : <KemoIcon name="search" size={19} />}

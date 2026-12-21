@@ -39,12 +39,13 @@ export function SaveButton({ label, disabled, size = 'normal', onSave }: Props) 
       aria-busy={pending} aria-label={pending ? t('保存中…') : label}
       title={saved ? t('已保存') : label} onClick={submit}>
       <span className={styles.label} aria-hidden="true">
-        <KemoIcon name={phase === 'idle' ? 'save' : 'spinner'} size={14} />{label}
+        <KemoIcon name={pending ? 'spinner' : 'save'} size={14} />{label}
       </span>
       <svg className={styles.check} aria-hidden="true" viewBox="0 0 24 24">
         <path d="M5 12.5 10 17.5 19.5 7" pathLength="1" />
       </svg>
     </button>
+    {saved && <span className={styles.burst} aria-hidden="true" />}
     <span aria-live="polite" className="sr-only">{saved ? t('已保存') : ''}</span>
   </span>
 }

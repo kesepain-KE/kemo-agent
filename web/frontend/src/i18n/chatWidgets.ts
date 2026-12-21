@@ -1,4 +1,6 @@
 export const chatWidgetsMessages = `
+[外部图片已阻止]|[External image blocked]|[Imagen externa bloqueada]|[Image externe bloquée]|[Externes Bild blockiert]|[Imagem externa bloqueada]|[Внешнее изображение заблокировано]|[外部画像をブロックしました]|[외부 이미지 차단됨]
+文件列表|File list|Lista de archivos|Liste des fichiers|Dateiliste|Lista de arquivos|Список файлов|ファイル一覧|파일 목록
 正在渲染图表…|Rendering diagram…|Generando diagrama…|Rendu du diagramme…|Diagramm wird gerendert…|Renderizando diagrama…|Отрисовка диаграммы…|図を描画中…|다이어그램 렌더링 중…
 Mermaid 渲染失败|Mermaid rendering failed|Error al renderizar Mermaid|Échec du rendu Mermaid|Mermaid-Darstellung fehlgeschlagen|Falha ao renderizar Mermaid|Ошибка отрисовки Mermaid|Mermaid の描画に失敗しました|Mermaid 렌더링 실패
 查看|View|Ver|Voir|Ansehen|Ver|Открыть|表示|보기
