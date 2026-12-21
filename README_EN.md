@@ -178,7 +178,7 @@ Current version: `3.0.0`, compatible with Kemo gateway `2.3.0`.
 
 Choose companion or work at first use. For unattended initialization supply `--yes --profile companion` or `--yes --profile work` (Docker: set `KEMO_MEMORY_PROFILE`). Stop writers and back up profiles before upgrading. Do not downgrade a v6 database or restore it separately from its control marker.
 
-2.0.0 is a breaking update: CardStream, YAML configuration and module hot loading, and path-based knowledge libraries.
+2.0.0 is a breaking update: CardStream, YAML configuration and module hot loading, and path-based knowledge libraries. 3.0.0 also changes storage and initialization contracts with CardStream v10, memory schema v6, and mandatory companion/work selection on first use. Older builds cannot open the new databases directly; stop writers, back up first, and keep the memory control marker with its database.
 See [Releases](https://github.com/kesepain-KE/kemo-agent/releases)
 and the [documentation site](https://kesepain-ke.github.io/kemo-agent-doc/) for the full changes and feature list.
 

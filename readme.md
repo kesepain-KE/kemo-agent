@@ -183,7 +183,7 @@ kemo-agent 并不试图成为一个无所不能、替用户做出所有决定的
 
 首次建档选择陪伴或工作模式；非交互初始化使用 `--yes --profile companion` 或 `--yes --profile work`，Docker 首次建档设置 `KEMO_MEMORY_PROFILE`。升级前请停写、备份档案并阅读[记忆恢复限制](run/memory/lifecycle.md)。
 
-2.0.0 是破坏性更新：CardStream、YAML 配置与模块热加载、真实路径知识库。
+2.0.0 是破坏性更新：CardStream、YAML 配置与模块热加载、真实路径知识库。3.0.0 继续升级存储与初始化合同：CardStream v10、记忆 schema v6，以及首次建档必须选择陪伴或工作模式。旧版程序不能直接打开新数据库，升级前须停写备份，并一起保留记忆控制水位。
 完整变更与功能清单见 [Releases](https://github.com/kesepain-KE/kemo-agent/releases)
 与[文档站](https://kesepain-ke.github.io/kemo-agent-doc/)。
 
