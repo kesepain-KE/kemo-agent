@@ -91,6 +91,10 @@ class RestartHelperTests(unittest.TestCase):
             with (
                 patch("restart.LOG_PATH", log_path),
                 patch("restart.sys.platform", "win32"),
+                # These constants exist only on Windows. Simulate the platform
+                # completely when this cross-platform contract runs on Unix.
+                patch("restart.subprocess.CREATE_NEW_PROCESS_GROUP", 0x00000200, create=True),
+                patch("restart.subprocess.CREATE_NO_WINDOW", 0x08000000, create=True),
                 patch("restart.subprocess.Popen", return_value=process) as popen,
             ):
                 restart._start_web(1360)
