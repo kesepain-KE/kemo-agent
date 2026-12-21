@@ -496,6 +496,30 @@ def test_referenced_tool_respects_policy_revoked_after_model_request(host):
     assert not (root / "clock-ran").exists()
 
 
+def test_guarded_allows_unknown_windows_link_count(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from store.runtime.state import guarded
+
+    regular = tmp_path / "regular.txt"
+    regular.write_text("ok", encoding="utf-8")
+    original = regular.lstat
+
+    def windows_stat():
+        info = original()
+        return SimpleNamespace(
+            st_mode=info.st_mode,
+            st_nlink=0,
+            st_file_attributes=0,
+        )
+
+    monkeypatch.setattr("store.runtime.state.os.name", "nt")
+    original_lstat = Path.lstat
+    monkeypatch.setattr(Path, "lstat", lambda self: windows_stat() if self == regular else original_lstat(self))
+
+    assert guarded(tmp_path, "regular.txt") == regular
+
+
 def test_package_release_same_version_cannot_replace_checked_digest(host):
     http, market, _, peers = host
     original = skill("stable-release")

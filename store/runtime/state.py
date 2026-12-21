@@ -60,8 +60,13 @@ def guarded(root: Path, relative: str) -> Path:
             info = path.lstat()
         except FileNotFoundError:
             continue
+        # Windows Python versions that cannot report hard-link counts return 0.
+        # Treat only that unknown value as unavailable; known multi-link files
+        # remain rejected on every platform.
+        unknown_links = os.name == "nt" and info.st_nlink == 0
         if (stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400
-                or (not stat.S_ISDIR(info.st_mode) and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1))):
+                or (not stat.S_ISDIR(info.st_mode)
+                    and (not stat.S_ISREG(info.st_mode) or (info.st_nlink != 1 and not unknown_links)))):
             raise StoreError("target_conflict", "目标路径包含链接或特殊文件")
     return path
 
