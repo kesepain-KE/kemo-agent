@@ -28,7 +28,9 @@ export function useOutputMotion(
     const now = performance.now()
     for (const card of scroll.current.querySelectorAll<HTMLElement>('[data-output-id]')) {
       if (!fresh.has(card.dataset.outputId!) || !card.animate || card.closest('[hidden]')) continue
-      const delay = Math.min(maxDelay, Math.max(0, batch.next - now))
+      // performance.now() may be fractional. Keep the public animation timing
+      // in whole milliseconds without changing the underlying schedule.
+      const delay = Math.round(Math.min(maxDelay, Math.max(0, batch.next - now)))
       batch.next = now + delay + step
       card.animate([
         { opacity: 0, transform: 'translateX(-26px) scaleX(.94)', transformOrigin: 'left center' },

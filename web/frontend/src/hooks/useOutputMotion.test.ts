@@ -3,9 +3,13 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { ChatItem } from '../types/api'
 import { useOutputMotion } from './useOutputMotion'
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
 
 it('新工具按出现顺序错峰且封顶，历史快照、回执、正文增量不重播', () => {
+  vi.spyOn(performance, 'now').mockReturnValue(100.25)
   vi.stubGlobal('matchMedia', () => ({ matches: true }))
   const root = document.createElement('div')
   const scroll = { current: root }
