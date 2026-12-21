@@ -27,6 +27,9 @@ class Scope(TypedDict):
 
 
 SCOPE: Scope = {"source": "web", "session_id": "stage4"}
+# Child startup includes prompt/tool discovery and CardStream initialization.
+# This is an external synchronization deadline, not the agent execution budget.
+PROVIDER_ENTRY_TIMEOUT = 30
 
 
 def registry(root):
@@ -275,7 +278,7 @@ def test_plan_heartbeat_allows_progress_only_until_plan_is_persisted(tmp_path, m
     )), daemon=True)
     try:
         thread.start()
-        assert entered.wait(10)
+        assert entered.wait(PROVIDER_ENTRY_TIMEOUT)
         assert len(main.requests) == 1 and thread.is_alive()
         advance.set()
         assert on_wire.wait(10)
