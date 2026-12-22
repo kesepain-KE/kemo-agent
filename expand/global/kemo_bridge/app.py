@@ -30,6 +30,7 @@ from bridge_config import BASE_DIR, SERVICE_ID, SERVICE_NAME, USERS_DIR, VERSION
 from bridge_events import EventHub
 from device_commands import DeviceCommandStore
 from mobile_files import register_mobile_files
+from mobile_api import context_projection, register_mobile_api
 from payload_tools import (
     search_json as _search_json,
     select as _select,
@@ -225,6 +226,7 @@ register_workbench(device, PEERS, UPSTREAM)
 register_artifact_routes(app, device, agent, GRANTS, read_public_url=runtime_public_url,
                          upload_extensions=lambda: CONFIG.get("bridge", {}).get("upload_extensions"))
 register_mobile_files(device, GRANTS, UPSTREAM)
+register_mobile_api(device, UPSTREAM)
 
 @device.route("GET", "/avatar", "status")
 async def avatar(session: PeerIdentity = Depends(require_session)) -> Response:
@@ -316,11 +318,41 @@ async def delete_cron(task_id: CronId, session: PeerIdentity = Depends(require_s
 
 @device.route("GET", "/status", "status")
 async def status(
+    response: Response,
     session_id: str = Query("", max_length=SESSION_ID_MAX_LENGTH),
+    sections: str = Query("", max_length=64),
     session: PeerIdentity = Depends(require_session),
 ) -> Any:
     user = quote(session.username, safe="")
     resolved_session_id = str(session_id or "").strip()
+    if sections:
+        selected = set(item.strip() for item in sections.split(","))
+        if not selected or not selected <= {"summary", "api", "tokens", "storage"}:
+            raise BridgeError(422, "invalid_status_sections")
+        if resolved_session_id and not is_phone_session(resolved_session_id):
+            raise HTTPException(404, "conversation_not_found")
+        runtime = await UPSTREAM.request_json("GET", f"/api/users/{user}/runtime/status", params={
+            "source": APP_SOURCE, "sections": ",".join(sorted(selected)), "session_id": resolved_session_id,
+        })
+        projected = {key: runtime[key] for key in ("included_sections", "generated_at")}
+        if "summary" in selected:
+            context = runtime["context"]
+            projected["context"] = {"available": False}
+            if resolved_session_id and context["available"]:
+                projected["context"] = context_projection(context)
+        if "api" in selected:
+            projected["api"] = {key: runtime["api"][key] for key in ("type", "model", "thinking_effort", "configured")}
+        if "tokens" in selected:
+            projected["tokens"] = runtime["tokens"]
+        if "storage" in selected:
+            projected["storage"] = {"databases": [
+                {key: item[key] for key in ("key", "state", "main_bytes", "wal_bytes")}
+                for item in runtime["storage"]["databases"]
+                if item["key"] in {"history", "memory", "agents", "plans", "usage"}
+            ]}
+        response.headers["Cache-Control"] = "private, no-store"
+        return {"resolved_session_id": resolved_session_id or None, "runtime": projected}
+
     # An explicit session always wins over the device's active binding.
     if not resolved_session_id:
         active = await UPSTREAM.request_json(
@@ -465,7 +497,8 @@ async def models(refresh: bool = Query(False), session: PeerIdentity = Depends(r
     user = quote(session.username, safe="")
     config = await UPSTREAM.request_json("GET", f"/api/users/{user}/config/full")
     if _configured_provider_type(config) != "kemo":
-        raise HTTPException(404, "model_catalog_unavailable_for_chat_protocol")
+        catalog = await UPSTREAM.request_json("GET", f"/api/users/{user}/provider/chat-models")
+        return catalog if isinstance(catalog, dict) else {"protocol": "chat", "data": catalog}
     catalog = await UPSTREAM.request_json(
         "GET",
         f"/api/users/{user}/provider/models",

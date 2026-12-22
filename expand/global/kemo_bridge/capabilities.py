@@ -3,7 +3,7 @@
 DEVICE_CAPABILITIES: frozenset[str] = frozenset({
     "chat", "run_status", "status", "cron", "task_plan", "token_usage",
     "config", "reasoning", "file_upload", "file_list", "skill_ref",
-    "knowledge_ref", "expand_read", "device_action",
+    "knowledge_ref", "expand_read", "memory_read", "device_action",
 })
 AGENT_CAPABILITIES: frozenset[str] = frozenset({
     "chat", "status", "artifact_download", "artifact_upload",
