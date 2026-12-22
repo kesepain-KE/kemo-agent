@@ -211,3 +211,146 @@ def test_active_run_discovery_uses_verified_device_and_can_recover_by_stored_ses
     restored = client.get("/v1/runs/active?session_id=old-session", headers=peer_headers(device)).json()
     assert [row["run_id"] for row in restored["runs"]] == ["older-mobile-run"]
     assert client.get("/v1/runs/active?session_id=old-session", headers=peer_headers(other)).json() == {"runs": []}
+
+
+def test_phone_history_pages_and_tool_detail_stay_in_bound_app_session(bridge, framework, tmp_path):
+    from run.cards import CardStore, IntegrationStore
+
+    module, client = bridge
+    headers = peer_headers(module.PEERS.create("device", "alice"))
+    other = peer_headers(module.PEERS.create("device", "bob"))
+    sid = client.get("/v1/conversations/active", headers=headers).json()["session"]["session_id"]
+    store = CardStore(tmp_path, "alice")
+    receipt = None
+    for iid in ("phone-turn-one", "phone-turn-two"):
+        turn = IntegrationStore(store, "app", sid, iid)
+        turn.start()
+        store.append("app", sid, iid, "user_text", {"text": iid}, level="initial", event_key=f"{iid}:initial")
+        if receipt is None:
+            call, _ = turn.register_tool("phone-call", {"name": "file", "arguments": {"path": "x" * 300}})
+            receipt = turn.tool_result(call["execution_id"], {"ok": True, "result": "detail-only"},
+                                       status="completed", duration_ms=40)
+        turn.request_started()
+        turn.request_finished(accepted_seq=store.snapshot("app", sid).last_seq)
+        turn.finish("completed", final_payload={"text": f"reply {iid}"})
+
+    url = f"/v1/conversations/{sid}/messages"
+    response = client.get(url, params={"view": "turns", "limit": 1, "source": "web", "user": "bob"}, headers=headers)
+    assert response.status_code == 200 and response.headers["Cache-Control"] == "private, no-store"
+    tail = response.json()
+    assert "user_messages" not in tail and "integration_traces" not in tail
+    assert tail["pagination"]["cursor_unit"] == "integration"
+    assert [row["integration_id"] for row in tail["integrations"]] == ["phone-turn-two"]
+    first = client.get(url, headers=headers, params={"view": "turns", "limit": 1,
+                      "before": tail["pagination"]["next_before"]}).json()
+    assert first["integrations"][0]["has_process"] is True
+    process = client.get(url, headers=headers, params={"view": "process", "integration_id": "phone-turn-one"}).json()
+    assert "detail-only" not in str(process)
+    seq = next(card["tool"]["detail_seq"] for card in process["cards"] if "tool" in card)
+    assert seq == receipt.seq
+    detail = {"view": "tool", "tool_seq": seq, "integration_id": "phone-turn-one"}
+    assert "detail-only" in client.get(url, headers=headers, params=detail).json()["cards"][0]["tool"]["result_text"]
+    assert client.get(url, headers=headers, params={**detail, "integration_id": "phone-turn-two"}).status_code == 404
+    assert client.get(url, headers=other, params=detail).status_code == 404
+    assert client.get(url, headers=headers, params={"view": "process", "integration_id": "phone-turn-one",
+                                                    "before": 3, "after": 0}).status_code == 422
+
+
+def test_phone_status_snapshot_is_scoped_to_the_selected_app_session(bridge, framework):
+    module, client = bridge
+    headers = peer_headers(module.PEERS.create("device", "alice"))
+    other = peer_headers(module.PEERS.create("device", "bob"))
+    sid = client.get("/v1/conversations/active", headers=headers).json()["session"]["session_id"]
+    params = {"sections": "summary", "session_id": sid}
+    response = client.get("/v1/status", params=params, headers=headers)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "private, no-store"
+    context = response.json()["runtime"]["context"]
+    assert context["available"] is True
+    snapshot = context["context_snapshot"]
+    assert snapshot["total_tokens"] == context["used_tokens"]
+    assert snapshot["input_limit_tokens"] == context["max_tokens"]
+    assert snapshot["total_tokens"] == sum(snapshot[key] for key in (
+        "system_prompt_tokens", "tool_schema_tokens", "conversation_tokens", "summary_tokens", "other_tokens",
+    ))
+    assert snapshot["context_policy"]["scope"] == "default"
+    assert client.get("/v1/status", params=params, headers=other).json()["runtime"]["context"] == {"available": False}
+
+
+def test_mobile_account_reports_match_framework_without_reserving_a_session(bridge, framework, tmp_path):
+    from run.cards import CardStore, IntegrationStore
+    from run.cards.usage import counts, identity, record
+
+    module, client = bridge
+    headers = peer_headers(module.PEERS.create("device", "alice"))
+    agent = peer_headers(module.PEERS.create("agent", "alice"))
+    path = "/v1/runtime/tokens"
+    params = {"period": "7d", "dimension": "model", "page_size": 5}
+    assert client.get(path, headers=agent).status_code == 403
+    assert client.get(path, headers=headers, params={"period": "invalid"}).status_code == 422
+    report = client.get(path, headers=headers, params={**params, "user": "bob"})
+    assert report.status_code == 200 and report.headers["Cache-Control"] == "private, no-store"
+    assert report.json() == framework.token_consumption("alice", page=1, **params)
+    report = client.get("/v1/status?sections=summary,storage", headers=headers)
+    assert report.status_code == 200
+    assert report.json()["resolved_session_id"] is None
+    status = report.json()["runtime"]
+    assert status["context"]["available"] is False
+    assert set(status) == {"included_sections", "generated_at", "storage", "context"}
+    assert "logs" not in {item["key"] for item in status["storage"]["databases"]}
+    assert client.get("/v1/status?sections=bad", headers=headers).status_code == 422
+    assert not (tmp_path / "users/alice/history/cards.sqlite3").exists()
+    cards = CardStore(tmp_path, "alice")
+    turn = IntegrationStore(cards, "app", "usage-session", "usage-turn")
+    turn.start()
+    with cards.db(write=True) as db:
+        record(db, turn.usage_scope, identity("request", turn.id), "request", counts({
+            "input_tokens": 100, "output_tokens": 20, "cached_input_tokens": 60,
+        }), model="sample-model")
+    result = client.get(path, headers=headers, params=params).json()
+    assert result == framework.token_consumption("alice", page=1, **params)
+    assert result["tokens"]["total_tokens"] == 120 and result["rows"][0]["id"] == "sample-model"
+
+
+def test_new_optional_reads_are_device_only_and_use_real_framework(bridge, framework, tmp_path, monkeypatch):
+    from run.cards import CardStore, IntegrationStore
+
+    module, client = bridge
+    headers = peer_headers(module.PEERS.create("device", "alice"))
+    agent = peer_headers(module.PEERS.create("agent", "alice"))
+    sid = client.get("/v1/conversations/active", headers=headers).json()["session"]["session_id"]
+    prefix = f"/v1/conversations/{sid}"
+    assert client.get(prefix + "/summary-card", headers=headers).json()["summary"] is None
+    assert client.get(prefix + "/todo", headers=headers).json() == {"board": None}
+    assert client.get(prefix + "/decisions", headers=headers).json()["source"] == "app"
+    answer = prefix + "/decisions/missing/answer"
+    assert client.post(answer, json={"option_id": "one", "text": "also text"}, headers=headers).status_code == 422
+    assert client.post(answer, json={"text": "answer"}, headers=agent).status_code == 403
+    (tmp_path / "users/alice/user_config.yaml").write_text("interactive_decisions: {enabled: true}\n", encoding="utf-8")
+    turn = IntegrationStore(CardStore(tmp_path, "alice"), "app", sid, "decision-turn")
+    turn.start()
+    execution, _ = turn.register_tool("decision-call", {"name": "user_decision", "arguments": {
+        "action": "ask", "title": "Choose", "question": "Which option?",
+        "options": [{"id": "one", "label": "One"}, {"id": "two", "label": "Two"}],
+    }})
+    pending = client.get(prefix + "/decisions", headers=headers).json()["decisions"]
+    assert pending[0]["decision_id"] == execution["execution_id"] and pending[0]["status"] == "pending"
+    answer = prefix + f"/decisions/{execution['execution_id']}/answer"
+    result = client.post(answer, json={"option_id": "one"}, headers=headers)
+    assert result.status_code == 200 and result.json()["decision"]["status"] == "answered"
+    assert client.post(answer, json={"option_id": "two"}, headers=headers).status_code == 409
+    assert client.get(prefix + "/decisions", headers=headers).json()["decisions"] == []
+    assert client.get("/v1/history/tags", headers=headers).json()["tags"] == []
+    assert client.get("/v1/conversations?tag_id=1&tag_id=2", headers=headers).status_code == 422
+    assert client.get("/v1/conversations?archive_date=2026-02-30", headers=headers).status_code == 422
+    assert client.get("/v1/memory/summary?user=bob", headers=headers).json()["user"] == "alice"
+    assert client.post("/v1/memory/summary", json={"query": "absent"}, headers=headers).json()["items"] == []
+    assert client.get("/v1/memory/summary", headers=agent).status_code == 403
+    assert client.delete("/v1/memory/item?tier=permanent&filename=note.md", headers=headers).status_code == 403
+
+    def models(user):
+        assert user == "alice"
+        return {"protocol": "chat", "data": [{"id": "model-one"}]}
+
+    monkeypatch.setattr(framework, "chat_provider_models", models)
+    assert client.get("/v1/models?user=bob", headers=headers).json()["data"] == [{"id": "model-one"}]

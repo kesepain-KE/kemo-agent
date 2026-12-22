@@ -65,6 +65,8 @@ curl -fsSN "$BRIDGE_URL/peer/v1/chat" \
 
 ## 手机工作台分支：`/v1`
 
+分层历史、运行用量、会话卡片、历史标签及只读记忆接口的路由和字段见 [手机端接口契约](mobile_api_contract.md)。`GET /v1/status?session_id=…&sections=summary,api,tokens,storage` 可按栏目读取状态，不传会话时不创建会话。这些接口不授予 `/peer/v1` 通道。
+
 - `/chat`、`/guidance`、`/conversations*`、`/runs*` 保留手机工作台的对话、回放、取消、压缩和撤销。重新回复使用 `withdraw-integration`，传入历史卡片的 `integration_id` 作为 `expected_integration_id`，同时校验当前整合总数和原始输入。缺少 ID 或目标已变更时拒绝撤回，不推断替代目标；仅移出对话视图，保留 RAW。WS `/v1/ws?session_id=...` 必须绑定会话；HTTP 对话和 WS 共用从设备绑定 UUID 派生的租约，客户端自报设备 ID 不参与授权。
 - `PATCH /v1/conversations/{session_id}` 只改标题。单删与 `POST /v1/conversations/bulk-delete` 只作用于手机对话；批量返回已删 ID、占用跳过数和未处理数。收藏和置顶完全由 App 保存。
 - `POST /v1/device-commands` 传 `action`、`arguments`、可选 `ttl_seconds`。只允许 `alarm.create`、`timer.start`、`calendar.event.create`、`todo.create`，进入队列且标记 `confirmation=system_ui`。手机通过 WS 的 `device.command.ack` 回传 `command_id` 与 `status`；提交回执不等于已执行。

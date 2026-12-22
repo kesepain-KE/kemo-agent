@@ -26,13 +26,19 @@ def test_sense_inventory_keeps_sources_without_injected_markdown(bridge, monkeyp
     module, client = bridge
     phone = module.PEERS.create("device", "alice")
 
-    async def upstream(method, path):
-        assert (method, path) == ("GET", "/api/users/alice/sense")
-        return {"sources": [
-            {"id": "active", "display_name": "Active", "injected_markdown": " # Seen ",
-             "collected_markdown": "private", "panel": {"config": "private"}},
-            {"id": "inactive", "display_name": "Inactive", "injected_markdown": "  ",
-             "active_for_main_agent": True, "collected_markdown": "private"},
+    async def upstream(method, path, **options):
+        if path == "/api/users/alice/sense":
+            return {"sources": [
+                {"id": "active", "display_name": "Active", "injected_markdown": " # Seen ",
+                 "collected_markdown": "private", "panel": {"config": "private"}},
+                {"id": "inactive", "display_name": "Inactive", "injected_markdown": "  ",
+                 "active_for_main_agent": True, "collected_markdown": "private"},
+            ]}
+        assert (method, path) == ("GET", "/api/users/alice/memory/summary")
+        return {"user": "alice", "summary": {"total": 1}, "items": [
+            {"memory_ref": "seven_days:Notes.md", "filename": "Notes.md", "tier": "seven_days",
+             "preview": "safe preview", "classification_state": "ready", "path": "/private/Notes.md",
+             "content": "full body must not be in list"},
         ]}
 
     monkeypatch.setattr(module.UPSTREAM, "request_json", upstream)
@@ -40,7 +46,13 @@ def test_sense_inventory_keeps_sources_without_injected_markdown(bridge, monkeyp
         {"id": "active", "display_name": "Active", "data": "# Seen"},
         {"id": "inactive", "display_name": "Inactive", "active_for_main_agent": True, "data": None},
     ]}
-    assert client.get("/v1/memory/summary", headers=peer_headers(phone)).status_code == 403
+    memory = client.get("/v1/memory/summary", headers=peer_headers(phone))
+    assert memory.status_code == 200
+    assert memory.json()["items"] == [{
+        "memory_ref": "seven_days:Notes.md", "filename": "Notes.md", "tier": "seven_days",
+        "preview": "safe preview", "classification_state": "ready",
+    }]
+    assert memory.headers["cache-control"] == "private, no-store"
 
 
 def test_disabling_prompt_injection_keeps_inventory_but_omits_preview_data(bridge, monkeypatch):
