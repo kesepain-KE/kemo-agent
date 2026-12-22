@@ -15,6 +15,7 @@ from provider.protocol.models import Item, JsonContent, MessageItem, ReasoningIt
 from run.cards import (
     Card, CardConflictError, CardMeter, CardSnapshot, CardStore, DynamicTail, IntegrationStore,
     RequestSnapshot, json_text, session_key, load_agent_replay, save_agent_replay,
+    UsageScope, MeteredProvider, card_read_connection,
 )
 from run.config import user_dir
 from run.tools import tool_call_signature
@@ -97,12 +98,46 @@ def read_checkpoint(store: CardStore, task_id: str, run_count: int) -> dict[str,
     raise ValueError("子代理续跑卡片安全点不可用或身份不匹配")
 
 
+def _agent_scope(context, task, run_count):
+    source, session = context.source, context.session_id
+    name = context.definition.name
+    scope = UsageScope(agent=name, purpose="subagent", task=task, run_count=run_count)
+    if source == "store":
+        return replace(scope, purpose="market")
+    root, user = context.runner.root, context.runner.user
+    if not source or not session:
+        return replace(scope, purpose="background")
+    key = session_key(source, session)
+    if context.managed:
+        from run.agents.task_ledger import TaskLedger
+        ledger = TaskLedger(root, user)
+        if ledger.path.exists():
+            with ledger.db(read_only=True) as db:
+                owner = ledger.decode(db.execute(
+                    "SELECT * FROM agent_tasks WHERE id=? AND source=? AND session=?",
+                    (context.task_id, source, session),
+                ).fetchone())
+            if owner and owner.get("cardstream_generation"):
+                return replace(scope, key=key, generation=owner["cardstream_generation"],
+                               turn=owner.get("cardstream_integration_id") or "",
+                               parent=owner.get("root_task_id") or "")
+        return scope
+    # Session summaries and memory jobs may belong to a session, not to any one turn.
+    with card_read_connection(root, user) as db:
+        row = db.execute("SELECT generation FROM card_sessions WHERE session_key=? AND lifecycle!='deleted'",
+                         (key,)).fetchone() if db else None
+    if row:
+        return replace(scope, key=key, generation=row[0], purpose="maintenance")
+    return replace(scope, purpose="background")
+
+
 class AgentCardStream:
     def __init__(self, context, runtime):
         task_id = context.task_id
         if not TASK_ID.fullmatch(task_id):
             task_id = f"agent-task-{uuid4().hex}"
         self.task_id = task_id
+        self.usage_scope = _agent_scope(context, task_id, context.continuation.run_count)
         self.model = runtime["model"]
         self.store = agent_store(context.runner.root, context.runner.user, task_id,
                                  meter=CardMeter.for_model(runtime["type"], self.model))
@@ -377,6 +412,9 @@ class AgentCardStream:
         if original != safe:
             self._arguments[call.call_id] = call.arguments
         self.head += 1
+
+    def metered_provider(self, provider):
+        return MeteredProvider(provider, self.store.root, self.store.user, self.usage_scope)
 
     def start_tool(self, call: ToolCallItem) -> None:
         self.integration.start_registered_tool(self._calls[call.call_id])

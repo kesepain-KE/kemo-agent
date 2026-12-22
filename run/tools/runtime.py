@@ -455,7 +455,7 @@ class ToolRuntime:
             if getattr(call, field, None) is not None:
                 original[field] = copy.deepcopy(getattr(call, field))
         execution, created = self.integration.register_tool(
-            call.call_id, original,
+            call.call_id, original, synthetic=True,
         )
         if created:
             self._publish(execution, value, status, time.monotonic())

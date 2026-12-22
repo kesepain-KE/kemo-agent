@@ -312,7 +312,9 @@ def run(
     if not model:
         raise ValueError(f"尚未配置 multimodal_models.{capability} 专用模型")
     runtime["model"] = model
-    provider = create_provider(runtime)
+    from run.cards import MeteredProvider, UsageScope
+    scope = context.get("usage_scope") or UsageScope(tool="multimodal", purpose="tool")
+    provider = MeteredProvider(create_provider(runtime), root, user, scope)
     cancel_event = context.get("cancel_event")
 
     if provider_type == "kemo":

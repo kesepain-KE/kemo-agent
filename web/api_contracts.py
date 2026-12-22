@@ -82,6 +82,29 @@ class TokenResponse(ResponseObject):
     hourly: list[HourlyTokens] = Field(default_factory=list)
 
 
+class TokenEntry(HourlyTokens):
+    id: str
+    total_tokens: int
+    last_seen: str
+    tool_count: int
+    cache_rate: float
+    cache_base: int
+    estimated_count: int
+    unknown_count: int
+    reasoning_tokens: int
+
+
+class TokenReport(ResponseObject):
+    tokens: TokenResponse
+    dimension: str
+    period: str
+    page: int
+    page_size: int
+    more: bool
+    retention_days: int
+    rows: list[TokenEntry]
+
+
 class PromptComponentResponse(ResponseObject):
     id: str
     name: str
@@ -144,7 +167,7 @@ class CongestionResponse(ResponseObject):
 
 
 class DatabaseSizeResponse(ResponseObject):
-    key: Literal["history", "memory", "agents", "plans", "logs"]
+    key: Literal["history", "memory", "agents", "plans", "usage", "logs"]
     state: Literal["available", "missing", "unavailable"]
     main_bytes: int | None
     wal_bytes: int | None

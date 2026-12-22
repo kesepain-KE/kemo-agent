@@ -35,6 +35,17 @@ def cron_history_retention_days(config: dict[str, Any]) -> int:
     return value
 
 
+def token_retention_days(config: dict[str, Any]) -> int:
+    """Account-wide numeric log only. Never infer expiry from ordinary log retention."""
+    cron = config.get("cron", {})
+    if not isinstance(cron, dict):
+        raise ConfigError("cron 必须是对象")
+    days = cron.get("token_retention_days", 0)
+    if type(days) is not int or not 0 <= days <= 3650:
+        raise ConfigError("cron.token_retention_days 必须是 0 到 3650 的整数；0 表示永久保留")
+    return days
+
+
 def cron_session_idle_close_seconds(config: dict[str, Any]) -> int:
     """Global-only idle-session fallback threshold."""
     cron = config.get("cron", {})
@@ -109,9 +120,11 @@ def merge_user_config(
         memory[field] = (user_config.get("memory") or {}).get(field, True)
         memory_prompt_injection(merged, kind=kind)
     retention_days = cron_history_retention_days(global_config)
+    usage_days = token_retention_days(global_config)
     idle_close_seconds = cron_session_idle_close_seconds(global_config)
     if isinstance(merged.get("cron", {}), dict):
         merged.setdefault("cron", {})["history_retention_days"] = retention_days
+        merged["cron"]["token_retention_days"] = usage_days
         merged.setdefault("cron", {})["session_idle_close_seconds"] = idle_close_seconds
     for section in USER_ONLY_SECTIONS:
         if section in user_config:

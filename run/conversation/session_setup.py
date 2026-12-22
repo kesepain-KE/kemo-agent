@@ -49,6 +49,7 @@ def prepare_session_runtime(request, *, root, user, source, session_id, integrat
     if store.ensure_session(source, session_id)["meter_key"] != store.meter.key:
         store.remeter(source, session_id)
     integration = IntegrationStore(store, source, session_id, integration_id)
+    integration.metered = True
     runtime_state["integration"] = integration
     resumed_record = integration.resume_decisions() if resume_id else None
     session = None
@@ -82,6 +83,8 @@ def prepare_session_runtime(request, *, root, user, source, session_id, integrat
         content_blocks=content_blocks, dependencies=SimpleNamespace(provider_factory=provider_factory),
         cancel_event=cancel_event)
     config, runtime, provider = prepared.config, prepared.runtime_provider, prepared.provider
+    from run.cards import MeteredProvider
+    provider = MeteredProvider(provider, root, user, integration.usage_scope, live=(integration, usage_total))
     actual_meter = CardMeter.for_model(str(runtime.get("type") or ""), str(runtime.get("model") or ""))
     if store.meter != actual_meter:
         store.meter = actual_meter

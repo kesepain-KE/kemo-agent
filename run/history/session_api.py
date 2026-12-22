@@ -172,26 +172,36 @@ def session_messages(root, user, source, session_id, *, limit=500):
             if card.raw_kind in {"user_text", "agent_text"}]
 
 
-def session_statistics(root, user, source, session_id):
-    from run.infra import merge_usage_dict, new_usage_total
-    store = CardStore(root, user)
-    if not store.path.is_file():
-        return {"integration_count": 0, "tool_calls": 0, "usage": new_usage_total()}
-    key, usage = session_key(source, session_id), new_usage_total()
+def session_statistics(root, user, source, session_id, *, usage_only=False):
+    from run.cards import usage as accounting
+    from run.infra import merge_usage_dict
+    key = session_key(source, session_id)
+    result = {"integration_count": 0, "tool_calls": 0, "usage": accounting.session_usage(None)}
     with card_read_connection(root, user) as db:
         if db is None:
-            return {"integration_count": 0, "tool_calls": 0, "usage": usage}
-        integrations = db.execute(
-            "SELECT json_extract(m.value_json,'$.usage') FROM card_integrations i "
-            "JOIN card_integration_metadata m USING(integration_id) WHERE session_key=?",
-            (key,))
-        count = 0
-        for row in integrations:
-            count += 1
-            merge_usage_dict(usage, json.loads(row[0]) if row[0] else {})
-        calls = db.execute("SELECT count(*) FROM card_tool_executions t JOIN card_integrations i "
-                           "USING(integration_id) WHERE i.session_key=?", (key,)).fetchone()[0]
-    return {"integration_count": count, "tool_calls": calls, "usage": usage}
+            return result
+        row = None
+        if db.execute("PRAGMA user_version").fetchone()[0] >= 11:
+            row = db.execute("SELECT * FROM usage_totals WHERE axis='session' AND bucket=?", (key,)).fetchone()
+        if row is not None:
+            result["usage"] = accounting.session_usage(row)
+            result["tool_calls"] = row["tool_count"]
+        else:
+            # Read-only v9/v10 or an importer without any request receipts.
+            for entry in db.execute(
+                "SELECT json_extract(m.value_json,'$.usage') FROM card_integrations i "
+                "JOIN card_integration_metadata m USING(integration_id) WHERE session_key=?", (key,)
+            ):
+                merge_usage_dict(result["usage"], json.loads(entry[0]) if entry[0] else {})
+            if not usage_only:
+                result["tool_calls"] = db.execute(
+                    "SELECT count(*) FROM card_tool_executions t JOIN card_integrations USING(integration_id) "
+                    f"WHERE session_key=? AND {accounting.TOOL_STARTED}",
+                    (key, *accounting.SYNTHETIC_STATUSES)).fetchone()[0]
+        if not usage_only:
+            result["integration_count"] = db.execute(
+                "SELECT count(*) FROM card_integrations WHERE session_key=?", (key,)).fetchone()[0]
+    return result
 
 
 def integration_usage_rows(root, user, *, start="", end=""):

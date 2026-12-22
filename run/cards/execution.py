@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
+import sqlite3
 from contextlib import nullcontext
 from typing import Any
 from uuid import uuid4
 
 from run.cards.diagnostics import FIELD, iter_request_diagnostics, read_diagnostic_records, separate_diagnostics
 from run.cards.errors import CardConflictError
+from run.cards.usage import Scope, legacy_turn, record_tool
 from run.cards.models import Card, json_text, session_key, utc_now
 from run.cards.store import CardStore
 
@@ -28,6 +31,20 @@ class IntegrationStore:
         self.store, self.source, self.session_id = store, source, session_id
         self.id, self.key = integration_id, session_key(source, session_id)
         self.generation = ""
+        self.metered = False
+
+    @property
+    def usage_scope(self):
+        return Scope(self.key, self.generation, self.id)
+
+    def _legacy_usage(self, db, record, now, *, closed):
+        # Importers and legacy callers can provide only an aggregate. A live
+        # request-metered integration must never add its own roll-up as well.
+        if self.store._store_path is None and not self.metered and not db.execute(
+            "SELECT 1 FROM usage_events WHERE session_key=? AND integration_id=? AND kind='request' LIMIT 1",
+            (self.key, self.id),
+        ).fetchone():
+            legacy_turn(db, self.usage_scope, record.get("usage"), now, closed=closed)
 
     @staticmethod
     def _owner_lost(row) -> bool:
@@ -300,9 +317,9 @@ class IntegrationStore:
                        "continuation_required=?,updated_at=? WHERE integration_id=?",
                        (seq, int(continuation_required), utc_now(), self.id))
 
-    def update_usage(self, usage: dict[str, Any]) -> None:
+    def update_usage(self, usage: dict[str, Any], *, transaction=None) -> None:
         """Replace the live integration snapshot; usage updates are not deltas."""
-        with self.store.db(write=True) as db:
+        with (nullcontext(transaction) if transaction is not None else self.store.db(write=True)) as db:
             row = self._row(db)
             if row["response_closed"]:
                 raise CardConflictError("整合已经关闭，不能更新用量")
@@ -310,6 +327,7 @@ class IntegrationStore:
             if record.get("usage") == usage:
                 return
             record["usage"] = usage
+            self._legacy_usage(db, record, utc_now(), closed=False)
             db.execute("UPDATE card_integrations SET record_json=?,updated_at=? WHERE integration_id=?",
                        (json_text(record), utc_now(), self.id))
 
@@ -325,9 +343,12 @@ class IntegrationStore:
 
     def register_tool(
         self, tool_call_id: str, original_call: dict[str, Any], *,
-        planned: bool = False, transaction=None,
+        planned: bool = False, synthetic: bool = False, transaction=None,
     ) -> tuple[dict, bool]:
         """Registration + call RAW + initial VIEW are one transaction."""
+        if planned and synthetic:
+            raise ValueError("合成回执不能登记为待派发工具")
+        launched = not (planned or synthetic)
         serialized = json_text(original_call)
         with (nullcontext(transaction) if transaction is not None else self.store.db(write=True)) as db:
             row = self._row(db)
@@ -346,7 +367,7 @@ class IntegrationStore:
                 "INSERT INTO card_tool_executions(execution_id,integration_id,tool_call_id,"
                 "original_call,status,started_at) VALUES(?,?,?,?,?,?)",
                 (execution_id, self.id, tool_call_id, serialized,
-                 "planned" if planned else "running", "" if planned else now),
+                 "planned" if planned else "running", now if launched else ""),
             )
             self.store.append(
                 self.source, self.session_id, self.id, "tool_call",
@@ -354,6 +375,19 @@ class IntegrationStore:
                 tool_call_id=tool_call_id, event_key=f"{execution_id}:call",
                 expected_generation=row["generation"], transaction=db,
             )
+            if launched and self.store._store_path is None:
+                # Only the receipt is optional. Never dispatch if the enclosing
+                # transaction or the rollback of its partial projections failed.
+                db.execute("SAVEPOINT tool_meter")
+                try:
+                    record_tool(db, self.usage_scope, original_call.get("name") or "unknown",
+                                tool_call_id, at=now, verified=True)
+                except (sqlite3.Error, ValueError, TypeError, OverflowError, OSError):
+                    if not db.in_transaction:
+                        raise
+                    db.execute("ROLLBACK TO tool_meter")
+                    logging.getLogger(__name__).exception("工具计量写入失败，保留执行登记")
+                db.execute("RELEASE tool_meter")
             execution = db.execute("SELECT * FROM card_tool_executions WHERE execution_id=?",
                                    (execution_id,)).fetchone()
             return dict(execution), True
@@ -544,6 +578,7 @@ class IntegrationStore:
                     transaction=db,
                 )
             metadata = {**record, **metadata}
+            self._legacy_usage(db, metadata, utc_now(), closed=True)
             if block:
                 metadata.pop(FIELD, None)
                 block.insert(db)

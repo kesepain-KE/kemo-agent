@@ -11,12 +11,13 @@ import shutil
 import sqlite3
 import tempfile
 
+from run.cards import usage
 from run.cards.diagnostics import (
     FIELD, REFERENCE, iter_request_diagnostics, read_diagnostic_records, separate_diagnostics,
 )
 from run.cards.models import json_text, utc_now
-from run.cards.schema import REQUIRED, SCHEMA_VERSION, add_storage_schema
-from run.infra import SchemaMigrationError, backup_database, load_simple, schema_needs_repair
+from run.cards.schema import READABLE_SCHEMA_VERSIONS, REQUIRED, SCHEMA_VERSION, add_storage_schema, storage_incomplete
+from run.infra import SchemaMigrationError, backup_database, load_simple
 
 
 def _check(db):
@@ -40,26 +41,31 @@ def _logical_digest(db):
         result.update(json_text(value).encode("utf-8"))
         result.update(b"\n")
 
-    for table in REQUIRED:
-        if table in ("card_text_fts", "card_request_diagnostics"):
-            continue
-        feed(table)
-        for row in db.execute(f'SELECT rowid AS _rowid_,* FROM "{table}" ORDER BY rowid'):
-            record = dict(row)
-            if table == "context_cards" and record.pop("view_uses_raw", 0):
-                record["view_payload"] = record["raw_payload"]
-            if table == "card_integrations":
-                head = json.loads(record.pop("record_json"))
-                if REFERENCE in head or FIELD in head:
-                    rows = read_diagnostic_records(db, record["integration_id"], head)
-                    head.pop(REFERENCE, None)
-                    head.pop(FIELD, None)
-                    feed(len(rows))
-                    for diagnostic in iter_request_diagnostics(rows):
-                        feed(diagnostic)
-                record["record_json"] = head
-            feed(record)
+    with usage.projections(db) as projection:
+        for table in REQUIRED:
+            _feed_table(projection if table in usage.REQUIRED else db, table, feed)
     return result.digest()
+
+
+def _feed_table(db, table, feed):
+    if table in ("card_text_fts", "card_request_diagnostics"):
+        return
+    feed(table)
+    for row in db.execute(f'SELECT rowid AS _rowid_,* FROM "{table}" ORDER BY rowid'):
+        record = dict(row)
+        if table == "context_cards" and record.pop("view_uses_raw", 0):
+            record["view_payload"] = record["raw_payload"]
+        if table == "card_integrations":
+            head = json.loads(record.pop("record_json"))
+            if REFERENCE in head or FIELD in head:
+                rows = read_diagnostic_records(db, record["integration_id"], head)
+                head.pop(REFERENCE, None)
+                head.pop(FIELD, None)
+                feed(len(rows))
+                for diagnostic in iter_request_diagnostics(rows):
+                    feed(diagnostic)
+            record["record_json"] = head
+        feed(record)
 
 
 def _closed_ids(db):
@@ -114,18 +120,19 @@ def _build(staged: Path) -> tuple[Path, dict]:
         db.row_factory = sqlite3.Row
         load_simple(db)
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (9, SCHEMA_VERSION):
-            raise SchemaMigrationError("副本工具只接受 CardStream v9 或 v10 数据库")
+        if version not in READABLE_SCHEMA_VERSIONS:
+            raise SchemaMigrationError("副本工具只接受 CardStream v9、v10 或 v11 数据库")
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA synchronous=FULL")
         # This file is an unpublished, exclusive copy. Never alter the source journal.
         db.execute("PRAGMA journal_mode=DELETE")
         with db:
             db.execute("BEGIN IMMEDIATE")
-            if version == 9:
+            if version < 11:
                 add_storage_schema(db)
+                usage.backfill(db, db)
                 db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-            if schema_needs_repair(db, REQUIRED):
+            if storage_incomplete(db):
                 raise SchemaMigrationError("历史副本缺少必要结构")
             for table in db.execute("PRAGMA main.table_list"):
                 if table["type"] in ("table", "virtual") and not table["name"].startswith("sqlite_"):

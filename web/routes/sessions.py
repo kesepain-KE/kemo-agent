@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from web.api_contracts import (
     DeleteHistoryTagResponse, HistoryTagAssignmentResponse, HistoryTagResponse,
-    HistoryTagsResponse, RuntimeResponse, SessionTagsResponse,
+    HistoryTagsResponse, RuntimeResponse, SessionTagsResponse, TokenReport,
 )
 from web.operation_contracts import DeleteSessionResponse, DeleteSessionsResponse
 
@@ -279,8 +279,14 @@ def register_session_routes(app: FastAPI, backend: WebRunService) -> None:
         source: str = Query(default="web"),
         limit: int | None = Query(default=None, ge=1, le=100),
         before: int | None = Query(default=None, ge=1),
+        view: Literal["raw", "turns", "process", "tool"] = "raw",
+        integration_id: str | None = Query(default=None, min_length=1, max_length=256),
+        after: int | None = Query(default=None, ge=0),
+        tool_seq: int | None = Query(default=None, ge=1),
     ) -> dict[str, Any]:
         options: dict[str, Any] = {"source": source}
+        if view != "raw":
+            options.update(view=view, integration_id=integration_id, after=after, tool_seq=tool_seq)
         if limit is not None:
             options["limit"] = limit
         if before is not None:
@@ -344,6 +350,28 @@ def register_session_routes(app: FastAPI, backend: WebRunService) -> None:
     ) -> dict[str, Any]:
         return await asyncio.to_thread(backend.runtime_logs, user, category=category,
                                        page=page, page_size=page_size, refresh=refresh)
+
+    @app.get("/api/users/{user}/runtime/tokens", response_model=TokenReport)
+    async def token_consumption(
+        user: str,
+        period: Literal["today", "7d", "30d", "year", "all"] = "today",
+        dimension: Literal["session", "turn", "agent", "task", "tool", "call", "model", "purpose", "request"] = "session",
+        page: int = Query(default=1, ge=1, le=10_000_000),
+        page_size: int = Query(default=15, ge=1, le=100),
+        session: str | None = Query(None, max_length=2048),
+        turn: str | None = Query(None, max_length=256),
+        agent: str | None = Query(None, max_length=256),
+        task: str | None = Query(None, max_length=256),
+        tool: str | None = Query(None, max_length=256),
+        call: str | None = Query(None, max_length=128),
+        model: str | None = Query(None, max_length=512),
+        purpose: str | None = Query(None, max_length=64),
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            backend.token_consumption, user, period=period, dimension=dimension, page=page,
+            page_size=page_size, filters=dict(session=session, turn=turn, agent=agent,
+                                             task=task, tool=tool, call=call, model=model, purpose=purpose),
+        )
 
     @app.get("/api/users/{user}/runtime/status", response_model=RuntimeResponse, response_model_exclude_unset=True)
     async def runtime_status(

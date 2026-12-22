@@ -455,6 +455,10 @@ class _Conversation:
                     }))
 
     def metadata(self, status, **extra):
+        from run.cards import usage as accounting
+        with self.store.inspect() as db:
+            totals = accounting.turn_totals(db, self.integration.key, [self.integration_id]) if db else {}
+        usage = accounting.inclusive(copy.deepcopy(self.usage_total), totals.get(self.integration_id))
         return {
             "user": self.user, "source": self.source, "session_id": self.session_id, "run_id": self.run_id,
             "integration_id": self.integration_id, "status": status,
@@ -463,7 +467,7 @@ class _Conversation:
             "reasoning": "".join(self.all_reasoning),
             "final_item_ids": [item["id"] for item in (self.final_payload or {}).get("provider_output", [])
                                if item["type"] == "message"] if status == "completed" else [],
-            "tool_calls": self.dispatched, "usage": copy.deepcopy(self.usage_total),
+            "tool_calls": self.dispatched, "usage": usage,
             "context": {**self.context_stats, **self.capacity,
                         **self.store.context_metrics(self.source, self.session_id)},
             "guidance": [item.get("display_text", "") for item in self.consumed_guidance],
@@ -583,6 +587,8 @@ class _Conversation:
                         and self.request.get("_task_plan_mode") != "executor_managed"
                     )
                 context["memory_snapshots"] = memory_snapshots(self.tool_records, call.arguments)
+            if call.name == "multimodal":
+                context["usage_scope"] = self.integration.usage_scope.for_tool(call.name, call.call_id)
             if call.name == "todo" and todo_request is not None:
                 context["todo_apply"] = todo_request
             transform = configure_tool_call(
@@ -782,7 +788,7 @@ class _Conversation:
                 outcome = self.close_limited("completion_deadline", **(
                     {"todo_gate_reason": "completion_deadline"} if self.todo is not None and self.todo.engaged() else {}
                 ))
-                yield RunEvent(type="done", usage=self.usage_total, metadata=outcome)
+                yield RunEvent(type="done", usage=outcome["usage"], metadata=outcome)
                 return
             return
         todo_reason = ""
@@ -811,13 +817,13 @@ class _Conversation:
             outcome = self.close_limited("todo_ended", expected_todo_revision=revision,
                                     todo_gate_reason="todo_ended", todo_end_reason=end_reason,
                                     text=f"Todo 提前结束：{end_reason}")
-            yield RunEvent(type="done", usage=self.usage_total, metadata=outcome)
+            yield RunEvent(type="done", usage=outcome["usage"], metadata=outcome)
             return
         if todo_reason:
             outcome = self.close_limited("no_progress_limit", expected_todo_revision=revision,
                                     todo_gate_reason="no_progress_limit",
                                     text="多次纠偏后仍无进展，已结束本轮；Todo 和已有验收证据已保留。")
-            yield RunEvent(type="done", usage=self.usage_total, metadata=outcome)
+            yield RunEvent(type="done", usage=outcome["usage"], metadata=outcome)
             return
         self.coordinator.finish("completed", defer_terminal=True)
         result = self.metadata("completed")
@@ -829,7 +835,7 @@ class _Conversation:
         self.coordinator.finish("completed")
         result["context"].update(self.store.context_metrics(self.source, self.session_id))
         result["elapsed_ms"] = round((time.monotonic() - self.started) * 1000)
-        yield RunEvent(type="done", usage=self.usage_total, metadata=result)
+        yield RunEvent(type="done", usage=result["usage"], metadata=result)
         return
 
     def _memory_current(self):
@@ -952,7 +958,7 @@ class _Conversation:
             self.integration.continuation(False)
             self.integration.finish("completed", metadata=result)
             self.finished = True
-            yield RunEvent(type="done", usage=self.usage_total, metadata=result)
+            yield RunEvent(type="done", usage=result["usage"], metadata=result)
             return
         barrier = _apply_automatic_context_policy(
             barrier, context_policy=self.context_policy, input_limit=self.input_limit,

@@ -34,7 +34,7 @@ from run.conversation import GuidanceInput
 from run.scheduler import CronStore, normalize_task
 from run.config import load_config
 from run.cards import CARD_SCHEMA_VERSION, CardStore, IntegrationStore, compact
-from tests.card_history_support import seed_history, session_history
+from tests.card_history_support import seed_history
 from run.history import find_record, mutate_registry_record
 from run.history import (
     claim_pending_summary,
@@ -2761,6 +2761,104 @@ class WebBackendTests(unittest.TestCase):
             before = pagination["next_before"]
         self.assertEqual([m["content"] for m in seen], texts)
         self.assertEqual(len({m["card_id"] for m in seen}), 90)
+
+    def test_layered_history_keeps_turns_and_loads_only_selected_receipts(self):
+        _, root = self.make_root()
+        store = CardStore(root, "alice")
+        service = WebRunService(root)
+        receipt = None
+        for iid in ("one", "two"):
+            run = IntegrationStore(store, "web", "s1", iid)
+            run.start()
+            store.append("web", "s1", iid, "user_text", {"text": iid},
+                         level="initial", event_key=f"{iid}:initial")
+            if iid == "one":
+                store.append("web", "s1", iid, "agent_text", {"text": "progress"}, level="interim")
+                call, _ = run.register_tool("same-id", {"name": "file", "arguments": {"path": "x" * 500}})
+                for index in range(125):
+                    store.append("web", "s1", iid, "agent_text", {"text": f"step {index}"}, level="interim")
+                receipt = run.tool_result(call["execution_id"], {"ok": True, "result": "only-on-demand"},
+                                          status="completed", duration_ms=40)
+            run.request_started()
+            run.request_finished(accepted_seq=store.snapshot("web", "s1").last_seq)
+            run.finish("completed", final_payload={"text": f"reply {iid}", "reasoning": "private-step"})
+
+        assert receipt is not None
+
+        def read(**options):
+            return service.history("alice", "s1", **options)
+
+        latest = read(view="turns", limit=1)
+        self.assertEqual(latest["pagination"]["cursor_unit"], "integration")
+        second = read(view="process", integration_id="two")
+        self.assertEqual(second["integrations"][0]["integration_number"], 2)
+        first = read(view="turns", before=latest["pagination"]["next_before"], limit=1)
+        self.assertEqual([c["raw_level"] for c in first["cards"]], ["initial", "final"])
+        self.assertEqual([m["content"] for m in first["messages"]], ["one", "reply one"])
+        self.assertTrue(first["integrations"][0]["has_process"])
+        for hidden in ("private-step", "progress", "only-on-demand"):
+            self.assertNotIn(hidden, json.dumps(first))
+        cursor, seqs = 0, []
+        while True:
+            page = read(view="process", integration_id="one", after=cursor, limit=20)
+            self.assertLessEqual(len(page["cards"]), 20)
+            self.assertNotIn("only-on-demand", json.dumps(page))
+            self.assertNotIn("reply one", json.dumps(page))
+            if not cursor:
+                tool = page["cards"][1]["tool"]
+                self.assertEqual(tool["detail_seq"], receipt.seq)
+                self.assertEqual(tool["status"], "success")
+                self.assertNotIn("original_call", tool)
+                self.assertTrue(tool["arguments_truncated"])
+            seqs.extend(c["seq"] for c in page["cards"])
+            cursor = page["pagination"]["last_seq"]
+            if not page["pagination"]["has_more_after"]:
+                break
+        self.assertEqual(len(seqs), 128)
+        self.assertEqual(seqs, sorted(set(seqs)))
+        previous = read(view="process", integration_id="one", before=seqs[60], limit=20)
+        self.assertEqual([c["seq"] for c in previous["cards"]], seqs[40:60])
+        self.assertIn("private-step", json.dumps(page))
+        detail = read(view="tool", integration_id="one", tool_seq=receipt.seq)
+        self.assertIn("only-on-demand", detail["cards"][0]["tool"]["result_text"])
+        self.assertNotIn("user_messages", detail)
+        with self.assertRaises(NotFoundError):
+            read(view="tool", integration_id="two", tool_seq=receipt.seq)
+        with self.assertRaises(NotFoundError):
+            read(view="process", integration_id="missing")
+        self.assertEqual(read(limit=1)["pagination"]["cursor_unit"], "raw_seq")
+
+    def test_layered_history_keeps_interim_distinct_and_bounds_unfinished_turns(self):
+        _, root = self.make_root()
+        store = CardStore(root, "alice")
+        service = WebRunService(root)
+        run = IntegrationStore(store, "web", "s1", "unfinished")
+        run.start()
+        store.append("web", "s1", run.id, "user_text", {"text": "q"}, level="initial")
+        for index in range(41):
+            store.append("web", "s1", run.id, "agent_text", {"text": f"step {index}"}, level="interim")
+
+        for closed in (False, True):
+            if closed:
+                run.finish("failed")
+            head = service.history("alice", "s1", view="turns")
+            self.assertEqual([c["raw_level"] for c in head["cards"]], ["initial", "interim"])
+            self.assertEqual([m["content"] for m in head["messages"]], ["q", "step 40"])
+            turn = head["integrations"][0]
+            self.assertEqual(turn["response_closed"], closed)
+            self.assertTrue(turn["has_process"])
+            self.assertNotIn("final_seq", turn)
+            steps = service.history("alice", "s1", view="process", integration_id=run.id, limit=40)
+            self.assertEqual([m["content"] for m in steps["messages"]], [f"step {i}" for i in range(40)])
+            self.assertFalse(steps["pagination"]["has_more_after"])
+
+        short = IntegrationStore(store, "web", "s1", "short")
+        short.start()
+        store.append("web", "s1", short.id, "user_text", {"text": "q2"}, level="initial")
+        short.request_started()
+        short.request_finished(accepted_seq=store.snapshot("web", "s1").last_seq)
+        short.finish("completed", final_payload={"text": "no steps"})
+        self.assertFalse(service.history("alice", "s1", view="turns", limit=1)["integrations"][0]["has_process"])
 
     def test_plan_history_rolls_up_closed_runs_without_paging_back_to_creation(self):
         _, root = self.make_root()

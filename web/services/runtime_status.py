@@ -9,16 +9,15 @@ if TYPE_CHECKING:
 
 from pathlib import Path
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any
 from cron.history import retry_statistics
 
 from run.context import context_status
-from run.cards import CardStore
+from run.cards import CardStore, token_consumption_report, usage as accounting
 from run.scheduler import CronStore
-from run.history import find_record, integration_usage_rows
+from run.history import find_record
 from run.infra import LogStore
-from web.constants import _BEIJING
 
 
 def _parse_datetime(value: Any) -> datetime | None:
@@ -44,69 +43,13 @@ def _nonnegative_int(value: Any) -> int:
 
 
 def _usage_cache_tokens(usage: dict[str, Any]) -> int:
-    # Prefer the normalized cumulative field written by the runtime.  This
-    # keeps today's totals correct for both unified Provider usage and legacy
-    # records, and preserves an explicitly reported zero.
-    for key in (
-        "cached_input_tokens",
-        "cached_prompt_tokens",
-        "cache_hit_tokens",
-        "cached_tokens",
-        "cache_read_input_tokens",
-        "prompt_cache_hit_tokens",
-    ):
-        if usage.get(key) is not None:
-            return _nonnegative_int(usage.get(key))
-    raw = usage.get("provider_raw")
-    values = raw if isinstance(raw, list) else [raw]
-    total = 0
-    for item in values:
-        if not isinstance(item, dict):
-            continue
-        direct = next(
-            (
-                item.get(key)
-                for key in (
-                    "prompt_cache_hit_tokens",
-                    "cached_tokens",
-                    "cached_prompt_tokens",
-                    "cached_input_tokens",
-                    "cache_hit_tokens",
-                    "cache_read_input_tokens",
-                )
-                if item.get(key) is not None
-            ),
-            None,
-        )
-        details = item.get("prompt_tokens_details")
-        nested = details.get("cached_tokens") if isinstance(details, dict) else None
-        total += _nonnegative_int(direct if direct is not None else nested)
-    if total:
-        return total
-    details = usage.get("prompt_tokens_details")
-    return (
-        _nonnegative_int(details.get("cached_tokens"))
-        if isinstance(details, dict)
-        else 0
-    )
-
-
-def _provider_response_time(response: dict[str, Any]) -> datetime | None:
-    direct = _parse_datetime(response.get("created_at"))
-    if direct is not None:
-        return direct
-    timestamps = [
-        parsed
-        for item in response.get("output") or []
-        if isinstance(item, dict)
-        and (parsed := _parse_datetime(item.get("created_at"))) is not None
-    ]
-    return max(timestamps, default=None)
+    return accounting.cache_tokens(usage) or 0
 
 
 class RuntimeStatusServiceMixin:
     if TYPE_CHECKING:
         _cron_summary = WebRunService._cron_summary
+        require_user = WebRunService.require_user
         root: Path
 
     def runtime_logs(self, user: str, *, category: str = "all", page: int = 1,
@@ -164,40 +107,14 @@ class RuntimeStatusServiceMixin:
                 "view_epoch": value["view_epoch"], "context_snapshot": snapshot}
 
     def _today_token_statistics(self, user, *, now):
-        today = now.astimezone(_BEIJING).date()
-        hourly = [
-            {"sent_tokens": 0, "received_tokens": 0, "cached_tokens": 0, "request_count": 0}
-            for _ in range(24)
-        ]
-        estimated = False
-        start = datetime.combine(today, datetime.min.time(), tzinfo=_BEIJING)
-        for row in integration_usage_rows(
-            self.root, user, start=start.astimezone(timezone.utc).isoformat(),
-            end=(start + timedelta(days=1)).astimezone(timezone.utc).isoformat(),
-        ):
-            stamp = _parse_datetime(row["occurred_at"])
-            if stamp is None or stamp.astimezone(_BEIJING).date() != today:
-                continue
-            usage = row["usage"]
-            if not isinstance(usage, dict) or not usage:
-                continue
-            incoming = _nonnegative_int(usage.get("input_tokens") or usage.get("prompt_tokens"))
-            outgoing = _nonnegative_int(usage.get("output_tokens") or usage.get("completion_tokens"))
-            hour = hourly[stamp.astimezone(_BEIJING).hour]
-            hour["sent_tokens"] += incoming
-            hour["received_tokens"] += outgoing
-            hour["cached_tokens"] += _usage_cache_tokens(usage)
-            hour["request_count"] += _nonnegative_int(usage.get("provider_request_count"))
-            estimated = True  # Integration aggregate timestamp, not fabricated per-request timing.
-        trend = [hour["sent_tokens"] + hour["received_tokens"] for hour in hourly]
-        sent = sum(hour["sent_tokens"] for hour in hourly)
-        received = sum(hour["received_tokens"] for hour in hourly)
-        cached = sum(hour["cached_tokens"] for hour in hourly)
-        requests = sum(hour["request_count"] for hour in hourly)
-        return {"date": today.isoformat(), "timezone": "Asia/Shanghai", "sent_tokens": sent,
-                "received_tokens": received, "total_tokens": sent + received, "cached_tokens": cached,
-                "cache_rate": round(cached * 100 / sent, 2) if sent else 0.0,
-                "request_count": requests, "estimated": estimated, "trend": trend, "hourly": hourly}
+        return token_consumption_report(self.root, user, now=now)
+
+    def token_consumption(self, user, **params):
+        from run.config import read_yaml_object, token_retention_days
+        name = self.require_user(user)
+        data = token_consumption_report(self.root, name, **params)
+        data["retention_days"] = token_retention_days(read_yaml_object(self.root / "config/global_config.yaml"))
+        return data
 
     def _system_cron_status(self, user: str, *, now: datetime) -> dict[str, Any]:
         tasks = [

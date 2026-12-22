@@ -60,6 +60,41 @@ class MemoryApiContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="kemo-memory-sources-contract-") as directory:
             asyncio.run(exercise(Path(directory)))
 
+    def test_classification_status_uses_current_authorized_body_and_hides_stale_tags(self) -> None:
+        from run.memory import connection
+        from run.memory.catalog import classify, update_catalog
+
+        async def exercise(root: Path) -> None:
+            (root / "config").mkdir()
+            (root / "config/global_config.yaml").write_text("schema_version: 1", "utf-8")
+            (root / "users/alice").mkdir(parents=True)
+            store = MemoryStore(root, "alice", {})
+            tags = ["构建", "部署", "验证", "版本", "项目", "自动化"]
+            store.create_fragment("seven_days", "任务", "准备构建", domain="state")
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service=WebRunService(root))),
+                base_url="http://localhost",
+            ) as client:
+                async def check(state, expected, count):
+                    prefix = "/api/users/alice/memory"
+                    item = (await client.get(prefix + "/summary")).json()["items"][0]
+                    assert item["tags"] == expected and item["classification_state"] == state
+                    lifecycle = (await client.get(prefix + "/important")).json()["lifecycle"]
+                    assert lifecycle["classification_pending"] == count
+                await check("missing", [], 1)
+                with connection(root, "alice", write=True) as db:
+                    classify(db, db.execute("SELECT * FROM memory_fragments").fetchone(), tags, "medium")
+                await check("classified", tags, 0)
+                store.edit_fragment("seven_days", "任务", "开始验证")
+                await check("stale", [], 1)
+                update_catalog(root, "alice", id=1, revision=2, action="classify", tags=tags, importance="high")
+                await check("protected", tags, 0)
+                update_catalog(root, "alice", id=1, revision=3, action="pause")
+                await check("paused", [], 0)
+
+        with tempfile.TemporaryDirectory() as directory:
+            asyncio.run(exercise(Path(directory)))
+
     def test_summary_search_matches_full_text_before_truncation(self) -> None:
         async def exercise(root: Path) -> None:
             (root / "config").mkdir()

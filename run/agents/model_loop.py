@@ -170,7 +170,7 @@ class _ModelAttempt:
         self.response_ids: list[str] = list(self.retry_state.response_ids)
         capture_budget(self.context)
         self.continuation.capture(self.total_usage, self.response_ids)
-        self.provider = self.agent_runner.provider_factory(self.runtime)
+        self.provider = self.stream.metered_provider(self.agent_runner.provider_factory(self.runtime))
         self.reasoning_selection = resolve_reasoning_selection(
             self.agent_runner.config,
             self.runtime,
@@ -632,6 +632,7 @@ class _ModelAttempt:
         execution_attempted = False
         self.stream.start_tool(call)
         try:
+            self.provider.tool_started(call)
             if self.context.source == "store" and call.name != "store_manage":
                 from store.runtime.deployment import check_turn
                 check_turn(self.agent_runner.root, self.agent_runner.user, self.context.source,
@@ -663,14 +664,10 @@ class _ModelAttempt:
                        if self.definition.name == "memory_temporary_important" else {}),
                     "tool_timeout": self.tool_timeout,
                     "agent_timeout": self.agent_timeout,
-                    "knowledge_scopes": list(
-                        effective_knowledge_scopes(
-                            self.definition,
-                            self.agent_runner.config,
-                        )
-                    ),
+                    "knowledge_scopes": list(effective_knowledge_scopes(self.definition, self.agent_runner.config)),
                     "uploaded_files": list(self.media_inputs.known),
                     **({
+                        "usage_scope": self.stream.usage_scope.for_tool(call.name, call.call_id),
                         "user_text": self.media_inputs.user_text,
                         "tool_records": copy.deepcopy(self.tool_records),
                     } if call.name == "multimodal" else {}),

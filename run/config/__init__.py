@@ -23,6 +23,7 @@ from run.config.parsing import (
 from run.config.merge import (
     USER_ONLY_SECTIONS as USER_ONLY_SECTIONS,
     cron_history_retention_days as cron_history_retention_days,
+    token_retention_days as token_retention_days,
     cron_session_idle_close_seconds as cron_session_idle_close_seconds,
     deep_merge as deep_merge,
     memory_prompt_injection as memory_prompt_injection,

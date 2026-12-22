@@ -93,6 +93,8 @@ def decide_threshold(
         8192, budget["effective_token_limit"], observation["input_limit_tokens"],
     ):
         return None, "fallback", "决策输入超出预算"
+    from run.cards import MeteredProvider, for_purpose, observe_poll
+    provider = for_purpose(provider, "decision")
     request = KemoRequest.create(
         model=model, system_prompt=policy_prompt, input=items, stream=False,
         tool_choice={"mode": "none"}, reasoning={"enabled": False},
@@ -115,10 +117,11 @@ def decide_threshold(
         response = watchdog.call(invoke, label="context-window-decision", cancel_event=cancel_event)
         if not isinstance(response, (KemoResponse, KemoResponseBatch)) or response.request_id != request.request_id:
             return None, "fallback", "决策响应不属于当前请求"
+        if not isinstance(provider, MeteredProvider):
+            response = complete_usage(request, response)
+        last = response
         if isinstance(response, KemoResponseBatch):
-            last = complete_usage(request, response)
             return None, "fallback", "决策未返回单一响应"
-        last = response = complete_usage(request, response)
         if response.incomplete_details is not None and response.incomplete_details.reason == IncompleteReason.RUNNING:
             response_id = response.id
             fetch = getattr(provider, "get_response", None)
@@ -137,6 +140,7 @@ def decide_threshold(
                 if not isinstance(result, KemoResponse) or result.id != response_id or result.request_id != request.request_id:
                     return None, "fallback", "决策回查响应不属于当前请求"
                 last = response = complete_usage(request, result, previous=response.usage)
+                observe_poll(provider, request, response)
                 delay = min(2.0, delay * 1.5)
         if response.status != "completed" or any(isinstance(item, ToolCallItem) for item in response.output):
             return None, "fallback", "决策未返回有效的只读结果"

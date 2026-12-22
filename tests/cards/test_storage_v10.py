@@ -52,7 +52,7 @@ def test_legacy_inspection_and_concurrent_upgrade(tmp_path):
     assert snapshots[0] == snapshots[1]
     assert all(card.raw_payload == card.view_payload for card in snapshots[0].cards)
     with store.db() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 11
         assert db.execute("SELECT sum(view_uses_raw) FROM context_cards").fetchone()[0] == 0
         assert db.execute("SELECT count(*) FROM card_request_diagnostics").fetchone()[0] == 0
     assert list(run.request_diagnostics()) == sample()
@@ -182,7 +182,7 @@ def test_final_copy_binds_v9_live_wal_to_logical_receipt(tmp_path):
     assert stats["mode"] == "final" and not stats["source_changed"]
     assert stats["source"]["file_id"] == str(store.path.stat().st_ino)
     assert stats["source"]["path"] == str(store.path.resolve())
-    assert stats["source_version"] == 9 and stats["target_version"] == 10
+    assert stats["source_version"] == 9 and stats["target_version"] == 11
     assert stats["data_version_before"] == stats["data_version_after"]
     assert stats["snapshot_watermark"] == {"sessions": 1, "seq_total": 2, "view_epoch_total": 0}
     assert stats["source_logical_sha256"] == stats["logical_sha256"]

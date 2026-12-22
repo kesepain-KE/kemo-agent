@@ -44,16 +44,11 @@ def record_tool_result(
     seen: AttemptToolDedup, tool_records: list[dict[str, Any]],
 ) -> Any:
     """Record the receipt and update duplicate protection for terminal results."""
-    from run.cards import json_text
+    from run.cards import json_text, usage
     from run.tools import tool_call_signature
 
     raw = event.result
     status = str(event.metadata.get("status") or "")
-    synthetic_statuses = {
-        "blocked", "duplicate_blocked", "duplicate_reused",
-        "identical_call_blocked", "invalid_arguments",
-        "retry_reuse_blocked", "temporarily_unavailable", "not_executed", "cancelled",
-    }
     payload = copy.deepcopy(raw)
     event.result = payload
     arguments = event.arguments or {}
@@ -69,7 +64,7 @@ def record_tool_result(
         # execution's terminal receipt may release its fence.
         if status != "handed_off" and live_signatures.get(signature) == event.metadata.get("execution_id"):
             live_signatures.pop(signature, None)
-        if status not in synthetic_statuses and not capacity_limited:
+        if status != "cancelled" and status not in usage.SYNTHETIC_STATUSES and not capacity_limited:
             identical.record(event.tool_name, arguments)
             failures.record_result(event.tool_name, payload, oversized=result_too_large)
             seen.remember(
@@ -621,14 +616,15 @@ def observed_exchange(stream, *, store, source, session_id, integration_id, inte
                     continue  # Accepted private thinking never goes to ordinary events or retry RAW.
                 observed_reasoning.append(event.content)
             elif event.type == "usage" and event.usage is not None:
-                # Rebuild from completed requests plus this request's latest
-                # snapshot, so repeated usage events never add the request twice.
-                live_usage = copy.deepcopy(usage_total)
-                record_provider_request(live_usage, usage_from_dict(event.usage))
-                integration.update_usage(live_usage)
-                event.metadata["session_cache_hit_rate"] = session_statistics(
-                    store.root, store.user, source, session_id,
-                )["usage"].get("cache_hit_rate")
+                if not integration.metered:
+                    live_usage = copy.deepcopy(usage_total)
+                    record_provider_request(live_usage, usage_from_dict(event.usage))
+                    integration.update_usage(live_usage)
+                current = session_statistics(
+                    store.root, store.user, source, session_id, usage_only=True,
+                )["usage"]
+                event.metadata["session_cache_hit_rate"] = current.get("cache_hit_rate")
+                event.metadata["session_total_tokens"] = current["total_tokens"]
             yield event
     return accepted, provider_retry_recovery
 

@@ -40,6 +40,7 @@ def storage_status(root: Path, user: str) -> dict[str, Any]:
         "memory": directory / "improve/memory.sqlite3",
         "agents": directory / "runtime/agent_tasks.sqlite3",
         "plans": directory / "task_plan/task_plans.sqlite3",
+        "usage": directory / "runtime/token_usage.sqlite3",
         "logs": root / "runtime/logs.sqlite3",
     }
     databases = [_database(root, key, path) for key, path in paths.items()]

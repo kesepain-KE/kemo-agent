@@ -17,6 +17,10 @@ from run.cards.assembly import DynamicTail, RequestSnapshot, protocol_items
 from run.cards.compaction import CompactionResult, compact, select_batch
 from run.cards.summarize import ProviderSummarizer, SummaryCandidate
 from run.cards.barrier import PreparedCardRequest, compression_history_budget, compression_threshold, prepare_request
+from run.cards import usage
+from run.cards.usage_report import report as token_consumption_report
+from run.cards.usage import Scope as UsageScope
+from run.cards.usage_meter import MeteredProvider, for_purpose, observe_poll
 from run.cards.execution import IntegrationStore
 from run.cards.message_receipts import MessageReceipts
 from run.cards.native_replay import (
@@ -25,6 +29,7 @@ from run.cards.native_replay import (
 from run.cards.schema import connection as card_connection
 from run.cards.schema import read_connection as card_read_connection
 from run.cards.schema import SCHEMA_VERSION as CARD_SCHEMA_VERSION
+from run.cards.schema import READABLE_SCHEMA_VERSIONS as READABLE_CARD_SCHEMAS
 from run.cards.schema import _safe_path as card_database_path
 
 __all__ = [
@@ -38,8 +43,8 @@ __all__ = [
     "PreparedCardRequest", "compression_history_budget", "compression_threshold", "prepare_request",
     "IntegrationStore", "MessageReceipts", "iter_request_diagnostics", "matching_input_count",
     "append_native_batch", "load_native_checkpoint", "load_agent_replay", "save_agent_replay", "switch_unstarted_native",
-    "card_connection",
+    "card_connection", "usage", "token_consumption_report", "UsageScope", "MeteredProvider", "for_purpose", "observe_poll",
     "card_read_connection",
-    "CARD_SCHEMA_VERSION",
+    "CARD_SCHEMA_VERSION", "READABLE_CARD_SCHEMAS",
     "card_database_path",
 ]

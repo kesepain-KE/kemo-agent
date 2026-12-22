@@ -75,8 +75,6 @@ def build_overview(
     usage.update(statistics.get("usage", {}))
     usage["cache_hit_rate"] = _session_cache_hit_rate(usage)
     token_limit = int(settings_data["limits"]["context_tokens"])
-    total_tokens = max(0, int(usage.get("total_tokens") or 0))
-    percent = min(100, round(total_tokens * 100 / token_limit)) if token_limit > 0 else 0
 
     agents_config = config.get("agents") or {}
     try:
@@ -191,7 +189,7 @@ def build_overview(
         "context": {
             "usage": usage,
             "limit": token_limit,
-            "percent": percent,
+            "percent": min(100.0, max(0.0, float(context_snapshot.get("percent") or 0.0))),
             "engine": "cardstream", "cards_active": cards_active,
             "last_seq": last_seq, "integration_count": integration_count,
             "active_integrations": active_integrations,

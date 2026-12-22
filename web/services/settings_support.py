@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 import socket
 from typing import Any
 import urllib.error
@@ -188,6 +187,7 @@ def validate_settings_patch(config: dict[str, Any], changes: dict[str, Any], *, 
         "history_summary.max_jobs_per_cycle": (1, None, True),
         "history_summary.max_attempts": (1, None, True),
         "cron.log_retention_days": (0, None, True),
+        "cron.token_retention_days": (0, 3650, True),
         "task_cron_system.sense_update_rate": (1, None, True),
         "task_cron_system.module_update_timeout": (1, None, True),
         "task_cron_system.runtime_checkpoint_seconds": (0.01, None, False),

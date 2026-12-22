@@ -2,26 +2,15 @@
 
 from __future__ import annotations
 
-import threading
-from typing import Callable, Iterator
-from events import RunEvent
-from run.infra import BoundedReadCache
-from web.services.artifact_resolver import DownloadArtifactResolver
-from typing import TYPE_CHECKING
-if TYPE_CHECKING:
-    from web.service import ActiveRun
-
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from web.service import WebRunService
-
-from pathlib import Path
-
 import re
+import threading
 from datetime import date as calendar_date
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable
 from uuid import uuid4
+
+if TYPE_CHECKING:
+    from web.service import ActiveRun, WebRunService
 
 from run.history import (
     HistoryError,
@@ -589,6 +578,10 @@ class SessionServiceMixin:
         source: Any = "web",
         limit: int | None = None,
         before: int | None = None,
+        view: str = "raw",
+        integration_id: str | None = None,
+        after: int | None = None,
+        tool_seq: int | None = None,
     ) -> dict[str, Any]:
         """Compatibility entry point delegated to history aggregation."""
 
@@ -599,4 +592,5 @@ class SessionServiceMixin:
             source=source,
             limit=limit,
             before=before,
+            view=view, integration_id=integration_id, after=after, tool_seq=tool_seq,
         )

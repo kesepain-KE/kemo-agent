@@ -348,7 +348,7 @@ def test_schema_seven_to_eight_adds_empty_tag_tables_without_rewriting_history(s
         db.execute("DROP TABLE history_tags")
         db.execute("PRAGMA user_version=7")
     with store.db() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == CARD_SCHEMA_VERSION == 10
+        assert db.execute("PRAGMA user_version").fetchone()[0] == CARD_SCHEMA_VERSION == 11
         assert db.execute("SELECT status FROM card_integrations").fetchone()[0] == "cancelled"
         assert db.execute("SELECT count(*) FROM history_tags").fetchone()[0] == 0
         assert db.execute("SELECT count(*) FROM history_tag_archives").fetchone()[0] == 0

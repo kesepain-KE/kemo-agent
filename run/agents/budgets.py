@@ -300,8 +300,11 @@ def provider_attempt(context, usage, retry_state, provider, request):
     if context.continuation is not None:
         with context.continuation.lock:
             context.continuation.payload["usage"] = copy.deepcopy(usage)
+    from run.cards import MeteredProvider
     response = provider.create(request)
-    return complete_usage(request, response) if isinstance(response, KemoResponse) else response
+    if isinstance(response, KemoResponse) and not isinstance(provider, MeteredProvider):
+        return complete_usage(request, response)
+    return response
 
 
 def stopped_result(context, usage, response_ids, *, conclusion=None):

@@ -113,10 +113,11 @@ def test_storage_http_only_stats_known_files_including_wal(backend, monkeypatch)
     result = asyncio.run(snapshot())
     sample.assert_called_once()
     items = {item["key"]: item for item in result["databases"]}
-    assert set(items) == {"history", "memory", "agents", "plans", "logs"}
+    assert set(items) == {"history", "memory", "agents", "plans", "usage", "logs"}
     assert items["history"] == {"key": "history", "state": "available",
                                 "main_bytes": cards.stat().st_size, "wal_bytes": wal.stat().st_size}
     assert items["memory"]["state"] == "missing"
+    assert items["usage"]["state"] == "missing"
     assert result["total_bytes"] == sum((row["main_bytes"] or 0) + row["wal_bytes"] for row in items.values())
     assert "sqlite3" not in json.dumps(result) and "alice" not in json.dumps(result)
     assert before == [(file.stat().st_mtime_ns, file.read_bytes()) for file in (cards, wal)]

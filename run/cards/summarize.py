@@ -17,6 +17,7 @@ from provider.protocol.models import (
 from provider.retry import RetryManager, transient
 from provider.request_scope import provider_priority
 from provider.token_usage import complete_usage
+from run.cards.usage_meter import MeteredProvider, for_purpose, observe_poll
 from run.cards.assembly import protocol_items
 from run.tools import project_tool_receipt
 from run.cards.compaction import SUMMARY_RESERVE_MAX
@@ -160,7 +161,7 @@ class ProviderSummarizer:
         terminal_error: Callable[[KemoResponse], Exception | None] | None = None,
         limit_results: Callable[[list[Item]], None] | None = None,
     ):
-        self.provider, self.config, self.model = provider, config, model
+        self.provider, self.config, self.model = for_purpose(provider, "compression"), config, model
         self.system_prompt, self.tools = system_prompt, tools or []
         self.input_limit, self.timeout = input_limit, timeout
         self.retry = retry or RetryManager()
@@ -392,6 +393,7 @@ class ProviderSummarizer:
                             )
                             raise error
                         response = complete_usage(request, response, previous=previous_usage)
+                        observe_poll(self.provider, request, response)
                         previous_usage = response.usage
                         delay = min(2.0, delay * 1.5)
                     return response
@@ -401,7 +403,8 @@ class ProviderSummarizer:
                     response = budget.call(
                         invoke, label=f"card-summary:{batch.snapshot.session_key}",
                         cancel_event=self.cancel_event)
-                    response = complete_usage(request, response)
+                    if not isinstance(self.provider, MeteredProvider):
+                        response = complete_usage(request, response)
                     if _is_running_response(response):
                         response = poll_response(response)
                     record_provider_request(usage_total, usage_from_dict(

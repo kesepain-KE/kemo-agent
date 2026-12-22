@@ -5,11 +5,13 @@ import json
 from pathlib import Path
 from run.cards import card_read_connection, checkpoint_body, checkpoint_metadata, session_key
 from run.history import session_record
+from run.cards import usage as accounting
 from run.infra import merge_usage_dict
 from run.extensions import public_media_assets
 from run.tasks import PLAN_ID_RE
 from run.tools import stop_snapshot_arguments
-from web.errors import NotFoundError, WebServiceError
+from web.errors import InvalidRequestError, NotFoundError, WebServiceError
+from web.services.history_layers import process_page, tool_summary, turn_page
 from web.services._paths import _reject_link_path, _safe_relative_target
 from web.services.native_media import MediaSources, media_inputs
 
@@ -25,11 +27,9 @@ def _plan_execution_id(text):
     return plan_id if PLAN_ID_RE.fullmatch(plan_id) else None
 
 
-def _plan_run_stats(integrations, saved_records):
-    """Join related runs by plan ID, independently of the RAW card page."""
-    by_integration, totals, latest = {}, {}, {}
-    keys = ("prompt_tokens", "completion_tokens", "input_tokens", "output_tokens", "total_tokens",
-            "cached_prompt_tokens", "cache_miss_tokens", "provider_request_count", "estimated")
+def _plan_runs(integrations, saved_records):
+    """Identify related runs before deciding which turns can be folded."""
+    by_integration = {}
     for iid, row in integrations.items():
         if saved_records[iid].get("withdrawn"):
             continue
@@ -37,19 +37,32 @@ def _plan_run_stats(integrations, saved_records):
         executing = row["plan_execution_id"] or _plan_execution_id(row["plan_prompt"])
         if not (plan_id := created or executing):
             continue
-        latest[plan_id] = iid
         by_integration[iid] = {"task_plan_id": plan_id,
                                "task_plan_stage": "creation" if created else "execution"}
-        if row["response_closed"]:
+    return by_integration
+
+
+def _page_usage(db, key, page_ids, integrations, saved_records, runs):
+    """Resolve late receipts before summing all closed runs of a visible plan."""
+    latest = {run["task_plan_id"]: iid for iid, run in runs.items()}
+    visible = {plan for plan, iid in latest.items() if iid in page_ids and integrations[iid]["response_closed"]
+               and runs[iid]["task_plan_stage"] == "execution"}
+    related = {iid: run["task_plan_id"] for iid, run in runs.items() if run["task_plan_id"] in visible}
+    for iid, summary in accounting.turn_totals(db, key, page_ids.union(related)).items():
+        if iid in saved_records:
+            saved_records[iid]["usage"] = accounting.inclusive(saved_records[iid].get("usage") or {}, summary)
+    totals = {}
+    keys = ("prompt_tokens", "completion_tokens", "input_tokens", "output_tokens", "total_tokens",
+            "cached_prompt_tokens", "cache_miss_tokens", "provider_request_count", "estimated")
+    for iid, plan_id in related.items():
+        if integrations[iid]["response_closed"]:
             total = totals.setdefault(plan_id, {"usage": {}, "elapsed_ms": 0})
             saved = saved_records[iid]
             usage = saved.get("usage") or {}
             merge_usage_dict(total["usage"], {key: usage[key] for key in keys if key in usage})
             total["elapsed_ms"] += int(saved.get("elapsed_ms") or 0)
-    for plan_id, iid in latest.items():
-        if integrations[iid]["response_closed"] and by_integration[iid]["task_plan_stage"] == "execution":
-            by_integration[iid]["task_plan_total"] = totals[plan_id]
-    return by_integration
+    for plan_id, total in totals.items():
+        runs[latest[plan_id]]["task_plan_total"] = total
 
 
 def _tool_text_preview(value):
@@ -171,7 +184,14 @@ def summary_card(root: Path, user: str, source: str, session_id: str) -> dict:
             "summary": summary, "context_stats": stats}
 
 
-def history(service, user, session_id, *, source="web", limit=None, before=None):
+def history(service, user, session_id, *, source="web", limit=None, before=None,
+            view="raw", integration_id=None, after=None, tool_seq=None):
+    scoped = view in {"process", "tool"}
+    if (view not in {"raw", "turns", "process", "tool"} or scoped != bool(integration_id)
+            or (view == "tool") != (tool_seq is not None)
+            or (after is not None and view != "process") or (before is not None and view == "tool")):
+        raise InvalidRequestError("历史读取范围无效")
+    anchors, bounds = {}, {}
     name = service.require_user(user)
     source = service.require_history_source(source)
     identity = service.require_session_id(session_id)
@@ -183,10 +203,6 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
         ).fetchone()) is None:
             raise NotFoundError(f"会话不存在：{identity}")
         record = session_record(db, row)
-        before_seq = max(1, int(before)) if before is not None else record["last_seq"] + 1
-        rows = db.execute("SELECT card_id,integration_id,seq,raw_kind,raw_level,created_at,raw_payload,"
-                          "tool_call_id,event_key FROM context_cards WHERE session_key=? AND seq<? "
-                          "ORDER BY seq DESC LIMIT ?", (key, before_seq, size)).fetchall()[::-1]
         # A window function materializes record_json (including all fingerprints)
         # before the CASE can skip it. Number the same stable ordering as we read.
         ordered = db.execute(
@@ -203,18 +219,36 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
             "FROM card_integrations i JOIN card_integration_metadata m USING(integration_id) "
             "LEFT JOIN context_cards input ON input.session_key=i.session_key "
             "AND input.event_key=i.integration_id||':initial' "
-            "WHERE i.session_key=? ORDER BY i.created_at,i.integration_id", (key,))
+            "WHERE i.session_key=? " + ("AND i.integration_id=? " if scoped else "") +
+            "ORDER BY i.created_at,i.integration_id", (key, integration_id) if scoped else (key,))
         integrations, saved_records = {}, {}
         for ordinal, row in enumerate(ordered, 1):
             integration = dict(row)
             saved_records[row["integration_id"]] = {
                 key: value for key, value in json.loads(integration.pop("record_json")).items() if value is not None
             }
+            if scoped:
+                # Keep the session ordinal without deserializing unrelated integrations.
+                ordinal = db.execute(
+                    "SELECT count(*) FROM card_integrations p JOIN card_integrations i "
+                    "ON p.session_key=i.session_key WHERE i.integration_id=? "
+                    "AND (p.created_at,p.integration_id) <= (i.created_at,i.integration_id)",
+                    (integration_id,)).fetchone()[0]
             integration["ordinal"] = ordinal
             integrations[row["integration_id"]] = integration
-        plan_runs = _plan_run_stats(integrations, saved_records)
+        plan_runs = _plan_runs(integrations, saved_records)
+        if view == "turns":
+            rows, anchors, bounds = turn_page(db, key, integrations, saved_records, plan_runs, before, size)
+        elif scoped:
+            rows, bounds = process_page(db, key, integration_id, integrations.get(integration_id),
+                                        saved_records.get(integration_id, {}), before, after, size, tool_seq)
+        else:
+            before_seq = max(1, int(before)) if before is not None else record["last_seq"] + 1
+            rows = db.execute("SELECT card_id,integration_id,seq,raw_kind,raw_level,created_at,raw_payload,"
+                              "tool_call_id,event_key FROM context_cards WHERE session_key=? AND seq<? "
+                              "ORDER BY seq DESC LIMIT ?", (key, before_seq, size)).fetchall()[::-1]
         user_messages = []
-        if before is None:
+        if before is None and not scoped:
             inputs = db.execute(
                 "SELECT card_id,seq,integration_id,raw_level,raw_payload FROM context_cards WHERE session_key=? "
                 "AND raw_kind='user_text' AND raw_level='initial' ORDER BY seq", (key,))
@@ -233,16 +267,18 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
         # Include one real input anchor per represented integration without
         # expanding the page or changing its seq cursor.
         page_ids = {row["integration_id"] for row in rows}
+        _page_usage(db, key, page_ids, integrations, saved_records, plan_runs)
         initial_cards = {}
         finished_todos = set()
-        if page_ids:
+        if page_ids and not scoped:
             placeholders = ",".join("?" for _ in page_ids)
-            initial_cards = {row["integration_id"]: dict(row) for row in db.execute(
-                "SELECT card_id,integration_id,seq,raw_kind,raw_level,created_at,raw_payload "
-                "FROM context_cards WHERE session_key=? AND seq IN ("
-                "SELECT min(seq) FROM context_cards WHERE session_key=? "
-                f"AND integration_id IN ({placeholders}) AND raw_kind='user_text' "
-                "AND raw_level='initial' GROUP BY integration_id)", (key, key, *page_ids))}
+            if view == "raw":
+                initial_cards = {row["integration_id"]: dict(row) for row in db.execute(
+                    "SELECT card_id,integration_id,seq,raw_kind,raw_level,created_at,raw_payload "
+                    "FROM context_cards WHERE session_key=? AND seq IN ("
+                    "SELECT min(seq) FROM context_cards WHERE session_key=? "
+                    f"AND integration_id IN ({placeholders}) AND raw_kind='user_text' "
+                    "AND raw_level='initial' GROUP BY integration_id)", (key, key, *page_ids))}
             # Guard JSON parsing with CASE: a session-index scan must never
             # decode the full diagnostics for integrations outside this page.
             finished_todos = {row["integration_id"] for row in db.execute(
@@ -256,8 +292,10 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
         if ids:
             placeholders = ",".join("?" for _ in ids)
             executions = {row["execution_id"]: dict(row) for row in db.execute(
-                "SELECT t.* FROM card_tool_executions t JOIN card_integrations i USING(integration_id) "
-                f"WHERE i.session_key=? AND t.tool_call_id IN ({placeholders})", (key, *ids))}
+                "SELECT t.execution_id,t.status,t.execution_live FROM card_tool_executions t "
+                "JOIN card_integrations i USING(integration_id) "
+                f"WHERE i.session_key=? AND t.tool_call_id IN ({placeholders}) "
+                + ("AND t.integration_id=?" if scoped else ""), (key, *ids, *((integration_id,) if scoped else ())))}
     sources = MediaSources(service.root, name, identity) if source == "web" else None
     messages, metrics, traces, cards = [], {}, {}, []
     for row in rows:
@@ -272,10 +310,16 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
                                          "raw_level", "created_at")}
         cards.append(card)
         if iid not in metrics:
+            guidance = saved.get("guidance_details") or []
+            if iid in anchors or view == "tool":
+                guidance = []
+            elif view == "process":
+                guidance = [{k: v for k, v in detail.items() if k in {"id", "ok", "status"}}
+                            for detail in guidance if isinstance(detail, dict)]
             metrics[iid] = {
                 "integration_number": number, "integration_id": iid, "usage": saved.get("usage", {}),
                 "elapsed_ms": saved.get("elapsed_ms", 0), "tool_calls": saved.get("tool_calls", 0),
-                "guidance": [], "guidance_details": saved.get("guidance_details", []),
+                "guidance": [], "guidance_details": guidance,
                 "status": integration["status"], "cancelled": integration["status"] == "cancelled",
                 "artifacts": [], "media_inputs": media_inputs(service.root, name, saved.get("media_inputs"), final=True),
                 "withdrawn": bool(saved.get("withdrawn")),
@@ -283,7 +327,7 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
                 "has_todo": iid in finished_todos,
                 "last_seq": integration.get("last_seq") or 0,
                 "acknowledged_seq": integration.get("acknowledged_seq") or 0,
-                **plan_runs.get(iid, {}),
+                **anchors.get(iid, {}), **plan_runs.get(iid, {}),
             }
         metric = metrics[iid]
         if iid in initial_cards and "initial_card" not in metric:
@@ -305,15 +349,18 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
                     message["guidance_id"] = payload.get("guidance_id", "")
                     metric["guidance"].append(message["content"])
             else:
-                message["reasoning"] = str(payload.get("reasoning") or "")
-                trace["reasoning"] += str(payload.get("reasoning") or "")
+                if view == "process" and row["hide_text"]:
+                    message["content"] = ""
+                message["reasoning"] = "" if iid in anchors else str(payload.get("reasoning") or "")
+                if view == "raw":
+                    trace["reasoning"] += message["reasoning"]
                 # Read-only projection: expose the reasoning item identity that
                 # already exists in RAW so history groups cards the same way the
                 # live reducer does. Never rewrite SQLite, never leak provider_state.
                 reasoning_items: list[dict[str, str]] = []
                 card_response_id = payload.get("response_id")
                 card_request_id = payload.get("request_id")
-                for output in payload.get("provider_output") or []:
+                for output in (() if iid in anchors else payload.get("provider_output") or []):
                     if not isinstance(output, dict) or output.get("type") != "reasoning":
                         continue
                     parts = output.get("content") or output.get("summary") or ""
@@ -418,12 +465,14 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
                 "call_id": call_id, "execution_id": displayed_eid, "name": original["name"], "status": status,
                 "seq": row["seq"], "elapsed_ms": state.get(
                     "duration_ms", (payload.get("execution") or {}).get("duration_ms", 0)),
-                "arguments_text": _tool_text_preview(visible_original["arguments"])[0],
-                "arguments_truncated": False, "result_text": _tool_text_preview(result)[0] if result is not None else "",
+                "arguments_text": "" if view == "process" else _tool_text_preview(visible_original["arguments"])[0],
+                "arguments_truncated": False, "result_text": _tool_text_preview(result)[0] if result is not None and view != "process" else "",
                 "result_truncated": False, "original_call": visible_original,
                 "artifacts": _artifacts(service, name, body.get("artifacts") if isinstance(body, dict) else None),
                 "media_inputs": attached,
             }
+            if view == "process":
+                tool_summary(tool, visible_original, result, row["detail_seq"])
             card["tool"] = tool
             trace["tools"][displayed_eid] = tool
     # A page can contain the delivery audit without the tool card itself.
@@ -432,19 +481,20 @@ def history(service, user, session_id, *, source="web", limit=None, before=None)
             for asset in metric["media_inputs"]:
                 if asset["scope"] == "external" and not asset["available"] and asset["asset_id"]:
                     asset["available"] = sources.resolve(asset, []) is not None
-    for trace in traces.values():
-        trace["tools"] = list(trace["tools"].values())
+    if view == "raw":
+        for trace in traces.values():
+            trace["tools"] = list(trace["tools"].values())
     first, last = (rows[0]["seq"], rows[-1]["seq"]) if rows else (0, 0)
     return {
         "user": name, "source": source, "session_id": identity, "engine": "cardstream",
         "state": record["lifecycle"],
         "messages": messages, "cards": cards, "integrations": list(metrics.values()),
-        "integration_traces": list(traces.values()),
-        **({"user_messages": user_messages} if before is None else {}),
+        "integration_traces": list(traces.values()) if view == "raw" else [],
+        **({"user_messages": user_messages} if before is None and not scoped else {}),
         "pagination": {"limit": size, "total_cards": record["last_seq"], "first_seq": first, "last_seq": last,
                        "integration_count": record["integration_count"],
                        "first_integration_number": min((m["integration_number"] for m in metrics.values()), default=0),
                        "last_integration_number": max((m["integration_number"] for m in metrics.values()), default=0),
                        "has_more_before": first > 1, "next_before": first if first > 1 else None,
-                       "cursor_unit": "raw_seq"},
+                       "cursor_unit": "raw_seq", **bounds},
     }

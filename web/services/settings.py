@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 import threading
-from typing import Callable, Iterator
-from events import RunEvent
+from typing import Callable
 from run.infra import BoundedReadCache
 from run.cards import CARD_SCHEMA_VERSION
-from web.services.artifact_resolver import DownloadArtifactResolver
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-    from web.service import ActiveRun
     from web.service import WebRunService
 
 from datetime import datetime
@@ -35,6 +32,7 @@ from run.config import (
     provider_runtime_config,
     read_yaml_object,
     cron_history_retention_days,
+    token_retention_days,
     memory_prompt_injection,
     tool_argument_retry_limit,
     PromptConfigError,
@@ -105,6 +103,7 @@ _CONFIG_SOURCE_PATHS = (
     "task_plan.max_steps",
     "cron.enabled",
     "cron.history_retention_days",
+    "cron.token_retention_days",
     "cron.session_idle_close_seconds",
     "provider_runtime.max_concurrent_requests",
     "provider_runtime.request_semaphore_timeout",
@@ -168,7 +167,7 @@ class SettingsServiceMixin:
         return {
             dotted: (
                 "user"
-                if dotted not in {"cron.history_retention_days", "memory.prompt_injection"}
+                if dotted not in {"cron.history_retention_days", "cron.token_retention_days", "memory.prompt_injection"}
                 and config_has_path(user_config, dotted)
                 else "global"
                 if (
@@ -196,6 +195,7 @@ class SettingsServiceMixin:
         path = self.root / "config" / "global_config.yaml"
         config = read_yaml_object(path)
         config.setdefault("cron", {})["history_retention_days"] = cron_history_retention_days(config)
+        config["cron"]["token_retention_days"] = token_retention_days(config)
         redacted, redacted_paths = _redact_config(config)
         return {
             "scope": "global",
@@ -273,8 +273,11 @@ class SettingsServiceMixin:
             try:
                 memory_prompt_injection(updated)
                 cron_history_retention_days(updated)
+                token_retention_days(updated)
             except ConfigError as exc:
                 raise InvalidRequestError(str(exc)) from None
+        elif isinstance(changes.get("cron"), dict) and "token_retention_days" in changes["cron"]:
+            raise InvalidRequestError("Token 日志保留天数仅支持全局配置")
         elif isinstance(changes.get("cron"), dict) and "history_retention_days" in changes["cron"]:
             raise InvalidRequestError("定时任务历史保留天数仅支持全局配置")
         encoded = yaml.safe_dump(
@@ -519,7 +522,6 @@ class SettingsServiceMixin:
         global_config = read_yaml_object(
             self.root / "config" / "global_config.yaml"
         )
-        global_history = global_config.get("history") or {}
         global_memory = global_config.get("memory") or {}
         source_policy = MainAgentSourcePolicy.from_config(config)
         provider = config.get("provider") or {}

@@ -28,6 +28,7 @@ from provider.protocol.streaming import ProviderStreamEvent
 from provider.schema import ProviderError
 from provider.token_usage import complete_usage, merge_usage_snapshots
 from run.infra import ContextLengthExceededError, EngineError
+from run.cards import MeteredProvider
 from run.extensions import persist_response_media
 from run.tools import invalid_tool_call_error
 from run.retry import view_from_error
@@ -517,14 +518,15 @@ def provider_events(
     if protocol_request.stream:
         if not callable(stream):
             raise EngineError("Provider 必须实现 Kemo stream() 接口")
-        source = (
-            stream(protocol_request, cancel_event=cancel_event)
-            if getattr(provider, "mode", "") == "kemo"
-            else stream(protocol_request)
-        )
-        iterator = iter(source)
-        stream_usage = None
+        meter = provider if isinstance(provider, MeteredProvider) else None
+        stream_usage = observed = iterator = None
         try:
+            source = (
+                stream(protocol_request, cancel_event=cancel_event)
+                if getattr(provider, "mode", "") == "kemo"
+                else stream(protocol_request)
+            )
+            iterator = iter(source)
             for protocol_event in iterator:
                 if not isinstance(protocol_event, ProviderStreamEvent):
                     raise EngineError("Provider stream() 必须返回 ProviderStreamEvent")
@@ -535,6 +537,14 @@ def provider_events(
                     protocol_event = protocol_event.model_copy(update={
                         "response": complete_usage(protocol_request, protocol_event.response, previous=stream_usage),
                     })
+                if meter is not None and protocol_event.request_id == protocol_request.request_id:
+                    terminal = protocol_event.response
+                    if terminal is not None and terminal.request_id == protocol_request.request_id:
+                        meter.observe(protocol_request, terminal)
+                        observed = terminal.usage
+                    elif stream_usage is not None and stream_usage != observed:
+                        meter.write(protocol_request, stream_usage, "partial")
+                        observed = stream_usage
                 if protocol_event.response is not None and on_response is not None:
                     on_response(protocol_event.response)
                 if protocol_event.response is not None:
@@ -555,12 +565,19 @@ def provider_events(
                     defer_tool_validation=defer_tool_validation,
                     allow_output_truncated_retry=allow_output_truncated_retry,
                 )
+            if meter is not None and observed is None:
+                meter.write(protocol_request, None, "unknown")
+        except Exception as error:
+            if meter is not None and (observed is None or getattr(error, "failed_usage", None)):
+                meter.failure(protocol_request, error)
+            raise
         finally:
             close = getattr(iterator, "close", None)
             if callable(close):
                 close()
         return
-    if not callable(create):
+    protocol_provider = provider.provider if isinstance(provider, MeteredProvider) else provider
+    if not callable(create) or not callable(getattr(protocol_provider, "create", None)):
         raise EngineError("Provider 必须实现 Kemo create() 接口")
     response = (
         create(protocol_request, cancel_event=cancel_event)
@@ -569,7 +586,8 @@ def provider_events(
     )
     if not isinstance(response, KemoResponse):
         raise EngineError("Provider create() 必须返回 KemoResponse")
-    response = complete_usage(protocol_request, response)
+    if not isinstance(provider, MeteredProvider):
+        response = complete_usage(protocol_request, response)
     if on_response is not None:
         on_response(response)
     yield from events_for_protocol_response(

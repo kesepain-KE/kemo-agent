@@ -9,13 +9,15 @@ import threading
 import weakref
 from typing import Iterator
 
+from run.cards import usage
 from run.config import user_dir
 from run.infra import (
     SchemaMigrationError, enable_wal, execute_schema, load_simple, schema_migration, schema_needs_repair,
 )
 
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
+READABLE_SCHEMA_VERSIONS = (9, 10, SCHEMA_VERSION)
 # v9 enforces non-NULL active views. Only an explicit, constrained flag
 # makes JSON null a reference. A missing VIEW is still SQL NULL.
 _VIEW_REFERENCE = """INTEGER NOT NULL DEFAULT 0 CHECK(
@@ -234,7 +236,10 @@ BEGIN
 END;
 """
 
+SCHEMA += usage.SCHEMA + usage.PURGE
+
 REQUIRED = {
+    **usage.REQUIRED,
     "card_text_fts": ("text",),
     "card_sessions": (
         "session_key", "source", "session_id", "generation", "lifecycle", "last_seq",
@@ -268,13 +273,21 @@ REQUIRED = {
 }
 
 
+def storage_incomplete(db: sqlite3.Connection) -> bool:
+    return schema_needs_repair(db, REQUIRED) or not db.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type='trigger' AND tbl_name='card_sessions' AND name='usage_detach'"
+    ).fetchone()
+
+
 def add_storage_schema(db: sqlite3.Connection) -> None:
     """Additive only: no rewrite of pre-v10 cards or integration records."""
-    if db.execute("PRAGMA user_version").fetchone()[0] == 9:
-        required = {name: tuple(c for c in cols if c != "view_uses_raw")
-                    for name, cols in REQUIRED.items() if name != "card_request_diagnostics"}
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version in (9, 10):
+        required = {name: tuple(c for c in cols if version != 9 or c != "view_uses_raw")
+                    for name, cols in REQUIRED.items() if name not in usage.REQUIRED
+                    and not (version == 9 and name == "card_request_diagnostics")}
         if schema_needs_repair(db, required):
-            raise SchemaMigrationError("v9 历史源库缺少必要结构，拒绝补建空表")
+            raise SchemaMigrationError(f"v{version} 历史源库缺少必要结构，拒绝补建空表")
     columns = {row[1] for row in db.execute("PRAGMA table_info(context_cards)")}
     if columns and "view_uses_raw" not in columns:
         db.execute("ALTER TABLE context_cards ADD COLUMN view_uses_raw " + _VIEW_REFERENCE)
@@ -377,11 +390,13 @@ def connection(
                             )
                         if version < 5:
                             db.execute("INSERT INTO card_text_fts(card_text_fts) VALUES('rebuild')")
+                        if version < 11 and store_path is None:
+                            usage.backfill(db, db)
                         if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
                             raise SchemaMigrationError("CardStream 迁移后外键校验失败")
                 finally:
                     db.execute("PRAGMA foreign_keys=ON")
-            elif schema_needs_repair(db, REQUIRED):
+            elif storage_incomplete(db):
                 raise SchemaMigrationError("CardStream schema 不完整，拒绝盲目修复或反复写入")
             # Established snapshot readers never take BEGIN IMMEDIATE just to
             # run no-op DDL. Migration is an initialization operation only.
@@ -410,7 +425,7 @@ def read_connection(root: Path, user: str, *, store_path: Path | None = None):
         return
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
         db.row_factory = sqlite3.Row
-        if db.execute("PRAGMA user_version").fetchone()[0] not in (9, SCHEMA_VERSION):
+        if db.execute("PRAGMA user_version").fetchone()[0] not in READABLE_SCHEMA_VERSIONS:
             raise SchemaMigrationError("CardStream schema 需要由运行入口显式初始化或升级")
         load_simple(db)
         db.execute("PRAGMA query_only=ON")

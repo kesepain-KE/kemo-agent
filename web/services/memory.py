@@ -21,6 +21,7 @@ from run.memory import (
     TIERS,
     MemoryError as RuntimeMemoryError,
     MemoryStore,
+    classification_status,
     contains_sensitive_credential,
     normalize_memory_filename,
     read_memory_sources,
@@ -74,7 +75,7 @@ class MemoryServiceMixin:
                     "memory_ref": f"{item.get('tier')}:{item.get('filename')}",
                     "filename": str(item.get("filename") or ""),
                     "tier": str(item.get("tier") or ""),
-                    **{key: item[key] for key in ("id", "revision", "paused", "tags", "importance")},
+                    **{key: item[key] for key in ("id", "revision", "paused", "tags", "importance", "classification_state")},
                     "weight": int(item.get("weight") or 0),
                     "created_at": str(item.get("created_at") or ""),
                     "content_updated_at": str(
@@ -198,11 +199,13 @@ class MemoryServiceMixin:
         # Read progress first: a concurrent commit may require one more poll,
         # but never advertise success with the previous body.
         refresh = ImportantReview(self.root, name).status()
-        lifecycle, content, _ = MemoryStore(self.root, name, config).important_view(
+        store = MemoryStore(self.root, name, config)
+        lifecycle, content, _ = store.important_view(
             enabled=memory_prompt_injection(config, kind="important"),
             budget=int((config.get("memory") or {}).get("important_memory_max_chars", 24000)),
         )
         lifecycle["refresh_status"] = refresh
+        lifecycle.update(classification_status(store))
         try:
             stamp = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
             updated_at = stamp.astimezone(ZoneInfo("Asia/Shanghai")).isoformat()
