@@ -224,22 +224,19 @@ class ImportantStoreMixin:
         filenames: list[str],
         *,
         now: datetime | None = None,
-        body: str | None = None, segments=None, manifest=None, proposals=(),
+        body: str | None = None, segments=None, manifest=None, proposals=(), deferred=(), report=None,
     ) -> list[str]:
         current = now or clock.current_time()
         normalized = list(
             dict.fromkeys(validation.normalize_memory_filename(name) for name in filenames)
         )
         with self._lock, connection(self.root, self.user, write=True) as database:
-            frozen = []
+            frozen, maintenance = [], []
             if manifest is not None:
                 frozen = portrait.snapshot(database, self, current)
                 if portrait.fingerprint(database, frozen) != manifest:
-                    raise rules.MemoryError("巡检期间记忆发生变化，请重新更新")
+                    raise portrait.PortraitConflict()
                 maintenance = portrait.maintain(database, proposals, frozen)
-                ids = [e["id"] for e in maintenance if e["status"] == "needs_review"]
-                database.execute("INSERT OR REPLACE INTO memory_meta VALUES('portrait_review_ids',?)", (json.dumps(ids),))
-                database.execute("DELETE FROM memory_meta WHERE key='portrait_progress'")
             rows: list[sqlite3.Row] = []
             for filename in normalized:
                 row = self._row_by_filename(database, filename)
@@ -282,8 +279,9 @@ class ImportantStoreMixin:
                 (str(len(rows)),),
             )
             if manifest is not None:
-                state = portrait.fingerprint(database, portrait.snapshot(database, self, current))
-                database.execute("INSERT OR REPLACE INTO memory_meta VALUES('portrait_watermark',?)", (state,))
+                stats = portrait.finish_review(database, self, frozen, maintenance, deferred, current)
+                if report is not None:
+                    report.update(stats)
         return normalized
 
     def integrity_issues(self) -> list[str]:

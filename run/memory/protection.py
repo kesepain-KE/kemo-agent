@@ -53,7 +53,8 @@ def epoch(db):
 def advance(db, path):
     # If the database commit fails after publication, block the old database
     # instead of silently resurrecting revoked content.
-    db.execute("DELETE FROM memory_meta WHERE key IN ('portrait_progress','portrait_watermark','portrait_review_ids')")
+    db.execute("""DELETE FROM memory_meta WHERE key IN ('portrait_progress','portrait_watermark',
+                  'portrait_review_ids','classification_pending','classification_last')""")
     marker = path.with_name("memory.control")
     version = uuid.uuid4().hex
     db.execute("INSERT OR REPLACE INTO memory_meta VALUES('control_anchor',?)", (version,))

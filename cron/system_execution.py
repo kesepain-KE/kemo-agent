@@ -13,12 +13,11 @@ from zoneinfo import ZoneInfo
 
 from run.infra import LogStore
 from run.extensions import _is_link_or_junction
-from run.scheduler import CronStore
 
 BEIJING = ZoneInfo("Asia/Shanghai")
 
 _SUCCESS_SYSTEM_STATUSES = frozenset(
-    {"success", "completed", "enabled", "ok", "active", "inactive", "skipped"}
+    {"success", "completed", "enabled", "ok", "active", "inactive", "skipped", "unchanged"}
 )
 
 
@@ -70,6 +69,8 @@ def _system_result_summary(result: Any) -> dict[str, Any]:
         "status", "action", "category", "scope", "user", "model", "requested", "reason", "data_changed",
         "archive_pending", "merged", "deferred", "reviewed", "merge", "compact", "split",
         "archive", "classify", "link", "unlink", "stale", "rejected", "more", "mode",
+        "classification_required", "classification_applied", "classification_deferred",
+        "classification_failed", "classification_pending",
     ):
         value = result.get(key)
         if key in result and (isinstance(value, (str, int, float, bool)) or value is None):
@@ -111,6 +112,7 @@ def _system_result_summary(result: Any) -> dict[str, Any]:
     if isinstance(memory_update, dict):
         featured = memory_update.get("featured")
         summary["memory_update"] = {
+            **{k: memory_update[k] for k in ("mode", "export") if isinstance(memory_update.get(k), str)},
             "featured": (
                 [str(item) for item in featured[:100]]
                 if isinstance(featured, list)
@@ -141,7 +143,7 @@ def _system_execution_record(
         "task_id": task_id,
         "status": status,
         "duration_ms": max(0, int(duration_ms)),
-        "result": _system_result_summary(result),
+        "result": _system_result_summary(getattr(error, "classification_report", result)),
         "error": (
             {"type": type(error).__name__, "message": str(error)}
             if error is not None

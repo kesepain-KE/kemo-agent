@@ -5,7 +5,7 @@ import json
 import time
 import unicodedata
 
-from run.memory import clock, rules
+from run.memory import classification, clock, rules
 from run.memory.control import matches_snapshot, record_withdrawal, retired
 from run.memory.defrag import (
     DefragBusyError, archive_before, memory_writer_lease, publish_archives,
@@ -206,6 +206,7 @@ def _execute(db, store, changes, snapshots):
     sources = maintenance_sources(db, store, now, ids, online=True)
     available = {(r["tier"], r["filename_key"]): r for r in sources.values()}
     used, rewritten, metadata, updated = set(), set(), set(), set()
+    classified = set()
     results = []
     last = db.execute("SELECT coalesce(max(item_id),0) FROM memory_work_items").fetchone()[0]
     for index, change in enumerate(changes):
@@ -250,6 +251,8 @@ def _execute(db, store, changes, snapshots):
                 updated.update(after)
                 if op in ("archive", "repair", "merge", "split", "compact"):
                     rewritten.update(r["id"] for r in rows)
+                elif op == "classify":
+                    classified.update(after)
             archives = db.execute("""SELECT item_id,work_key FROM memory_work_items
                 WHERE item_id>? AND work_type='archive' ORDER BY item_id""", (last,)).fetchall()
             if archives:
@@ -259,6 +262,8 @@ def _execute(db, store, changes, snapshots):
                             "result_ids": [f"f{n}" for n in after]})
         finally:
             db.execute("RELEASE online_change")
+    if classified or rewritten:
+        classification.discard(db, classified | rewritten)
     if used:
         db.execute("DELETE FROM memory_meta WHERE key IN ('portrait_progress','portrait_watermark')")
     entries = [{"memory_ref": fragment_ref(row), "id": f"f{row['id']}", "revision": row["revision"]}

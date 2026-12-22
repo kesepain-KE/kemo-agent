@@ -1,6 +1,6 @@
 # Kemo · 个人智能操作手册
 
-当前稳定版本：`kemo-agent 3.0.0`（源码定档；配套 `kemo-adapter-api 2.3.0`）
+当前稳定版本：`kemo-agent 3.1.0`（源码定档；配套 `kemo-adapter-api 2.3.0`）
 
 ## 1. 这本手册什么时候派上用场
 

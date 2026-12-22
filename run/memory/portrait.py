@@ -3,10 +3,15 @@ from __future__ import annotations
 
 import json
 
-from run.memory import clock, rules
+from run.memory import classification, clock, rules
 from run.memory.store import connection
 from run.memory.validation import contains_sensitive_credential
 from run.memory.work import digest
+
+
+class PortraitConflict(rules.MemoryError):
+    def __init__(self):
+        super().__init__("巡检期间记忆发生变化，请重新更新")
 
 
 def permitted(config):
@@ -24,20 +29,71 @@ def eligible(config, row, now):
 
 def snapshot(db, store, now):
     from run.memory.catalog import _retired_text
+    from run.memory.control import retirement_filter
     history, uncertain, _ = _retired_text(db, store.root, store.user, now)
     config = store.config
-    rows = db.execute("""SELECT f.*, i.tags, i.priority FROM memory_fragments f
-        LEFT JOIN memory_index i ON i.fragment_id=f.id AND i.semantic_hash=f.content_hash
-        WHERE f.paused=0 ORDER BY f.id""")
-    return [{k: r[k] for k in ("id", "filename", "tier", "domain", "content", "revision", "tags", "priority")}
+    excluded = retirement_filter(db)
+    rows = db.execute(f"""SELECT f.*, {classification.INDEX_FIELDS} FROM memory_fragments f
+        LEFT JOIN memory_index i ON i.fragment_id=f.id WHERE f.paused=0 ORDER BY f.id""")
+    fields = ("id", "filename", "tier", "domain", "content", "revision", "tags", "priority", "classification_state")
+    return [{**{k: r[k] for k in fields}, "classification_required": r["classification_state"] in classification.REQUIRED}
             for r in rows if r["id"] not in history and r["id"] not in uncertain
-            and eligible(config, r, now) and not contains_sensitive_credential(r["content"])]
+            and eligible(config, r, now) and not contains_sensitive_credential(r["content"])
+            and not excluded(r)]
 
 
-def freeze(store):
+def _review_ids(db, rows):
+    legacy = db.execute("SELECT value FROM memory_meta WHERE key='portrait_review_ids'").fetchone()
+    valid = {r["id"] for r in rows if r["classification_state"] != "protected"}
+    return valid.intersection(json.loads(legacy[0])) if legacy else set()
+
+
+def _current(db, rows):
+    prior = db.execute("SELECT value FROM memory_meta WHERE key='portrait_watermark'").fetchone()
+    if not prior:
+        return False
+    if prior[0] == fingerprint(db, rows):
+        return True
+    # A pre-upgrade publication used the same manifest without the two derived fields.
+    legacy = [{k: v for k, v in r.items() if k not in ("classification_state", "classification_required")}
+              for r in rows]
+    return prior[0] == fingerprint(db, legacy)
+
+
+def review_mode(store):
     with connection(store.root, store.user) as db:
         rows = snapshot(db, store, clock.current_time())
-        return rows, fingerprint(db, rows)
+        if not _current(db, rows):
+            return "rebuild"
+        required = {r["id"] for r in rows if r["classification_required"]}
+        if _review_ids(db, rows) - required:
+            return "rebuild"
+    if store.important_view(enabled=True, budget=24000)[0]["status"] != "valid":
+        return "rebuild"
+    return "classification_only" if required else "unchanged"
+
+
+def classification_status(store):
+    with connection(store.root, store.user) as db:
+        rows = snapshot(db, store, clock.current_time())
+        last = db.execute("SELECT value FROM memory_meta WHERE key='classification_last'").fetchone()
+        stats = json.loads(last[0]) if last else {}
+        counts = {k: v for k, v in stats.items() if k.startswith("classification_") and type(v) is int}
+        return {**counts, "classification_pending": sum(r["classification_required"] for r in rows)}
+
+
+def freeze(store, *, review=False, classification_only=False):
+    with connection(store.root, store.user) as db:
+        rows = snapshot(db, store, clock.current_time())
+        manifest = fingerprint(db, rows)
+        if classification_only:
+            if not _current(db, rows):
+                raise PortraitConflict()
+            rows = [r for r in rows if r["classification_required"]]
+        if review:
+            retry = classification.pending(db).keys() | _review_ids(db, rows)
+            rows.sort(key=lambda row: row["id"] not in retry)
+        return rows, manifest
 
 
 def fingerprint(db, rows):
@@ -52,13 +108,41 @@ def pages(rows, budget=80000):
         cost = len(json.dumps(row, ensure_ascii=False))
         if cost > budget:
             raise ValueError("单个画像来源超过读取预算，请先拆分")
-        if chunk and size + cost > budget:
+        if chunk and (size + cost > budget or len(chunk) >= 40):
             yield chunk
             chunk, size = [], 0
         size += cost
         chunk.append(row)
     if chunk or not rows:
         yield chunk
+
+
+def review_page(data, page, *, classification_only=False):
+    proposals, deferred = data.get("proposals", []), data.get("deferred", [])
+    if (data.keys() - {"segments", "proposals", "deferred"} or not isinstance(proposals, list)
+            or not isinstance(deferred, list) or not isinstance(data.get("segments", []), list)
+            or (classification_only and data.get("segments"))):
+        raise ValueError("画像只接受分段和受控提案，补分类不得改写画像")
+    allowed = {r["id"]: r for r in page}
+    seen = set()
+    for item in proposals:
+        if (not isinstance(item, dict) or type(item.get("id")) is not int or item["id"] not in allowed
+                or (item.get("action") == "link" and (type(item.get("target")) is not int
+                    or item["target"] not in allowed))):
+            raise ValueError("提案来源不属于本页")
+        if item.get("action") == "classify":
+            seen.add(item["id"])
+        elif classification_only:
+            raise ValueError("补分类只允许 classify")
+    for item in deferred:
+        if (not isinstance(item, dict) or item.keys() != {"id", "revision", "reason"}
+                or type(item["id"]) is not int or item["id"] not in allowed or item["id"] in seen
+                or not allowed[item["id"]]["classification_required"]
+                or type(item["revision"]) is not int or item["revision"] != allowed[item["id"]]["revision"]
+                or not isinstance(item["reason"], str) or not item["reason"].strip() or len(item["reason"]) > 160):
+            raise ValueError("暂缓分类必须提供本页待办、有效版本和简短原因，且不能重复")
+        seen.add(item["id"])
+    return proposals, deferred
 
 
 def maintain(db, proposals, rows):
@@ -71,8 +155,7 @@ def maintain(db, proposals, rows):
             raise ValueError("维护提案格式无效")
         kind = item.get("action")
         ident = item.get("id")
-        if (type(ident) is not int or ident not in allowed or type(item.get("revision")) is not int
-                or item.get("revision") != allowed[ident]["revision"]):
+        if type(ident) is not int or ident not in allowed:
             raise ValueError("提案引用过期或越界")
         fields = {"action", "id", "revision"}
         fields |= {"tags", "importance"} if kind == "classify" else {"target", "target_revision", "kind"}
@@ -82,28 +165,31 @@ def maintain(db, proposals, rows):
         if key in seen:
             raise ValueError("重复提案")
         seen.add(key)
-        row = db.execute("SELECT * FROM memory_fragments WHERE id=?", (ident,)).fetchone()
+        valid_revision = type(item.get("revision")) is int and item["revision"] == allowed[ident]["revision"]
         if kind == "classify":
+            row = db.execute("SELECT * FROM memory_fragments WHERE id=?", (ident,)).fetchone()
             try:
+                if not valid_revision:
+                    raise ValueError("分类版本不匹配")
                 if not classify(db, row, item.get("tags"), item.get("importance")):
-                    results.append({"id": ident, "status": "unchanged"})
+                    results.append({"id": ident, "action": kind, "status": "unchanged"})
                     continue
             except ValueError:
-                results.append({"id": ident, "status": "needs_review"})
+                results.append({"id": ident, "action": kind, "status": "needs_review"})
                 continue
         elif kind == "link":
             target = item.get("target")
-            if (type(target) is not int or target not in allowed or type(item.get("target_revision")) is not int
+            if (not valid_revision or type(target) is not int or target not in allowed or type(item.get("target_revision")) is not int
                     or item.get("target_revision") != allowed[target]["revision"]):
                 raise ValueError("关联目标过期")
             if not connect(db, ident, target, item.get("kind"), automatic=True):
-                results.append({"id": ident, "status": "unchanged"})
+                results.append({"id": ident, "action": kind, "status": "unchanged"})
                 continue
             db.execute("UPDATE memory_fragments SET revision=revision+1 WHERE id=?", (target,))
         else:
             raise ValueError("后台不得改写原文、撤回、计分或自行晋升")
         db.execute("UPDATE memory_fragments SET revision=revision+1 WHERE id=?", (ident,))
-        results.append({"id": ident, "status": "applied"})
+        results.append({"id": ident, "action": kind, "status": "applied"})
     return results
 
 
@@ -151,28 +237,47 @@ def portrait_progress(store, key, *, result=None, manifest=None):
             data = json.loads(row[0]) if row else {}
             return data.get("pages", []) if data.get("key") == key else []
         if fingerprint(db, snapshot(db, store, clock.current_time())) != manifest:
-            raise ValueError("巡检期间记忆发生变化，请重新更新")
+            raise PortraitConflict()
         db.execute("INSERT OR REPLACE INTO memory_meta VALUES('portrait_progress',?)",
                    (json.dumps({"key": key, "pages": result}, ensure_ascii=False),))
         return result
 
 
-def reconcile_proposals(store, rows, proposals):
+def finish_review(db, store, before, results, deferred, now):
+    after = snapshot(db, store, now)
+    report = classification.record(db, before, after, results, deferred, now)
+    db.execute("DELETE FROM memory_meta WHERE key IN ('portrait_progress','portrait_review_ids')")
+    db.execute("INSERT OR REPLACE INTO memory_meta VALUES('portrait_watermark',?)", (fingerprint(db, after),))
+    return report
+
+
+def apply_classifications(store, manifest, proposals, deferred):
+    """Commit metadata and its watermark without touching the portrait or its export."""
+    with store._lock, connection(store.root, store.user, write=True) as db:
+        now = clock.current_time()
+        rows = snapshot(db, store, now)
+        if fingerprint(db, rows) != manifest or not _current(db, rows):
+            raise PortraitConflict()
+        required = [r for r in rows if r["classification_required"]]
+        if any(item.get("action") != "classify" for item in proposals):
+            raise ValueError("补分类只允许 classify")
+        results = maintain(db, proposals, required)
+        report = finish_review(db, store, required, results, deferred, now)
+        return {**report, "mode": "classification_only", "export": "unchanged",
+                "changed": bool(report["classification_applied"])}
+
+
+def reconcile_proposals(store, rows, proposals, deferred=()):
     """Only apply independent groups still matching the original snapshot. Never publish a stale portrait."""
     with connection(store.root, store.user, write=True) as db:
-        current = {r["id"]: r for r in snapshot(db, store, clock.current_time())}
+        now = clock.current_time()
+        current = {r["id"]: r for r in snapshot(db, store, now)}
         unchanged = {r["id"] for r in rows if current.get(r["id"]) == r}
-        accepted, retry = [], []
-        for p in proposals:
-            if not isinstance(p, dict) or type(p.get("id")) is not int:
-                continue
-            if p["id"] not in unchanged or (p.get("action") == "link" and
-                    (type(p.get("target")) is not int or p["target"] not in unchanged)):
-                retry.append(p["id"])
-            else:
-                accepted.append(p)
+        conflicts = {r["id"] for r in rows} - unchanged
+        accepted = [p for p in proposals if p["id"] in unchanged
+                    and (p.get("action") != "link" or p["target"] in unchanged)]
         results = maintain(db, accepted, rows)
-        retry.extend(r["id"] for r in results if r["status"] == "needs_review")
-        db.execute("INSERT OR REPLACE INTO memory_meta VALUES('portrait_review_ids',?)",
-                   (json.dumps(sorted(set(retry))),))
+        after = snapshot(db, store, now)
+        stats = classification.record(db, rows, after, results, deferred, now, conflicts=conflicts)
         db.execute("DELETE FROM memory_meta WHERE key IN ('portrait_progress','portrait_watermark')")
+        return stats

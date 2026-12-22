@@ -23,7 +23,6 @@ from run.scheduler import (
     update_cron_runtime,
 )
 from run.scheduler import CronStore, CronValidationError, normalize_task
-from run.infra import LogStore
 from run.tools import ToolRegistry, discover_tools
 
 
@@ -50,16 +49,13 @@ _EXPAND_TITLE = "拓展模块数据采集"
 _SESSION_SWEEP_TITLE = "对话生命周期兜底巡检"
 _SINGLETON_SYSTEM_ACTIONS = frozenset({"perception_update"})
 _NO_BACKOFF_SYSTEM_ACTIONS = frozenset({"perception_update", "expand_update"})
-_SUCCESS_SYSTEM_STATUSES = frozenset(
-    {"success", "completed", "enabled", "ok", "active", "inactive", "skipped"}
-)
 _DEFAULT_PERSISTENCE_INTERVAL_SECONDS = 300.0
 
 
 from cron.system_execution import (
-    _append_system_execution,
+    _append_system_execution as _append_system_execution,
     _system_execution_record,
-    _system_result_summary,
+    _system_result_summary as _system_result_summary,
 )
 
 

@@ -6,9 +6,9 @@ from dataclasses import dataclass
 import json
 import re
 
-from run.memory import clock, rules
+from run.memory import classification, clock, rules
 from run.memory.catalog import classify, connect, unlink_automatic
-from run.memory.control import retired
+from run.memory.control import retirement_filter
 from run.memory.portrait import eligible
 from run.memory.restructure import restructure, sentences
 from run.memory.sources import awaiting_evidence
@@ -50,24 +50,25 @@ def maintenance_sources(db, store, now, ids=None, *, online=False):
         return {}
     domains = rules.memory_domains_for_profile(store.config)
     waiting = awaiting_evidence(db, store)
+    excluded = retirement_filter(db)
     condition = "" if online else " AND f.tier!='permanent'"
     if ids is not None:
         condition += " AND f.id IN (" + ",".join("?" for _ in ids) + ")"
-    query = """SELECT f.*,i.tags,i.priority,m.signature,
+    query = f"""SELECT f.*,{classification.INDEX_FIELDS},m.signature,
         (EXISTS(SELECT 1 FROM memory_index p WHERE p.fragment_id=f.id AND p.pinned)
         OR EXISTS(SELECT 1 FROM memory_links l LEFT JOIN memory_auto_links a
             USING(origin,target,kind) WHERE (l.origin=f.id OR l.target=f.id) AND a.origin IS NULL)) AS protected
         FROM memory_fragments f
-        LEFT JOIN memory_index i ON i.fragment_id=f.id AND i.semantic_hash=f.content_hash
+        LEFT JOIN memory_index i ON i.fragment_id=f.id
         LEFT JOIN memory_maintenance m ON m.fragment_id=f.id
         WHERE f.paused=0
         AND NOT EXISTS(SELECT 1 FROM memory_fact_replacements r WHERE r.older_id=f.id OR r.newer_id=f.id)"""
     return {r["id"]: r for r in db.execute(query + condition + " ORDER BY f.id", tuple(ids or ()))
             if r["id"] not in waiting and (
                 (r["domain"] in domains and clock.is_active(r, now)) if online else
-                (r["domain"] != "state" and eligible(store.config, r, now)))
+                eligible(store.config, r, now))
             and not any(contains_sensitive_credential(r[k] or "") for k in ("content", "filename", "tags"))
-            and not retired(db, r["filename"], r["content"])}
+            and not excluded(r)}
 
 
 def _terms(row):
@@ -83,6 +84,8 @@ def _public(row):
         "id": row["id"], "filename": row["filename"], "tier": row["tier"], "domain": row["domain"],
         "sentences": sentences(row["content"]), "tags": json.loads(row["tags"] or "[]"),
         "importance": row["priority"], "protected": bool(row["protected"]),
+        "classification_state": row["classification_state"],
+        "classification_required": row["classification_state"] in classification.REQUIRED,
         "expires_at": row["expires_at"],
     }
 
@@ -125,15 +128,19 @@ def prepare_maintenance(store):
             if count < 2 or count * 3 < min(len(terms[n]), len(terms[b])):
                 continue
             related.append(b)
-            if (row["content_hash"] != other["content_hash"]
+            if (row["domain"] != "state" and row["content_hash"] != other["content_hash"]
                     and row["tier"] == other["tier"] and row["domain"] == other["domain"]
                     and not row["protected"] and not other["protected"]):
                 pairs.add(tuple(sorted((n, b))))
         related.extend(b for b, hits in tagged.most_common(3) if hits >= 2)
         candidates = list(dict.fromkeys([n, *related, *sorted(neighbors[n])[:4]]))
-        if (len(candidates) == 1 and (row["protected"] or
-                (len(sentences(row["content"])) < 2 and (row["tags"] or len(row["content"]) < 12)))):
-            continue
+        if len(candidates) == 1:
+            if row["domain"] == "state":
+                if row["classification_state"] not in classification.REQUIRED:
+                    continue
+            elif row["protected"] or (len(sentences(row["content"])) < 2 and
+                                      (row["tags"] or len(row["content"]) < 12)):
+                continue
         for key in candidates:
             if key in selected:
                 continue
@@ -180,7 +187,7 @@ def validate_proposal(item, batch, current, used, rewritten, metadata):
         if any(current[n]["protected"] for n in ids):
             raise ValueError("人工索引或关联受保护")
         if any(current[n]["domain"] == "state" for n in ids):
-            raise ValueError("近期状态只允许归档、分类或关联")
+            raise ValueError("近期状态不能参与结构重组")
         if batch is not None and any(tuple(sorted((ids[0], n))) not in batch.pairs for n in targets):
             raise ValueError("未经本地召回的合并对")
     else:
@@ -221,6 +228,7 @@ def apply_maintenance(store, batch, data, cancelled=lambda: False):
             or not isinstance(data["proposals"], list) or len(data["proposals"]) > _MAX_PROPOSALS):
         raise ValueError("整理结果必须为有界 proposals 数组")
     counts = Counter()
+    classified = set()
     with connection(store.root, store.user, write=True) as db:
         now = clock.current_time()
         current = maintenance_sources(db, store, now, batch.signatures)
@@ -243,6 +251,8 @@ def apply_maintenance(store, batch, data, cancelled=lambda: False):
                     counts[action] += len(ids) - 1 if action == "merge" else 1
                     if action in _STRUCTURAL:
                         rewritten.update(ids)
+                    elif action == "classify":
+                        classified.update(ids)
                     used.update(ids)
                     reviewed.update(targets)
             finally:
@@ -254,6 +264,8 @@ def apply_maintenance(store, batch, data, cancelled=lambda: False):
             after = maintenance_sources(db, store, now, reviewed)
             db.executemany("INSERT OR REPLACE INTO memory_maintenance VALUES(?,?)",
                            [(n, _signature(row)) for n, row in after.items()])
+        if classified or rewritten:
+            classification.discard(db, classified | rewritten)
         if used:
             db.execute("DELETE FROM memory_meta WHERE key IN ('portrait_progress','portrait_watermark')")
     return {**counts, "reviewed": len(valid), "more": batch.more, "data_changed": bool(used)}

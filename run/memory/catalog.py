@@ -5,7 +5,7 @@ import json
 import unicodedata
 from hashlib import sha256
 
-from run.memory import clock, rules
+from run.memory import classification, clock, rules
 from run.memory.replacements import fragment_ref
 from run.memory.sources import _attach_history, replacement_evidence
 from run.memory.store import connection
@@ -36,7 +36,7 @@ def classify(db, row, tags, priority, *, manual=False):
         raise ValueError("须提供 6～9 个不同的有效标签及合法重要度")
     if not manual:
         existing = db.execute("SELECT * FROM memory_index WHERE fragment_id=?", (row["id"],)).fetchone()
-        if existing and existing["pinned"] and existing["tags"] != "[]":
+        if existing and existing["pinned"]:
             raise ValueError("人工分类不得被后台覆盖")
         if (existing and existing["semantic_hash"] == row["content_hash"]
                 and existing["priority"] == priority and json.loads(existing["tags"]) == tags):
@@ -142,6 +142,8 @@ def update_catalog(root, user, *, id, revision, action, tags=None, importance=No
         else:
             raise ValueError("不支持的记忆操作")
         db.execute("UPDATE memory_fragments SET revision=revision+1 WHERE id=?", (row["id"],))
+        if action in {"importance", "classify"}:
+            classification.discard(db, {row["id"]})
     return {"status": "applied", "revision": revision + 1}
 
 
@@ -315,12 +317,13 @@ def iter_management_items(root, user):
     from run.memory.sqlite_support import entry_from_row
     now = clock.current_time()
     with connection(root, user) as db:
-        rows = db.execute("""SELECT f.*,i.tags,i.priority FROM memory_fragments f
-            LEFT JOIN memory_index i ON i.fragment_id=f.id AND i.semantic_hash=f.content_hash
+        rows = db.execute(f"""SELECT f.*,{classification.INDEX_FIELDS} FROM memory_fragments f
+            LEFT JOIN memory_index i ON i.fragment_id=f.id
             ORDER BY f.content_updated_at DESC, f.id""")
         for r in rows:
             if r["paused"] or clock.is_active(r, now):
                 yield {**entry_from_row(r, snapshot=True), "paused": bool(r["paused"]),
+                       "classification_state": "paused" if r["paused"] else r["classification_state"],
                        "content": "" if r["paused"] else r["content"],
                        "tags": [] if r["paused"] else json.loads(r["tags"] or "[]"),
                        "importance": r["priority"] or ("high" if r["tier"] == "permanent" else "medium")}

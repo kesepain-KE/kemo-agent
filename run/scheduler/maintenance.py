@@ -9,7 +9,7 @@ import threading
 from provider.factory import ProviderCongestionError, create_provider
 from run.agents import AgentRunner
 from run.cards import CardStore
-from run.config import cron_history_retention_days, list_users, load_config, read_yaml_object
+from run.config import cron_history_retention_days, list_users, load_config, read_yaml_object, token_retention_days
 from run.context import context_status, estimate_text_tokens
 from run.history import (
     claim_pending_summary, cleanup_cron_history, defer_summary_claim, finish_summary_claim,
@@ -139,6 +139,12 @@ class MaintenanceScheduler:
         result = {}
         if force or current >= self._next_cron_history_cleanup.get(user, current):
             config = read_yaml_object(self.root / "config" / "global_config.yaml")
+            from run.cards import usage
+            try:
+                result["token_cleanup"] = usage.expire(self.root, user, days=token_retention_days(config), now=current)
+            except Exception as error:
+                self._report_error(f"token_cleanup:{user}", error)
+                result["token_cleanup"] = {"error": type(error).__name__}
             result["cron_history_cleanup"] = cleanup_cron_history(
                 self.root, user, retention_days=cron_history_retention_days(config), now=current)
             self._next_cron_history_cleanup[user] = current + CRON_HISTORY_CLEANUP_INTERVAL

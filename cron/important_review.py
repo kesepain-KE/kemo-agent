@@ -56,19 +56,22 @@ class ImportantReview:
             pending = None
             try:
                 result = work()
+                update = result.get("memory_update")
+                delivery = update.get("export") if isinstance(update, dict) else None
                 if result.get("status") == "cancelled":
                     status = "interrupted"
                 elif result.get("status") == "unchanged":
                     status = "completed"
-                elif (result.get("status") == "completed" and isinstance(result.get("memory_update"), dict)
-                      and result["memory_update"].get("export") == "published"
-                      and self._snapshot()[1] != previous):
-                    status = "completed"
-                elif (isinstance(result.get("memory_update"), dict)
-                      and result["memory_update"].get("export") in ("pending", "blocked")):
-                    result = {**result, "status": "failed", "reason": "portrait_export_" + result["memory_update"]["export"]}
+                elif delivery in ("pending", "blocked"):
+                    result = {**result, "status": "failed", "reason": f"portrait_export_{delivery}"}
                 else:
-                    raise RuntimeError("未确认临时重要记忆及其来源已发布")
+                    revision = self._snapshot()[1]
+                    published = delivery == "published" and revision != previous
+                    classified = (delivery == "unchanged" and isinstance(update, dict)
+                                  and update.get("mode") == "classification_only" and revision and revision == previous)
+                    if result.get("status") not in ("completed", "partial") or not (published or classified):
+                        raise RuntimeError("未确认临时重要记忆及其来源已发布")
+                    status = result["status"]
                 return result
             except Exception as exc:
                 pending = getattr(exc, "completion_future", None)

@@ -54,6 +54,7 @@ def test_proven_unchanged_success_has_only_one_hourly_row_and_mixed_metrics(tmp_
         pytest.param(("cancelled", "success"), "partial", id="cancelled-and-success"),
         pytest.param(("failed", "cancelled"), "failed", id="failed-and-cancelled"),
         pytest.param(("success", "success"), "success", id="all-success"),
+        pytest.param(("partial", "partial"), "partial", id="all-partial"),
         pytest.param(("success", "failed", "cancelled"), "failed", id="failed-and-cancelled-with-success"),
     ],
 )
@@ -266,3 +267,19 @@ def test_simulated_day_of_three_stable_collectors_stays_below_200_rows(tmp_path,
     assert len(rows) == 72 and len(rows) < 200
     assert all(row["result"]["aggregated"] for row in rows)
     assert sum(row["result"]["runs"] for row in rows) == 3 * 86400 // 5
+
+def test_memory_unchanged_is_a_quiet_success_and_partial_retains_classification_counts(tmp_path):
+    scheduler = CronScheduler(tmp_path, config={})
+    task = "memory_periodic_scan"
+    record(scheduler, task=task, result={"status": "unchanged", "data_changed": False})
+    scheduler.flush_persistence()
+    rows = LogStore(tmp_path).list_cron("alice")
+    assert len(rows) == 1 and rows[0]["status"] == "success"
+    assert rows[0]["result"]["last_result"]["status"] == "unchanged"
+    counts = dict(classification_required=3, classification_applied=1, classification_deferred=1,
+                  classification_failed=1, classification_pending=2)
+    record(scheduler, task=task, index=1, result={
+        "status": "partial", **counts, "data": {"deferred": [{"id": 1, "reason": "私人信息"}]}})
+    entry = next(r for r in LogStore(tmp_path).list_cron("alice") if r["status"] == "partial")
+    assert counts.items() <= entry["result"].items()
+    assert "私人信息" not in str(entry)

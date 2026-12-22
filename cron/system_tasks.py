@@ -127,7 +127,7 @@ def _run_memory_review(
 ) -> dict[str, Any]:
     if cancel_event is not None and cancel_event.is_set():
         return {"status": "cancelled", "action": trigger, "user": user}
-    from run.memory import MemoryStore, connection, freeze, retry_conversions
+    from run.memory import MemoryStore, review_mode, retry_conversions
     store = MemoryStore(root, user, config)
     runner = AgentRunner(root, user, config=config, provider_factory=provider_factory)
     from plugins.memory_manage.important_view import export_portrait
@@ -138,16 +138,16 @@ def _run_memory_review(
     # A blocked export requires a new authorized selection, not another write of the old body.
     runner.memory_review_leased = True
     errors = retry_conversions(store, runner, cancel_event)
-    if not task_id.startswith("important-manual-"):
-        _, version = freeze(store)
-        with connection(root, user) as db:
-            prior = db.execute("SELECT value FROM memory_meta WHERE key='portrait_watermark'").fetchone()
-        if (prior and prior[0] == version and store.important_view(
-                enabled=True, budget=24000)[0]["status"] == "valid"):
-            return {"status": "unchanged", "action": trigger, "data_changed": False, "errors": errors}
+    mode = "rebuild" if task_id.startswith("important-manual-") else review_mode(store)
+    if mode == "unchanged":
+        return {"status": "unchanged", "action": trigger, "data_changed": False, "errors": errors,
+                "classification_pending": 0}
+    payload: dict[str, Any] = {"trigger": trigger}
+    if mode == "classification_only":
+        payload["classification_only"] = True
     result = runner.run(
         "memory_temporary_important",
-        {"trigger": trigger},
+        payload,
         cancel_event=cancel_event,
         task_id=task_id,
     )
@@ -165,6 +165,9 @@ def _run_memory_review(
     )
     if isinstance(update, dict):
         response["memory_update"] = update
+        response.update({key: value for key, value in update.items() if key.startswith("classification_")})
+        if update.get("classification_pending"):
+            response["status"] = "partial"
         response["data_changed"] = any(
             bool(update.get(key))
             for key in (

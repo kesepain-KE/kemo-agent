@@ -12,6 +12,7 @@ from run.memory import (
     permitted,
     MemoryError,
     MemoryStore,
+    PortraitConflict,
     contains_sensitive_credential,
     normalize_memory_filename,
 )
@@ -77,7 +78,7 @@ def apply_important_memory_view(
     config: dict[str, Any],
     content: str,
     featured: list[dict[str, Any]],
-    *, expected_revision: tuple | None = None, segments=None, manifest=None, proposals=(),
+    *, expected_revision: tuple | None = None, segments=None, manifest=None, proposals=(), deferred=(),
 ) -> dict[str, Any]:
     body = content.strip() or IMPORTANT_MEMORY_PLACEHOLDER
     if len(body) > 24000 or contains_sensitive_credential(body):
@@ -128,7 +129,7 @@ def apply_important_memory_view(
 
     with store._lock:
         if expected_revision is not None and expected_revision != store.prompt_revision():
-            raise MemoryError("巡检期间记忆发生变化，请重新更新")
+            raise PortraitConflict()
         for index, raw in enumerate(featured):
             if not isinstance(raw, dict):
                 raise MemoryError(f"featured[{index}] 必须是对象")
@@ -141,12 +142,14 @@ def apply_important_memory_view(
                 raise MemoryError(f"临时重要记忆来源不存在：{tier}/{filename}")
             featured_names.append(location.filename)
 
+        report: dict[str, Any] = {}
         featured_names = store.set_important_view_sources(
-            featured_names, body=body, segments=segments, manifest=manifest, proposals=proposals)
+            featured_names, body=body, segments=segments, manifest=manifest, proposals=proposals,
+            deferred=deferred, report=report)
         delivery = export_portrait(store)
 
     return {
-        "featured": featured_names, "export": delivery, "changed": True,
+        **report, "featured": featured_names, "export": delivery, "changed": True,
         "reference_corrections": reference_corrections,
     }
 

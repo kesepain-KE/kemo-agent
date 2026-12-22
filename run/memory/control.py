@@ -189,10 +189,27 @@ def _predates_withdrawal(db, filename, content, batch, candidate):
     return False
 
 
+def _retirement_keys(name, hashed):
+    return (digest(["name", name.casefold()]), digest(["body", hashed]))
+
+
+def retirement_filter(db):
+    """Bulk reads share one paused set. Only indexed token probes remain per active row."""
+    paused = {r[0] for r in db.execute("SELECT content_hash FROM memory_fragments WHERE paused")}
+    has_retired = db.execute("SELECT 1 FROM memory_retired LIMIT 1").fetchone() is not None
+
+    def excluded(row):
+        # filename_key is unique; an active row cannot share a paused row's name.
+        return row["content_hash"] in paused or (
+            has_retired and blocked(db, _retirement_keys(row["filename_key"], row["content_hash"])))
+
+    return excluded
+
+
 def retired(db, filename, content, batch=None, candidate=None):
     if candidate is not None and _predates_withdrawal(db, filename, content, batch, candidate):
         return True
-    keys = [digest(["name", filename.casefold()]), digest(["body", content_hash(content)])]
+    keys = _retirement_keys(filename, content_hash(content))
     dates = []
     if batch and candidate:
         for seq in candidate.get("evidence_rounds") or []:

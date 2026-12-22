@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "3.0.0"
+VERSION = "3.1.0"
 DEFAULT_SOURCE = "cli"
 DEFAULT_SESSION = "default"
 

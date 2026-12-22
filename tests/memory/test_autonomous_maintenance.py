@@ -20,7 +20,7 @@ from run.memory.maintenance import MaintenanceCancelled, apply_maintenance, prep
 from run.memory.store import connection
 from run.memory.work import WorkLedger
 from tests.agents.test_subagent_runtime import MockProvider
-from tests.cards.test_runtime import root
+from tests.cards import test_runtime
 
 
 USER = "alice"
@@ -28,6 +28,9 @@ TIER = "seven_days"
 FIRST = "项目甲的文件树默认展示三层。"
 SECOND = "项目甲的文件树默认展示三层。用户可以按需展开目录。"
 TAGS = ["文件树", "预览", "项目甲", "默认深度", "界面", "目录"]
+
+
+root = test_runtime.root
 
 
 @pytest.fixture
@@ -97,7 +100,9 @@ def test_real_scheduler_agent_and_no_second_model_request(store):
     assert result["data_changed"] and not result["archive_pending"]
     payload = json.loads(text_from_content(provider.requests[0].input[0].content))
     assert payload["trigger"] == "fragment_maintenance"
-    assert [s["id"] for s in payload["sources"]] == [1, 2]
+    assert [s["id"] for s in payload["sources"]] == [1, 2, 4]
+    assert payload["sources"][-1]["domain"] == "state" and payload["sources"][-1]["classification_required"]
+    assert payload["merge_pairs"] == [[1, 2]]
     assert len(rows(store)) == 3
     assert not tick()["data_changed"]
     assert len(provider.requests) == 1

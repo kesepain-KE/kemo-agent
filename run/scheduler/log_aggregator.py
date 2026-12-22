@@ -140,6 +140,8 @@ class CronLogAggregator:
             status = "success"
         elif cancelled == runs:
             status = "cancelled"
+        elif counts.get("partial") == runs:
+            status = "partial"
         elif successes and not (cancelled and counts.get("failed", 0)):
             status = "partial"
         else:

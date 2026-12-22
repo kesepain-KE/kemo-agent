@@ -151,6 +151,9 @@ cron:
   history_retention_days: 7
   # 实例运行日志保留天数；0 表示永久保留，环境变量 KEMO_LOG_RETENTION_DAYS 优先级更高。
   log_retention_days: 30
+  # Token 消耗独立数值日志，按北京时间自然日保留（含今天），0 为长期保留，最大 3650 天。
+  # 缩短期限后维护任务会清理过期计量，不影响对话、记忆或普通运行日志。
+  token_retention_days: 0
   # 内置系统定时任务的更新周期。
   task_cron_system:
     # 拓展（Expand）采集更新周期，单位为秒。

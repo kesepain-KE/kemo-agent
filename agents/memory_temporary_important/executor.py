@@ -39,7 +39,7 @@ def execute(context, input_data: dict[str, Any]) -> AgentRunResult:
 
 def _execute(context, input_data: dict[str, Any]) -> AgentRunResult:
     from run.memory import (freeze, pages, render_segments, portrait_progress, reconcile_proposals,
-                            contains_sensitive_payload, digest)
+                            contains_sensitive_payload, digest, review_page, apply_classifications, PortraitConflict)
     from run.infra import new_usage_total, record_provider_request, usage_from_dict
     trigger = input_data.get("trigger")
     if trigger == "fragment_maintenance":
@@ -51,12 +51,15 @@ def _execute(context, input_data: dict[str, Any]) -> AgentRunResult:
         raise AgentOutputError("memory_temporary_important trigger 必须是 periodic_scan 或 daily_consolidate")
     store = MemoryStore(context.runner.root, context.runner.user, context.runner.config)
     revision = store.prompt_revision()
-    rows, manifest = freeze(store)
+    only = input_data.get("classification_only") is True
+    if only and not getattr(context.runner, "memory_review_leased", False):
+        raise AgentOutputError("仅后台巡检可领取补分类任务")
+    rows, manifest = freeze(store, review=True, classification_only=only)
     limit = _important_output_limit(context.runner.config)
     cancelled = getattr(context, "cancel_event", None)
     groups = list(pages(rows))
-    proposals, segments, featured, body = [], [], [], ""
-    checkpoint = digest([manifest, trigger, limit, [len(page) for page in groups]])
+    proposals, deferred, segments, featured, body = [], [], [], [], ""
+    checkpoint = digest([manifest, trigger, limit, only, [[r["id"] for r in page] for page in groups]])
     saved = portrait_progress(store, checkpoint) if len(groups) > 1 else []
     resumed = len(saved)
     usage = new_usage_total()
@@ -66,32 +69,27 @@ def _execute(context, input_data: dict[str, Any]) -> AgentRunResult:
             if cancelled is not None and cancelled.is_set():
                 raise AgentCancelledError("临时重要记忆更新已取消")
             if revision != store.prompt_revision():
-                raise ValueError("巡检期间记忆发生变化，请重新更新")
+                raise PortraitConflict()
             if index < resumed:
                 data = saved[index]
             else:
                 result = context.run_model({"trigger": trigger, "page": index + 1, "pages": len(groups),
-                                            "sources": page, "target_chars": int(limit * 0.8) // len(groups)})
+                                            "classification_only": only, "sources": page,
+                                            "target_chars": 0 if only else int(limit * 0.8) // len(groups)})
                 record_provider_request(usage, usage_from_dict(result.usage))
                 data = result.data
             if not isinstance(data, dict) or contains_sensitive_payload(data):
                 raise ValueError("临时重要记忆格式错误或包含疑似敏感凭据")
-            if "segments" in data:
-                if (data.keys() - {"segments", "proposals"} or not isinstance(data["segments"], list)
-                        or not isinstance(data.get("proposals", []), list)):
-                    raise ValueError("画像只接受分段和受控提案")
-                render_segments(data["segments"], page)
-                if any(not isinstance(p, dict) or type(p.get("id")) is not int or
-                       p["id"] not in {r["id"] for r in page} for p in data.get("proposals", [])):
-                    raise ValueError("提案来源不属于本页")
-                segments.extend(data["segments"])
-                proposals.extend(data.get("proposals", []))
+            if only or "segments" in data:
+                page_proposals, page_deferred = review_page(data, page, classification_only=only)
+                render_segments(data.get("segments", []), page)
+                segments.extend(data.get("segments", []))
+                proposals.extend(page_proposals)
+                deferred.extend(page_deferred)
                 if cancelled is not None and cancelled.is_set():
                     raise AgentCancelledError("临时重要记忆更新已取消")
                 if revision != store.prompt_revision():
-                    if proposals:
-                        reconcile_proposals(store, rows, proposals)
-                    raise ValueError("巡检期间记忆发生变化，请重新更新")
+                    raise PortraitConflict()
                 if resumed <= index < len(groups) - 1:
                     saved.append(data)
                     portrait_progress(store, checkpoint, result=saved, manifest=manifest)
@@ -111,21 +109,28 @@ def _execute(context, input_data: dict[str, Any]) -> AgentRunResult:
         if len(body) > limit:
             raise ValueError(f"临时重要记忆超过输出上限：{len(body)} > {limit}；请精简合并后重试")
         if revision != store.prompt_revision():
-            raise ValueError("巡检期间记忆发生变化，请重新更新")
+            raise PortraitConflict()
         if body and not featured:
             raise ValueError("非空画像必须绑定来源")
         if cancelled is not None and cancelled.is_set():
             raise AgentCancelledError("临时重要记忆更新已取消")
-        update = apply_important_memory_view(
-            store.root, store.user, store.config, body, featured, expected_revision=revision,
-            segments=mapping, proposals=proposals, manifest=manifest,
-        )
+        if only:
+            update = apply_classifications(store, manifest, proposals, deferred)
+        else:
+            update = apply_important_memory_view(
+                store.root, store.user, store.config, body, featured, expected_revision=revision,
+                segments=mapping, proposals=proposals, deferred=deferred, manifest=manifest,
+            )
     except AgentRunError:
         raise
     except (ValueError, RuntimeError) as exc:
-        if saved and revision == store.prompt_revision():
+        error = AgentOutputError(f"临时重要记忆更新失败：{exc}")
+        if isinstance(exc, PortraitConflict):
+            stats = reconcile_proposals(store, rows, proposals, deferred)
+            setattr(error, "classification_report", stats)
+        elif saved and revision == store.prompt_revision():
             portrait_progress(store, checkpoint, result=[], manifest=manifest)
-        raise AgentOutputError(f"临时重要记忆更新失败：{exc}") from exc
+        raise error from exc
     result.metadata["important_memory_update"] = {**update, "pages": len(groups), "covered": len(rows), "resumed_pages": resumed}
     if len(groups) > 1:
         result.usage = usage
