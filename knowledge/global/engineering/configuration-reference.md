@@ -477,6 +477,7 @@ Web、`task_time` 与 `time_plan` 采用同一策略；编辑时未提交的字�
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `enabled` | bool | `true` | 是否启用 cron 调度器 |
+| `token_retention_days` | int | `0` | 全局 Token 数值日志的保留天数；0 为长期，1–3650 为含今天的北京时间自然日。按期清理计量，不删除对话、记忆或普通日志 |
 | `history_retention_days` | int | `7` | `agent` 模式定时任务生成的历史对话保留天数，范围 0–3650；`0` 表示永久保留。该字段只接受全局配置，用户配置不能覆盖 |
 | `log_retention_days` | int | `30` | 实例级 Cron 与外部消息结构化日志保留天数；环境变量优先，0 不自动清理，缺失/非法值兜底 90 天。每次写入重新读取，策略变更不受同日已清理限制；每表每批最多删除 1000 条，余量在后续写入继续处理。与历史会话保留期独立 |
 | `task_cron_system.expand_update.interval_seconds` | int | `30` | 独立采集进程的拓展刷新周期，正整数秒；优先于旧顶层别名，新键非法则拒绝配置 |
@@ -938,13 +939,14 @@ memory:
 | 字段 | 类型 | 全局默认值 | 说明 |
 |------|------|-----------|------|
 | `enabled` | bool | true | 是否启用 cron 调度器 |
+| `token_retention_days` | int | 0 | 只读继承全局值，用户配置不能覆盖；缩短期限后已清理的旧计量无法自动找回 |
 | `history_retention_days` | int | 7 | 只读继承全局值，用户配置不能覆盖；0 表示永久保留 |
 | `session_idle_close_seconds` | int | 5400 | 只读继承全局值，用户配置不能覆盖；Web/App 数据会话默认空闲 90 分钟后归档 |
 | `poll_interval` | int | 30 | 任务轮询间隔（秒） |
 | `avoid_congestion` | bool | true | 是否启用 Provider 拥塞避免 |
 | `congestion_threshold_ratio` | float | 0.2 | 拥塞阈值比例 |
 
-`cron.history_retention_days` 与 `cron.session_idle_close_seconds` 都是全局专属字段：即使旧用户配置残留同名值，运行时也始终采用全局配置，用户配置不能覆盖。网页通过 `GET /api/global-config` 读取，通过 `PATCH /api/global-config` 保存；Merge Patch 的 `null` 会删除显式值并恢复默认值。`history_retention_days` 接受 0..3650，`session_idle_close_seconds` 必须是至少 3600 秒的整数；非法值会被拒绝且不会改写配置文件。后台维护每 5 分钟重新读取一次，无需重启 RuntimeHost。1.5.2 更新器仍只处理已定义的迁移边界；1.3.2 更新器只把 1.3.1 及更早安装中仍等于旧默认值 `86400` 的空闲阈值迁移为 `5400`，明确自定义的其他值保持不变。
+`cron.token_retention_days`、`cron.history_retention_days` 与 `cron.session_idle_close_seconds` 都是全局专属字段：即使旧用户配置残留同名值，运行时也始终采用全局配置，用户配置不能覆盖。网页通过 `GET /api/global-config` 读取，通过 `PATCH /api/global-config` 保存；Merge Patch 的 `null` 会删除显式值并恢复默认值。`history_retention_days` 接受 0..3650，`session_idle_close_seconds` 必须是至少 3600 秒的整数；非法值会被拒绝且不会改写配置文件。后台维护每 5 分钟重新读取一次，无需重启 RuntimeHost。1.5.2 更新器仍只处理已定义的迁移边界；1.3.2 更新器只把 1.3.1 及更早安装中仍等于旧默认值 `86400` 的空闲阈值迁移为 `5400`，明确自定义的其他值保持不变。
 
 ---
 

@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kesepain-KE/kemo-agent"><img src="https://img.shields.io/badge/version-3.0.0-blue" alt="version"></a>
+  <a href="https://github.com/kesepain-KE/kemo-agent"><img src="https://img.shields.io/badge/version-3.1.0-blue" alt="version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-green.svg" alt="license"></a>
   <a href="https://kesepain-ke.github.io/kemo-agent-doc/"><img src="https://img.shields.io/badge/docs-online-5966d9?logo=readthedocs&logoColor=white" alt="online documentation"></a>
 </p>
@@ -98,7 +98,11 @@ From one place, you can:
 Even very long conversations do not require loading the entire history at once. The web interface displays recent content first and loads older messages when you scroll upward, keeping long-running conversations lightweight.
 
 <p align="center">
-  <img src="kemo-web-UI.png" alt="kemo-agent web interface" width="720">
+  <a href="template/readme-screenshots/chat-home.png"><img src="template/readme-screenshots/chat-home.png" alt="Chat home" width="49%"></a>
+  <a href="template/readme-screenshots/tools-and-skills.png"><img src="template/readme-screenshots/tools-and-skills.png" alt="Tools and skills" width="49%"></a>
+  <br>
+  <a href="template/readme-screenshots/token-usage.png"><img src="template/readme-screenshots/token-usage.png" alt="Runtime diagnostics: token usage" width="49%"></a>
+  <a href="template/readme-screenshots/runtime-logs.png"><img src="template/readme-screenshots/runtime-logs.png" alt="Runtime diagnostics: terminal logs" width="49%"></a>
 </p>
 
 ---
@@ -174,9 +178,11 @@ A genuinely long-term intelligent relationship should not depend on one impressi
 
 Official releases come only from `main` or its matching version tag. Development builds may share the version number; check the channel, branch and commit SHA in the build manifest.
 
-Current version: `3.0.0`, compatible with Kemo gateway `2.3.0`.
+Current version: `3.1.0`, compatible with Kemo gateway `2.3.0`.
 
 Choose companion or work at first use. For unattended initialization supply `--yes --profile companion` or `--yes --profile work` (Docker: set `KEMO_MEMORY_PROFILE`). Stop writers and back up profiles before upgrading. Do not downgrade a v6 database or restore it separately from its control marker.
+
+3.1.0 upgrades CardStream to v11 for request-level token accounting. Older histories are backfilled from existing integration records only.
 
 2.0.0 is a breaking update: CardStream, YAML configuration and module hot loading, and path-based knowledge libraries. 3.0.0 also changes storage and initialization contracts with CardStream v10, memory schema v6, and mandatory companion/work selection on first use. Older builds cannot open the new databases directly; stop writers, back up first, and keep the memory control marker with its database.
 See [Releases](https://github.com/kesepain-KE/kemo-agent/releases)

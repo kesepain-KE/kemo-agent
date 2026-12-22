@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kesepain-KE/kemo-agent"><img src="https://img.shields.io/badge/version-3.0.0-blue" alt="version"></a>
+  <a href="https://github.com/kesepain-KE/kemo-agent"><img src="https://img.shields.io/badge/version-3.1.0-blue" alt="version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-green.svg" alt="license"></a>
   <a href="https://kesepain-ke.github.io/kemo-agent-doc/"><img src="https://img.shields.io/badge/docs-online-5966d9?logo=readthedocs&logoColor=white" alt="在线文档"></a>
 </p>
@@ -98,7 +98,11 @@ kemo-agent 的网页端围绕真实使用过程组织，而不是只提供一个
 对话再长，也不需要一次加载全部历史。网页只呈现最近的内容，需要回顾时再向上加载，让长期交流保持轻盈。
 
 <p align="center">
-  <img src="kemo-web-UI.png" alt="kemo-agent 网页端界面" width="720">
+  <a href="template/readme-screenshots/chat-home.png"><img src="template/readme-screenshots/chat-home.png" alt="对话首页" width="49%"></a>
+  <a href="template/readme-screenshots/tools-and-skills.png"><img src="template/readme-screenshots/tools-and-skills.png" alt="工具与技能" width="49%"></a>
+  <br>
+  <a href="template/readme-screenshots/token-usage.png"><img src="template/readme-screenshots/token-usage.png" alt="运行诊断：Token 消耗" width="49%"></a>
+  <a href="template/readme-screenshots/runtime-logs.png"><img src="template/readme-screenshots/runtime-logs.png" alt="运行诊断：终端日志" width="49%"></a>
 </p>
 
 ---
@@ -179,9 +183,11 @@ kemo-agent 并不试图成为一个无所不能、替用户做出所有决定的
 
 只有 `main` 及其对应的版本标签用于正式发布。开发分支可以同版本，判断来源请核对构建清单中的渠道、分支及提交 SHA。
 
-当前版本 `3.0.0`，兼容 Kemo 网关 `2.3.0`。
+当前版本 `3.1.0`，兼容 Kemo 网关 `2.3.0`。
 
 首次建档选择陪伴或工作模式；非交互初始化使用 `--yes --profile companion` 或 `--yes --profile work`，Docker 首次建档设置 `KEMO_MEMORY_PROFILE`。升级前请停写、备份档案并阅读[记忆恢复限制](run/memory/lifecycle.md)。
+
+3.1.0 将 CardStream 升级至 v11，新增请求级 Token 计量。旧版历史仅按已有整合记录回填。
 
 2.0.0 是破坏性更新：CardStream、YAML 配置与模块热加载、真实路径知识库。3.0.0 继续升级存储与初始化合同：CardStream v10、记忆 schema v6，以及首次建档必须选择陪伴或工作模式。旧版程序不能直接打开新数据库，升级前须停写备份，并一起保留记忆控制水位。
 完整变更与功能清单见 [Releases](https://github.com/kesepain-KE/kemo-agent/releases)
