@@ -1,3 +1,4 @@
+import { SpringSelect } from '../SpringSelect'
 import { manualRefresh } from '../../reference/shared.js'
 import { useQuery } from '@tanstack/react-query'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
@@ -71,25 +72,25 @@ export function ModuleConsole({ user, active, onDirtyChange }: {
       <button type="button" className={styles.icon} aria-label={t('刷新')} title={t('刷新')} disabled={query.isFetching}
         onClick={() => void manualRefresh(refresh)}><KemoIcon name="refresh" size={15} /></button></div>
     <div id={selectorsId} className={`${styles.toolbar} ${styles.consoleSelectors}`} hidden={!selectorsOpen} inert={!selectorsOpen}>
-      <label>{t('类型')}<select disabled={busy} value={kind} onChange={event => select({
+      <label>{t('类型')}<SpringSelect disabled={busy} value={kind} onChange={event => select({
         ...initial, kind: event.target.value as Selection['kind'], scope: event.target.value === 'sense' ? 'global' : 'all',
-      })}><option value="expand">{t('拓展')}</option><option value="sense">{t('感知')}</option></select></label>
-      <label>{t('模块作用域')}<select disabled={busy || kind === 'sense'} value={scope}
+      })}><option value="expand">{t('拓展')}</option><option value="sense">{t('感知')}</option></SpringSelect></label>
+      <label>{t('模块作用域')}<SpringSelect disabled={busy || kind === 'sense'} value={scope}
         onChange={event => select({ ...selection, scope: event.target.value as Selection['scope'], module: '', page: '' })}>
         {kind === 'expand' && <option value="all">{t('全部')}</option>}
         {Object.entries(scopes).filter(([value]) => kind === 'expand' || value === 'global').map(([value, label]) =>
           <option key={value} value={value}>{t(label)}</option>)}
-      </select></label>
-      <label>{t('模块')}<select value={item?.key || ''} disabled={busy || !rows.length}
+      </SpringSelect></label>
+      <label>{t('模块')}<SpringSelect value={item?.key || ''} disabled={busy || !rows.length}
         onChange={event => select({ ...selection, module: event.target.value, page: '' })}>
         <option value="">{t('请选择')}</option>
         {rows.map(row => <option key={row.key} value={row.key}>{row.title} · {t(scopes[row.scope])}</option>)}
-      </select></label>
-      <label>{t('模块功能')}<select value={page?.id || ''} disabled={busy || !item?.pages.length}
+      </SpringSelect></label>
+      <label>{t('模块功能')}<SpringSelect value={page?.id || ''} disabled={busy || !item?.pages.length}
         onChange={event => select({ ...selection, page: event.target.value })}>
         {!page && <option value="">{t('请选择')}</option>}
         {item?.pages.map(row => <option key={row.id} value={row.id}>{t(row.label)}</option>)}
-      </select></label>
+      </SpringSelect></label>
     </div>
     {(page || !selectorsOpen) && <div className={`${styles.toolbar} ${styles.consoleSelectorBar}`}>
       {selectionSummary && <span className={`${styles.status} ${styles.consoleSelection}`} title={selectionSummary}>{selectionSummary}</span>}

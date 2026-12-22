@@ -76,6 +76,15 @@ describe('KnowledgeReferenceDrawer', () => {
     expect(drawer).not.toHaveAttribute('inert')
   })
 
+  it('键盘展开后 Esc 从子目录交还抽屉关闭处理', () => {
+    const { onClose } = renderDrawer()
+    fireEvent.keyDown(screen.getByRole('treeitem', { name: '用户' }), { key: 'ArrowRight' })
+    const child = screen.getByRole('treeitem', { name: 'projects' })
+    child.focus()
+    fireEvent.keyDown(child, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
   it('按真实路径展开目录，搜索匹配文件并保留原有文件引用标记', () => {
     const { onReference } = renderDrawer()
     const tree = screen.getByRole('tree', { name: '知识目录' })
@@ -88,6 +97,7 @@ describe('KnowledgeReferenceDrawer', () => {
     fireEvent.click(within(tree).getByRole('treeitem', { name: 'projects' }))
     fireEvent.click(within(tree).getByRole('treeitem', { name: 'design' }))
     expect(within(tree).getByRole('treeitem', { name: 'notes.md' })).toHaveAttribute('aria-level', '4')
+    expect(within(tree).getAllByRole('group').filter(group => group.hasAttribute('data-cascade'))).toHaveLength(3)
 
     fireEvent.contextMenu(within(tree).getByRole('treeitem', { name: 'notes.md' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '引用此文件' }))

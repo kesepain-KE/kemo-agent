@@ -287,7 +287,8 @@ describe('生产记忆页面与接口合同', () => {
       http.get('/api/users/kesepain/memory/important', () => HttpResponse.json({
         user: 'kesepain', path: 'profile.md', content: status === 'completed' ? '新版本' : '旧版本', size: 9,
         lifecycle: { status: status === 'completed' ? 'valid' : 'invalid', warning_only: status !== 'completed',
-          prompt_eligible: true, reason: '来源记忆已到期。', refresh_status: status },
+          prompt_eligible: true, reason: '来源记忆已到期。', refresh_status: status,
+          classification_pending: status === 'partial' ? 3 : 0 },
       })),
       http.post('/api/users/kesepain/memory/important/refresh', () => {
         calls++; status = 'running'
@@ -314,6 +315,11 @@ describe('生产记忆页面与接口合同', () => {
     expect(await screen.findByText('新版本', {}, { timeout: 3500 })).toBeInTheDocument()
     expect(screen.queryByText('旧版本')).not.toBeInTheDocument()
     expect(screen.getByText(/正常注入/)).toBeInTheDocument()
+    expect(button).toBeEnabled()
+    status = 'partial'
+    await reload()
+    expect(await screen.findByText('待分类 3 条')).toBeInTheDocument()
+    expect(screen.queryByText('上次更新已完成')).not.toBeInTheDocument()
     expect(button).toBeEnabled()
   })
 

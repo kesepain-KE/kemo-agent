@@ -1,11 +1,11 @@
 import { SelectionPill } from './SelectionPill'
 import { SideDrawer } from './SideDrawer'
-import { usePopoverMotion } from '../hooks/useTransitionPresence'
+import { spring, useSpringMenu } from './SpringMenu'
 import { ScaleControl } from './ScaleControl'
 import { useRailHint } from './useRailHint'
 import { revealTheme } from '../utils/revealTheme'
 import { CommandPalette } from './CommandPalette'
-import { densities, sessionShortcuts, useLayoutPreferences } from '../hooks/useLayoutPreferences'
+import { densities, useLayoutPreferences } from '../hooks/useLayoutPreferences'
 import { t as tr, useLanguage } from '../i18n'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { normalizeLanguage } from '../i18n/locales'
@@ -208,7 +208,6 @@ export function AppShell() {
   const webSessions = (sessionsQuery.data?.sessions ?? []).filter(
     (session) => (session.source || 'web') === 'web',
   )
-  const { pinned, recent } = sessionShortcuts(webSessions, sessionId)
   const activeSessionQuery = useQuery({
     queryKey: ['active-session', user, clientId, newUserTab ? 'new-tab' : 'restore'],
     queryFn: ({ signal }) => newUserTab ? createSession(user, clientId) : restoreWebSession(user, clientId, signal),
@@ -278,8 +277,8 @@ export function AppShell() {
   })
 
   const [fontSizeMenuOpen, setFontSizeMenuOpen] = useState(false)
-  const scalePopup = usePopoverMotion(fontSizeMenuOpen, 'top-right')
-  const modelPopup = usePopoverMotion(modelMenuOpen, 'top-right')
+  const scalePopup = useSpringMenu(fontSizeMenuOpen, 'top')
+  const modelPopup = useSpringMenu(modelMenuOpen, 'top')
   const [commandOpen, setCommandOpen] = useState(false)
   const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false)
   const [historySwitchingSessionId, setHistorySwitchingSessionId] = useState('')
@@ -838,10 +837,6 @@ export function AppShell() {
     return `${path}${path.includes('?') ? '&' : '?'}tab=${tab}`
   }
 
-  const renderSessions = (items: SessionSummary[]) => <RecentSessionList sessions={items} activeSessionId={sessionId}
-    switching={Boolean(historySwitchingSessionId)} running={false}
-    onOpen={target => void selectHistorySession(target)}
-    onMark={markHistorySession} onRename={renameHistorySession} onDelete={deleteHistorySession} />
   return (
     <div data-density={layout.density} className={`app-shell ${hidden ? 'sidebar-collapsed' : rail ? 'sidebar-rail' : ''} ${mobileSidebarOpen ? 'mobile-sidebar-open' : ''}`}>
       <AppBackground key={user} user={user} />
@@ -871,18 +866,11 @@ export function AppShell() {
                 count={path === '/tasks' ? overview?.counts.active_tasks : undefined} />)}
             </div>
           })}
-          {location.pathname === '/chat' && !rail && <section className="sidebar-recent-group" aria-label={tr('最近对话')}>
-            <div className="section-label">{tr('最近对话')}</div>
-            <div className="sidebar-session-list">
-              {!!pinned.length && <>
-                <button className="nav-heading" aria-expanded={!layout.pinnedCollapsed} onClick={() => changeLayout({ pinnedCollapsed: !layout.pinnedCollapsed })}>
-                  {tr('已置顶')} · {pinned.length}<span aria-hidden="true">⌄</span></button>
-                {!layout.pinnedCollapsed && renderSessions(pinned)}
-              </>}
-              {renderSessions(recent)}
-              <button className="btn btn-ghost btn-sm" onClick={openHistoryDrawer}><ReferenceIcon name="history" small />{tr("浏览全部历史")}</button>
-            </div>
-          </section>}
+          {location.pathname === '/chat' && !rail && <RecentSessionList key={user} user={user}
+            inactive={sidebarInactive || commandOpen} sessions={webSessions} activeSessionId={sessionId}
+            switching={Boolean(historySwitchingSessionId)} onOpen={target => void selectHistorySession(target)}
+            onMark={markHistorySession} onRename={renameHistorySession} onDelete={deleteHistorySession}
+            onHistory={openHistoryDrawer} />}
         </div>
         <div className="sidebar-foot">
           <UserProfileCard username={user || tr('未选择用户')} userPath={authStatus?.actor ? [authStatus.actor, tr(isMember ? '会员' : '主人')].join(' · ') : user ? `users/${user}` : 'users/—'}
@@ -911,11 +899,11 @@ export function AppShell() {
               <span className="faint">{contextPercent !== undefined ? `${formatContextTokens(contextTotal)} / ${formatContextTokens(usage.capacity)}` : tr('暂不可用')}</span>
             </button>
             <div className="reference-menu-anchor topbar-model" ref={modelMenuRef}>
-              <button className={`status-pill ${modelStyles.trigger}`} onClick={() => setModelMenuOpen(value => !value)}
+              <button className={`status-pill ${modelStyles.trigger} ${spring.trigger}`} onClick={() => setModelMenuOpen(value => !value)}
                 aria-expanded={modelMenuOpen} aria-haspopup="dialog" aria-controls={modelMenuOpen ? 'model-runtime-popover' : undefined} title={tr('模型与思考档位')}>
                 <Bot className="model-compact-icon" size={17} aria-hidden="true" /><span className={modelDot} /><span className="mono">{modelLabel}</span>
               </button>
-              {modelPopup && <div {...modelPopup} className={modelStyles.popover} role="dialog" aria-labelledby="model-runtime-title" id="model-runtime-popover">
+              {modelPopup && <div {...modelPopup} className={modelStyles.popover + ' ' + spring.pop} role="dialog" aria-labelledby="model-runtime-title" id="model-runtime-popover">
                 <div className={modelStyles.header}>
                   <span id="model-runtime-title"><Bot size={16} />{tr('模型与上下文')}</span>
                   <button className="icon-btn" aria-label={tr('关闭模型与上下文')} onClick={() => setModelMenuOpen(false)}><X size={15} /></button>
@@ -968,8 +956,8 @@ export function AppShell() {
             {location.pathname === '/chat' && <ConversationFilesPopover user={user} sessionId={sessionId} liveRun={chatRuns[chatRunKey(user, sessionId)]} />}
             <button className="icon-btn" onClick={openHistoryDrawer} aria-label={tr("搜索历史对话")} title={tr("搜索历史对话")}><ReferenceIcon name="search" /></button>
             <div className="reference-menu-anchor" ref={fontSizeRef}>
-              <button className="icon-btn" onClick={() => setFontSizeMenuOpen(value => !value)} aria-label={tr("调整界面字号")} title={tr("界面比例")} aria-expanded={fontSizeMenuOpen}><ReferenceIcon name="type" /></button>
-              {scalePopup && <div {...scalePopup} className="menu reference-top-menu" role="group" aria-label={tr('界面比例')}>
+              <button className={`icon-btn ${spring.trigger}`} onClick={() => setFontSizeMenuOpen(value => !value)} aria-label={tr("调整界面字号")} title={tr("界面比例")} aria-expanded={fontSizeMenuOpen}><ReferenceIcon name="type" /></button>
+              {scalePopup && <div {...scalePopup} className={`menu reference-top-menu ${spring.pop}`} role="group" aria-label={tr('界面比例')}>
                 <ScaleControl label={tr('界面字号')} icon="type" value={ui.fontSize}
                   choices={['small', 'medium', 'large'] as const} describe={size => tr(fontSizeLabels[size])}
                   onSelect={size => { ui.setFontSize(size); if (user) void patchPreferences(user, { font_size: size }) }} />
@@ -1042,6 +1030,21 @@ export function AppShell() {
               </article>
             </div>
           </section>
+          {sessionId && overview?.session_id === sessionId && <section className="context-drawer-card">
+            <div className="context-card-head">
+              <span><CircleGauge size={17} /><strong>{tr('Token 消耗')}</strong></span>
+              {!isMember && <button type="button" className="btn btn-ghost btn-sm" onClick={() => {
+                ui.setDrawerOpen(false)
+                navigate(withContext('/status') + '&tab=tokens&usage=session')
+              }}>{tr('查看明细')} ›</button>}
+            </div>
+            <div className="context-metric-grid two-columns">
+              <div className="context-metric emphasized"><span>{tr('合计')}</span>
+                <strong>{formatTokens(overview.context.usage.total_tokens)}</strong><small>Token</small></div>
+              <div className="context-metric"><span>{tr('Token 总命中率')}</span><strong>{cacheHitRate}</strong>
+                <small>{tr('当前对话空间累计')}</small></div>
+            </div>
+          </section>}
           <section className="context-drawer-card context-token-card">
             <div className="context-card-head"><span><CircleGauge size={17} /><strong>{tr('Token 占用概览')}</strong></span><small>{!contextAvailable ? tr('暂不可用') : ['estimated', 'local_estimate'].includes(contextTokens?.measurement || '') ? tr('运行时估算') : contextTokens?.measurement === 'provider_reference' ? tr('Provider 参考') : tr('当前输入窗口')}</small></div>
             <div className="context-metric-grid two-columns">
@@ -1052,7 +1055,6 @@ export function AppShell() {
               <div className="context-metric"><span>{tr('容量上限')}</span><strong>{formatContextTokens(usage.capacity)}</strong><small>{usage.capacity ? tr(usage.capacityLabel) : tr('暂不可用')}</small></div>
               <div className="context-metric"><span>{tr('有效输入上限')}</span><strong>{formatContextTokens(runtimeInputLimit)}</strong><small>{contextTokens?.input_limit_source === 'max_input_tokens' ? tr('模型输入上限 · Token') : contextTokens?.input_limit_source === 'context_window' ? tr('模型窗口 · Token') : tr('配置兜底 · Token')}</small></div>
               <div className="context-metric"><span>{tr('压缩阈值')}</span><strong>{runtimeThreshold == null ? '—' : formatTokens(runtimeThreshold)}</strong><small>{runtimeThreshold === null ? tr('软压缩暂缓') : 'Token'}</small></div>
-              <div className="context-metric"><span>{tr('Token 总命中率')}</span><strong>{sessionId && overview?.session_id === sessionId ? cacheHitRate : '—'}</strong><small>{tr('当前对话空间累计')}</small></div>
             </div>
             <div className="context-capacity"><div><span>{tr('上下文容量')}</span><strong>{contextPercent !== undefined ? `${contextPercent.toFixed(2)}%` : '—'}</strong></div><span className="context-capacity-track"><i style={{ width: `${Math.min(100, contextPercent ?? 0)}%` }} /></span></div>
           </section>

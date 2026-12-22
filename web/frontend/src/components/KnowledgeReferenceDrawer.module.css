@@ -28,6 +28,10 @@
 .results::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 999px; background: var(--line-strong); background-clip: padding-box; }
 .treeNode { min-width: 0; outline: 0; }
 .treeGroup { min-width: 0; }
+.treeNode[aria-expanded=true] > .treeRow .disclosure { rotate: 90deg; }
+@media (prefers-reduced-motion: no-preference) {
+  .disclosure { transition: rotate 340ms cubic-bezier(.34,1.45,.64,1); }
+}
 .treeRow { width: 100%; min-width: 0; min-height: 36px; display: grid; grid-template-columns: 15px 18px minmax(0, 1fr) auto 28px; align-items: center; gap: 7px; padding: 0 7px 0 calc(7px + var(--tree-depth, 0) * 16px); border-radius: var(--radius-control); color: var(--text-2); font-size: .78rem; cursor: pointer; }
 .treeNode:hover > .treeRow, .treeNode:focus-visible > .treeRow, .treeNode.selected > .treeRow { color: var(--text); background: var(--surface-2); }
 .treeNode:focus-visible > .treeRow { outline: 0; box-shadow: 0 0 0 2px var(--brand-line); }

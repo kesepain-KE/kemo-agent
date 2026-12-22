@@ -1,9 +1,13 @@
+import { createPortal } from 'react-dom'
+import { useAnchoredPopover } from '../hooks/useAnchoredPopover'
+import { spring, useSpringMenu } from '../components/SpringMenu'
+import { SpringSelect } from '../components/SpringSelect'
 import { useWorkbenchMotion } from './useWorkbenchMotion'
 import { manualRefresh, countRefresh } from '../reference/shared.js'
 import { useQuery } from '@tanstack/react-query'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useBlocker, useLocation, useOutletContext, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, Boxes, Expand, Globe, Layers, Maximize2, Minimize2, Plus, RefreshCw, Search, ShieldCheck, Trash2, UserRound, Users } from 'lucide-react'
+import { ArrowLeft, Boxes, Expand, Globe, Layers, Maximize2, Minimize2, Plus, RefreshCw, Search, ShieldCheck, Trash2, Upload, UserRound, Users, X } from 'lucide-react'
 import * as core from '../api/client'
 import { GlobalConfirmDialog } from '../components/GlobalConfirmDialog'
 import type { ShellOutletContext } from '../components/appShellTypes'
@@ -45,11 +49,7 @@ function Workbench({ user, kind }: { user: string; kind: ModuleKind }) {
   const [feedback, setFeedback] = useState('')
   const [pendingNavigation, setPendingNavigation] = useState<(() => void) | null>(null)
   const [dialog, setDialog] = useState<'delete' | 'grant' | 'revoke' | null>(null)
-  const [showImport, setShowImport] = useState(false)
-  const [installScope, setInstallScope] = useState<Scope>(kind === 'sense' ? 'global' : 'user')
-  const [preview, setPreview] = useState<ImportPreview | null>(null)
   const [widths, setWidths] = useState(remembered.widths || [168, 270])
-  const fileInput = useRef<HTMLInputElement>(null)
   const dirtyRef = useRef(false)
   const blocker = useBlocker(() => dirtyRef.current)
   const query = useQuery({
@@ -102,7 +102,7 @@ function Workbench({ user, kind }: { user: string; kind: ModuleKind }) {
     if (busy) return
     setBusy(true); setError(''); setFeedback('')
     try {
-      await action(); setDialog(null); setPreview(null); setShowImport(false)
+      await action(); setDialog(null)
       await refresh(); setFeedback(t(message))
     } catch (cause) { setError(cause instanceof Error ? cause.message : t('模块操作失败')) }
     finally { setBusy(false) }
@@ -138,14 +138,6 @@ function Workbench({ user, kind }: { user: string; kind: ModuleKind }) {
     const stop = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', stop) }
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', stop, { once: true })
   }
-  const upload = async (file: File) => {
-    if (file.size > 16 * 1024 * 1024) { setError(t('安装包不能超过 16 MiB')); return }
-    setBusy(true); setError('')
-    try { setPreview(await api.previewImport(user, kind, installScope, file)) }
-    catch (cause) { setError(cause instanceof Error ? cause.message : t('安装包校验失败')) }
-    finally { setBusy(false) }
-  }
-
   return <main className={`${styles.workbench} ${expanded ? styles.expanded : ''}`}>
     <header className={styles.pageHeader}>
       <h1>{kind === 'sense' ? t('感知') : t('拓展')}</h1>
@@ -153,27 +145,12 @@ function Workbench({ user, kind }: { user: string; kind: ModuleKind }) {
         <label className={styles.search}><Search size={16} /><input aria-label={t('搜索模块')} placeholder={t('搜索模块')} value={search}
           onChange={event => setSearch(event.target.value)} /></label>
         <button type="button" onClick={() => { void manualRefresh(() => query.refetch()) }} disabled={query.isFetching}><RefreshCw size={15} className={query.isFetching ? styles.spinning : ''} />{t('刷新')}</button>
-        <button type="button" onClick={() => navigate(() => setShowImport(true))}><Plus size={15} />{t('导入模块')}</button>
+        <ModuleImport user={user} kind={kind} busy={busy} setBusy={setBusy} navigate={navigate}
+          onInstalled={async () => { await refresh(); setFeedback(t('模块安装完成，请审查新页面权限')) }} />
       </div>
     </header>
     {(error || query.error) ? <div className={styles.error} role="alert">{error || query.error?.message}</div> : null}
     {feedback ? <div className={styles.notice} role="status">{feedback}</div> : null}
-    {showImport ? <section className={styles.importArea}>
-      <div><h2>{t('导入本地模块')}</h2><p>{t('安装包包含可执行后端代码，请审查来源、入口与权限。更新保留配置和运行数据。')}</p></div>
-      <div className={styles.importActions}>
-        {kind === 'expand' ? <label className={styles.importScope}><span>{t('安装作用域')}</span><select aria-label={t('安装作用域')} value={installScope} disabled={busy || !!preview} onChange={event => setInstallScope(event.target.value as Scope)}>{scopes.map(value => <option key={value} value={value}>{t(scopeLabels[value])}</option>)}</select></label> : <span>{t('全局感知')}</span>}
-        <input ref={fileInput} type="file" accept=".zip" hidden onChange={event => { const file = event.target.files?.[0]; if (file) void upload(file); event.target.value = '' }} />
-        <button type="button" disabled={busy} onClick={() => fileInput.current?.click()}>{t('选择 ZIP')}</button>
-        <button type="button" disabled={busy} onClick={() => { setShowImport(false); setPreview(null) }}>{t('关闭')}</button>
-      </div>
-      {preview ? <div className={styles.importPreview}>
-        <strong>{preview.title} · {t(scopeLabels[preview.scope])} · {preview.updating ? t('更新现有模块') : t('新增模块')}</strong>
-        <p>{t('后端入口')}：{preview.entrypoints.join('、')}</p>
-        <p>{t('申请权限')}：{preview.permissions.map(value => t(permissionLabels[value] || value)).join('、') || t('无')}</p>
-        <details><summary>{t('文件清单')}（{preview.files.length}）</summary><pre className={styles.code}>{preview.files.join('\n')}</pre></details>
-        <button type="button" disabled={busy} onClick={() => { void operation(() => api.installImport(user, preview), '模块安装完成，请审查新页面权限') }}>{busy ? t('正在安装…') : t('确认安装')}</button>
-      </div> : null}
-    </section> : null}
     <div className={styles.columns} style={{ '--scope-width': `${widths[0]}px`, '--module-list-width': `${widths[1]}px` } as React.CSSProperties}>
       <aside className={styles.scopeNav} aria-label={t('模块作用域')}>
         <div className={styles.listHeader}><strong>{t('模块')} <span>{query.data?.summary.total ?? 0}</span></strong><small>{query.data?.summary.enabled ?? 0} {t('已启用')} · {query.data?.summary.invalid ?? 0} {t('异常')}</small></div>
@@ -257,4 +234,119 @@ function Workbench({ user, kind }: { user: string; kind: ModuleKind }) {
         else if (item) void operation(() => api.permissions(user, item, dialog === 'grant' ? item.requested_permissions : []), dialog === 'grant' ? '页面权限已更新' : '页面权限已撤销')
       }} />
   </main>
+}
+
+function ModuleImport({ user, kind, busy, setBusy, navigate, onInstalled }: {
+  user: string
+  kind: ModuleKind
+  busy: boolean
+  setBusy: (value: boolean) => void
+  navigate: (action: () => void) => void
+  onInstalled: () => Promise<void>
+}) {
+  const [open, setOpen] = useState(false)
+  const [scope, setScope] = useState<Scope>(kind === 'sense' ? 'global' : 'user')
+  const [preview, setPreview] = useState<ImportPreview | null>(null)
+  const [error, setError] = useState('')
+  const id = useId()
+  const trigger = useRef<HTMLButtonElement>(null)
+  const panel = useRef<HTMLElement>(null)
+  const fileInput = useRef<HTMLInputElement>(null)
+  const position = useAnchoredPopover(open, trigger, { minWidth: 370, maxHeight: 560 }, panel)
+  const popup = useSpringMenu(open, position.top === 'auto' ? 'bottom' : 'top', panel)
+  const close = useCallback(() => {
+    setOpen(false)
+    trigger.current?.focus({ preventScroll: true })
+  }, [])
+
+  useLayoutEffect(() => {
+    if (open) panel.current?.focus({ preventScroll: true })
+  }, [open])
+  useEffect(() => {
+    if (!open || busy) return
+    const dismiss = (event: Event) => {
+      const target = event.target as Node
+      if (trigger.current?.contains(target) || panel.current?.contains(target)) return
+      // 作用域列表通过 portal 挂在 body，仍属于这次导入。
+      const listId = panel.current?.querySelector('select')?.getAttribute('aria-controls')
+      if (listId && document.getElementById(listId)?.parentElement?.contains(target)) return
+      setOpen(false)
+    }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return
+      event.preventDefault()
+      close()
+    }
+    document.addEventListener('pointerdown', dismiss, true)
+    document.addEventListener('focusin', dismiss, true)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('pointerdown', dismiss, true)
+      document.removeEventListener('focusin', dismiss, true)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [open, busy, close])
+
+  const upload = async (file: File) => {
+    if (busy) return
+    setPreview(null)
+    if (file.size > 16 * 1024 * 1024) { setError(t('安装包不能超过 16 MiB')); return }
+    setBusy(true); setError('')
+    try { setPreview(await api.previewImport(user, kind, scope, file)) }
+    catch (cause) { setError(cause instanceof Error ? cause.message : t('安装包校验失败')) }
+    finally { setBusy(false) }
+  }
+  const install = async () => {
+    if (busy || !preview) return
+    setBusy(true); setError('')
+    try {
+      await api.installImport(user, preview)
+      close()
+      await onInstalled()
+    } catch (cause) { setError(cause instanceof Error ? cause.message : t('模块操作失败')) }
+    finally { setBusy(false) }
+  }
+
+  return <>
+    <button type="button" ref={trigger} className={styles.importTrigger + ' ' + spring.trigger}
+      aria-haspopup="dialog" aria-expanded={open} aria-controls={popup ? id : undefined} aria-disabled={busy}
+      onClick={() => {
+        if (busy) return
+        if (open) close()
+        else navigate(() => { setPreview(null); setError(''); setOpen(true) })
+      }}><Plus size={15} />{t('导入模块')}</button>
+    {popup && createPortal(<section {...popup} id={id} role="dialog" aria-labelledby={id + '-title'} aria-busy={busy}
+      className={styles.importArea + ' ' + spring.pop} style={position} tabIndex={-1}>
+      <header>
+        <h2 id={id + '-title'}>{t('导入本地模块')}</h2>
+        <button type="button" disabled={busy} aria-label={t('关闭')} onClick={close}><X size={16} /></button>
+      </header>
+      <p>{t('安装包包含可执行后端代码，请审查来源、入口与权限。更新保留配置和运行数据。')}</p>
+      <div className={styles.importActions}>
+        {kind === 'expand' ? <label className={styles.importScope}>
+          <span>{t('安装作用域')}</span>
+          <SpringSelect aria-label={t('安装作用域')} value={scope} disabled={busy || !!preview}
+            onChange={event => setScope(event.target.value as Scope)}>
+            {scopes.map(value => <option key={value} value={value}>{t(scopeLabels[value])}</option>)}
+          </SpringSelect>
+        </label> : <span><Globe size={15} />{t('全局感知')}</span>}
+        <input ref={fileInput} type="file" accept=".zip" hidden onChange={event => {
+          const file = event.target.files?.[0]
+          if (file) void upload(file)
+          event.target.value = ''
+        }} />
+        <button type="button" disabled={busy} onClick={() => fileInput.current?.click()}>
+          {busy && !preview ? <RefreshCw className={styles.spinning} size={15} /> : <Upload size={15} />}{t('选择 ZIP')}
+        </button>
+      </div>
+      {error && <div className={styles.error} role="alert">{error}</div>}
+      {preview ? <div className={styles.importPreview} data-cascade>
+        <strong>{preview.title} · {t(scopeLabels[preview.scope])} · {preview.updating ? t('更新现有模块') : t('新增模块')}</strong>
+        <p>{t('后端入口')}：{preview.entrypoints.join('、')}</p>
+        <p>{t('申请权限')}：{preview.permissions.map(value => t(permissionLabels[value] || value)).join('、') || t('无')}</p>
+        <details><summary>{t('文件清单')}（{preview.files.length}）</summary><pre className={styles.code}>{preview.files.join('\n')}</pre></details>
+        <button type="button" disabled={busy} onClick={() => void install()}>{busy ? t('正在安装…') : t('确认安装')}</button>
+      </div> : null}
+    </section>, document.body)}
+  </>
 }

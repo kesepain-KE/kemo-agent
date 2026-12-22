@@ -1,3 +1,4 @@
+import { SpringSelect } from '../components/SpringSelect'
 import { manualRefresh } from '../reference/shared.js'
 import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useRef, useState } from 'react'
@@ -112,7 +113,7 @@ export function FilesPage() {
     <div className="tabs pill-host"><SelectionPill value={area} />{areas.filter(item => !isMember || item.key !== 'tmp').map(item => <button key={item.key} aria-pressed={area === item.key} className={`tab ${area === item.key ? 'is-active' : ''}`} onClick={() => { setArea(item.key); goPath('') }}>{tr(item.label)}</button>)}</div>
     <div className={`split files-split ${workspaceOpen ? 'workspace-file-view' : ''}`}><div className="file-list-column">
     <div className="toolbar file-toolbar"><div className="search-box"><ReferenceIcon name="search" small /><input className="input" type="search" aria-label={tr('在此空间搜索文件或文件夹')} placeholder={tr('搜索文件名、文件夹名或路径…')} value={search} onChange={event => { setPreview(null); setSearch(event.target.value); if (!event.target.value.trim()) setKeyword(''); setPage(1); setSelected([]) }} /></div>
-      <select className="select filter-select" aria-label={tr("文件排序")} value={sortBy} onChange={event => { setPreview(null); setSortBy(event.target.value as FileSortBy); setPage(1) }}><option value="name">{tr("按名称")}</option><option value="updated_at">{tr("按更新时间")}</option><option value="size">{tr("按大小")}</option></select>
+      <SpringSelect className="select filter-select" aria-label={tr("文件排序")} value={sortBy} onChange={event => { setPreview(null); setSortBy(event.target.value as FileSortBy); setPage(1) }}><option value="name">{tr("按名称")}</option><option value="updated_at">{tr("按更新时间")}</option><option value="size">{tr("按大小")}</option></SpringSelect>
       <button className="btn btn-outline btn-sm" onClick={() => { setPreview(null); setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc') }}><ReferenceIcon name={sortOrder === 'asc' ? 'arrowUp' : 'arrowDown'} small />{sortOrder === 'asc' ? tr('升序') : tr('降序')}</button><div className="spacer" /><span className="faint">{fileQuery.data?.summary.total_files ?? '—'} {tr('文件')} · {formatBytes(fileQuery.data?.summary.total_size ?? 0)}{fileQuery.data?.summary.truncated && <> · {tr('空间统计不完整')}</>}</span>
     </div>
     <div className="file-breadcrumb"><button className="file-crumb" onClick={() => goPath('')}><ReferenceIcon name="folderOpen" small /></button>

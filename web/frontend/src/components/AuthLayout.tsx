@@ -1,3 +1,4 @@
+import { SpringSelect } from './SpringSelect'
 import { t as tr, useLanguage } from '../i18n'
 import { useLayoutEffect, type ReactNode } from 'react'
 import { ShieldCheck } from 'lucide-react'
@@ -28,10 +29,10 @@ export function AuthLayout({ children }: { children: ReactNode }) {
             <span>Personal Agent Runtime</span>
           </div>
         </header>
-        <select aria-label={tr('网页语言')} className={styles.language} value={language}
+        <SpringSelect aria-label={tr('网页语言')} className={styles.language} value={language}
           onChange={event => useUiStore.getState().setLanguage(normalizeLanguage(event.target.value), '')}>
           {languages.map(item => <option key={item.code} value={item.code}>{item.name}</option>)}
-        </select>
+        </SpringSelect>
         {children}
         <footer className={styles.footer}>
           <ShieldCheck size={15} aria-hidden="true" />

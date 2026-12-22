@@ -1,3 +1,4 @@
+import { SpringSelect } from '../components/SpringSelect'
 import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import * as api from '../api/client'
@@ -57,9 +58,9 @@ function List({ rows, emptyAction, category, placeholder, filters, update }: Lis
         <button key={key} className={'segment' + (kind === key ? ' is-active' : '')} onClick={() => { reset({ kind: key }) }}>{tr(title)}</button>)}</div>}</div>
     {!!rows.length && <div className="task-options">
       <label><input type="checkbox" checked={filters.failuresFirst} onChange={e => reset({ failuresFirst: e.target.checked })} />{tr('失败优先')}</label>
-      <select className="select" aria-label={tr('每页条数')} value={filters.size} onChange={e => reset({ size: Number(e.target.value) })}>
+      <SpringSelect className="select" aria-label={tr('每页条数')} value={filters.size} onChange={e => reset({ size: Number(e.target.value) })}>
         {[20, 50, 100].map(n => <option key={n} value={n}>{n}</option>)}
-      </select>
+      </SpringSelect>
     </div>}
     {visible.map(r => <div key={r.id} className={'entry' + (active === r ? ' is-active' : '')} role="button" aria-pressed={active === r} tabIndex={0} data-kind={r.kind}
       onClick={() => select(r.id)} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(r.id) } }}>

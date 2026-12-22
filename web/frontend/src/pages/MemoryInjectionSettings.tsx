@@ -1,3 +1,4 @@
+import { SpringSelect } from '../components/SpringSelect'
 import { t as tr } from '../i18n'
 import { NumberInput, SettingRow, Toggle, type UserConfigDraft, type GlobalConfigDraft } from './settingsSupport'
 
@@ -11,10 +12,10 @@ export function MemoryInjectionSettings({ userDraft, globalDraft, inheritedProfi
   const tiered = globalDraft.memory.prompt_injection && userDraft.memory.tiered_prompt_injection
   return <article className="setting-section">
     <div className="setting-section-head"><strong>{tr('记忆注入')}</strong><span>{tr('按文件数量截断单次 Prompt，不限制磁盘中的记忆库存。')}</span></div>
-    <SettingRow title="记忆模式" description="仅影响当前用户；可继承全局默认，或单独选择陪伴模式和工作模式。" source="user" control={<select className="config-field settings-choice" aria-label={tr('记忆模式')} value={userDraft.memory.profile || ''} onChange={(event) => setUserDraft({ ...userDraft, memory: { ...userDraft.memory, profile: event.target.value || undefined } })}>
+    <SettingRow title="记忆模式" description="仅影响当前用户；可继承全局默认，或单独选择陪伴模式和工作模式。" source="user" control={<SpringSelect className="config-field settings-choice" aria-label={tr('记忆模式')} value={userDraft.memory.profile || ''} onChange={(event) => setUserDraft({ ...userDraft, memory: { ...userDraft.memory, profile: event.target.value || undefined } })}>
       <option value="">{tr('继承全局默认')} · {inheritedProfile === 'work' ? tr('工作模式') : tr('陪伴模式')}</option>
       <option value="companion">{tr('陪伴模式')}</option><option value="work">{tr('工作模式')}</option>
-    </select>} />
+    </SpringSelect>} />
     <div className="memory-injection-card">
       <SettingRow title="自动注入记忆" description="关闭后仍可通过工具检索记忆。" source="global" control={<Toggle checked={globalDraft.memory.prompt_injection} label="自动注入记忆" onChange={(value) => setGlobalDraft({ ...globalDraft, memory: { ...globalDraft.memory, prompt_injection: value } })} />} />
       {!globalDraft.memory.prompt_injection ? <p className="settings-injection-status" role="status">{tr('总开关已关闭，用户选择将在开启后生效。')}</p> : null}

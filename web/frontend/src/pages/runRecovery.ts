@@ -52,7 +52,7 @@ export async function restoreRunSnapshot(
   signal?: AbortSignal,
 ) {
   const before = snapshot.finished ? undefined : snapshot.history_seq + 1
-  const history = await getHistory(snapshot.user, snapshot.session_id, { limit: 20, before }, signal)
+  const history = await getHistory(snapshot.user, snapshot.session_id, { limit: 20, before, view: snapshot.finished ? 'turns' : undefined }, signal)
   signal?.throwIfAborted()
   client.setQueryData(chatHistoryKey(snapshot.user, snapshot.session_id, before), {
     pages: [history], pageParams: [undefined],

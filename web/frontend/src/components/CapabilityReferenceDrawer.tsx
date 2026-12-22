@@ -1,3 +1,5 @@
+import { SpringSelect } from './SpringSelect'
+import { SelectionPill } from './SelectionPill'
 import { SideDrawer } from './SideDrawer'
 import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -151,7 +153,8 @@ export function CapabilityReferenceDrawer({
       </div>
 
       <div className={`drawer-body ${styles.body}`}>
-        <nav className={styles.kindTabs} aria-label={tr('能力类型')} role="tablist">
+        <nav className={styles.kindTabs + ' pill-host pill-options'} aria-label={tr('能力类型')} role="tablist">
+          <SelectionPill value={kind} elastic />
           {(Object.keys(kindLabels) as ReferenceTab[]).map((value) => {
             const Icon = kindIcons[value]
             return <button
@@ -159,7 +162,6 @@ export function CapabilityReferenceDrawer({
               type="button"
               role="tab"
               aria-selected={kind === value}
-              className={kind === value ? styles.activeKindTab : ''}
               onClick={() => selectKind(value)}
             ><Icon size={15} /><span>{tr(kindLabels[value])}</span></button>
           })}
@@ -177,11 +179,11 @@ export function CapabilityReferenceDrawer({
           {query && <button type="button" onClick={() => setQuery('')} aria-label={tr('清空{kind}搜索', { kind: tr(kindLabels[kind]) })}><X size={15} /></button>}
         </label>
 
-        {scopeOptions.length > 0 && <nav className={styles.scopeTabs} aria-label={tr('{kind}层级', { kind: tr(kindLabels[kind]) })}>
+        {scopeOptions.length > 0 && <nav className={styles.scopeTabs + ' pill-host pill-options'} aria-label={tr('{kind}层级', { kind: tr(kindLabels[kind]) })}>
+          <SelectionPill value={scope} elastic />
           {scopeOptions.map((value) => <button
             key={value}
             type="button"
-            className={scope === value ? styles.activeScopeTab : ''}
             aria-pressed={scope === value}
             onClick={() => setScope(value)}
           >{value === 'all' ? tr('全部') : scopeLabels[value]}</button>)}
@@ -203,13 +205,13 @@ export function CapabilityReferenceDrawer({
                 {candidate && <small>v{candidate.version} · {tr(scopeLabels[candidate.binding_scope])} · {candidate.component_count} {tr('个组件')}</small>}
                 <small title={item.source_id}>{item.source_id} · {tr(referenceStatusLabels[status] ?? status)}</small>
                 {candidate?.unavailable_reason && <small>{candidate.unavailable_reason}</small>}
-                {(item.candidates.length > 1 || !candidate) && <select aria-label={tr('{name} 的安装绑定', { name: item.name })} value={candidate ? bindingId : ''}
+                {(item.candidates.length > 1 || !candidate) && <SpringSelect aria-label={tr('{name} 的安装绑定', { name: item.name })} value={candidate ? bindingId : ''}
                   onChange={event => setSelected(current => ({ ...current, [key]: event.target.value }))}>
                   {!candidate && <option value="">{tr('请选择')}</option>}
                   {item.candidates.map(value => <option key={value.binding_id} value={value.binding_id}>
                     {tr(scopeLabels[value.binding_scope])} · v{value.version} · {tr(referenceStatusLabels[value.status] ?? value.status)}
                   </option>)}
-                </select>}
+                </SpringSelect>}
               </div>
               {awaiting && onMaterialize
                 ? <button type="button" className={styles.initialize} onClick={() => onMaterialize(bindingId)}>{tr('初始化后引用')}</button>

@@ -1,3 +1,4 @@
+import { SpringSelect } from '../components/SpringSelect'
 import { manualRefresh } from './shared.js'
 import { useEffect, useRef, useState } from 'react'
 import { SelectionPill } from '../components/SelectionPill'
@@ -36,17 +37,17 @@ function MemoryCatalog({ user, item, items }: { user: string; item: Fragment; it
       {tr('标签与关联')} · {tr('重要度')} {tr(levelLabels[levels.indexOf(item.importance ?? 'medium')])}
     </button>
     {expanded && <div style={{ display: 'grid', gap: 8, paddingBlock: 8 }}>
-      <label>{tr('重要度')} <select className="select" value={priority} onChange={event => setPriority(event.target.value)}>
+      <label>{tr('重要度')} <SpringSelect className="select" value={priority} onChange={event => setPriority(event.target.value)}>
         {levels.map((level, i) => <option key={level} value={level}>{tr(levelLabels[i])}</option>)}
-      </select></label>
+      </SpringSelect></label>
       <input className="input" aria-label={tr('记忆标签')} placeholder={tr('6～9 个真实标签，用逗号分隔')} value={tags} onChange={e => setTags(e.target.value)} />
       <button className="btn btn-outline btn-sm" onClick={() => void save(tags.trim() === (item.tags ?? []).join('，')
         ? { action: 'importance', importance: priority }
         : { action: 'classify', importance: priority, tags: tags.split(/[,，]/).map(t => t.trim()) })}>{tr('保存分类')}</button>
-      <select className="select" aria-label={tr('关联目标')} value={target} onChange={e => setTarget(e.target.value)}>
+      <SpringSelect className="select" aria-label={tr('关联目标')} value={target} onChange={e => setTarget(e.target.value)}>
         <option value="">{tr('选择另一条记忆')}</option>
         {others.map(row => <option key={row.id} value={row.id}>{row.filename}</option>)}
-      </select>
+      </SpringSelect>
       <button className="btn btn-outline btn-sm" disabled={!other} onClick={() => void save({
         action: 'link', target, target_revision: other?.revision, kind: 'related',
       })}>{tr('建立关联')}</button>
@@ -128,7 +129,9 @@ function Important({ user }: { user: string }) {
         : null}
       {memory && <>
         <div className="important-memory-summary"><span title={memory.path}>{memory.path}</span><span>{fmtBytes(memory.size)}</span><span>{time(memory.updated_at, true)}</span>
-          {!busy && !query.isError && !refresh.isError && progress === 'completed' && <span role="status">{tr('上次更新已完成')}</span>}
+          {!busy && !query.isError && !refresh.isError && (state?.classification_pending
+            ? <span role="status">{tr('待分类 {count} 条', { count: state.classification_pending })}</span>
+            : progress === 'completed' && <span role="status">{tr('上次更新已完成')}</span>)}
         </div>
         {state && !query.isError && <p className="important-memory-status">{state.reason.split('；').map(part => tr(part.endsWith('。') ? part : part + '。')).join(' ')} · {tr(injection)}</p>}
         <div className="textarea memory-document-preview important-memory-preview"><Doc content={memory.content || tr('_暂无内容_')} /></div>
@@ -210,8 +213,8 @@ export function MemoryView({ user, initial, data }: {
             else setQuery(q)
             reset()
           }} />
-            <select className="select filter-select" aria-label={tr('记忆排序')} value={sort} onChange={e => setSort(e.target.value)}>
-              <option value="updated_at">{tr('按更新时间')}</option><option value="importance">{tr('按重要度')}</option><option value="created_at">{tr('按最早时间')}</option>{weighted(tier) && <option value="weight">{tr('按权重')}</option>}</select></div></div>
+            <SpringSelect className="select filter-select" aria-label={tr('记忆排序')} value={sort} onChange={e => setSort(e.target.value)}>
+              <option value="updated_at">{tr('按更新时间')}</option><option value="importance">{tr('按重要度')}</option><option value="created_at">{tr('按最早时间')}</option>{weighted(tier) && <option value="weight">{tr('按权重')}</option>}</SpringSelect></div></div>
         {query && search.isPending ? <p role="status">{tr('正在加载{kind}', { kind: tr('记忆') })}</p>
           : query && search.isError ? <div className="banner banner-danger" role="alert">{search.error.message}
             <button onClick={() => void manualRefresh(() => search.refetch(), 'read')}>{tr('重新读取')}</button></div>

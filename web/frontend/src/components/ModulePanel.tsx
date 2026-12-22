@@ -1,3 +1,4 @@
+import { SpringSelect } from './SpringSelect'
 import { countRefresh } from '../reference/shared.js'
 import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
@@ -128,7 +129,7 @@ function ConfigField({ field, value, secretSet, cleared, reveal, onReveal, onCha
   return <label className={`${styles.configField} ${field.type === 'boolean' ? styles.booleanField : ''}`} htmlFor={id}>
     <span><strong>{field.label}{field.required ? ' *' : ''}</strong>{field.description ? <small>{field.description}</small> : null}</span>
     {field.type === 'boolean' ? <button id={id} type="button" role="switch" aria-checked={Boolean(value)} className={`${styles.switch} ${value ? styles.checked : ''}`} onClick={() => onChange(!value)}><span /></button>
-      : field.type === 'enum' ? <select id={id} value={String(value)} onChange={(event) => onChange(event.target.value)}>{field.options?.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}</select>
+      : field.type === 'enum' ? <SpringSelect id={id} value={String(value)} onChange={(event) => onChange(event.target.value)}>{field.options?.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}</SpringSelect>
         : field.type === 'text' ? <textarea id={id} value={String(value)} maxLength={field.max_length} placeholder={field.placeholder} onChange={(event) => onChange(event.target.value)} />
           : <span className={styles.inputWrap}><input
             id={id}

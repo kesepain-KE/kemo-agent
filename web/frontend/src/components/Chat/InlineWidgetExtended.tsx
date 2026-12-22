@@ -1,3 +1,5 @@
+import { SpringDateInput } from '../SpringDateInput'
+import { SpringSelect } from '../SpringSelect'
 import { t as tr, useLanguage } from '../../i18n'
 import { useMemo, useState } from 'react'
 import { WorkspaceAnchor, useWorkspaceLink } from '../workspace/WorkspaceLink'
@@ -127,10 +129,14 @@ function UiNodeView({ node, values, setValue, onAction, namespace }: {
   const value = values[field.name]
   const label = <span>{field.label}{field.required ? ' *' : ''}</span>
   if (field.type === 'textarea') return <label className={styles.field}>{label}<textarea value={String(value ?? '')} placeholder={field.placeholder} onChange={(event) => setValue(field.name, event.target.value)} /></label>
-  if (field.type === 'text-input' || field.type === 'date-picker' || field.type === 'number-input') return <label className={styles.field}>{label}<input type={field.type === 'date-picker' ? 'date' : field.type === 'number-input' ? 'number' : 'text'} value={String(value ?? '')} placeholder={field.placeholder} min={field.min} max={field.max} step={field.step} onChange={(event) => setValue(field.name, field.type === 'number-input' && event.target.value !== '' ? Number(event.target.value) : event.target.value)} /></label>
+  if (field.type === 'date-picker') return <label className={styles.field}>{label}
+    <SpringDateInput label={field.label} value={String(value ?? '')} placeholder={field.placeholder}
+      min={field.min} max={field.max} step={field.step} onValue={date => setValue(field.name, date)} />
+  </label>
+  if (field.type === 'text-input' || field.type === 'number-input') return <label className={styles.field}>{label}<input type={field.type === 'number-input' ? 'number' : 'text'} value={String(value ?? '')} placeholder={field.placeholder} min={field.min} max={field.max} step={field.step} onChange={(event) => setValue(field.name, field.type === 'number-input' && event.target.value !== '' ? Number(event.target.value) : event.target.value)} /></label>
   if (field.type === 'slider') return <label className={styles.field}>{label}<div className={styles.sliderRow}><input type="range" value={Number(value || field.min || 0)} min={field.min} max={field.max} step={field.step} onChange={(event) => setValue(field.name, Number(event.target.value))} /><output>{String(value || field.min || 0)}</output></div></label>
   if (field.type === 'switch') return <label className={styles.switchField}><input type="checkbox" checked={Boolean(value)} onChange={(event) => setValue(field.name, event.target.checked)} /><span>{field.label}</span></label>
-  if (field.type === 'select') return <label className={styles.field}>{label}<select multiple={field.multiple} value={field.multiple ? (Array.isArray(value) ? value : []) : String(value ?? '')} onChange={(event) => setValue(field.name, field.multiple ? Array.from(event.target.selectedOptions, (option) => option.value) : event.target.value)}>{!field.multiple ? <option value="">请选择</option> : null}{field.options?.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
+  if (field.type === 'select') return <label className={styles.field}>{label}<SpringSelect multiple={field.multiple} value={field.multiple ? (Array.isArray(value) ? value : []) : String(value ?? '')} onChange={(event) => setValue(field.name, field.multiple ? Array.from(event.target.selectedOptions, (option) => option.value) : event.target.value)}>{!field.multiple ? <option value="">请选择</option> : null}{field.options?.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</SpringSelect></label>
   if (field.type === 'radio') return <fieldset className={styles.choiceGroup}><legend>{field.label}{field.required ? ' *' : ''}</legend>{field.options?.map((option) => <label key={option.value}><input type="radio" name={`${namespace}-${field.name}`} value={option.value} checked={value === option.value} onChange={() => setValue(field.name, option.value)} />{option.label}</label>)}</fieldset>
   const selected = Array.isArray(value) ? value : []
   return <fieldset className={styles.choiceGroup}><legend>{field.label}{field.required ? ' *' : ''}</legend>{field.options?.map((option) => <label key={option.value}><input type="checkbox" value={option.value} checked={selected.includes(option.value)} onChange={(event) => setValue(field.name, event.target.checked ? [...selected, option.value] : selected.filter((item) => item !== option.value))} />{option.label}</label>)}</fieldset>

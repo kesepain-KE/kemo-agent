@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { t } from '../i18n'
 import { useSpatialPanel } from '../hooks/useSpatialPanel'
 import type { RuntimeStatusResponse } from '../types/api'
+import { UsageExplorer } from '../reference/UsageExplorer'
 import { RuntimeTokens, type LineId } from '../reference/RuntimeTokens'
 import { ReferenceIcon } from './KemoIcon'
 import { CountUp } from './MetricMotion'
@@ -53,13 +54,14 @@ const fmt = new Intl.NumberFormat('en-US')
 function readout(tokens: Tokens | undefined, field: typeof metrics[number][3]) {
   const value = tokens?.[field]
   if (value == null || !Number.isFinite(value)) return '—'
+  if (field === 'cache_rate' && tokens?.cache_base === 0) return '—'
   if (field === 'cache_rate') return <span className="welcome-cache-gauge">
     <UsageArc percent={value} /><span>{Math.max(0, value).toFixed(1)}%</span>
   </span>
   return <CountUp value={value} label={fmt.format(Math.max(0, Math.round(value)))} />
 }
 
-export function WelcomeMetrics({ tokens }: { tokens?: Tokens }) {
+export function WelcomeMetrics({ tokens, user }: { tokens?: Tokens; user?: string }) {
   const [metric, setMetric] = useState<LineId>()
   const origin = useRef<HTMLButtonElement>(null)
   const open = Boolean(metric && tokens)
@@ -82,10 +84,11 @@ export function WelcomeMetrics({ tokens }: { tokens?: Tokens }) {
       onCancel={event => { event.preventDefault(); close() }}
       onClick={event => { if (event.currentTarget === event.target) close() }}>
       <div className="metric-detail">
-        <header><strong>{t('Token 统计')}</strong>
+        <header><strong>{t('Token 消耗')}</strong>
           <button type="button" className="icon-btn" aria-label={t('关闭')} onClick={close}><ReferenceIcon name="close" /></button>
         </header>
-        <RuntimeTokens tokens={tokens} initial={metric} />
+        {user ? <UsageExplorer user={user} tokens={tokens} initial={metric} summaryOnly />
+          : <RuntimeTokens tokens={tokens} initial={metric} />}
       </div>
     </dialog>, document.body)}
   </div>

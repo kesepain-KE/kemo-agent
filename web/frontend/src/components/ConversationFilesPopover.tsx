@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { usePopoverMotion } from '../hooks/useTransitionPresence'
+import { spring, useSpringMenu } from './SpringMenu'
 import { useQuery } from '@tanstack/react-query'
 import { Download, File, FileImage, FileMusic, FileVideo, PanelRight, Quote, X } from 'lucide-react'
 import { getHistory } from '../api/client'
@@ -215,7 +215,7 @@ function FileEntryRow({ entry, onReference, onPreview }: { entry: FileEntry; onR
   const [thumbnailFailed, setThumbnailFailed] = useState(false)
   const image = entry.kind === 'image' && entry.thumbnailUrl && !thumbnailFailed
   return (
-    <div className={styles.entry}>
+    <div className={styles.entry} data-choice-row>
       {image
         ? <span className={styles.preview}><img src={entry.thumbnailUrl} alt="" onError={() => setThumbnailFailed(true)} /></span>
         : <span className={styles.fileIcon} aria-hidden="true">{fileIcon(entry.kind)}</span>}
@@ -245,7 +245,7 @@ function ScopedConversationFilesPopover({ user, sessionId, liveRun }: Conversati
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLElement>(null)
-  const popup = usePopoverMotion(open, 'top-right', panelRef)
+  const popup = useSpringMenu(open, 'top', panelRef)
   const refreshMarkerRef = useRef('')
   const draftKey = chatDraftKey(user, sessionId)
   const draftSnapshot = useChatDraftStore((state) => state.drafts[draftKey] ?? EMPTY_CHAT_DRAFT)
@@ -323,7 +323,7 @@ function ScopedConversationFilesPopover({ user, sessionId, liveRun }: Conversati
       <button
         type="button"
         ref={triggerRef}
-        className={styles.trigger}
+        className={styles.trigger + ' ' + spring.trigger}
         aria-label={t('当前对话文件历史')}
         aria-expanded={open}
         aria-controls={open ? 'conversation-files-panel' : undefined}
@@ -337,7 +337,7 @@ function ScopedConversationFilesPopover({ user, sessionId, liveRun }: Conversati
         <aside
           id="conversation-files-panel"
           {...popup}
-          className={styles.panel}
+          className={styles.panel + ' ' + spring.pop}
           role="region"
           aria-label={t('当前对话文件历史')}
         >

@@ -1,3 +1,4 @@
+import { SpringSelect } from '../components/SpringSelect'
 import { manualRefresh, countRefresh } from '../reference/shared.js'
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -87,13 +88,13 @@ function AgentConfig({ user, settings, onSaved }: {
     </MarketPanelRow>
     <MarketPanelRow control={<div className={styles.agentControls}>
       <div className={styles.field}>
-        <select id={id} value={selected?.name ?? ''} disabled={busy}
+        <SpringSelect id={id} value={selected?.name ?? ''} disabled={busy}
           onChange={event => { setDraft(event.target.value); setError(null) }}>
           {!selected && <option value="" disabled>{t('未设置')}</option>}
           {settings.agents.map(agent => <option key={agent.name} value={agent.name} disabled={!agent.eligible}>
             {agent.name}{agent.eligible ? '' : ` · ${agent.reason || t('暂不可用')}`}
           </option>)}
-        </select>
+        </SpringSelect>
       </div>
       <div className={styles.inlineActions}>
         <button type="button" disabled={busy || !selected || !canChange(selected.name)}

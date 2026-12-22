@@ -43,11 +43,15 @@ describe('current UI production routes', () => {
   })
   it('冷启动直进 Token 不读取提示词、日志或模型能力，顶栏打开模型菜单后才查能力', async () => {
     const statusReads: string[] = []
+    const reports: URLSearchParams[] = []
     let logs = 0
     let capabilities = 0
     server.use(
       http.get('/api/users/kesepain/runtime/status', ({ request }) => {
         statusReads.push(new URL(request.url).searchParams.get('sections') || '')
+      }),
+      http.get('/api/users/kesepain/runtime/tokens', ({ request }) => {
+        reports.push(new URL(request.url).searchParams)
       }),
       http.get('/api/users/kesepain/runtime/logs', () => { logs++ }),
       http.get('/api/users/kesepain/provider/model-capabilities', () => { capabilities++ }),
@@ -59,7 +63,10 @@ describe('current UI production routes', () => {
       expect(await screen.findByRole('slider', { name: '24 小时趋势' })).toBeVisible()
       const modelMenu = screen.getByTitle('模型与思考档位')
       await waitFor(() => expect(modelMenu).toHaveTextContent('test-model'))
-      expect([...statusReads].sort()).toEqual(['api', 'maintenance', 'tokens'])
+      expect([...statusReads].sort()).toEqual(['api', 'maintenance'])
+      expect(reports.map(params => Object.fromEntries(params))).toEqual([
+        { period: 'today', dimension: 'session', page: '1' },
+      ])
       expect(logs).toBe(0)
       expect(capabilities).toBe(0)
       fireEvent.click(modelMenu)

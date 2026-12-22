@@ -1,0 +1,251 @@
+/* Lucian UX/UI Prompt #430 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#430 */
+.u430 {
+  --ux-surface: var(--bg-surface);
+  --ux-surface-2: var(--bg-raised);
+  --ux-surface-3: var(--bg-inset);
+  --ux-ink: var(--text-primary);
+  --ux-ink-3: var(--text-tertiary);
+  --ux-line-2: var(--border);
+  --ux-accent: var(--accent);
+  --ux-accent-soft: var(--accent-soft);
+  --ux-shadow-strong: color-mix(in srgb, var(--bg-scrim) 72%, transparent);
+  --ux-ease: cubic-bezier(.2,.8,.2,1);
+  --ux-swap: cubic-bezier(.3,1.5,.5,1);
+  --ux-panel: light-dark(var(--ux-surface),var(--ux-surface-2));
+  --ux-shadow: 0 10px 24px -14px var(--ux-shadow-strong);
+  --ux-wait: 0ms;
+}
+
+.trigger { composes: u430; }
+.u430.trigger:is([aria-expanded=true], :focus-visible) {
+  outline: none;
+  box-shadow: 0 0 0 1.5px var(--ux-accent), 0 0 0 5px var(--ux-accent-soft), var(--ux-shadow);
+}
+.u430.trigger.rich {
+  min-height: 52px;
+  padding: 6px 14px 6px 10px;
+  gap: 11px;
+  border-radius: 14px;
+}
+.u430.trigger > .arrow {
+  flex: none;
+  color: var(--ux-ink-3);
+}
+.u430.trigger[aria-expanded=true] > .arrow { transform: rotate(180deg); }
+
+/* 工具栏留在原栅格内，原生控件保留 label、表单大小和浏览器的校验锚点。 */
+select.u430.trigger.native {
+  min-width: 0;
+  border-radius: 14px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+select.u430.trigger.native:disabled { cursor: not-allowed; }
+@supports (appearance: base-select) {
+  select.u430.trigger.native {
+    display: inline-flex;
+    align-items: center;
+    position: relative;
+    padding-inline-end: 29px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  select.u430.trigger.native:not([multiple])::picker-icon {
+    content: '';
+    display: block;
+    position: absolute;
+    inset-inline-end: 12px;
+    top: calc(50% - 5px);
+    width: 7px;
+    height: 7px;
+    border: solid var(--ux-ink-3);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+    transform-origin: 65% 65%;
+    rotate: 0deg;
+  }
+  select.u430.trigger.native[aria-expanded=true]::picker-icon { rotate: 180deg; }
+}
+
+.pop { composes: u430; }
+.u430.pop {
+  --ux-offset: -10px;
+  transform-origin: 50% 0;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 14px;
+  background: var(--bg-raised);
+  background: var(--ux-panel);
+  box-shadow: 0 0 0 1px var(--ux-line-2), 0 22px 44px -18px var(--ux-shadow-strong);
+}
+.u430.pop[data-edge=bottom] { --ux-offset: 10px; transform-origin: 50% 100%; }
+.u430.pop[inert] { pointer-events: none; }
+.u430.pop:is(.searchMenu, [role=listbox]) {
+  padding: 6px;
+  overscroll-behavior: contain;
+  z-index: 180;
+  color: var(--ux-ink);
+}
+.u430.pop.searchMenu {
+  display: flex;
+  flex-direction: column;
+  font-size: 13px;
+  overflow: clip;
+}
+.u430 .search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  margin-bottom: 4px;
+  padding: 0 10px;
+  border-radius: 9px;
+  background: var(--ux-surface-3);
+  color: var(--ux-ink-3);
+}
+.u430 .search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  padding: 0;
+  outline: 0;
+  box-shadow: none;
+  background: transparent;
+  font: inherit;
+  color: var(--ux-ink);
+}
+.u430 .search input::placeholder { color: var(--ux-ink-3); opacity: 1; }
+.u430 .list {
+  position: relative;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+/* 末行弹性回摆不应把滚动范围撑大；从面板内边距借出余量。 */
+.u430.pop [data-choice-scroll] {
+  padding-bottom: 2px;
+  margin-bottom: -2px;
+}
+.u430 .list[data-compact] { outline: none; scrollbar-width: none; }
+/* 极矮视口改由面板整体滚动，避免固定搜索框挤掉所有选项。 */
+@media (max-height: 280px) {
+  .u430.pop.searchMenu:has(.search) { overflow-y: auto; }
+  .u430.pop.searchMenu .search + .list { flex: none; overflow: clip; }
+}
+.u430 .option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 0 10px 0 8px;
+  cursor: pointer;
+  border-radius: 9px;
+}
+.u430 .option b { flex: 1; min-width: 0; font-size: 13px; font-weight: 550; overflow-wrap: anywhere; }
+.u430 mark { background: none; color: inherit; font-weight: 750; }
+.u430 .option[aria-disabled=true] { opacity: .45; cursor: not-allowed; }
+.u430 .option[data-active], .u430.pop button[role=option]:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--ux-ink) 6%, transparent);
+}
+.u430 .empty { padding: 12px 10px; font-size: 12.5px; color: var(--ux-ink-3); }
+.live { composes: u430; position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
+.u430.pop .check {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  stroke: var(--ux-accent);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+  opacity: 0;
+}
+.u430.pop :is([aria-selected=true], [aria-pressed=true]) .check { opacity: 1; }
+.u430.pop button[role=option] { align-items: center; border-radius: 9px; }
+.u430.pop button[role=option] > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
+.dateField { composes: u430; position: relative; display: block; min-width: 0; }
+.u430.dateField > input { width: 100%; min-width: 0; padding-inline-end: 38px; }
+.u430.dateField > input::-webkit-calendar-picker-indicator { display: none; }
+.u430.dateField > button {
+  position: absolute;
+  inset-inline-end: 3px;
+  top: calc(50% - 15px);
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  color: var(--ux-ink-3);
+  background: transparent;
+  cursor: pointer;
+}
+.u430.dateField > button:hover { background: var(--ux-accent-soft); }
+.u430.calendar { z-index: 180; padding: 8px; overflow-y: auto; overscroll-behavior: contain; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .u430.trigger {
+    transition: box-shadow .2s var(--ux-ease), transform .45s cubic-bezier(.34,1.7,.5,1);
+  }
+  .u430.trigger:enabled:active { transform: scale(.96); transition: transform .1s var(--ux-ease); }
+  .u430.trigger > .arrow { transition: transform .45s var(--ux-swap); }
+  select.u430.trigger.native:not([multiple])::picker-icon { transition: rotate .45s var(--ux-swap); }
+  .u430.trigger[data-picked] .value { animation: swap .5s var(--ux-swap) .38s; }
+  select.u430.trigger.native[data-picked] { animation: text-swap .5s var(--ux-swap) .38s; }
+
+  .u430.pop {
+    transition: opacity .18s var(--ux-ease), transform .55s cubic-bezier(.28,1.45,.5,1);
+  }
+  /* 业务立即提交、焦点立即归还，仅让不可交互的退场画面停留 380ms。 */
+  .u430.pop[inert][data-picked] { --ux-wait: 380ms; }
+  .u430.pop[inert] {
+    opacity: 0;
+    transform: translateY(var(--ux-offset)) scale(.94);
+    transition: opacity .15s var(--ux-ease) var(--ux-wait), transform .2s var(--ux-ease) var(--ux-wait);
+  }
+  @starting-style {
+    .u430.pop:not([inert]) { opacity: 0; transform: translateY(var(--ux-offset)) scale(.94); }
+  }
+
+  .u430.pop :is([role=option], [role=menuitem], [data-choice-row]) {
+    transition: background-color .12s;
+  }
+  /* 仅首屏错峰；长列表直接滚到任意条目时不用等待前面所有条目。 */
+  .u430.pop:not([data-filtered]) :is([role=option], [role=menuitem], [data-choice-row]):nth-child(-n+8) {
+    animation: row .5s cubic-bezier(.3,1.4,.5,1) calc(var(--ux-index, 0) * 40ms + 60ms) backwards;
+  }
+  .u430.pop :is([role=option], [role=menuitem], [data-choice-row]):nth-child(2) { --ux-index: 1; }
+  .u430.pop :is([role=option], [role=menuitem], [data-choice-row]):nth-child(3) { --ux-index: 2; }
+  .u430.pop :is([role=option], [role=menuitem], [data-choice-row]):nth-child(4) { --ux-index: 3; }
+  .u430.pop :is([role=option], [role=menuitem], [data-choice-row]):nth-child(5) { --ux-index: 4; }
+  .u430.pop :is([role=option], [role=menuitem], [data-choice-row]):nth-child(6) { --ux-index: 5; }
+  .u430.pop :is([role=option], [role=menuitem], [data-choice-row]):nth-child(7) { --ux-index: 6; }
+  .u430.pop :is([role=option], [role=menuitem], [data-choice-row]):nth-child(8) { --ux-index: 7; }
+  .u430.pop .check {
+    transform: scale(.2) rotate(-30deg);
+    transition: opacity .15s, transform .2s var(--ux-ease);
+  }
+  .u430.pop :is([aria-selected=true], [aria-pressed=true]) .check {
+    transform: none;
+    transition: opacity .15s, transform .55s cubic-bezier(.3,1.9,.5,1);
+  }
+  @starting-style {
+    .u430.pop :is([aria-selected=true], [aria-pressed=true]) .check { opacity: 0; transform: scale(.2) rotate(-30deg); }
+  }
+}
+@keyframes swap { from { opacity: 0; transform: translateY(8px); } }
+@keyframes text-swap {
+  from { color: transparent; text-shadow: 0 8px transparent; }
+  to { color: transparent; text-shadow: 0 0 var(--ux-ink); }
+}
+@keyframes row { from { opacity: 0; transform: translateY(-8px); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .u430.trigger, .u430.trigger > .arrow, .u430.pop, .u430.pop .check {
+    transition: none;
+    animation: none;
+  }
+}

@@ -43,6 +43,7 @@ import {
   UserMessageAvatar,
 } from './chatPresentation'
 import { HISTORY_PAGE_SIZE } from './chatRunSupport'
+import { HistoryProcess } from './HistoryProcess'
 import { FollowUpQueue } from './FollowUpQueue'
 import { groupAssistantOutput, type OutputItem } from './assistantOutput'
 import { CONVERSATION_COMMAND_EVENT, type ConversationCommandAction } from '../components/appShellConfig'
@@ -277,7 +278,7 @@ export const AssistantTurn = memo(function AssistantTurn({
   const detailKey = detailId && JSON.stringify([user, sessionId, detailId])
   const processOpen = detailKey !== undefined && openDetails === detailKey
   const processSections = !foldProcess ? [] : sections.flatMap((section, index) =>
-    section.kind === 'process' ? [`${processId}-${index}`] : [],
+    section.kind === 'process' || section.entry.item.kind === 'history_process' ? [`${processId}-${index}`] : [],
   )
   if (hasExtras) processSections.push(extrasId)
   const processLabel = processOpen ? tr('折叠处理过程') : tr('展开处理过程')
@@ -353,12 +354,21 @@ export const AssistantTurn = memo(function AssistantTurn({
           {tr(stoppedTodo.runStatus === 'limited' ? '受限结束' : '部分完成')}
           {interimReply && <> · {tr('助手临时正文')}</>}
         </p>}
-        {sections.map((section, index) => section.kind === 'standalone'
-          ? renderItem(section.entry)
-          : <div key={section.items[0].item.id} id={`${processId}-${index}`} className="assistant-processing"
+        {sections.map((section, index) => {
+          const id = `${processId}-${index}`
+          if (section.kind === 'standalone') {
+            const { item } = section.entry
+            return item.kind === 'history_process'
+              ? <HistoryProcess key={item.id} id={id} user={user} sessionId={sessionId}
+                  integrationId={item.integrationId} lastSeq={item.lastSeq} renderItem={renderItem}
+                  open={foldProcess ? processOpen : undefined} />
+              : renderItem(section.entry)
+          }
+          return <div key={section.items[0].item.id} id={id} className="assistant-processing"
               data-foldable={foldProcess || undefined} inert={foldProcess && !processOpen} hidden={foldProcess && !processOpen}>
               {section.items.map(renderItem)}
-            </div>)}
+            </div>
+        })}
         {footer}
         {hasExtras && <div id={extrasId} className="assistant-turn-extras" hidden={!processOpen}>
           {processOpen && <>
@@ -524,7 +534,7 @@ return (
               onSchedule={() => navigate(`/tasks?user=${encodeURIComponent(user)}&tab=cron`)} />
             <div className="welcome-section">
               <div className="welcome-section-head"><div className="welcome-section-title"><ReferenceIcon name="activity" small />{tr("系统状态")}</div></div>
-              <WelcomeMetrics tokens={welcomeTokens} />
+              <WelcomeMetrics tokens={welcomeTokens} user={user} />
             </div>
           </div>
         </div></section>
@@ -534,7 +544,8 @@ return (
       <div className={`chat-stream ${items.length ? 'show' : ''}`}>
         {historyQuery.isFetchingNextPage ? <div className="history-page-status">{tr("正在加载更早对话…")}</div> : null}
         {!historyQuery.hasNextPage
-          && (historyData?.pagination?.total_cards ?? 0) > HISTORY_PAGE_SIZE
+          && ((historyData?.pagination?.cursor_unit === 'integration'
+            ? historyData.pagination.integration_count : historyData?.pagination?.total_cards) ?? 0) > HISTORY_PAGE_SIZE
           ? <div className="history-page-status complete">{tr("已到达对话开头")}</div>
           : null}
         {items.length ? <div className="conversation-divider"><span>{tr("当前对话")}</span></div> : null}

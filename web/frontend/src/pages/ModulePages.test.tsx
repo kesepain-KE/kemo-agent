@@ -220,8 +220,9 @@ describe('current settings and profile pages', () => {
     }), http.get('/api/users/kesepain/provider/models', () => {
       modelDiscoveryCalls += 1
       return HttpResponse.json({
-        user: 'kesepain', protocol: 'kemo', api_valid: true, count: 1,
-        data: [{ id: 'deepseek-deepseek-v4-flash', object: 'kemo.model', provider_id: 'deepseek', provider_model: 'deepseek-v4-flash', task: 'llm', capabilities_available: true, capabilities_url: '/model/models/deepseek-deepseek-v4-flash/capabilities' }],
+        user: 'kesepain', protocol: 'kemo', api_valid: true, count: 5,
+        data: [...['a', 'b', 'c', 'd'].map(id => ({ id, provider_id: 'example', provider_model: id, task: 'llm' })),
+          { id: 'deepseek-deepseek-v4-flash', object: 'kemo.model', provider_id: 'deepseek', provider_model: 'deepseek-v4-flash', task: 'llm', capabilities_available: true, capabilities_url: '/model/models/deepseek-deepseek-v4-flash/capabilities' }],
       })
     }))
     renderPage('settings')
@@ -245,13 +246,13 @@ describe('current settings and profile pages', () => {
     expect(screen.queryByText('配置文件 JSON')).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '模型与 Provider' }))
-    expect(await screen.findByText('Kemo API 已验证，已获取 1 个可用模型')).toBeInTheDocument()
+    expect(await screen.findByText('Kemo API 已验证，已获取 5 个可用模型')).toBeInTheDocument()
     expect(modelDiscoveryCalls).toBe(1)
     expect(screen.getByRole('button', { name: '主模型选择模型' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '外观与主题' }))
-    expect(screen.queryByText('Kemo API 已验证，已获取 1 个可用模型')).not.toBeInTheDocument()
+    expect(screen.queryByText('Kemo API 已验证，已获取 5 个可用模型')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '模型与 Provider' }))
-    expect(screen.getByText('Kemo API 已验证，已获取 1 个可用模型')).toBeInTheDocument()
+    expect(screen.getByText('Kemo API 已验证，已获取 5 个可用模型')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '主模型选择模型' })).toBeInTheDocument()
     expect(modelDiscoveryCalls).toBe(1)
     const providerSelect = await screen.findByRole('combobox', { name: 'Provider 类型' })
@@ -295,13 +296,15 @@ describe('current settings and profile pages', () => {
     expect(visionRoutingSelect).toHaveTextContent('仅专用视觉模型')
     fireEvent.click(screen.getByRole('button', { name: '保存模型与 Provider' }))
     expect(await screen.findByText('模型与 Provider 已保存')).toBeInTheDocument()
-    expect(await screen.findByText('Kemo API 已验证，已获取 1 个可用模型')).toBeInTheDocument()
+    expect(await screen.findByText('Kemo API 已验证，已获取 5 个可用模型')).toBeInTheDocument()
     expect(modelDiscoveryCalls).toBe(1)
     expect(screen.queryByText('可选择')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '主模型选择模型' })).toHaveTextContent('选择模型')
     fireEvent.click(screen.getByRole('button', { name: '主模型选择模型' }))
     expect(screen.getByRole('listbox', { name: '主模型选项' })).toBeInTheDocument()
     fireEvent.change(screen.getByRole('textbox', { name: '主模型筛选' }), { target: { value: 'deepseek-v4' } })
+    expect(screen.getByRole('textbox', { name: '主模型筛选' })).toHaveValue('deepseek-v4')
+    expect(within(screen.getByRole('listbox', { name: '主模型选项' })).getAllByRole('option')).toHaveLength(1)
     fireEvent.click(screen.getByRole('option', { name: /deepseek-deepseek-v4-flash/ }))
     expect(screen.getByLabelText('模型')).toHaveValue('deepseek-deepseek-v4-flash')
     fireEvent.click(screen.getByRole('button', { name: '默认子智能体模型选择模型' }))

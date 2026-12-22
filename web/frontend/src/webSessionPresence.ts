@@ -63,7 +63,7 @@ export function watchWebSession({
       }
       if (access !== 'closed' && access !== 'readable') report({ kind: 'checking' })
       try {
-        const history = await getHistory(user, sessionId, { source: 'web', limit: HISTORY_PAGE_SIZE }, controller?.signal)
+        const history = await getHistory(user, sessionId, { source: 'web', limit: HISTORY_PAGE_SIZE, view: 'turns' }, controller?.signal)
         if (!ownsRequest()) return
         if (history.user !== user || history.source !== 'web' || history.session_id !== sessionId) {
           report({ kind: 'unverified' })

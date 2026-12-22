@@ -1,3 +1,4 @@
+import { SpringSelect } from '../components/SpringSelect'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { patchUserConfig } from '../api/client'
 import { languages, loadMessages, normalizeLanguage, t, useLanguage, type Language } from '../i18n'
@@ -44,14 +45,14 @@ export function LanguageSetting({ user }: { user: string }) {
     <div className="setting-row language-setting-row">
       <label className="setting-copy" htmlFor="web-language"><strong>{t('网页语言')}</strong>
         <span>{t('语言保存在用户配置 web_ui.language 中，仅切换界面，不翻译对话、文件或模型输出。')}</span></label>
-      <select id="web-language" className="select language-select" aria-label={t('网页语言')}
+      <SpringSelect id="web-language" className="select language-select" aria-label={t('网页语言')}
         value={language} disabled={!user || save.isPending} dir="auto"
         onChange={event => {
           const target = normalizeLanguage(event.target.value)
           if (target !== language && !save.isPending) save.mutate({ owner: user, target, previous: language })
         }}>
         {languages.map(item => <option key={item.code} value={item.code} lang={item.code} dir={item.direction}>{item.name}</option>)}
-      </select>
+      </SpringSelect>
     </div>
     {save.isPending && <div className="settings-inline-feedback" role="status">{t('保存中…')}</div>}
     {save.isSuccess && <div className="settings-inline-feedback" role="status">{t('语言已保存')}</div>}

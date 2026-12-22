@@ -1,3 +1,4 @@
+import type { UsageDimension, UsageFilters, UsagePeriod, UsageReport } from '../types/api'
 import { nextLeaseSequence } from '../sessionClient'
 import type { MemorySourcesResponse } from './contracts'
 import type {
@@ -200,12 +201,17 @@ export async function releaseSessionLease(
 
 export async function getHistory(user: string,
   sessionId: string,
-  options: { limit?: number; before?: number; source?: string } = {}, signal?: AbortSignal
+  options: { limit?: number; before?: number; source?: string; view?: 'turns' | 'process' | 'tool'
+    integrationId?: string; after?: number; toolSeq?: number } = {}, signal?: AbortSignal
 ): Promise<HistoryResponse> {
   const query = new URLSearchParams()
   if (options.source) query.set('source', options.source)
   if (options.limit !== undefined) query.set('limit', String(options.limit))
   if (options.before !== undefined) query.set('before', String(options.before))
+  if (options.view) query.set('view', options.view)
+  if (options.integrationId) query.set('integration_id', options.integrationId)
+  if (options.after !== undefined) query.set('after', String(options.after))
+  if (options.toolSeq !== undefined) query.set('tool_seq', String(options.toolSeq))
   const suffix = query.size ? `?${query.toString()}` : ''
   return requestJson(`/api/users/${encodeURIComponent(user)}/sessions/${encodeURIComponent(sessionId)}/history${suffix}`, { signal }
   )
@@ -305,6 +311,12 @@ export async function getRuntimeStatus(user: string,
   if (sections.length) query.set('sections', sections.join(','))
   const suffix = query.size ? `?${query.toString()}` : ''
   return requestJson(`/api/users/${encodeURIComponent(user)}/runtime/status${suffix}`, { signal })
+}
+
+export function getTokenReport(user: string, period: UsagePeriod, dimension: UsageDimension,
+  filters: UsageFilters, page: number, signal?: AbortSignal): Promise<UsageReport> {
+  const query = new URLSearchParams({ period, dimension, page: String(page), ...filters })
+  return requestJson(`/api/users/${encodeURIComponent(user)}/runtime/tokens?${query}`, { signal })
 }
 
 export async function getRuntimeLogs(user: string, category: RuntimeLogCategory = 'all', page = 1, refresh = false, signal?: AbortSignal

@@ -1,5 +1,5 @@
 import { t as tr, useLanguage } from '../i18n'
-import { usePopoverMotion } from '../hooks/useTransitionPresence'
+import { spring, useSpringMenu } from './SpringMenu'
 import { ExitFrame } from './ExitFrame'
 import type { ChangeEvent, ClipboardEvent, KeyboardEvent, ReactNode } from 'react'
 import { useId, useRef, useState } from 'react'
@@ -76,7 +76,7 @@ export function AgentComposer({
   useComposerAutosize(textareaRef, value)
   const slashMatch = value.match(/^\s*\/([^\s/]*)$/)
   const slashMenuOpen = Boolean(slashMatch) && !slashMenuDismissed
-  const slashPopup = usePopoverMotion(slashMenuOpen, 'bottom-center')
+  const slashPopup = useSpringMenu(slashMenuOpen, 'bottom')
   const slashQuery = (slashMatch?.[1] || '').toLocaleLowerCase()
   const filteredSlashCommands = slashMenuOpen
     ? composerSlashCommands.filter((command) =>
@@ -193,7 +193,7 @@ export function AgentComposer({
         />
       </div>
       {slashPopup && (
-        <div {...slashPopup} id={slashMenuId} className="composer-slash-menu" role="listbox" aria-label={tr('对话操作')}>
+        <div {...slashPopup} id={slashMenuId} className={`composer-slash-menu ${spring.pop}`} role="listbox" aria-label={tr('对话操作')}>
           <ExitFrame exiting={!slashMenuOpen}>
             <div className="composer-slash-menu-head">{tr('对话操作')}</div>
             {filteredSlashCommands.map((command, index) => {

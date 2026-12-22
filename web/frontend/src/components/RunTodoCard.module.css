@@ -30,7 +30,7 @@ section.card {
 .meta { flex-wrap: wrap; justify-content: space-between; color: var(--text-secondary); font-size: 11px; }
 .body {
   min-height: 0;
-  margin: 0 5px 10px 0;
+  margin: 10px 5px 10px 0;
   padding: 0 7px 0 12px;
   overflow-y: auto;
   overscroll-behavior-y: contain;

@@ -23,7 +23,8 @@ export function agentTaskId(value: unknown, depth = 0): string | undefined {
 
 function dispatchArguments(item: Extract<ChatItem, { kind: 'tool' }>): Record<string, unknown> | undefined {
   if (item.arguments) return item.arguments
-  if (item.argumentsTruncated || !item.argumentsText || item.argumentsText.length > 200000) return undefined
+  if ((item.argumentsTruncated && !(item.historyDetail && agentTaskId(item.resultText)))
+    || !item.argumentsText || item.argumentsText.length > 200000) return undefined
   try {
     const value: unknown = JSON.parse(item.argumentsText)
     return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined

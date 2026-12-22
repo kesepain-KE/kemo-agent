@@ -4,7 +4,7 @@ import { createMemoryRouter, MemoryRouter, Outlet, Route, RouterProvider, Routes
 import { http, HttpResponse } from 'msw'
 import { Blob as NodeBlob } from 'node:buffer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { server } from '../test/server'
+import { server, tokenReportFixture } from '../test/server'
 import { getKemoModelCapabilities, getRuntimeStatus } from '../api/client'
 import { ReferencePage, loadReferenceData } from './ReferencePage'
 import { RuntimeRedirect } from './runtimeModules'
@@ -58,10 +58,37 @@ describe('样例替换后的生产路由', () => {
     fireEvent.click(screen.getByRole('button', { name: '刷新' }))
     await screen.findByText('90.0 KB')
     expect(screen.queryByText(/KB\/s/)).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '今日 Token' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Token 消耗' }))
     await screen.findByRole('slider', { name: '24 小时趋势' })
     fireEvent.click(screen.getByRole('button', { name: '刷新' }))
     await waitFor(() => expect(calls).toBe(3))
+  })
+
+  it('加载系统提示词不在指标上方插入状态条，慢请求只在当前分区提示', async () => {
+    const runtime = await getRuntimeStatus('kesepain', 's1')
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    server.use(http.get('/api/users/kesepain/runtime/status', async ({ request }) => {
+      const sections = new URL(request.url).searchParams.get('sections')!.split(',')
+      if (sections.includes('prompt')) await gate
+      return HttpResponse.json({ ...runtime, included_sections: sections,
+        api: { ...runtime.api, configured: true, type: 'chat' },
+        system_cron: { ...runtime.system_cron, tasks: [], pending_confirmation_count: 0 } })
+    }))
+    renderPage('/status?tab=api')
+    await screen.findByText('Base URL')
+    const prompt = screen.getByRole('button', { name: '系统提示词上下文' })
+    try {
+      fireEvent.click(prompt)
+      expect(document.querySelector('.diagnosis-summary')).toBeNull()
+      expect(screen.queryByText('正在读取真实数据…')).toBeNull()
+      const hint = await screen.findByText('正在读取真实数据…')
+      expect(prompt.compareDocumentPosition(hint) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(document.querySelector('.diagnosis-summary')).toBeNull()
+    } finally { release() }
+    await screen.findByText('系统提示词与拼接状态')
+    expect(screen.queryByText('正在读取真实数据…')).toBeNull()
+    expect(screen.getByRole('button', { name: '系统提示词上下文' })).toBe(prompt)
   })
 
   it('诊断不把未提供的维护状态视作正常，确认项可以定位至维护页', async () => {
@@ -106,7 +133,7 @@ describe('样例替换后的生产路由', () => {
     fireEvent.click(screen.getByRole('button', { name: '刷新' }))
     await waitFor(() => expect(statusReads).toHaveLength(4))
     expect(screen.getByRole('group', { name: 'Provider 请求' })).toBe(pool)
-    fireEvent.click(screen.getByRole('button', { name: '今日 Token' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Token 消耗' }))
     await screen.findByRole('slider', { name: '24 小时趋势' })
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Provider 请求' })).toBeNull())
     const readsAfterUnmount = poolReads
@@ -154,7 +181,7 @@ describe('样例替换后的生产路由', () => {
     const runtime = await getRuntimeStatus('kesepain', 's1')
     const hourly = Array.from({ length: 24 }, () => ({ sent_tokens: 0, received_tokens: 0, cached_tokens: 0, request_count: 0 }))
     runtime.tokens = { ...runtime.tokens, trend: Array(24).fill(0), hourly, total_tokens: 0 }
-    server.use(http.get('/api/users/kesepain/runtime/status', () => HttpResponse.json(runtime)))
+    server.use(http.get('/api/users/kesepain/runtime/tokens', () => HttpResponse.json(tokenReportFixture(runtime.tokens))))
     renderPage('/status?tab=tokens')
     const plot = await screen.findByRole('slider', { name: '24 小时趋势' })
     expect(screen.queryByText('按小时明细')).not.toBeInTheDocument()
@@ -192,7 +219,7 @@ describe('样例替换后的生产路由', () => {
     expect(within(modules).getByRole('button', { name: /用户人格/, pressed: false })).toBeDisabled()
     expect(screen.getByRole('heading', { name: '全局规则' })).toBeVisible()
     expect(screen.queryByRole('button', { name: '拼接组件状态' })).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '今日 Token' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Token 消耗' }))
     await screen.findByRole('slider', { name: '24 小时趋势' })
     expect(document.querySelector('.runtime-token-chart')).toHaveTextContent('最高 52 · 最低 8 Tokens')
     expect(document.querySelectorAll('.runtime-token-chart circle')).toHaveLength(10)
@@ -272,7 +299,7 @@ describe('样例替换后的生产路由', () => {
     try {
       renderPage('/status')
       const prompt = screen.getByRole('button', { name: '系统提示词上下文' })
-      const tokens = screen.getByRole('button', { name: '今日 Token' })
+      const tokens = screen.getByRole('button', { name: 'Token 消耗' })
       expect(screen.getByRole('button', { name: '调度与维护', pressed: true })).toBeVisible()
       expect(screen.getByRole('region', { name: '拥塞与并发' })).toBeVisible()
       await waitFor(() => expect([...requests].sort()).toEqual(['api', 'congestion', 'maintenance']))
@@ -291,7 +318,7 @@ describe('样例替换后的生产路由', () => {
       expect(screen.getByText('Base URL')).toBeVisible()
       fireEvent.click(tokens)
       expect(await screen.findByRole('slider', { name: '24 小时趋势' })).toBeVisible()
-      expect(screen.getByRole('button', { name: '今日 Token' })).toBe(tokens)
+      expect(screen.getByRole('button', { name: 'Token 消耗' })).toBe(tokens)
       fireEvent.click(screen.getByRole('button', { name: '外部组件与路由' }))
       expect(await screen.findByText('服务端未返回此分区')).toBeVisible()
       expect(screen.queryByText('OneBot 正向 WebSocket')).not.toBeInTheDocument()

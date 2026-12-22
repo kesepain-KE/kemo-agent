@@ -93,7 +93,8 @@ describe('history tag picker', () => {
     expect(row).toHaveAttribute('aria-pressed', 'false')
     expect(screen.getByRole('dialog', { name: '给对话打标签' })).toBeVisible()
     expect(refresh).not.toHaveBeenCalledWith({ queryKey: ['history-sessions', 'alice'] })
-    fireEvent.keyDown(panel.getByRole('textbox', { name: '搜索标签' }), { key: 'Escape' })
+    expect(panel.queryByRole('textbox', { name: '搜索标签' })).toBeNull()
+    fireEvent.keyDown(row, { key: 'Escape' })
     expect(screen.queryByRole('dialog', { name: '给对话打标签' })).not.toBeInTheDocument()
     expect(refresh).toHaveBeenCalledWith({ queryKey: ['history-sessions', 'alice'] })
     expect(screen.getByRole('button', { name: '按标签筛选 · Kemo 开发' })).toHaveFocus()
@@ -119,7 +120,8 @@ describe('history tag picker', () => {
   it('applies one filter by keyboard, supports long names, and clears only the tag', async () => {
     const long = { ...first, name: '很长的标签'.repeat(8) }
     const list = vi.spyOn(api, 'listHistoryTags').mockImplementation(async (_user, _query, offset) =>
-      offset === 0 ? listing([long], 0, 1) : listing([second], 1))
+      offset === 0 ? { ...listing([long], 0, 1), total: 5 }
+        : listing([second, ...[5, 6, 7].map(id => ({ ...second, id, name: '项目' + id }))], 1))
     const { onFavoritesChange, onDateChange } = setup()
     fireEvent.click(screen.getByRole('button', { name: '标签' }))
     const panel = within(screen.getByRole('dialog', { name: '按标签筛选' }))

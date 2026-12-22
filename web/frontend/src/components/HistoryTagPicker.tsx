@@ -1,20 +1,24 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  createHistoryTag, deleteHistoryTag, getSessionTags, listHistoryTags,
+  createHistoryTag, deleteHistoryTag, getSessionTags,
   renameHistoryTag, setSessionTagAssignment, type ArchiveTag,
 } from '../api/historyTags'
+import { useHistoryTags } from '../hooks/useHistoryTags'
 import { t } from '../i18n'
 import { KemoIcon } from './KemoIcon'
 import type { SessionsResponse } from '../types/api'
 import { GlobalConfirmDialog } from './GlobalConfirmDialog'
+import { ChoiceMark, Match, moveChoice, spring } from './SpringMenu'
 import styles from './HistoryTagPicker.module.css'
 
 export type HistoryTagAnchor = { rect: DOMRect; trigger: HTMLElement | null }
 export type HistoryTagTarget = HistoryTagAnchor & { archive?: { source: string; session_id: string } }
 
 interface Props {
+  panel: RefObject<HTMLElement | null>
+  visible: boolean
   user: string
   target: HistoryTagTarget
   selectedTag: ArchiveTag | null
@@ -29,17 +33,14 @@ type Intent = { id: number; selected: boolean }
 type FailedIntent = Intent & { message: string }
 const message = (error: unknown) => error instanceof Error ? error.message : t('操作失败，请重试')
 
-export function HistoryTagPicker({ user, target, selectedTag, backdrop, onSelect, onRename, onDelete, onClose }: Props) {
+export function HistoryTagPicker({ panel, visible, user, target, selectedTag, backdrop, onSelect, onRename, onDelete, onClose }: Props) {
   const client = useQueryClient()
-  const [search, setSearch] = useState('')
-  const [query, setQuery] = useState('')
   const [draft, setDraft] = useState<{ tag?: ArchiveTag; name: string } | null>(null)
   const [deleting, setDeleting] = useState<ArchiveTag | null>(null)
   const [managementError, setManagementError] = useState('')
   const [intents, setIntents] = useState<Intent[]>([])
   const [failures, setFailures] = useState<FailedIntent[]>([])
   const [position, setPosition] = useState({ left: 12, top: 12 })
-  const panel = useRef<HTMLElement>(null)
   const searchInput = useRef<HTMLInputElement>(null)
   const draftInput = useRef<HTMLInputElement>(null)
   const pending = useRef(new Set<number>())
@@ -48,13 +49,7 @@ export function HistoryTagPicker({ user, target, selectedTag, backdrop, onSelect
   const archiveKey = ['history-session-tags', user, target.archive?.source, target.archive?.session_id]
   const tagsKey = ['history-tags', user]
 
-  const tags = useInfiniteQuery({
-    queryKey: [...tagsKey, query],
-    queryFn: ({ pageParam, signal }) => listHistoryTags(user, query, pageParam, signal),
-    initialPageParam: 0,
-    getNextPageParam: last => last.next_offset ?? undefined,
-    retry: false,
-  })
+  const { tags, rows, searchable, search, setSearch, pending: filtering } = useHistoryTags(user, visible)
   const archive = useQuery({
     queryKey: archiveKey,
     queryFn: ({ signal }) => getSessionTags(user, target.archive!, signal),
@@ -87,18 +82,23 @@ export function HistoryTagPicker({ user, target, selectedTag, backdrop, onSelect
   })
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setQuery(search.trim()), 160)
-    return () => window.clearTimeout(timer)
-  }, [search])
-  useEffect(() => {
+    if (!visible) return
     open.current = true
-    searchInput.current?.focus({ preventScroll: true })
     return () => {
       open.current = false
       if (refreshOnClose.current) void client.invalidateQueries({ queryKey: ['history-sessions', user] })
     }
-  }, [client, user])
+  }, [client, user, visible])
   const editorOpen = draft !== null
+  const loading = tags.isLoading || archive.isLoading
+  useLayoutEffect(() => {
+    if (!visible || editorOpen || loading) return
+    const element = panel.current
+    if (!element || element.contains(document.activeElement)) return
+    const focus = searchInput.current ?? element.querySelector<HTMLButtonElement>('[data-tag-option]:enabled')
+      ?? element.querySelector('button')
+    focus?.focus({ preventScroll: true })
+  }, [visible, editorOpen, loading, searchable, panel])
   const editingTagId = draft?.tag?.id
   useEffect(() => {
     if (editorOpen) draftInput.current?.focus({ preventScroll: true })
@@ -107,9 +107,12 @@ export function HistoryTagPicker({ user, target, selectedTag, backdrop, onSelect
   useLayoutEffect(() => {
     const element = panel.current
     if (!element) return
+    let unfilteredHeight = 0
     const update = () => {
       const { innerWidth, innerHeight } = window
       const { offsetWidth: width, offsetHeight: height } = element
+      if (!element.hasAttribute('data-filtered')) unfilteredHeight = height
+      const needed = Math.max(unfilteredHeight, height)
       const rect = target.archive ? target.rect : target.trigger?.getBoundingClientRect() ?? target.rect
       const gap = 8
       const margin = 12
@@ -119,7 +122,8 @@ export function HistoryTagPicker({ user, target, selectedTag, backdrop, onSelect
       const below = rect.bottom + gap
       const above = rect.top - gap - height
       const x = beside ? right + width <= innerWidth - margin ? right : left : rect.left
-      const y = beside ? rect.top : below + height <= innerHeight - margin || above < margin ? below : above
+      const upward = below + needed > innerHeight - margin && rect.top - gap - needed >= margin
+      const y = beside ? rect.top : upward ? above : below
       const next = {
         left: Math.max(margin, Math.min(x, innerWidth - width - margin)),
         top: Math.max(margin, Math.min(y, innerHeight - height - margin)),
@@ -131,7 +135,7 @@ export function HistoryTagPicker({ user, target, selectedTag, backdrop, onSelect
     observer?.observe(element)
     window.addEventListener('resize', update)
     return () => { observer?.disconnect(); window.removeEventListener('resize', update) }
-  }, [target])
+  }, [target, panel])
 
   const selected = new Set(archive.data?.tags.map(item => item.id))
   for (const intent of intents) {
@@ -140,7 +144,7 @@ export function HistoryTagPicker({ user, target, selectedTag, backdrop, onSelect
   }
   const losesAnchor = Boolean(target.archive && selectedTag && archive.data && !selected.has(selectedTag.id))
   useEffect(() => {
-    if (deleting) return
+    if (!visible || deleting) return
     const dismiss = (event: PointerEvent) => {
       const element = event.target as Node
       if (element !== backdrop && !panel.current?.contains(element) && !target.trigger?.contains(element)) onClose(false)
@@ -157,9 +161,8 @@ export function HistoryTagPicker({ user, target, selectedTag, backdrop, onSelect
       document.removeEventListener('pointerdown', dismiss)
       document.removeEventListener('keydown', escape, true)
     }
-  }, [backdrop, deleting, losesAnchor, onClose, target])
+  }, [backdrop, deleting, losesAnchor, onClose, target, visible, panel])
 
-  const rows = [...new Map(tags.data?.pages.flatMap(page => page.tags.map(item => [item.id, item] as const))).values()]
   const toggle = async (intent: Intent, record = archive.data) => {
     if (!record || pending.current.has(intent.id)) return
     pending.current.add(intent.id)
@@ -190,7 +193,7 @@ export function HistoryTagPicker({ user, target, selectedTag, backdrop, onSelect
           page?.tag_id === tag.id ? { ...page, tag_name: tag.name } : page)
         if (open.current) onRename(tag)
       } else if (target.archive) {
-        if (open.current) { setSearch(''); setQuery('') }
+        if (open.current) setSearch('')
         // Finish the explicit create-and-assign even if the popup was closed while saving.
         await toggle({ id: tag.id, selected: true })
       } else if (open.current) {
@@ -213,17 +216,8 @@ export function HistoryTagPicker({ user, target, selectedTag, backdrop, onSelect
     }
   }
   const navigateOptions = (event: KeyboardEvent) => {
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
-    if (event.target instanceof HTMLInputElement && !['ArrowUp', 'ArrowDown'].includes(event.key)) return
     if (event.target instanceof HTMLInputElement && event.target !== searchInput.current) return
-    const buttons = [...(panel.current?.querySelectorAll<HTMLButtonElement>('button[data-tag-option]:not(:disabled)') ?? [])]
-    if (!buttons.length) return
-    const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
-    const last = buttons.length - 1
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? last
-      : event.key === 'ArrowDown' ? (index + 1) % buttons.length : index <= 0 ? last : index - 1
-    event.preventDefault()
-    buttons[next].focus()
+    moveChoice(event, panel.current, 'button[data-tag-option]')
   }
   const failure = (item: FailedIntent) => (
     <div key={item.id} className={styles.error} role="alert">
@@ -233,39 +227,40 @@ export function HistoryTagPicker({ user, target, selectedTag, backdrop, onSelect
 
   return <>
     {createPortal(
-      <section ref={panel} data-popover={position.top < target.rect.top ? 'bottom-left' : 'top-left'} role="dialog" aria-label={target.archive ? t('给对话打标签') : t('按标签筛选')}
-        className={styles.panel} style={position} onKeyDown={navigateOptions}>
+      <section ref={panel} inert={!visible} aria-hidden={!visible} data-filtered={!!search || undefined}
+        data-edge={position.top < target.rect.top ? 'bottom' : 'top'} role="dialog" aria-label={target.archive ? t('给对话打标签') : t('按标签筛选')}
+        className={styles.panel + ' ' + spring.pop} style={position} onKeyDown={navigateOptions}>
         <header className={styles.heading}>
           <strong>{t(target.archive ? '给对话打标签' : '按标签筛选')}</strong>
           {target.archive && <small aria-live="polite">{t('已选 {count} 项', { count: selected.size })}</small>}
           <button type="button" aria-label={t('关闭标签面板')} onClick={() => onClose(true, losesAnchor)}><KemoIcon name="close" /></button>
         </header>
-        <label className={styles.search}>
+        {searchable && <label className={styles.search}>
           <KemoIcon name="search" size={15} />
           <input ref={searchInput} value={search} aria-label={t('搜索标签')} placeholder={t('搜索标签…')}
             maxLength={160} onChange={event => setSearch(event.target.value)} />
-        </label>
-        <div className={styles.rows}>
+        </label>}
+        <div data-choice-scroll className={styles.rows}>
           {archive.isError ? <div className={styles.error} role="alert">{message(archive.error)}
             <button type="button" onClick={() => void archive.refetch()}>{t('重试')}</button></div>
-            : (archive.isLoading || tags.isLoading) ? <p className={styles.notice}>{t('正在加载…')}</p>
+            : (archive.isLoading || tags.isLoading || (filtering && !rows.length)) ? <p className={styles.notice}>{t('正在加载…')}</p>
             : tags.isError && !rows.length ? <div className={styles.error} role="alert">{message(tags.error)}
               <button type="button" onClick={() => void tags.refetch()}>{t('重试')}</button></div>
-            : rows.length === 0 && <p className={styles.notice}>{t(query ? '没有匹配的标签' : '还没有标签')}</p>}
+            : rows.length === 0 && <p className={styles.notice}>{t(search.trim() ? '没有匹配的标签' : '还没有标签')}</p>}
           {!archive.isError && rows.map(item => {
             const saving = intents.some(intent => intent.id === item.id)
             const pressed = target.archive ? selected.has(item.id) : selectedTag?.id === item.id
             const error = failures.find(intent => intent.id === item.id)
-            return <div className={styles.item} key={item.id}>
+            return <div data-choice-row className={styles.item} key={item.id}>
               <div className={styles.row}>
                 <button type="button" className={styles.option} data-tag-option
-                  aria-pressed={pressed} aria-busy={saving || undefined}
+                  aria-label={`${item.name} ${item.archive_count}`} aria-pressed={pressed} aria-busy={saving || undefined}
                   disabled={saving || Boolean(target.archive && !archive.data)}
                   onClick={() => target.archive ? void toggle({ id: item.id, selected: !pressed }) : onSelect(item)}>
                   <span className={styles.indicator}>
-                    {saving ? <KemoIcon name="spinner" className={styles.spinner} /> : pressed ? <KemoIcon name="check" /> : null}
+                    {saving ? <KemoIcon name="spinner" className={styles.spinner} /> : <ChoiceMark />}
                   </span>
-                  <span className={styles.name} title={item.name}>{item.name}</span>
+                  <span className={styles.name} title={item.name}><Match label={item.name} query={search} /></span>
                   <small title={t('该标签的全部历史对话数')}>{item.archive_count}</small>
                 </button>
                 {!target.archive && <>

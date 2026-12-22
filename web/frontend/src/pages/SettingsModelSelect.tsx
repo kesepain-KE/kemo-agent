@@ -1,7 +1,7 @@
 import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { usePopoverMotion } from '../hooks/useTransitionPresence'
+import { ChoiceMark, Match, moveChoice, SEARCH_MIN_OPTIONS, spring, useSpringMenu } from '../components/SpringMenu'
 import type { SettingsModelOption } from './settingsSupport'
 import { useAnchoredPopover } from '../hooks/useAnchoredPopover'
 import { KemoIcon } from '../components/KemoIcon'
@@ -28,13 +28,13 @@ export function ModelSelectField({
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
-  const position = useAnchoredPopover(open, rootRef, { minWidth: 360, maxHeight: 430 })
-  const popup = usePopoverMotion(open, position.top === 'auto' ? 'bottom-center' : 'top-center', popoverRef)
+  const position = useAnchoredPopover(open, rootRef, { minWidth: 360, maxHeight: 430 }, popoverRef)
+  const popup = useSpringMenu(open, position.top === 'auto' ? 'bottom' : 'top', popoverRef)
   const listboxId = useId()
   const pickerLabel = label === '模型' ? tr('主模型') : label
-  const availableModels = models
-  const normalizedQuery = query.trim().toLowerCase()
-  const filteredModels = availableModels.filter((item) => {
+  const searchable = models.length >= SEARCH_MIN_OPTIONS
+  const normalizedQuery = searchable ? query.trim().toLowerCase() : ''
+  const filteredModels = models.filter((item) => {
     if (!normalizedQuery) return true
     return `${item.id} ${item.provider_id} ${item.provider_model}`.toLowerCase().includes(normalizedQuery)
   })
@@ -45,8 +45,11 @@ export function ModelSelectField({
   }
 
   useLayoutEffect(() => {
-    if (open) searchRef.current?.focus({ preventScroll: true })
-  }, [open])
+    if (!open) return
+    if (!searchable) setQuery('')
+    const focus = searchRef.current ?? popoverRef.current?.querySelector<HTMLButtonElement>('[role=option]')
+    focus?.focus({ preventScroll: true })
+  }, [open, searchable])
 
   useEffect(() => {
     if (!open) return
@@ -96,54 +99,44 @@ export function ModelSelectField({
       <button
         ref={triggerRef}
         type="button"
-        className={`model-picker-trigger ${open ? 'open' : ''}`}
+        className={`model-picker-trigger ${spring.trigger} ${open ? 'open' : ''}`}
         aria-label={`${pickerLabel}选择模型`}
         aria-controls={open ? listboxId : undefined}
         aria-expanded={open}
         aria-haspopup="listbox"
         onClick={() => { setQuery(''); setOpen((current) => !current) }}
+        onKeyDown={event => {
+          if (!open && ['ArrowDown', 'ArrowUp'].includes(event.key)) { event.preventDefault(); setQuery(''); setOpen(true) }
+        }}
       >
-        <span>选择模型</span><KemoIcon name="chevronDown" size={14} />
+        <span>选择模型</span><KemoIcon className={spring.arrow} name="chevronDown" size={14} />
       </button>
     </div>
-    {popup ? createPortal(<div {...popup} className="model-select-popover config-select-popover"
+    {popup ? createPortal(<div {...popup} className={`model-select-popover config-select-popover ${spring.pop}`} data-filtered={!!query || undefined}
       style={{ ...position, position: 'fixed', zIndex: 85 }} role="dialog" aria-label={`${pickerLabel}模型选择`}>
       <div className="model-select-popover-head">
         <span><strong>{pickerLabel}选择</strong><small>{models[0]?.source === 'chat' ? 'Chat · Provider 模型 API' : tr('KEMO · 内置模型目录')}</small></span>
         <em>{filteredModels.length} 个可用</em>
       </div>
-      <div className="model-select-search">
+      {searchable && <div className="model-select-search">
         <KemoIcon name="search" size={15} />
         <input ref={searchRef} aria-label={`${pickerLabel}筛选`} value={query} placeholder={tr("搜索模型…")}
           onChange={(event) => setQuery(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'ArrowDown') {
-              event.preventDefault()
-              popoverRef.current?.querySelector<HTMLButtonElement>('[role="option"]')?.focus()
-            }
-          }} />
-      </div>
-      <div className="model-select-options" id={listboxId} role="listbox" aria-label={`${pickerLabel}选项`}
-        onKeyDown={(event) => {
-          if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
-          event.preventDefault()
-          const options = Array.from(popoverRef.current?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? [])
-          if (!options.length) return
-          const index = options.indexOf(document.activeElement as HTMLButtonElement)
-          const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
-            : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length
-          options[next]?.focus()
-        }}>
+          onKeyDown={event => moveChoice(event, popoverRef.current)} />
+      </div>}
+      <div data-choice-scroll className="model-select-options" id={listboxId} role="listbox" aria-label={`${pickerLabel}选项`}
+        onKeyDown={event => moveChoice(event, popoverRef.current)}>
         {filteredModels.length ? filteredModels.map((item) => <button
           type="button"
           role="option"
+          aria-label={`${item.id} ${item.provider_id}${item.provider_model && item.provider_model !== item.id ? ` · ${item.provider_model}` : ''}`}
           aria-selected={value === item.id}
           className={value === item.id ? 'active' : ''}
           key={`${item.provider_id}:${item.id}`}
           onClick={() => { onChange(item.id); close(); setQuery('') }}
         >
-          <span><strong>{item.id}</strong><small>{item.provider_id}{item.provider_model && item.provider_model !== item.id ? ` · ${item.provider_model}` : ''}</small></span>
-          {value === item.id ? <KemoIcon name="check" size={15} className="ki-on-show" /> : <i aria-hidden="true" />}
+          <span><strong><Match label={item.id} query={query} /></strong><small>{item.provider_id}{item.provider_model && item.provider_model !== item.id ? ` · ${item.provider_model}` : ''}</small></span>
+          <ChoiceMark />
         </button>) : <div className="model-select-empty">没有匹配的模型；仍可直接输入模型名。</div>}
       </div>
     </div>, document.body) : null}

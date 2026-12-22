@@ -1,0 +1,96 @@
+.heading {
+  flex: none;
+  padding-inline-end: var(--s-2);
+}
+
+.trigger {
+  order: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  min-height: 24px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-full);
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  font-size: var(--t-2xs);
+  font-weight: var(--wght-label);
+  cursor: pointer;
+  transition: background var(--dur-fast), color var(--dur-fast);
+}
+
+.trigger:hover, .trigger[aria-expanded="true"], .trigger[data-active="true"] {
+  background: var(--sidebar-active);
+  color: var(--text-primary);
+  border-color: var(--accent-soft-strong);
+}
+
+.trigger b {
+  min-width: 1.4em;
+  border-radius: var(--r-full);
+  background: var(--text-primary);
+  color: var(--bg-sidebar);
+  line-height: 1.4;
+}
+
+.panel {
+  z-index: 165;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  box-sizing: border-box;
+  padding: 8px;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-soft);
+  color: var(--text);
+  font-size: var(--t-sm);
+}
+
+.panel button {
+  flex: none;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 32px;
+  gap: 9px;
+  padding: 5px 10px;
+  border-radius: var(--radius-control);
+  color: var(--text-2);
+  text-align: start;
+  cursor: pointer;
+  transition: background var(--dur-fast), color var(--dur-fast);
+}
+
+.panel button:hover { background: var(--surface-hover); }
+.panel button:focus-visible { outline-offset: -2px; }
+.panel button[aria-pressed="true"] { background: var(--sidebar-active); color: var(--text); }
+.panel button svg { flex: none; width: 15px; height: 15px; }
+.panel button svg:not(:first-child) { margin-inline-start: auto; }
+.panel button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.caption {
+  border-top: 1px solid var(--line);
+  margin: 4px 6px 0;
+  padding: 7px 4px 3px;
+  font-weight: var(--wght-label);
+  color: var(--muted-2);
+  font-size: var(--t-xs);
+}
+
+.tags {
+  min-height: 32px;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.tags > span, :global(.sidebar-session-list) > span[role="status"] {
+  display: block;
+  padding: 7px 10px;
+  color: var(--muted-2);
+  font-size: var(--t-xs);
+}

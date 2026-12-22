@@ -5,7 +5,7 @@ import { CRON_RETRY_NOTICE, cronRetryDraft, cronRetryNumbers, cronRetryPatch } f
 
 export const CRON_TYPE_LABEL = { once: '单次', daily: '每日', weekly: '每周', monthly: '每月', recurring: '周期' };
 
-export function openCronDialog(task, { reenable, onSave, onClose }) {
+export function openCronDialog(task, { reenable, onSave, onClose, renderPickers }) {
   const isEdit = !!task;
   const model = {
     title: task?.title || '',
@@ -64,11 +64,17 @@ export function openCronDialog(task, { reenable, onSave, onClose }) {
   function drawSchedule() {
     fill(scheduleHost);
     const fields = [];
+    const dates = [];
+    function dateSlot(key, label, type = 'date') {
+      const host = h('div');
+      dates.push({ host, label, type, value: model[key], change(value) { model[key] = value; validate(); } });
+      return host;
+    }
 
     if (model.type === 'once') {
       fields.push(h('div.field',
         h('label.field-label', '执行时刻'),
-        h('input.input', { 'aria-label': '执行时刻', type: 'datetime-local', step: '1', value: model.next_run_at, oninput: (e) => { model.next_run_at = e.target.value; validate(); } }),
+        dateSlot('next_run_at', '执行时刻', 'datetime-local'),
         h('div.field-hint', '带时区时刻，按北京时间（+08:00）填写。'),
       ));
     }
@@ -148,8 +154,8 @@ export function openCronDialog(task, { reenable, onSave, onClose }) {
 
     if (['daily', 'weekly', 'monthly'].includes(model.type)) {
       fields.push(h('div.form-grid', { style: { gridTemplateColumns: '1fr 1fr' } },
-        h('div.field', h('label.field-label', '生效开始日期'), h('input.input', { type: 'date', value: model.start_date, oninput: (e) => { model.start_date = e.target.value; validate(); } })),
-        h('div.field', h('label.field-label', '生效结束日期'), h('input.input', { type: 'date', value: model.end_date, oninput: (e) => { model.end_date = e.target.value; validate(); } })),
+        h('div.field', h('label.field-label', '生效开始日期'), dateSlot('start_date', '生效开始日期')),
+        h('div.field', h('label.field-label', '生效结束日期'), dateSlot('end_date', '生效结束日期')),
       ));
     }
 
@@ -160,6 +166,7 @@ export function openCronDialog(task, { reenable, onSave, onClose }) {
     ));
 
     scheduleHost.append(...fields);
+    renderPickers({ dates, timeoutMode });
   }
 
   let pending = false;
@@ -209,16 +216,15 @@ export function openCronDialog(task, { reenable, onSave, onClose }) {
     h('input.input', { type: 'number', min: 1, max: MAX_CRON_TIMEOUT_SECONDS, step: 1, value: model.timeout,
       oninput: (e) => { model.timeout = e.target.value; validate(); } }),
   ));
-  const timeoutMode = h('select.input', {
-    onchange: (e) => {
-      model.timeoutMode = e.target.value;
-      timeoutInput.hidden = model.timeoutMode !== 'custom';
+  const timeoutMode = {
+    host: h('span'),
+    value: model.timeoutMode,
+    change(value) {
+      model.timeoutMode = value;
+      timeoutInput.hidden = value !== 'custom';
       validate();
     },
-  }, h('option', { value: 'inherit' }, tr('继承全局默认')),
-  h('option', { value: 'custom' }, tr('自定义时限')),
-  h('option', { value: 'unlimited' }, tr('不限时')));
-  timeoutMode.value = model.timeoutMode;
+  };
   const retryExtra = h('div', { hidden: Number(model.retry.retry_max_retries) <= 0 });
   const retryInputs = cronRetryNumbers.map(([key, label, min, max], i) => h('label.field',
     h('span.field-label', tr(label)),
@@ -235,7 +241,7 @@ export function openCronDialog(task, { reenable, onSave, onClose }) {
   retryExtra.append(...retryInputs.slice(1), h('label.field', h('span.field-label', retryTimeout, ' ', tr('超时后重试'))),
     h('div.field-hint', tr(CRON_RETRY_NOTICE)));
   body.append(titleField, promptField, typeRow, scheduleHost,
-    h('label.field', h('span.field-label', tr('单次执行时限')), timeoutMode), timeoutInput,
+    h('label.field', h('span.field-label', tr('单次执行时限')), timeoutMode.host), timeoutInput,
     h('fieldset.field', h('legend.field-label', tr('失败重试')), retryInputs[0], retryExtra), errorHost, saveError);
 
   const cancel = h('button.btn.btn-ghost', { onclick: () => { if (!pending) modal.close(); } }, tr('取消'));

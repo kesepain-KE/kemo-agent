@@ -34,7 +34,8 @@
   order: 1; align-self: center; justify-content: center; margin-top: 12px;
   background: var(--bg-inset); padding: 4px; border-radius: var(--r-xl);
 }
-:global(.metric-detail) .legend button[aria-pressed=true] { background: var(--bg-raised); box-shadow: var(--shadow-sm); }
+.legend > :global(.selection-pill) { background: var(--bg-active); box-shadow: none; }
+:global(.metric-detail) .legend > :global(.selection-pill) { background: var(--bg-raised); box-shadow: var(--shadow-sm); }
 .legend { display: flex; flex-wrap: wrap; gap: 6px; }
 .legend button {
   display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px;
@@ -43,7 +44,7 @@
 }
 .legend i { width: 9px; height: 9px; border-radius: 50%; }
 .legend button:hover { background: var(--bg-hover); }
-.legend button[aria-pressed=true] { background: var(--bg-active); color: var(--text-primary); }
+.legend button[aria-pressed=true] { background: transparent; color: var(--text-primary); }
 .axes {
   display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px;
   margin: 30px 10px 32px 0; color: var(--text-tertiary); font-size: var(--t-2xs);
@@ -70,7 +71,7 @@
   .metrics > div:nth-child(3) { animation-delay: 225ms; }
   .tooltip { animation: tip-reveal 140ms var(--ease-out); }
 }
-.ticks span { position: absolute; top: calc(100% + 10px); transform: translateX(-50%); }
+.ticks span { white-space: nowrap; position: absolute; top: calc(100% + 10px); transform: translateX(-50%); }
 .tooltip {
   --tip-width: min(218px, 100%);
   position: absolute; top: 50%; transform: translateY(-50%); width: var(--tip-width);

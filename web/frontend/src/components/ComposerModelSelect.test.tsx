@@ -33,6 +33,7 @@ describe('输入框模型切换', () => {
         catalogs += 1
         return HttpResponse.json({ protocol: 'chat', data: [
           { id: 'current-model', owned_by: 'vendor' }, { id: 'new-model', owned_by: 'vendor' },
+          ...['a', 'b', 'c'].map(id => ({ id, owned_by: 'vendor' })),
         ] })
       }),
       http.patch('/api/users/alice/config', async ({ request }) => {
@@ -83,6 +84,8 @@ describe('输入框模型切换', () => {
     fireEvent.click(screen.getByRole('button', { name: '输入框切换模型' }))
     expect(await screen.findByRole('option', { name: 'kemo-llm kemo' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getAllByRole('option')).toHaveLength(1)
+    expect(screen.queryByRole('textbox', { name: '搜索可用模型' })).toBeNull()
+    expect(screen.getByRole('option')).toHaveFocus()
     expect(screen.getByRole('dialog', { name: '切换对话模型' })).toHaveTextContent('KEMO · 内置模型目录')
     const refresh = screen.getByRole('button', { name: '刷新模型列表' })
     try {
@@ -166,7 +169,7 @@ describe('输入框模型切换', () => {
     vi.stubGlobal('innerWidth', 390)
     vi.stubGlobal('innerHeight', 844)
     server.use(http.get('/api/users/alice/provider/chat-models', () => HttpResponse.json({
-      data: [{ id: 'current-model' }, { id: 'another-model' }],
+      data: ['current-model', 'another-model', 'a', 'b', 'c'].map(id => ({ id })),
     })))
     mount()
     const trigger = screen.getByRole('button', { name: '输入框切换模型' })

@@ -1,8 +1,6 @@
 import { t as tr, useLanguage } from '../i18n'
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { createPortal } from 'react-dom'
-import { usePopoverMotion } from '../hooks/useTransitionPresence'
-import { useAnchoredPopover } from '../hooks/useAnchoredPopover'
+import { useState, type ReactNode } from 'react'
+import { ChoiceSelect } from '../components/SpringSelect'
 import { SaveButton } from '../components/SaveButton'
 import { KemoIcon } from '../components/KemoIcon'
 import type { ContextCompressionMode, KemoModelCapabilitiesResponse } from '../types/api'
@@ -311,130 +309,28 @@ export function Toggle({ checked, label, disabled = false, onChange }: { checked
 
 export function ProviderSelect({ value, onChange }: { value: ProviderType; onChange: (value: ProviderType) => void }) {
   useLanguage()
-  const [open, setOpen] = useState(false)
-  const rootRef = useRef<HTMLDivElement>(null)
-  const popoverRef = useRef<HTMLDivElement>(null)
-  const position = useAnchoredPopover(open, rootRef, { minWidth: 260, maxHeight: 360 })
-  const popup = usePopoverMotion(open, position.top === 'auto' ? 'bottom-center' : 'top-center', popoverRef)
-  const options: Array<{ value: ProviderType; label: string; description: string }> = [
-    { value: 'chat', label: 'chat', description: '兼容 /v1/chat/completions' },
-    { value: 'kemo', label: 'kemo', description: '完整 Kemo Provider 协议' },
-  ]
-
-  useEffect(() => {
-    const closeOnPointerDown = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)
-        && !popoverRef.current?.contains(event.target as Node)) setOpen(false)
-    }
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false)
-    }
-    document.addEventListener('pointerdown', closeOnPointerDown)
-    document.addEventListener('keydown', closeOnEscape)
-    return () => {
-      document.removeEventListener('pointerdown', closeOnPointerDown)
-      document.removeEventListener('keydown', closeOnEscape)
-    }
-  }, [])
-
-  return <div className="config-select-wrap" ref={rootRef}>
-    <button
-      type="button"
-      className={`config-select-trigger ${open ? 'open' : ''}`}
-      role="combobox"
-      aria-label="Provider 类型"
-      aria-controls="provider-type-options"
-      aria-expanded={open}
-      aria-haspopup="listbox"
-      onClick={() => setOpen((current) => !current)}
-    >
-      <span><strong>{value}</strong><small>{value === 'chat' ? 'OpenAI Chat 兼容' : 'Kemo 原生协议'}</small></span><KemoIcon name="chevronDown" size={16} />
-    </button>
-    {popup && createPortal(<div {...popup} style={{ ...position, zIndex: 85 }} className="config-select-popover" id="provider-type-options" role="listbox" aria-label={tr('Provider 类型选项')}>
-      {options.map((option) => <button
-        type="button"
-        role="option"
-        aria-selected={value === option.value}
-        className={value === option.value ? 'active' : ''}
-        key={option.value}
-        onClick={() => { onChange(option.value); setOpen(false) }}
-      >
-        <span><strong>{option.label}</strong><small>{option.description}</small></span>
-        {value === option.value ? <KemoIcon name="check" size={16} className="ki-on-show" /> : <i aria-hidden="true" />}
-      </button>)}
-    </div>, document.body)}
-  </div>
+  const options = [
+    { value: 'chat', title: 'chat', description: '兼容 /v1/chat/completions' },
+    { value: 'kemo', title: 'kemo', description: '完整 Kemo Provider 协议' },
+  ] as const
+  return <ChoiceSelect label="Provider 类型" listLabel={tr('Provider 类型选项')} options={options} value={value} onChange={onChange}>
+    <strong>{value}</strong><small>{value === 'chat' ? 'OpenAI Chat 兼容' : 'Kemo 原生协议'}</small>
+  </ChoiceSelect>
 }
 
-const visionRoutingOptions: Array<{ value: VisionRoutingMode; label: string; description: string }> = [
-  { value: 'auto', label: '自动 — 主模型优先', description: '主模型支持图片时直接使用，否则切换专用视觉模型' },
-  { value: 'main', label: '仅主模型', description: '始终交给主模型处理；需要确认主模型支持图片输入' },
-  { value: 'dedicated', label: '仅专用视觉模型', description: '始终使用“图片识别”中配置的专用视觉模型' },
-]
+const visionRoutingOptions = [
+  { value: 'auto', title: '自动 — 主模型优先', description: '主模型支持图片时直接使用，否则切换专用视觉模型' },
+  { value: 'main', title: '仅主模型', description: '始终交给主模型处理；需要确认主模型支持图片输入' },
+  { value: 'dedicated', title: '仅专用视觉模型', description: '始终使用“图片识别”中配置的专用视觉模型' },
+] as const
 
 export function VisionRoutingSelect({ value, onChange }: { value: VisionRoutingMode; onChange: (value: VisionRoutingMode) => void }) {
   useLanguage()
-  const [open, setOpen] = useState(false)
-  const rootRef = useRef<HTMLDivElement>(null)
-  const popoverRef = useRef<HTMLDivElement>(null)
-  const position = useAnchoredPopover(open, rootRef, { minWidth: 260, maxHeight: 360 })
-  const popup = usePopoverMotion(open, position.top === 'auto' ? 'bottom-center' : 'top-center', popoverRef)
-  const listboxId = useId()
-  const selected = visionRoutingOptions.find((option) => option.value === value) ?? visionRoutingOptions[0]
-
-  useEffect(() => {
-    if (!open) return
-    const closeOnPointerDown = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)
-        && !popoverRef.current?.contains(event.target as Node)) setOpen(false)
-    }
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false)
-    }
-    document.addEventListener('pointerdown', closeOnPointerDown)
-    document.addEventListener('keydown', closeOnEscape)
-    return () => {
-      document.removeEventListener('pointerdown', closeOnPointerDown)
-      document.removeEventListener('keydown', closeOnEscape)
-    }
-  }, [open])
-
-  return <div className={`config-select-wrap vision-routing-select ${open ? 'open' : ''}`} ref={rootRef}>
-    <button
-      type="button"
-      className={`config-select-trigger ${open ? 'open' : ''}`}
-      role="combobox"
-      aria-label="图片路由"
-      aria-controls={listboxId}
-      aria-expanded={open}
-      aria-haspopup="listbox"
-      onClick={() => setOpen((current) => !current)}
-      onKeyDown={(event) => {
-        if (!open && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
-          event.preventDefault()
-          setOpen(true)
-        }
-      }}
-    >
-      <span><strong>{selected.label}</strong><small>{selected.description}</small></span><KemoIcon name="chevronDown" size={16} />
-    </button>
-    {popup ? createPortal(<div {...popup} style={{ ...position, zIndex: 85 }} className="config-select-popover vision-routing-popover" id={listboxId} role="listbox" aria-label={tr('图片路由选项')}>
-      {visionRoutingOptions.map((option) => <button
-        type="button"
-        role="option"
-        aria-selected={value === option.value}
-        className={value === option.value ? 'active' : ''}
-        key={option.value}
-        onClick={() => {
-          onChange(option.value)
-          setOpen(false)
-        }}
-      >
-        <span><strong>{option.label}</strong><small>{option.description}</small></span>
-        {value === option.value ? <KemoIcon name="check" size={16} className="ki-on-show" /> : <i aria-hidden="true" />}
-      </button>)}
-    </div>, document.body) : null}
-  </div>
+  const selected = visionRoutingOptions.find(option => option.value === value) ?? visionRoutingOptions[0]
+  return <ChoiceSelect label="图片路由" listLabel={tr('图片路由选项')} options={visionRoutingOptions} value={value} onChange={onChange}
+    containerClass="config-select-wrap vision-routing-select" menuClass="config-select-popover vision-routing-popover">
+    <strong>{selected.title}</strong><small>{selected.description}</small>
+  </ChoiceSelect>
 }
 
 export { ModelSelectField } from './SettingsModelSelect'

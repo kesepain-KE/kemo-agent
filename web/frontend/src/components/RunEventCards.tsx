@@ -4,6 +4,8 @@ import { copyFeedbackDuration } from '../utils/copyFeedback'
 import { AlertCircle, ArrowDownRight, CheckCircle2, Clock, Square, Wrench } from 'lucide-react'
 import { KemoIcon } from './KemoIcon'
 import { CopyLabel } from './CopyLabel'
+import { useQuery } from '@tanstack/react-query'
+import { getHistory } from '../api/client'
 import { chooseGuidanceHandoff } from '../api/streamClient'
 import { ApiError } from '../api/transport'
 import type { ChatItem, GuidanceHandoffAction } from '../types/api'
@@ -224,15 +226,6 @@ export const ToolCallCard = memo(function ToolCallCard({ item, user = '', sessio
     return () => window.clearInterval(timer)
   }, [item.status])
 
-  const body = useMemo(() => mounted ? {
-    arguments: toolPayloadPreview(item.argumentsText, item.arguments ?? {}, item.argumentsTruncated),
-    result: item.status === 'running'
-      ? null
-      : item.result === undefined && item.resultText === undefined
-        ? '工具未返回结果'
-      : toolPayloadPreview(item.resultText, item.result, item.resultTruncated),
-  } : null, [mounted, item.argumentsText, item.arguments, item.argumentsTruncated,
-    item.status, item.result, item.resultText, item.resultTruncated])
   const statusLabel = item.status === 'running' ? tr('运行中')
     : item.status === 'handed_off' ? tr('已转后台')
       : item.status === 'still_running' ? '超时后未确认退出'
@@ -268,22 +261,61 @@ export const ToolCallCard = memo(function ToolCallCard({ item, user = '', sessio
       <ShellJobLink user={user} sessionId={sessionId} name={item.name} result={item.result} resultText={item.resultText} handedOff={item.status === 'handed_off'} />
       <NativeMediaLinks user={user} sessionId={sessionId} item={item} />
       <div className="tool-call-collapse" inert={!open} aria-hidden={!open}><div>
-      {body && <div className="tool-call-body">
-        {item.status === 'still_running' && <p role="status">{tr('超时后未确认退出，执行结果尚未确认，请先核对状态，勿重复执行。')}</p>}
-        <div className="tool-call-grid">
-          <div className="tool-call-panel"><label>{tr('输入参数')}</label><pre>{body.arguments}</pre></div>
-          <div className={`tool-call-panel ${body.result === null ? 'waiting' : ''}`}>
-            <label>{['cancelled', 'cancelling', 'stop_exit_unconfirmed'].includes(item.status) ? tr('结果快照（不完整）') : tr("返回结果")}</label>
-            {body.result === null
-              ? <div className="tool-result-waiting"><KemoIcon name="spinner" className="tool-running-spinner" size={14} />{tr('工具仍在运行，完成后显示结果')}</div>
-              : <pre>{body.result}</pre>}
-          </div>
-        </div>
-      </div>}
+      {item.historyDetail
+        ? open && <ToolHistoryBody user={user} sessionId={sessionId} item={item} reference={item.historyDetail} />
+        : mounted && <ToolBody item={item} />}
       </div></div>
     </article>
   )
 })
+
+type ToolItem = Extract<ChatItem, { kind: 'tool' }>
+
+function ToolHistoryBody({ user, sessionId, item, reference }: {
+  user: string; sessionId: string; item: ToolItem; reference: NonNullable<ToolItem['historyDetail']>
+}) {
+  const { integrationId, seq } = reference
+  const detail = useQuery({
+    queryKey: ['history-tool', user, sessionId, integrationId, seq, item.executionId],
+    queryFn: async ({ signal }) => {
+      const page = await getHistory(user, sessionId, { view: 'tool', integrationId, toolSeq: seq }, signal)
+      const card = page.cards.find(row => row.integration_id === integrationId && row.seq === seq)
+      if (!card?.tool || card.tool.execution_id !== item.executionId) throw new Error(tr('读取失败'))
+      return card.tool
+    },
+    gcTime: 0, staleTime: Infinity, retry: false,
+  })
+  if (detail.isPending) return <div className="tool-call-body" role="status">{tr('正在加载…')}</div>
+  if (detail.isError) return <div className="tool-call-body" role="alert">{tr('读取失败')} · <button
+    type="button" onClick={() => void detail.refetch()}>{tr('重试')}</button></div>
+  return <ToolBody item={{ ...item, argumentsText: detail.data.arguments_text,
+    argumentsTruncated: detail.data.arguments_truncated, resultText: detail.data.result_text,
+    resultTruncated: detail.data.result_truncated }} />
+}
+
+function ToolBody({ item }: { item: ToolItem }) {
+  const body = useMemo(() => ({
+    arguments: toolPayloadPreview(item.argumentsText, item.arguments ?? {}, item.argumentsTruncated),
+    result: item.status === 'running'
+      ? null
+      : item.result === undefined && item.resultText === undefined
+        ? '工具未返回结果'
+      : toolPayloadPreview(item.resultText, item.result, item.resultTruncated),
+  }), [item.argumentsText, item.arguments, item.argumentsTruncated,
+    item.status, item.result, item.resultText, item.resultTruncated])
+  return <div className="tool-call-body">
+    {item.status === 'still_running' && <p role="status">{tr('超时后未确认退出，执行结果尚未确认，请先核对状态，勿重复执行。')}</p>}
+    <div className="tool-call-grid">
+      <div className="tool-call-panel"><label>{tr('输入参数')}</label><pre>{body.arguments}</pre></div>
+      <div className={`tool-call-panel ${body.result === null ? 'waiting' : ''}`}>
+        <label>{['cancelled', 'cancelling', 'stop_exit_unconfirmed'].includes(item.status) ? tr('结果快照（不完整）') : tr("返回结果")}</label>
+        {body.result === null
+          ? <div className="tool-result-waiting"><KemoIcon name="spinner" className="tool-running-spinner" size={14} />{tr('工具仍在运行，完成后显示结果')}</div>
+          : <pre>{body.result}</pre>}
+      </div>
+    </div>
+  </div>
+}
 
 const handoffOptions = {
   background: { Icon: ArrowDownRight, label: '转后台并继续引导' },

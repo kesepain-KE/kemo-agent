@@ -34,6 +34,10 @@ export const workspaceControlMessages = `
 正在加载历史对话|Loading history|Cargando historial|Chargement de l’historique|Verlauf wird geladen|Carregando histórico|Загрузка истории|履歴を読み込んでいます|기록 불러오는 중
 历史对话加载失败|Could not load history|No se pudo cargar el historial|Échec du chargement de l’historique|Verlauf konnte nicht geladen werden|Falha ao carregar histórico|Не удалось загрузить историю|履歴を読み込めませんでした|기록을 불러오지 못했습니다
 选择历史归档日期|Choose a date in history|Seleccionar fecha del historial|Choisir une date de l’historique|Verlaufsdatum wählen|Escolher data do histórico|Выбрать дату истории|履歴の日付を選択|기록 날짜 선택
+周|Week|Sem.|Sem.|Woche|Sem.|Нед.|週|주
+月|Month|Mes|Mois|Monat|Mês|Мес.|月|월
+上一周|Previous week|Semana anterior|Semaine précédente|Vorherige Woche|Semana anterior|Предыдущая неделя|前週|이전 주
+下一周|Next week|Semana siguiente|Semaine suivante|Nächste Woche|Próxima semana|Следующая неделя|翌週|다음 주
 上一个月|Previous month|Mes anterior|Mois précédent|Vorheriger Monat|Mês anterior|Предыдущий месяц|前月|이전 달
 下一个月|Next month|Mes siguiente|Mois suivant|Nächster Monat|Próximo mês|Следующий месяц|翌月|다음 달
 今天|Today|Hoy|Aujourd’hui|Heute|Hoje|Сегодня|今日|오늘

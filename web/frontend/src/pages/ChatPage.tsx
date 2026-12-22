@@ -1187,11 +1187,14 @@ export function ChatPage() {
       .find((candidate) => candidate.dataset.userMessageId === navigationTarget.id)
     const indexed = windowed && userIndex?.find(message => `history_${message.card_id}_user` === navigationTarget.id)
     const bounds = historyData?.pagination
-    if (!target || (indexed && bounds && (indexed.seq < bounds.first_seq || indexed.seq > bounds.last_seq))) {
+    const turns = bounds?.cursor_unit === 'integration'
+    const seq = indexed ? (turns ? indexed.integration_number : indexed.seq) : undefined
+    const outside = bounds && seq !== undefined && (seq < (turns ? bounds.first_integration_number : bounds.first_seq)
+      || seq > (turns ? bounds.last_integration_number : bounds.last_seq))
+    if (!target || outside) {
       if (isFetching || historyLoadRef.current) return
-      if (indexed) {
-        const { seq } = indexed
-        if (bounds && seq >= bounds.first_seq && seq <= bounds.last_seq) finishMessageNavigation(USER_MESSAGE_NOT_FOUND)
+      if (seq !== undefined) {
+        if (bounds && !outside) finishMessageNavigation(USER_MESSAGE_NOT_FOUND)
         else void loadHistory({ seq, id: navigationTarget.id })
       } else if (windowed && hasNewer) resetRange()
       else if (!windowed && hasNextPage) void loadHistory('older')

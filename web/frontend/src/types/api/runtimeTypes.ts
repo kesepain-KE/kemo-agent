@@ -18,7 +18,7 @@ export interface RuntimeStatusResponse {
   included_sections?: string[]
   storage?: {
     databases: {
-      key: 'history' | 'memory' | 'agents' | 'plans' | 'logs'
+      key: 'history' | 'memory' | 'agents' | 'plans' | 'usage' | 'logs'
       state: 'available' | 'missing' | 'unavailable'
       main_bytes: number | null
       wal_bytes: number | null
@@ -74,7 +74,17 @@ export interface RuntimeStatusResponse {
     request_count: number
     estimated: boolean
     trend: number[]
+    cache_base?: number
+    tool_count?: number
+    reasoning_tokens?: number
+    estimated_count?: number
+    unknown_count?: number
+    start?: string
+    unit?: 'hour' | 'day' | 'month' | 'year'
+    labels?: string[]
     hourly?: Array<{
+      cache_base?: number
+      tool_count?: number
       sent_tokens: number
       received_tokens: number
       cached_tokens: number
@@ -210,4 +220,44 @@ export interface RuntimeStatusResponse {
       max_queued: number
     }
   }
+}
+
+export type UsagePeriod = 'today' | '7d' | '30d' | 'year' | 'all'
+export type UsageDimension = 'session' | 'turn' | 'agent' | 'task' | 'tool' | 'call' | 'model' | 'purpose' | 'request'
+export type UsageFilters = Partial<Record<Exclude<UsageDimension, 'request'>, string>>
+export interface UsageEntry {
+  id: string
+  title?: string
+  source?: string
+  session_id?: string
+  last_seen: string
+  integration_id?: string
+  task_id?: string
+  call_key?: string
+  reasoning_tokens?: number
+  model?: string
+  agent?: string
+  purpose?: string
+  tool?: string
+  kind?: string
+  state?: string
+  sent_tokens: number
+  received_tokens: number
+  cached_tokens: number
+  total_tokens: number
+  cache_base: number
+  cache_rate: number
+  request_count: number
+  tool_count: number
+  estimated_count: number
+  unknown_count: number
+}
+export interface UsageReport {
+  tokens: RuntimeStatusResponse['tokens']
+  period: UsagePeriod
+  dimension: UsageDimension
+  rows: UsageEntry[]
+  page: number
+  more: boolean
+  retention_days: number
 }

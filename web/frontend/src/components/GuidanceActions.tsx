@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { t } from '../i18n'
-import { usePopoverMotion } from '../hooks/useTransitionPresence'
+import { spring, useSpringMenu } from './SpringMenu'
 import type { GuidanceMode } from '../types/api'
 import { KemoIcon } from './KemoIcon'
 
@@ -18,7 +18,7 @@ export function GuidanceActions({ onGuide, onQueue }: {
   const anchor = useRef<HTMLDivElement>(null)
   const toggle = useRef<HTMLButtonElement>(null)
   const id = useId()
-  const popup = usePopoverMotion(open, 'bottom-right')
+  const popup = useSpringMenu(open, 'bottom')
   useEffect(() => {
     if (!open) return
     const outside = (event: PointerEvent) => {
@@ -41,9 +41,9 @@ export function GuidanceActions({ onGuide, onQueue }: {
       aria-controls={open ? id : undefined} onClick={() => setOpen(!open)}>
       <KemoIcon name={open ? 'close' : 'compass'} size={20} />
     </button>
-    {popup && <div {...popup} className="guidance-choices" role="group" id={id} aria-label={t('引导当前轮')}>
+    {popup && <div {...popup} className={`guidance-choices ${spring.pop}`} role="group" id={id} aria-label={t('引导当前轮')}>
       {actions.map(([mode, label, icon, modifier]) =>
-        <button key={mode} type="button" className="menu-item" aria-label={t(label)} onClick={() => {
+        <button data-choice-row key={mode} type="button" className="menu-item" aria-label={t(label)} onClick={() => {
           setOpen(false)
           toggle.current?.focus()
           if (mode === 'queue') onQueue()

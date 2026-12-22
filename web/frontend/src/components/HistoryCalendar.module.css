@@ -1,0 +1,111 @@
+@property --history-fold {
+  syntax: '<number>';
+  initial-value: 0;
+  inherits: true;
+}
+
+.header, .footer, .scope {
+  display: flex;
+  align-items: center;
+}
+
+.header { flex-wrap: wrap; row-gap: 4px; margin-bottom: 6px; }
+.header strong {
+  flex: 1;
+  color: var(--text);
+  font-size: .9375rem;
+  text-align: center;
+  white-space: nowrap;
+}
+.header button, .footer button, .days button {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-full);
+  background: transparent;
+  font: inherit;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.header > button { width: 30px; height: 32px; }
+.scope {
+  margin-inline: auto 3px;
+  padding: 3px;
+  border-radius: var(--r-full);
+  background: var(--bg-sunken);
+}
+.scope > :global(.selection-pill) {
+  background: var(--surface-elevated);
+  box-shadow: 0 1px 4px #0002, inset 0 0 0 1px var(--border-subtle);
+}
+.scope button { min-width: 39px; height: 26px; padding-inline: 6px; font-size: .8125rem; color: var(--muted-2); }
+.scope button:is(:hover, [aria-pressed=true]) { color: var(--text); font-weight: 680; }
+
+.weekdays, .days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  text-align: center;
+}
+.weekdays { color: var(--muted-2); font-size: .8125rem; font-weight: 600; line-height: 26px; }
+
+/* 共用一个进度驱动视口、锚点周和相邻日期；反向切换时从当前帧折返。 */
+.viewport {
+  --history-fold: 0;
+  position: relative;
+  overflow: clip;
+  padding-bottom: calc((6 - 5 * var(--history-fold)) * 100% / 7);
+  user-select: none;
+  touch-action: pan-x pinch-zoom;
+}
+.viewport[data-weekly=true] { --history-fold: 1; }
+.viewport > .days {
+  position: absolute;
+  inset: 0 0 auto;
+  aspect-ratio: 7 / 6;
+  grid-template-rows: repeat(6, minmax(0, 1fr));
+  translate: 0 calc(-100% * var(--anchor-row) * var(--history-fold) / 6);
+}
+.days > :global(.selection-pill) {
+  background: var(--accent);
+  box-shadow: inset 0 1px 2px #ffffff40, 0 2px 5px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+.days button[data-date] {
+  margin: 3px;
+  min-width: 0;
+  min-height: 0;
+  font-size: .9375rem;
+  font-variant-numeric: tabular-nums;
+  outline-offset: -1px;
+  opacity: calc(var(--visibility, 1) * var(--tone, 1));
+}
+.days button[data-anchor=false] {
+  --visibility: clamp(0, (1 - var(--history-fold) - var(--delay)) / (1 - var(--delay)), 1);
+  translate: 0 calc(-70% * var(--history-fold) * var(--row-offset));
+  scale: calc(.74 + .26 * var(--visibility));
+}
+.days button[data-outside=true] { --tone: .6; }
+.days button[aria-current=date] { box-shadow: inset 0 0 0 1px var(--brand-line); color: var(--brand); font-weight: 750; }
+.days button[aria-pressed=true] { --tone: 1; color: var(--accent-contrast); font-weight: 750; }
+.days button:disabled:not([aria-hidden=true]) { cursor: not-allowed; --tone: .27; }
+.days button[aria-hidden=true] { pointer-events: none; }
+.footer {
+  justify-content: space-between;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.footer button { min-width: 51px; min-height: 30px; padding: 0 8px; font-size: .875rem; font-weight: 680; color: var(--brand); }
+.header > button:hover, .footer button:hover, .days button:enabled:hover:not([aria-pressed=true]) {
+  background: var(--brand-soft);
+}
+@media (max-height: 520px) {
+  .viewport { touch-action: auto; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .viewport:not([data-dragging]) { transition: --history-fold 530ms cubic-bezier(.24,.84,.32,1.025); }
+  .days button { transition: background-color 150ms, color 150ms; }
+  .days button[aria-pressed=true] { transition-delay: 90ms; }
+  .header > button, .footer button { transition: background-color 170ms, scale 170ms var(--ease-pop); }
+  .header > button:active, .footer button:active { scale: .9; }
+}

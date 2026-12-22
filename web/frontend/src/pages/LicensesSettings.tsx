@@ -1,3 +1,4 @@
+import { SpringSelect } from '../components/SpringSelect'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { z } from 'zod'
@@ -170,14 +171,14 @@ export function LicensesSettings() {
         <div className="settings-info-body">
           <div className="license-toolbar">
             <label><span>{tr('搜索组件')}</span><input className="config-field" type="search" value={query} placeholder={tr('名称、版本、许可证')} onChange={event => setQuery(event.target.value)} /></label>
-            <label><span>{tr('组件来源')}</span><select className="config-field" value={source} onChange={event => setSource(event.target.value)}>
+            <label><span>{tr('组件来源')}</span><SpringSelect className="config-field" value={source} onChange={event => setSource(event.target.value)}>
               <option value="">{tr('全部来源')}</option>
               {sourceSchema.options.map(value => <option key={value} value={value}>{tr(sourceLabels[value])}</option>)}
-            </select></label>
-            <label><span>{tr('许可证筛选')}</span><select className="config-field" value={license} onChange={event => setLicense(event.target.value)}>
+            </SpringSelect></label>
+            <label><span>{tr('许可证筛选')}</span><SpringSelect className="config-field" value={license} onChange={event => setLicense(event.target.value)}>
               <option value="">{tr('全部许可证')}</option>
               {licenses.map(value => <option key={value} value={value}>{value}</option>)}
-            </select></label>
+            </SpringSelect></label>
           </div>
           <p className="settings-info-secondary" role="status">{tr('{count} 个匹配组件', { count: visible.length })}</p>
           {visible.length ? <div className="license-list">{visible.map(component => <LicenseEntry key={component.id} component={component} />)}</div>

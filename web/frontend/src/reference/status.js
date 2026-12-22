@@ -7,7 +7,7 @@ import { icon, h, fmtRelative, fill, fmtThousands, copyText, statusBadge, Api, e
 
 export const RUNTIME_TABS = [
   { key: 'prompt', label: '系统提示词上下文', icon: 'fileCode' },
-  { key: 'tokens', label: '今日 Token', icon: 'activity' },
+  { key: 'tokens', label: 'Token 消耗', icon: 'activity' },
   { key: 'api', label: '用户 API 配置', icon: 'cpu' },
   { key: 'external', label: '外部组件与路由', icon: 'route' },
   { key: 'maintenance', label: '调度与维护', icon: 'workflow' },
@@ -210,7 +210,7 @@ export function renderStatusPanel(ctx, view) {
     const data = R.storage;
     if (!data) return h('div.runtime-muted', tr('服务端未返回此分区'));
     const labels = { history: tr('对话历史'), memory: tr('记忆'), agents: tr('子智能体'),
-      plans: tr('任务计划'), logs: tr('全局运行日志') };
+      plans: tr('任务计划'), usage: tr('独立任务 Token 日志'), logs: tr('全局运行日志') };
     const at = Date.parse(R.generated_at);
     const prev = ctx.viewState.storage;
     if (prev?.at !== at) {

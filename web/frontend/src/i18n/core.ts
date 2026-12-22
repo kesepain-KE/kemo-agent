@@ -56,6 +56,8 @@ export const coreMessages = `
 状态|Status|Estado|État|Status|Status|Статус|状態|상태
 操作|Actions|Acciones|Actions|Aktionen|Ações|Действия|操作|작업
 搜索|Search|Buscar|Rechercher|Suchen|Pesquisar|Поиск|検索|검색
+搜索选项|Search options|Buscar opciones|Rechercher des options|Optionen durchsuchen|Pesquisar opções|Поиск вариантов|選択肢を検索|옵션 검색
+没有匹配的选项|No matching options|Sin opciones coincidentes|Aucune option correspondante|Keine passenden Optionen|Nenhuma opção correspondente|Нет подходящих вариантов|一致する選択肢がありません|일치하는 옵션이 없습니다
 保存|Save|Guardar|Enregistrer|Speichern|Salvar|Сохранить|保存|저장
 保存编辑|Save changes|Guardar cambios|Enregistrer les modifications|Änderungen speichern|Salvar alterações|Сохранить изменения|変更を保存|변경 사항 저장
 取消|Cancel|Cancelar|Annuler|Abbrechen|Cancelar|Отмена|キャンセル|취소

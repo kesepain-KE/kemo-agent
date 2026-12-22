@@ -2,15 +2,16 @@ import { manualRefresh } from './shared.js'
 import { useVisibleSelection } from '../hooks/useVisibleSelection'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { t as tr, useLanguage } from '../i18n'
 import * as api from '../api/client'
 import type { RuntimeStatusResponse } from '../types/api'
 import { RuntimeCongestion } from '../components/RuntimeCongestion'
+import { RuntimePending } from './RuntimePending'
 import { RuntimePrompt } from './RuntimePrompt'
 import { UsageArc } from '../components/UsageArc'
 import { SelectionPill } from '../components/SelectionPill'
-import { RuntimeTokens } from './RuntimeTokens'
+import { UsageExplorer } from './UsageExplorer'
 import { fmtNum } from './shared.js'
 import { ReferenceIcon } from '../components/KemoIcon'
 import { RUNTIME_TABS, renderStatusPanel } from './status.js'
@@ -33,7 +34,6 @@ function useRuntimeView(user: string, sessionId: string, tab: string) {
   const apiRead = useRuntimeSection(user, sessionId, ['api'])
   const maintenance = useRuntimeSection(user, sessionId, ['maintenance'])
   const prompt = useRuntimeSection(user, sessionId, ['summary', 'prompt'], tab === 'prompt')
-  const tokens = useRuntimeSection(user, sessionId, ['tokens'], tab === 'tokens')
   const external = useRuntimeSection(user, sessionId, ['external'], tab === 'external')
   const storage = useRuntimeSection(user, sessionId, ['storage'], tab === 'storage')
   const provider = included(apiRead.data, 'api')?.api
@@ -46,7 +46,7 @@ function useRuntimeView(user: string, sessionId: string, tab: string) {
     refetchOnWindowFocus: false,
   })
   const reads = new Map([['api', apiRead], ['maintenance', maintenance], ['prompt', prompt],
-    ['tokens', tokens], ['external', external], ['storage', storage]])
+    ['external', external], ['storage', storage]])
   const detail = reads.get(tab)
   return {
     tab, provider, apiError: apiRead.error?.message, apiPending: apiRead.isPending,
@@ -67,6 +67,7 @@ function useRuntimeView(user: string, sessionId: string, tab: string) {
 
 export function StatusView({ user, sessionId, initialTab }: { user: string; sessionId: string; initialTab?: string }) {
   const language = useLanguage()
+  const [params] = useSearchParams()
   const [tab, select] = useState(RUNTIME_TABS.find(item => item.key === initialTab)?.key ?? 'maintenance')
   const view = useRuntimeView(user, sessionId, tab)
   const { context, provider, routes, runtime, maintenanceError, detailError } = view
@@ -127,15 +128,17 @@ export function StatusView({ user, sessionId, initialTab }: { user: string; sess
     !!failedMaintenance && { key: 'maintenance', text: tr('调度与维护') + ' · ' + tr('失败') + ' ' + failedMaintenance },
     !!count && { key: 'maintenance', text: tr('系统维护任务待确认') + ' ' + count },
   ].filter((item): item is { key: string; text: string } => !!item)
-  const incomplete = !provider || count == null || (tab !== 'logs' && !runtime)
+  // 分区尚未返回不是诊断异常，不能在导航上方临时插入一行。
+  const incomplete = (!view.apiPending && !provider) || (!view.maintenancePending && count == null)
+    || (!view.detailPending && tab !== 'logs' && tab !== 'tokens' && !runtime)
   const checking = view.apiPending || view.maintenancePending || view.detailPending || view.capabilityPending
-  const showProblems = issues.length > 0 || incomplete || Boolean(checking)
+  const showProblems = issues.length > 0 || incomplete
   useEffect(() => {
     if (!refreshed) return
-    if (showProblems) { setRefreshed(0); return }
+    if (showProblems || checking) { setRefreshed(0); return }
     const timer = window.setTimeout(() => setRefreshed(0), 3500)
     return () => window.clearTimeout(timer)
-  }, [refreshed, showProblems])
+  }, [refreshed, showProblems, checking])
   const cards = [
     { key: 'api', label: 'API 配置', icon: 'cpu', value: provider?.model,
       foot: view.apiError ? tr('读取失败') : provider && provider.type + ' · ' + tr(provider.configured ? '已配置' : '待配置') },
@@ -146,12 +149,12 @@ export function StatusView({ user, sessionId, initialTab }: { user: string; sess
     { key: 'external', label: '消息路由', icon: 'route', value: routes && routes.connected_transports + ' / ' + routes.total_transports,
       foot: routes && tr(routes.error_transports ? '部分异常' : '无错误通道') },
   ]
-  return <div className="reference-page-host"><div className="page"><div className="page-inner wide">
+  return <div className="reference-page-host"><div className="page diagnostics"><div className="page-inner wide">
     <div className="page-head"><div className="page-head-copy"><h1 className="page-title">{tr('运行诊断')}</h1></div>
       <button className="btn btn-outline" onClick={() => void manualRefresh(refresh)}><ReferenceIcon name="refresh" small />{tr('刷新')}</button></div>
-    {(showProblems || refreshed > 0) && <div className="diagnosis-summary" key={showProblems ? 'issues' : refreshed}
+    {(showProblems || (!checking && refreshed > 0)) && <div className="diagnosis-summary" key={showProblems ? 'issues' : refreshed}
       data-tone={issues.length ? 'warning' : showProblems ? 'neutral' : 'success'}>
-      <strong role="status">{tr(issues.length ? '部分异常' : checking ? '正在读取真实数据…' : incomplete ? '检查未完成' : '已检查的项目未见异常')}</strong>
+      <strong role="status">{tr(issues.length ? '部分异常' : incomplete ? '检查未完成' : '已检查的项目未见异常')}</strong>
       {issues.map(item => <button className="btn btn-outline btn-sm" key={item.key + item.text}
         onClick={() => select(item.key)}>{item.text}</button>)}
       {!!view.updatedAt && <time dateTime={new Date(view.updatedAt).toISOString()}>{new Date(view.updatedAt).toLocaleTimeString(language)}</time>}
@@ -159,8 +162,9 @@ export function StatusView({ user, sessionId, initialTab }: { user: string; sess
     {count != null && count > 0 && <div role="status" className="banner banner-warning" aria-label={tr('系统维护任务待确认')}>
       {tr('有 {count} 个系统维护任务因中断暂停，等待确认后恢复。', { count })} {tr('请先核对已执行操作，再显式恢复任务。')}</div>}
     {maintenanceError ? <div role="alert" className="banner banner-warning">{tr('系统维护任务状态读取失败')}: {maintenanceError}</div>
-      : count == null && <div className="runtime-muted" role="status">{tr(view.maintenancePending ? '正在读取系统维护任务状态…' : '系统维护任务状态未提供')}</div>}
-    <div className="stat-row">{cards.map(item => <button key={item.key} className="stat ki-trigger" title={item.value || tr(item.label)}
+      : view.maintenancePending ? <span className="sr-only" role="status">{tr('正在读取系统维护任务状态…')}</span>
+      : count == null && <div className="runtime-muted" role="status">{tr('系统维护任务状态未提供')}</div>}
+    <div className="stat-row" aria-busy={view.apiPending || view.maintenancePending}>{cards.map(item => <button key={item.key} className="stat ki-trigger" title={item.value || tr(item.label)}
       aria-pressed={tab === item.key} onClick={() => select(item.key)}>
       <div className="stat-label"><ReferenceIcon name={item.icon} small />{tr(item.label)}</div>
       <div className="stat-value" style={item.key === 'api' ? { fontSize: 'var(--t-md)', marginTop: 8 } : undefined}>
@@ -171,15 +175,17 @@ export function StatusView({ user, sessionId, initialTab }: { user: string; sess
         {item.value || '—'}
       </div>
       <div className="stat-foot">{item.foot || tr('未读取')}</div></button>)}</div>
-    <div ref={tabs} className="tabs pill-host"><SelectionPill value={tab} />{RUNTIME_TABS.map(item => <button key={item.key} aria-pressed={tab === item.key}
+    <div ref={tabs} className="tabs pill-host"><SelectionPill value={tab} elastic />{RUNTIME_TABS.map(item => <button key={item.key} aria-pressed={tab === item.key}
       className={'tab ki-trigger' + (tab === item.key ? ' is-active' : '')} onClick={() => select(item.key)}>
       <ReferenceIcon name={item.icon} small />{tr(item.label)}</button>)}</div>
     {tab === 'maintenance' && <RuntimeCongestion user={user} sessionId={sessionId} />}
     {detailError
       ? <div role="alert" className="banner banner-warning">{runtime ? tr('刷新失败，当前显示上次成功读取的数据。') : detailError}</div>
-      : !runtime && tab !== 'logs' && <div className="runtime-muted" role="status">{tr(view.detailPending ? '正在读取真实数据…' : '服务端未返回此分区')}</div>}
+      : view.detailPending ? <RuntimePending key={tab} />
+      : !runtime && tab !== 'logs' && tab !== 'tokens' && <div className="runtime-muted" role="status">{tr('服务端未返回此分区')}</div>}
     {tab === 'prompt' ? runtime && <RuntimePrompt key={user + ':' + sessionId} prompt={runtime.prompt} />
-      : tab === 'tokens' ? runtime && <RuntimeTokens tokens={runtime.tokens} />
+      : tab === 'tokens' ? <UsageExplorer key={JSON.stringify([user, sessionId, params.get('usage')])}
+        user={user} sessionId={sessionId} current={params.get('usage') === 'session'} />
       : <div ref={panel} />}
   </div></div></div>
 }

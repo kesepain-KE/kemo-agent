@@ -90,20 +90,6 @@
   flex-direction: column;
   gap: var(--sidebar-gap, var(--s-3));
 }
-.nav-heading {
-  display: flex;
-  align-items: center;
-  gap: var(--s-2);
-  min-height: 26px;
-  padding-inline: var(--s-2);
-  font-weight: var(--wght-label);
-  font-size: var(--t-xs);
-  color: var(--text-faint);
-  border-radius: var(--r-sm);
-}
-.nav-heading span { margin-inline-start: auto; transform: translateY(-2px); }
-.nav-heading[aria-expanded="false"] span { transform: rotate(-90deg); }
-button.nav-heading:hover { background: var(--bg-hover); color: var(--text-primary); }
 .sidebar-rail { grid-template-columns: var(--rail-w) minmax(0, 1fr); }
 .sidebar-rail .sidebar-brand { justify-content: center; padding: 0; }
 .sidebar-rail .sidebar-brand .icon-btn { width: 36px; height: 36px; }
@@ -228,7 +214,7 @@ button.nav-heading:hover { background: var(--bg-hover); color: var(--text-primar
   display: flex; align-items: center; gap: 4px;
 }
 
-/* 标题和导航固定，只有下方的置顶与最近对话共享滚动区。 */
+/* 标题和导航固定，仅对话列表滚动。 */
 .sidebar-recent-group {
   flex: 1;
   min-height: 0;
@@ -392,7 +378,14 @@ button.nav-heading:hover { background: var(--bg-hover); color: var(--text-primar
   padding: var(--list-pad); border-radius: var(--r-md); font-size: var(--t-sm);
   background: var(--bg-inset); color: var(--text-secondary);
 }
-.diagnosis-summary[data-tone="success"] { color: var(--success); background: var(--success-soft); }
+.diagnostics { scrollbar-gutter: stable; }
+.diagnostics .page-inner { position: relative; }
+.diagnosis-summary[data-tone="success"] {
+  position: absolute; z-index: 2; inset: calc(var(--s-6) + 42px) var(--s-6) auto auto;
+  max-width: calc(100% - 2 * var(--s-6)); pointer-events: none;
+  color: var(--success); background: var(--bg-raised);
+  box-shadow: var(--shadow-md); border: 1px solid var(--border-subtle);
+}
 @media (prefers-reduced-motion: no-preference) {
   .diagnosis-summary[data-tone="success"] { animation: diagnosis-fade .5s ease 3s forwards; }
 }

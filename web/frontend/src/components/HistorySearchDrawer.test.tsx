@@ -177,15 +177,61 @@ describe('HistorySearchDrawer', () => {
 
     fireEvent.click(within(calendar).getByRole('button', { name: '2026年9月24日' }))
     expect(onDateChange).toHaveBeenLastCalledWith('2026-09-24')
-    expect(screen.queryByRole('dialog', { name: '选择历史归档日期' })).not.toBeInTheDocument()
+    rerender(<HistorySearchDrawer {...props} selectedDate="2026-09-24" loading />)
+    expect(dateToggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('dialog', { name: '选择历史归档日期' })).toBe(calendar)
+    expect(within(calendar).getByRole('button', { name: '2026年9月24日' })).toHaveAttribute('aria-pressed', 'true')
 
     rerender(<HistorySearchDrawer {...props} selectedDate="2026-09-24" />)
     expect(screen.getByText('2026年9月24日')).toBeInTheDocument()
     expect(screen.getByText('该日期没有历史对话')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '按日期筛选历史归档' }))
-    fireEvent.click(within(screen.getByRole('dialog', { name: '选择历史归档日期' })).getByRole('button', { name: '清除' }))
+    fireEvent.click(within(calendar).getByRole('button', { name: '2026年9月23日' }))
+    expect(onDateChange).toHaveBeenLastCalledWith('2026-09-23')
+    rerender(<HistorySearchDrawer {...props} selectedDate="2026-09-23" error />)
+    fireEvent.click(within(calendar).getByRole('button', { name: '清除' }))
     expect(onDateChange).toHaveBeenLastCalledWith('')
+    rerender(<HistorySearchDrawer {...props} />)
+    expect(screen.getByRole('dialog', { name: '选择历史归档日期' })).toBe(calendar)
+    fireEvent.click(dateToggle)
+    expect(dateToggle).toHaveAttribute('aria-expanded', 'false')
     vi.useRealTimers()
+  })
+
+  it('周月切换保留选中周，跨年翻周只导航，点击日期才筛选', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T16:15:00Z'))
+    try {
+      const props = {
+        open: true, sessions: [], activeSessionId: '', onClose: vi.fn(), onDateChange: vi.fn(),
+        onSelectSession: vi.fn(), onDeleteSession: vi.fn(), onDeleteAllSessions: vi.fn(), onRetrySummary: vi.fn(),
+      }
+      const { rerender } = render(<HistorySearchDrawer {...props} selectedDate="2025-12-31" />)
+      fireEvent.click(screen.getByRole('button', { name: '按日期筛选历史归档' }))
+      const calendar = within(screen.getByRole('dialog', { name: '选择历史归档日期' }))
+      const button = (name: string) => calendar.getByRole('button', { name })
+      const anchor = button('2025年12月31日')
+      expect(anchor).toHaveFocus()
+      fireEvent.click(button('周'))
+      expect(button('2025年12月31日')).toBe(anchor)
+      expect(calendar.getAllByRole('button', { name: /日$/ })).toHaveLength(7)
+      expect(button('2026年1月2日')).toBeEnabled()
+      expect(button('2026年1月3日')).toBeDisabled()
+      fireEvent.click(button('上一周'))
+      expect(button('2025年12月24日')).toBeEnabled()
+      fireEvent.click(button('下一周'))
+      expect(props.onDateChange).not.toHaveBeenCalled()
+      fireEvent.click(button('2026年1月1日'))
+      expect(props.onDateChange).toHaveBeenCalledWith('2026-01-01')
+      rerender(<HistorySearchDrawer {...props} selectedDate="2026-01-01" loading />)
+      expect(button('周')).toHaveAttribute('aria-pressed', 'true')
+      fireEvent.click(button('月'))
+      expect(calendar.getAllByRole('button', { name: /日$/ })).toHaveLength(42)
+      expect(button('2026年1月1日')).toHaveAttribute('aria-pressed', 'true')
+      expect(calendar.getByText('2026年1月')).toBeInTheDocument()
+      expect(props.onDateChange).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('日期气泡放大50%仍在历史侧栏左侧顶部对齐，窄屏及短屏保持在视口内', () => {
@@ -275,7 +321,10 @@ describe('HistorySearchDrawer', () => {
       calendar = screen.getByRole('dialog', { name: '选择历史归档日期' })
       fireEvent.click(within(calendar).getByRole('button', { name: '今天' }))
       expect(onDateChange).toHaveBeenLastCalledWith('2026-09-25')
-      expect(toggle).toHaveFocus()
+      expect(toggle).toHaveAttribute('aria-expanded', 'true')
+      fireEvent.click(backdrop)
+      expect(onClose).not.toHaveBeenCalled()
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
       fireEvent.click(backdrop)
       expect(onClose).toHaveBeenCalledTimes(1)
     } finally {

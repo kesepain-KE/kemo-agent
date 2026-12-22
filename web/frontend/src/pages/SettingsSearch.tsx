@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react'
 import { KemoIcon } from '../components/KemoIcon'
 import { ExitFrame } from '../components/ExitFrame'
-import { usePopoverMotion } from '../hooks/useTransitionPresence'
+import { spring, useSpringMenu } from '../components/SpringMenu'
 import { t, useLanguage } from '../i18n'
 import { searchSettings, type SearchScope, type SettingHit } from './settingsSearchIndex'
 import type { SettingsTab } from './settingsSupport'
@@ -38,7 +38,7 @@ export function SettingsSearch({ tab, onNavigate, contentRef, windows, provider,
   const results = useMemo(() => searchSettings(query, { windows, provider, compression }),
     [query, windows, provider, compression, language])
   const visible = open && Boolean(query.trim())
-  const popup = usePopoverMotion(visible, 'top-center')
+  const popup = useSpringMenu(visible, 'top')
   const active = index < results.length ? index : 0
 
   useEffect(() => {
@@ -115,7 +115,7 @@ export function SettingsSearch({ tab, onNavigate, contentRef, windows, provider,
     {query && <button type="button" className={styles.clear} aria-label={t('清除搜索')}
       onMouseDown={event => event.preventDefault()}
       onClick={() => { setQuery(''); setIndex(0); input.current?.focus() }}><KemoIcon name="close" size={14} /></button>}
-    {popup && <div {...popup} className={styles.popup}>
+    {popup && <div {...popup} className={styles.popup + ' ' + spring.pop}>
       <ExitFrame exiting={!visible}>
         <div id={id} ref={list} role="listbox" aria-label={t('搜索全部配置')}>
           {results.map((hit, i) => <div key={hit.tab + ':' + hit.section + ':' + hit.title}

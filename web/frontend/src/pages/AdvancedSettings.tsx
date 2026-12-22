@@ -1,3 +1,4 @@
+import { SpringSelect } from '../components/SpringSelect'
 import { useEffect, useState } from 'react'
 import { t as tr, useLanguage } from '../i18n'
 import { ConfigSaveBar, record, SettingRow, Toggle, type SaveRequest } from './settingsSupport'
@@ -53,6 +54,7 @@ export const advancedGroups: Array<{ title: string; description: string; fields:
     { path: 'web.sensitive_input_check', title: '敏感信息检查', description: '仅拦截网页消息、引导和自定义决策中的疑似凭据，不检查智能体执行内容。保存后立即生效。', kind: 'boolean', fallback: false },
     { path: 'runtime_host.enable_background_scheduler', title: '启用后台调度', description: '控制 RuntimeHost 的后台调度。', kind: 'boolean', fallback: true },
     { path: 'cron.enabled', title: '启用 Cron 调度', description: '控制定时任务调度；还需开启后台调度总开关。', kind: 'boolean', fallback: true },
+    { path: 'cron.token_retention_days', title: 'Token 日志保留天数', description: '按北京时间保留，含今天。0 表示永久保留。缩短期限后将清理过期计量，不删除对话。', kind: 'number', fallback: 0, min: 0, max: 3650 },
     { path: 'cron.log_retention_days', title: 'Cron 日志保留天数', description: '定时任务日志保留的天数。', kind: 'number', fallback: 30, min: 0 },
     { path: 'cron.task_cron_system.expand_update.interval_seconds', title: '拓展更新间隔（秒）', description: '后台采集拓展数据的间隔。', kind: 'number', fallback: 30, min: 1 },
     { path: 'task_cron_system.sense_update_rate', title: '感知更新间隔（秒）', description: '后台采集感知数据的间隔。', kind: 'number', fallback: 5, min: 1 },
@@ -129,7 +131,7 @@ export function AdvancedSettings({ config, pending, saved, onSave, active = true
         return <SettingRow key={field.path} title={field.title} description={field.description} source="global" control={
           field.kind === 'readonly' ? <span className="settings-version-value">{tr(String(value))}</span>
             : field.kind === 'boolean' ? <Toggle label={field.title} checked={Boolean(value)} onChange={(next) => update(field.path, next)} />
-              : field.kind === 'select' ? <select className="config-field settings-choice" aria-label={tr(field.title)} value={String(value)} onChange={(event) => update(field.path, event.target.value)}>{field.options!.map(([key, label]) => <option key={key} value={key}>{tr(label)}</option>)}</select>
+              : field.kind === 'select' ? <SpringSelect className="config-field settings-choice" aria-label={tr(field.title)} value={String(value)} onChange={(event) => update(field.path, event.target.value)}>{field.options!.map(([key, label]) => <option key={key} value={key}>{tr(label)}</option>)}</SpringSelect>
                 : <input className={`config-field ${field.kind === 'number' ? 'config-number' : 'settings-choice'}`} aria-label={tr(field.title)} type={field.kind === 'number' ? 'number' : 'text'} value={String(value)} min={field.min} max={field.max} step={field.step ?? 1} placeholder={field.nullable ? tr('留空') : undefined} onChange={(event) => update(field.path, event.target.value)} />
         } />
       })}

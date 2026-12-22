@@ -327,6 +327,7 @@ export interface SessionDeleteAllResponse {
 }
 
 export interface HistoryTool {
+  detail_seq?: number
   call_id: string
   execution_id: string
   seq: number
@@ -343,6 +344,8 @@ export interface HistoryTool {
 }
 
 export interface HistoryIntegration {
+  final_seq?: number
+  has_process?: boolean
   integration_number: number
   integration_id: string
   response_closed: boolean
@@ -412,7 +415,8 @@ export interface HistoryResponse {
     last_integration_number: number
     has_more_before: boolean
     next_before: number | null
-    cursor_unit: 'raw_seq'
+    cursor_unit: 'raw_seq' | 'integration'
+    has_more_after?: boolean
   }
 }
 
@@ -857,6 +861,7 @@ export interface MemorySummaryResponse {
     paused?: boolean
     tags?: string[]
     importance?: string
+    classification_state?: 'classified' | 'missing' | 'stale' | 'protected' | 'paused'
     memory_ref: string
     filename: string
     tier: string
@@ -894,7 +899,12 @@ export interface MemoryItemResponse {
 }
 
 export interface ImportantMemoryLifecycle {
-  refresh_status?: 'idle' | 'running' | 'failed' | 'interrupted' | 'completed'
+  refresh_status?: 'idle' | 'running' | 'failed' | 'interrupted' | 'completed' | 'partial'
+  classification_pending?: number
+  classification_required?: number
+  classification_applied?: number
+  classification_deferred?: number
+  classification_failed?: number
   injection_mode?: 'normal' | 'warning' | 'blocked' | 'disabled' | 'budget'
   warning_only?: boolean
   status: 'valid' | 'invalid' | 'untracked' | 'empty'
@@ -1073,6 +1083,7 @@ export type GuidanceHandoffAction = 'background' | 'stop' | 'wait'
 export type ChatItem =
   | { id: string; kind: 'subagent_progress'; callId: string; agent: string; status: string; iteration: number; toolName: string; toolCount: number; nextAttempt: number; heartbeatSeconds?: number }
   | { id: string; kind: 'message'; role: 'user' | 'assistant'; content: string; level?: 'initial' | 'guidance' | 'interim' | 'final'; providerItemId?: string; providerResponseId?: string; integrationNumber?: number; integrationId?: string; attachments?: InputAttachment[]; packageReferences?: import('../store/chatDrafts').DraftPackageReference[]; streaming?: boolean; edited?: boolean; originalContent?: string }
+  | { id: string; kind: 'history_process'; integrationId: string; lastSeq: number }
   | { id: string; kind: 'execution_marker'; planId: string; integrationNumber?: number }
   | { id: string; kind: 'plan_creation'; planId: string }
   | { id: string; kind: 'context_compression'; runId: string; status: 'started' | 'ready' | 'failed'; trigger: string; historyTokensBefore: number; historyTokensAfter: number; absorbedCards: number; content: string }
@@ -1082,6 +1093,7 @@ export type ChatItem =
   | {
       id: string
       kind: 'tool'
+      historyDetail?: { integrationId: string; seq: number }
       callId: string
       executionId?: string
       name: string

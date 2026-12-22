@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "project": "kemo-agent",
-  "project_version": "3.0.0",
+  "project_version": "3.1.0",
   "project_license": "Apache-2.0",
   "generated_at": "2026-12-20T12:26:07+08:00",
   "source_head": "8ad6d81f190cdedd6aace4dda7df387b7f3ba6af",
   "generator": "deploy/generate_license_assets.py",
   "inputs": {
-    "web/frontend/package.json": "sha256:11bfd715e37b90253562bf402180343d73d1f91735de9ed695a9010eba40795e",
-    "web/frontend/package-lock.json": "sha256:6035b400e2211c8a097fe0c89ee4d9c157a7e052b9852ed6dcbd76da54f7c051",
+    "web/frontend/package.json": "sha256:1002b4db9783e2da8cc8c43b1f3aaed2a393a362be5d93215b1809a012de1dcc",
+    "web/frontend/package-lock.json": "sha256:4660202184ead8208a417d892439e9aba7f79ae100b9844d6a374800b89668a4",
     "requirements.txt": "sha256:d67fc8c37cc36a9f336bbef80b2156b08164225cc17b709e586f39741306d492"
   },
   "npm_inventory": {

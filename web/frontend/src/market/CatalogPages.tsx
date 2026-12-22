@@ -1,3 +1,4 @@
+import { SpringSelect } from '../components/SpringSelect'
 import { countRefresh } from '../reference/shared.js'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -167,10 +168,10 @@ function PackageDialog({ user, item, configure, card, onClose, onMissing, onPrev
     queryFn: ({ signal }) => api.getMethod(user, current, signal),
     enabled: detail.isSuccess && packageAction(current) === '查看方法', retry: false,
   })
-  const versionPicker = <label className={styles.field}>{t('版本')}<select value={current.version} disabled={busy}
+  const versionPicker = <label className={styles.field}>{t('版本')}<SpringSelect value={current.version} disabled={busy}
     onChange={event => { setVersion(event.target.value); setScope(''); setError(null) }}>
     {versions.map(value => <option key={value} value={value}>v{value}</option>)}
-  </select></label>
+  </SpringSelect></label>
   const preview = async () => {
     if (!scope || !bindingScope || busy || !canPreview) return
     setBusy(true); setError(null)
@@ -214,16 +215,16 @@ function PackageDialog({ user, item, configure, card, onClose, onMissing, onPrev
       <PackageLinks item={current} />
       <div className={styles.settingsGrid}>
         {versionPicker}
-        <label className={styles.field}>{t('安装作用域')}<select value={scope || ''} disabled={!scopes.length || busy}
+        <label className={styles.field}>{t('安装作用域')}<SpringSelect value={scope || ''} disabled={!scopes.length || busy}
           onChange={event => setScope(event.target.value as Scope)}>
           {!scopes.length && <option value="">{t('不支持的作用域')}</option>}
           {scopes.map(value => <option key={value} value={value}>{t(scopeLabels[value])}</option>)}
-        </select></label>
-        <label className={styles.field}>{t('绑定作用域')}<select value={bindingScope || ''} disabled={!bindingScopes.length || busy}
+        </SpringSelect></label>
+        <label className={styles.field}>{t('绑定作用域')}<SpringSelect value={bindingScope || ''} disabled={!bindingScopes.length || busy}
           onChange={event => setBinding(event.target.value as Scope)}>
           {!bindingScopes.length && <option value="">{t('所有可用作用域已有绑定')}</option>}
           {bindingScopes.map(value => <option key={value} value={value}>{t(scopeLabels[value])}</option>)}
-        </select></label>
+        </SpringSelect></label>
       </div>
       {error != null && <MarketProblem error={error} />}
       <div className={styles.dialogActions}>
@@ -253,10 +254,10 @@ function LocalImportDialog({ user, file, onClose, onPreview }: {
   return <MarketDialog title={t('导入本地能力包')} onClose={onClose} busy={busy}>
     <form className={styles.dialogBody} onSubmit={event => { event.preventDefault(); void preview() }}>
       <p><code>{file.name}</code></p>
-      <label className={styles.field}>{t('绑定作用域')}<select value={bindingScope} disabled={busy}
+      <label className={styles.field}>{t('绑定作用域')}<SpringSelect value={bindingScope} disabled={busy}
         onChange={event => setBindingScope(event.target.value as Scope)}>
         {(Object.keys(scopeLabels) as Scope[]).map(value => <option key={value} value={value}>{t(scopeLabels[value])}</option>)}
-      </select></label>
+      </SpringSelect></label>
       {error != null && <MarketProblem error={error} />}
       <div className={styles.dialogActions}>
         <MarketDismiss disabled={busy}>{t('取消')}</MarketDismiss>
@@ -344,15 +345,15 @@ export function CatalogPages({ user, section, search, onPreview }: {
           }}><KemoIcon name="close" size={15} /></button>}
           <button type="submit">{t('搜索')}</button>
         </form>
-        <select className={styles.filterSelect} aria-label={t('来源')} value={filter.source}
+        <SpringSelect className={styles.filterSelect} aria-label={t('来源')} value={filter.source}
           onChange={event => setFilters({ source: event.target.value as CatalogFilters['source'] })}>
           <option value="">{t('全部来源')}</option>
           {Object.entries(sourceLabels).map(([key, label]) => <option key={key} value={key}>{t(label)}</option>)}
-        </select>
-        <select className={styles.filterSelect} aria-label={t('排序')} value={filter.sort}
+        </SpringSelect>
+        <SpringSelect className={styles.filterSelect} aria-label={t('排序')} value={filter.sort}
           onChange={event => setFilters({ sort: event.target.value as CatalogFilters['sort'] })}>
           {Object.entries(sortOptions).map(([key, label]) => <option key={key} value={key}>{t(label)}</option>)}
-        </select>
+        </SpringSelect>
       </div>}
       <div className={styles.filterKinds} role="group" aria-label={t('能力类型')}>
         {api.kinds.map(kind => {

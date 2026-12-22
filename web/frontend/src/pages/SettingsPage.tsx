@@ -1,3 +1,4 @@
+import { SpringSelect } from '../components/SpringSelect'
 import { manualRefresh } from '../reference/shared.js'
 import { revealTheme } from '../utils/revealTheme'
 import { useVisibleSelection } from '../hooks/useVisibleSelection'
@@ -748,10 +749,10 @@ function SettingsForm() {
               control={providerModelsQuery.isFetching ? null : <StatusChip status={providerModelsQuery.isError ? 'error' : 'configured'}>{providerModelsQuery.isError ? tr('未拉取') : tr('API 有效')}</StatusChip>} /> : null}
             <SettingRow title="Base URL" description="chat 模式自动补全 /v1；kemo 模式使用协议根地址" source="user" control={<input className="config-field" aria-label="Base URL" value={userDraft.provider.base_url} onChange={(event) => setUserDraft({ ...userDraft, provider: { ...userDraft.provider, base_url: event.target.value } })} />} />
             <SettingRow title="API Key" description="已保存的密钥只显示脱敏占位；不修改就不会覆盖" source="user" control={<input className="config-field" type="password" autoComplete="new-password" aria-label="API Key" placeholder={tr("未配置")} value={userDraft.provider.api_key} onChange={(event) => setUserDraft({ ...userDraft, provider: { ...userDraft.provider, api_key: event.target.value } })} />} />
-            <SettingRow title="密钥环境变量" description="指定密钥读取来源；已填写的 API Key 优先。留空使用协议默认环境变量。" source="user" control={<select className="config-field settings-choice" aria-label={tr('密钥环境变量')} value={userDraft.provider.api_key_env} onChange={(event) => setUserDraft({ ...userDraft, provider: { ...userDraft.provider, api_key_env: event.target.value } })}>
+            <SettingRow title="密钥环境变量" description="指定密钥读取来源；已填写的 API Key 优先。留空使用协议默认环境变量。" source="user" control={<SpringSelect className="config-field settings-choice" aria-label={tr('密钥环境变量')} value={userDraft.provider.api_key_env} onChange={(event) => setUserDraft({ ...userDraft, provider: { ...userDraft.provider, api_key_env: event.target.value } })}>
               <option value="">{tr('使用默认环境变量')}</option>
               {['KEMO_API_KEY', 'OPENAI_API_KEY', 'DEEPSEEK_API_KEY', 'ANTHROPIC_API_KEY'].map((name) => <option key={name} value={name}>{name}</option>)}
-            </select>} />
+            </SpringSelect>} />
             <SettingRow title="流式输出" description="控制 Provider 原生流式；Web 消息通道仍使用 SSE" source="user" control={<Toggle checked={userDraft.provider.stream} label="流式输出" onChange={(value) => setUserDraft({ ...userDraft, provider: { ...userDraft.provider, stream: value } })} />} />
             <SettingRow
               title="思考强度"

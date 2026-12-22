@@ -743,3 +743,10 @@ button.model-pill:hover { background: var(--bg-hover); color: var(--text-seconda
 .aside-action.is-danger:hover { background: var(--danger-soft); }
 .aside-action .icon { color: var(--text-faint); flex: none; }
 .aside-action.is-danger .icon { color: var(--danger); }
+
+.history-process { overflow-anchor: none; margin-block-end: 12px; }
+.process-page {
+  display: block; margin: 10px auto; padding: 6px 16px; border: 1px solid var(--border);
+  border-radius: 999px; background: var(--bg-surface); color: var(--text-secondary); font: inherit;
+}
+.process-page:hover { background: var(--bg-hover); color: var(--text-primary); }

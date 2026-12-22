@@ -1000,24 +1000,85 @@ describe('新建对话关键路径', () => {
 })
 
 describe('AppShell navigation', () => {
-  it('旧导航折叠偏好不再隐藏入口，置顶对话仍能单独收起和展开', async () => {
+  it('最近对话忽略旧折叠偏好，保留置顶入口但不再显示分组标题', async () => {
     vi.stubGlobal('innerWidth', 1366)
-    localStorage.setItem('kemo-layout:kesepain', JSON.stringify({ folded: ['core', 'tools', 'system', 'pinned'] }))
+    localStorage.setItem('kemo-layout:kesepain', JSON.stringify({ folded: ['core', 'tools', 'system', 'pinned'], pinnedCollapsed: true }))
     server.use(http.get('/api/users/kesepain/sessions', () => HttpResponse.json({
       user: 'kesepain', source: 'web', sessions: [{ ...session('s1', '置顶样例', 1), title_source: 'manual', pinned: true }],
     })))
     renderApp('/chat?user=kesepain')
     const nav = within(screen.getByLabelText('主导航'))
     const recent = within(await nav.findByRole('region', { name: '最近对话' }))
-    const pinned = await recent.findByRole('button', { name: /已置顶/ })
+    expect(await recent.findByText('置顶样例')).toBeVisible()
+    expect(recent.getByLabelText('已置顶')).toBeVisible()
+    expect(recent.queryByText(/已置顶\s*·/)).not.toBeInTheDocument()
+    expect(recent.getByRole('button', { name: '筛选' })).toHaveAttribute('aria-expanded', 'false')
     expect(recent.getByRole('button', { name: '浏览全部历史' })).toBeVisible()
     expect(recent.queryByRole('link')).not.toBeInTheDocument()
     expect(nav.getAllByRole('link')).toHaveLength(14)
-    expect(pinned).toHaveAttribute('aria-expanded', 'false')
-    fireEvent.click(pinned)
-    expect(recent.getByText('置顶样例')).toBeVisible()
-    fireEvent.click(pinned)
-    expect(nav.queryByText('置顶样例')).not.toBeInTheDocument()
+  })
+
+  it('最近对话按网页来源分页筛选，收藏、置顶与标签可组合并清除', async () => {
+    vi.stubGlobal('innerWidth', 1366)
+    const pinned = { ...session('s2', '置顶会话', 2), pinned: true, favorite: true, title_source: 'manual' }
+    const favorite = { ...session('s3', '早期收藏', 3), favorite: true, title_source: 'manual' }
+    const current = { ...session('s1', '普通会话', 1), title_source: 'manual' }
+    const queries: URLSearchParams[] = []
+    let tagRequests = 0
+    server.use(
+      http.get('/api/users/kesepain/history/tags', ({ request }) => {
+        tagRequests++
+        const next = new URL(request.url).searchParams.get('offset') === '1'
+        return HttpResponse.json({ user: 'kesepain', total: 2, offset: next ? 1 : 0,
+          tags: [{ id: next ? 2 : 1, name: next ? '开发' : '随笔', archive_count: 1 }],
+          has_more: !next, next_offset: next ? null : 1 })
+      }),
+      http.get('/api/users/kesepain/sessions', ({ request }) => {
+        const params = new URL(request.url).searchParams
+        const web = params.get('source') === 'web'
+        if (web) queries.push(params)
+        const tagged = params.get('tag_id') === '2'
+        const more = web && !tagged && !params.has('before')
+        return HttpResponse.json({ user: 'kesepain', source: web ? 'web' : 'all',
+          sessions: !web ? [current, pinned] : tagged ? [favorite] : more ? [pinned] : [pinned, favorite],
+          has_more: more, next_cursor: more ? 'page2' : '' })
+      }),
+    )
+    renderApp('/chat?user=kesepain&session=s1')
+    const recent = within(await screen.findByRole('region', { name: '最近对话' }))
+    expect(await recent.findByText('普通会话')).toBeVisible()
+    expect(recent.getAllByTitle(/会话$/).map(item => item.title)).toEqual(['置顶会话', '普通会话'])
+    expect(tagRequests).toBe(0)
+    const trigger = recent.getByRole('button', { name: '筛选' })
+    fireEvent.click(trigger)
+    const panel = within(screen.getByRole('dialog', { name: '筛选' }))
+    fireEvent.click(await panel.findByText('加载更多'))
+    await panel.findByText('开发')
+    fireEvent.click(panel.getByText('已收藏'))
+    fireEvent.click(await recent.findByText('加载更多'))
+    expect(await recent.findByText('早期收藏')).toBeVisible()
+    expect(queries.at(-1)?.get('before')).toBe('page2')
+    expect(recent.getAllByText('置顶会话')).toHaveLength(1)
+    expect(recent.queryByText('普通会话')).toBeNull()
+    fireEvent.click(panel.getByText('已置顶'))
+    expect(recent.queryByText('早期收藏')).toBeNull()
+    fireEvent.click(panel.getByText('开发'))
+    expect(await recent.findByText('没有匹配的对话')).toBeVisible()
+    expect(queries.at(-1)?.get('favorites_only')).toBe('true')
+    expect(queries.at(-1)?.get('tag_id')).toBe('2')
+    expect(queries.at(-1)?.has('before')).toBe(false)
+    fireEvent.click(panel.getByText('已置顶'))
+    expect(await recent.findByText('早期收藏')).toBeVisible()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(trigger).toHaveFocus()
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(trigger)
+    const reopened = within(screen.getByRole('dialog', { name: '筛选' }))
+    expect(reopened.getByRole('button', { name: '开发' })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(reopened.getByText('全部'))
+    expect(recent.getByText('普通会话')).toBeVisible()
+    fireEvent.pointerDown(document.body)
+    expect(screen.queryByRole('dialog', { name: '筛选' })).toBeNull()
   })
 
   it('平板默认图标轨，图标仍可点击，隐藏后能恢复导航', async () => {
@@ -1155,6 +1216,49 @@ describe('AppShell navigation', () => {
     expect(requestedBefore).toContain('41')
     expect(requestedBefore.filter(Boolean)).toEqual(['41'])
     expect(screen.getByText('已到达对话开头')).toBeInTheDocument()
+  })
+
+  it('长轮次滚动不展开，过程按轮次加载，工具正文按执行记录加载', async () => {
+    const calls: string[] = []
+    const head = cardHistory({
+      user: 'kesepain', session_id: 's1',
+      messages: [{ role: 'user', content: '长任务' }, { role: 'assistant', content: '长任务已完成' }],
+      integrations: [{ integration_number: 1, response_closed: true, status: 'completed', has_process: true,
+        final_seq: 1487, tool_calls: 425 }],
+      pagination: { cursor_unit: 'integration', total_cards: 1487, first_seq: 1, last_seq: 1487,
+        first_integration_number: 1, last_integration_number: 1, integration_count: 1, has_more_before: false },
+    })
+    head.cards[1].seq = head.integrations[0].last_seq = 1487
+    server.use(http.get('/api/users/kesepain/sessions/s1/history', ({ request }) => {
+      const params = new URL(request.url).searchParams
+      const view = params.get('view')!
+      calls.push(view)
+      if (view === 'turns') return HttpResponse.json(head)
+      expect(params.get('integration_id')).toBe('i_1')
+      const detail = view === 'tool'
+      if (detail) expect(params.get('tool_seq')).toBe('8')
+      return HttpResponse.json({ ...head, messages: [], cards: [{
+        raw_kind: 'tool_result', card_id: 'receipt', integration_id: 'i_1', seq: detail ? 8 : 3,
+        tool: { call_id: 'call', execution_id: 'exec', name: 'file', status: 'success',
+          arguments_text: '{}', result_text: detail ? '仅按需返回' : '', detail_seq: detail ? undefined : 8 },
+      }] })
+    }))
+    renderApp('/chat?user=kesepain&session=s1')
+    await screen.findByText('长任务已完成')
+    const scroll = document.querySelector('.chat-scroll')!
+    for (let i = 0; i < 5; i++) fireEvent.wheel(scroll, { deltaY: -240 })
+    expect(calls).toEqual(['turns'])
+    const toggle = screen.getByRole('button', { name: '展开处理过程' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(toggle)
+    const tool = await screen.findByRole('button', { name: /file/ })
+    expect(calls).toEqual(['turns', 'process'])
+    fireEvent.click(tool)
+    expect(await screen.findByText('仅按需返回')).toBeVisible()
+    fireEvent.click(toggle)
+    expect(screen.queryByText('仅按需返回')).toBeNull()
+    expect(screen.getByText('长任务已完成')).toBeVisible()
+    expect(calls).toEqual(['turns', 'process', 'tool'])
   })
 
   it('330 轮历史直接读取目标附近，双向翻页不污染最新页并可恢复跟随', async () => {
@@ -4584,6 +4688,12 @@ describe('AppShell navigation', () => {
     await waitFor(() => expect(requestedDates).toContain('2026-09-24'))
     expect(await within(historyDrawer).findByText('日期归档')).toBeInTheDocument()
     expect(requestedDates).toContain('2026-09-24')
+    expect(screen.getByRole('dialog', { name: '选择历史归档日期' })).toBe(calendar)
+    fireEvent.click(within(calendar).getByRole('button', { name: '2026年9月23日' }))
+    expect(await within(historyDrawer).findByText('当前工作')).toBeInTheDocument()
+    expect(requestedDates).toContain('2026-09-23')
+    fireEvent.click(within(calendar).getByRole('button', { name: '2026年9月24日' }))
+    expect(await within(historyDrawer).findByText('日期归档')).toBeInTheDocument()
     expect(within(historyDrawer).queryByText('当前工作')).not.toBeInTheDocument()
     fireEvent.click(within(historyDrawer).getByRole('button', { name: '打开对话 日期归档' }))
     const switchDialog = screen.getByRole('alertdialog', { name: '确认切换历史对话？' })

@@ -1,9 +1,10 @@
+import { spring } from './SpringMenu'
 import { SideDrawer } from './SideDrawer'
 import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  AlertTriangle, BookOpen, Check, ChevronDown, ChevronRight, ClipboardPaste, Copy, FileText,
+  AlertTriangle, BookOpen, Check, ChevronRight, ClipboardPaste, Copy, FileText,
   Folder, FolderOpen, Layers3, LoaderCircle, Pencil, Quote, Scissors, Search, Share2, Trash2, UserRound, X,
 } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
@@ -379,7 +380,7 @@ export function KnowledgeReferenceDrawer({
   }
 
   function handleTreeKeyDown(event: KeyboardEvent<HTMLElement>, entry: KnowledgeEntry, visibleKeys: string[]) {
-    if (event.target !== event.currentTarget) return
+    if (event.target !== event.currentTarget || event.key === 'Escape') return
     event.stopPropagation()
     const index = visibleKeys.indexOf(entryKey(entry))
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
@@ -455,7 +456,7 @@ export function KnowledgeReferenceDrawer({
     >
       <div className={styles.treeRow}>
         <span className={styles.disclosure} aria-hidden="true">
-          {entry.kind === 'directory' ? isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} /> : null}
+          {entry.kind === 'directory' ? <ChevronRight size={14} /> : null}
         </span>
         <Icon size={16} className={styles.entryIcon} />
         <span className={styles.entryName}>{entry.name}</span>
@@ -468,7 +469,7 @@ export function KnowledgeReferenceDrawer({
           onClick={(event) => { event.stopPropagation(); onReference(entry.document!) }}
         ><Quote size={14} /></button>}
       </div>
-      {isExpanded && children.length > 0 && <div role="group" className={styles.treeGroup}>
+      {isExpanded && children.length > 0 && <div role="group" className={styles.treeGroup} data-cascade>
         {children.map((child) => renderBranch(child, depth + 1))}
       </div>}
     </div>
@@ -482,8 +483,7 @@ export function KnowledgeReferenceDrawer({
     const clipboardMatchesTarget = destination && canPasteInto(destination)
     return createPortal(<div
       ref={menuRef}
-      data-popover="top-left"
-      className={styles.menu}
+      className={styles.menu + ' ' + spring.pop}
       style={menuPosition}
       role="menu"
       aria-label={tr('知识条目操作')}

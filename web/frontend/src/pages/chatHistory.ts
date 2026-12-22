@@ -51,6 +51,7 @@ export function buildHistoryItems(
   }
   const cards = [...groupedCards.values()].flat()
   const lastInPage = new Map(cards.map((card) => [card.integration_id, card.seq]))
+  const deferred = new Set<string>()
   const toolPositions = new Map<string, number>()
   const renderedArtifacts = new Set<string>()
   let activeReasoningPosition = -1
@@ -68,6 +69,13 @@ export function buildHistoryItems(
     const selected = metrics.get(card.integration_id)
     const round = message?.integration_number ?? selected?.integration_number ?? 0
     if (liveIntegrationNumbers?.has(round)) continue
+    const process = selected?.has_process && !deferred.has(card.integration_id)
+      ? { id: `history_process_${card.integration_id}`, kind: 'history_process' as const,
+        integrationId: card.integration_id, lastSeq: selected.last_seq } : undefined
+    if (process) {
+      deferred.add(card.integration_id)
+      if (card.raw_level !== 'initial') result.push(process)
+    }
     if (message?.role === 'user' && card.raw_level !== 'guidance') {
       activeReasoningPosition = -1
     }
@@ -163,10 +171,12 @@ export function buildHistoryItems(
       }
       activeReasoningPosition = -1
     }
+    if (process && card.raw_level === 'initial') result.push(process)
     const tool = card.tool
     if (tool) {
       const id = `history_tool_${tool.execution_id}`
       const item: ChatItem = { id, kind: 'tool', callId: tool.call_id, executionId: tool.execution_id, name: tool.name,
+        ...(tool.detail_seq ? { historyDetail: { integrationId: card.integration_id, seq: tool.detail_seq } } : {}),
         status: historyToolStatus(tool.status), elapsedMs: tool.elapsed_ms,
         argumentsText: tool.arguments_text, argumentsTruncated: tool.arguments_truncated,
         resultText: tool.result_text, resultTruncated: tool.result_truncated, mediaInputs: tool.media_inputs }
@@ -188,7 +198,8 @@ export function buildHistoryItems(
         } catch { /* historical tool output need not be JSON */ }
       }
     }
-    if (selected?.response_closed && selected.last_seq === card.seq && lastInPage.get(card.integration_id) === card.seq) {
+    if (selected?.response_closed && (selected.has_process || selected.last_seq === card.seq)
+      && lastInPage.get(card.integration_id) === card.seq) {
       appendArtifacts(selected.artifacts, `history_media_${card.integration_id}`)
       const total = selected.task_plan_total
       const usage = total?.usage ?? selected.usage
@@ -242,7 +253,7 @@ export function mergeHistoryPages(pages: HistoryResponse[] | undefined): History
       last_integration_number: latest.pagination?.last_integration_number ?? 0,
       has_more_before: earliest.pagination?.has_more_before ?? false,
       next_before: earliest.pagination?.next_before ?? null,
-      cursor_unit: 'raw_seq',
+      cursor_unit: latest.pagination?.cursor_unit ?? 'raw_seq',
       total_cards: latest.pagination?.total_cards ?? byCard.size,
       first_seq: earliest.pagination?.first_seq ?? 0,
       last_seq: latest.pagination?.last_seq ?? 0,

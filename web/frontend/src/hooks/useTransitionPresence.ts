@@ -1,17 +1,21 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 
+type Transition = 'transform' | 'opacity' | 'height'
+
 // 只等待当前面板自己的过渡。立即重开时，取消旧的卸载回调，由 CSS 从当前位置反向过渡。
-export function useTransitionPresence(open: boolean, panel: RefObject<HTMLElement | null>, property: 'transform' | 'opacity') {
+export function useTransitionPresence(open: boolean, panel: RefObject<HTMLElement | null>, property: Transition | readonly Transition[]) {
   const [present, setPresent] = useState(open)
   useLayoutEffect(() => {
     if (open) { setPresent(true); return }
     if (!present) return
-    const transition = panel.current?.getAnimations?.().find(animation =>
-      'transitionProperty' in animation && animation.transitionProperty === property)
-    if (!transition) { setPresent(false); return }
+    const transitions = panel.current?.getAnimations?.().filter(animation =>
+      'transitionProperty' in animation && (typeof property === 'string'
+        ? animation.transitionProperty === property
+        : property.some(name => animation.transitionProperty === name)))
+    if (!transitions?.length) { setPresent(false); return }
     let cancelled = false
     const release = () => { if (!cancelled) setPresent(false) }
-    void transition.finished.then(release, release)
+    void Promise.allSettled(transitions.map(animation => animation.finished)).then(release)
     return () => { cancelled = true }
   }, [open, panel, present, property])
   return open || present

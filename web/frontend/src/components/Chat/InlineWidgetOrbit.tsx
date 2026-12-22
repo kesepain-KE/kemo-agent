@@ -1,3 +1,4 @@
+import { SpringSelect } from '../SpringSelect'
 import { t as tr, useLanguage } from '../../i18n'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Pause, Play, RotateCcw } from 'lucide-react'
@@ -179,9 +180,9 @@ export function OrbitVisualWidget({ id, props }: { id: string; props: Extract<Co
         </label>
         <label className={styles.orbitSpeed}>
           <span>速度</span>
-          <select value={speed} onChange={(event) => setSpeed(Number(event.target.value))} aria-label="动画速度">
+          <SpringSelect value={speed} onChange={(event) => setSpeed(Number(event.target.value))} aria-label="动画速度">
             {[.25, .5, 1, 2, 4].map((value) => <option value={value} key={value}>{value}x</option>)}
-          </select>
+          </SpringSelect>
         </label>
       </div>
       {selectedBody ? (

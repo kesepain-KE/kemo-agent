@@ -1,3 +1,4 @@
+import { spring } from '../components/SpringMenu'
 import { useLayoutEffect, useRef, useState, type PointerEvent, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import * as api from '../api/client'
@@ -98,7 +99,7 @@ export function KnowledgeMenu({ x, y, actions, close, shortcut }: {
     document.addEventListener('pointerdown', outside, true)
     return () => document.removeEventListener('pointerdown', outside, true)
   }, [x, y])
-  return createPortal(<div className="menu knowledge-context-menu" data-popover="top-left" ref={ref} role="menu" aria-label={tr('知识条目操作')} onKeyDown={e => {
+  return createPortal(<div className={`menu knowledge-context-menu ${spring.pop}`} ref={ref} role="menu" aria-label={tr('知识条目操作')} onKeyDown={e => {
     shortcut(e)
     if (e.key === 'Escape') { e.stopPropagation(); close(true) }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {

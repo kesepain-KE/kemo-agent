@@ -51,6 +51,84 @@ function renderWorkbench(kind: 'expand' | 'sense' = 'expand') {
 }
 
 describe('module workbench', () => {
+  it.each(['sense', 'expand'] as const)('%s 导入浮层保留作用域规则和二次确认，预览失败后不可误装旧包', async kind => {
+    handlers(kind)
+    const scopes: string[] = []
+    const install = vi.fn()
+    server.use(
+      http.post(`/api/users/alice/module-workspaces/${kind}/import/preview`, ({ request }) => {
+        const scope = new URL(request.url).searchParams.get('scope')!
+        scopes.push(scope)
+        if (scopes.length === 2) return HttpResponse.json({ message: '校验失败' }, { status: 400 })
+        return HttpResponse.json({
+          import_id: 'sample-' + scopes.length, module: 'sample', title: '待安装模块', kind, scope, updating: true,
+          files: ['module.yaml', 'main.py'], permissions: ['module.status.read'], entrypoints: ['main.py'],
+        })
+      }),
+      http.post('/api/users/alice/module-workspaces/install/:id', ({ params }) => {
+        install(params.id)
+        return HttpResponse.json({ ok: true })
+      }),
+    )
+    renderWorkbench(kind)
+    const trigger = screen.getByRole('button', { name: '导入模块' })
+    fireEvent.click(trigger)
+    const dialog = screen.getByRole('dialog', { name: '导入本地模块' })
+    expect(dialog.parentElement).toBe(document.body)
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    expect(dialog).toHaveFocus()
+    const scope = within(dialog).queryByRole('combobox', { name: '安装作用域' })
+    if (kind === 'sense') {
+      expect(scope).toBeNull()
+      expect(dialog).toHaveTextContent('全局感知')
+    } else {
+      expect(scope).toHaveValue('user')
+      fireEvent.click(scope!)
+      const list = screen.getByRole('listbox')
+      expect(list).toHaveFocus()
+      fireEvent.keyDown(list, { key: 'Escape' })
+      expect(scope).toHaveFocus()
+      expect(dialog).toBeVisible()
+      fireEvent.click(scope!)
+      const shared = within(screen.getByRole('listbox')).getByText('共享')
+      fireEvent.pointerDown(shared)
+      fireEvent.click(shared)
+      expect(scope).toHaveValue('shared')
+    }
+    const choose = () => fireEvent.change(dialog.querySelector('input[type=file]')!, {
+      target: { files: [new File(['zip'], 'sample.zip')] },
+    })
+    choose()
+    await within(dialog).findByRole('button', { name: '确认安装' })
+    expect(dialog).toHaveTextContent('更新现有模块')
+    expect(dialog).toHaveTextContent('main.py')
+    expect(scopes).toEqual([kind === 'sense' ? 'global' : 'shared'])
+    if (scope) expect(scope).toBeDisabled()
+    choose()
+    await within(dialog).findByRole('alert')
+    expect(within(dialog).queryByText('确认安装')).toBeNull()
+    expect(install).not.toHaveBeenCalled()
+    choose()
+    fireEvent.click(await within(dialog).findByRole('button', { name: '确认安装' }))
+    await screen.findByText('模块安装完成，请审查新页面权限')
+    expect(install).toHaveBeenCalledExactlyOnceWith('sample-3')
+    expect(trigger).toHaveFocus()
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('导入按钮再次点击、Escape 和外部点击均收起，不改变工作台布局', () => {
+    handlers()
+    renderWorkbench()
+    const trigger = screen.getByRole('button', { name: '导入模块' })
+    for (const close of [() => fireEvent.click(trigger), () => fireEvent.keyDown(document, { key: 'Escape' }),
+      () => fireEvent.pointerDown(document.body)]) {
+      fireEvent.click(trigger)
+      expect(screen.getByRole('dialog', { name: '导入本地模块' })).toBeVisible()
+      close()
+      expect(screen.queryByRole('dialog', { name: '导入本地模块' })).toBeNull()
+    }
+  })
+
   it('copies the configured access key only when the native panel copy button is clicked', async () => {
     const copy = vi.fn().mockResolvedValue(undefined)
     const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')

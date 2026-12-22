@@ -1,3 +1,8 @@
+import { useEffect, useState } from 'react'
+import { useInfiniteQuery } from '@tanstack/react-query'
+import { getSessions } from '../api/client'
+import { isHistoryTagNotFound } from '../api/historyTags'
+import { RecentSessionFilter, type RecentFilter } from './RecentSessionFilter'
 import type { SessionSummary } from '../types/api'
 import { t, useLanguage } from '../i18n'
 import { KemoIcon, ReferenceIcon } from './KemoIcon'
@@ -9,28 +14,77 @@ interface Props extends SessionActionCallbacks {
   sessions: SessionSummary[]
   activeSessionId: string
   switching: boolean
-  running: boolean
+  user: string
+  inactive: boolean
+  onHistory: () => void
   onOpen: (sessionId: string) => void
 }
 
-export function RecentSessionList({ sessions, activeSessionId, switching, running, onOpen, ...actions }: Props) {
+function sessionShortcuts(sessions: SessionSummary[], activeId: string) {
+  const pinned = sessions.filter(item => item.pinned)
+  const other = sessions.filter(item => !item.pinned)
+  const recent = other.slice(0, 8)
+  const current = other.find(item => item.session_id === activeId)
+  if (current && !recent.includes(current)) recent[recent.length - 1] = current
+  return [...pinned, ...recent]
+}
+
+const all: RecentFilter = { pinned: false, favorite: false }
+
+export function RecentSessionList({ user, inactive, sessions, activeSessionId, switching, onOpen, onHistory, ...actions }: Props) {
   useLanguage()
-  return <>{sessions.map(session => {
-    const displayName = sessionDisplayName(session)
-    return <SessionActions key={session.session_id} session={session} {...actions}
-      onOpen={() => onOpen(session.session_id)} openDisabled={switching || running}
-      deleteDisabled={switching || (running && session.session_id === activeSessionId)}>
-    {(trigger, onContextMenu) => <div className={styles.recent} onContextMenu={onContextMenu}>
-      <button className={`session-item ${session.session_id === activeSessionId ? 'is-active' : ''}`}
-        onClick={() => onOpen(session.session_id)} disabled={switching || running}
-        title={displayName}>
-        <ReferenceIcon name="chat" small /><span className="si-title">{displayName || t('未命名对话')}</span>
-        {session.pinned && <KemoIcon name="pin" size={12} className={styles.badge} label={t('已置顶')} />}
-        {session.favorite && <KemoIcon name="star" size={12} className={styles.badge} filled label={t('已收藏')} />}
-        {session.summary_status === 'failed' && <span className="dot dot-warning" />}
-        <span className="si-time">{session.integration_count || 0} 次整合</span>
-      </button>{trigger}
-    </div>}
-    </SessionActions>
-  })}</>
+  const [filter, setFilter] = useState(all)
+  const { pinned, favorite, tagId } = filter
+  const filtered = Boolean(pinned || favorite || tagId)
+  const matches = useInfiniteQuery({
+    queryKey: ['history-sessions', user, { sidebar: true, favorite, tagId }],
+    enabled: Boolean(user && filtered && !inactive),
+    initialPageParam: '',
+    queryFn: ({ pageParam, signal }) => getSessions(user, '', 50, pageParam, 'web', '', favorite, signal, tagId),
+    getNextPageParam: page => page.has_more ? page.next_cursor || undefined : undefined,
+    retry: false,
+  })
+  useEffect(() => {
+    if (tagId && isHistoryTagNotFound(matches.error)) setFilter({ pinned, favorite })
+  }, [matches.error, tagId, pinned, favorite])
+
+  const rows = filtered ? matches.data?.pages.flatMap(page => page.sessions) ?? [] : []
+  // CardStream 游标按置顶时间优先排序；首条普通对话之后不再有置顶项。
+  const more = matches.hasNextPage && (!pinned || rows.every(item => item.pinned))
+  const visible = filtered
+    ? rows.filter(item => (!pinned || item.pinned) && (item.source || 'web') === 'web')
+    : sessionShortcuts(sessions, activeSessionId)
+  const unique = filtered ? [...new Map(visible.map(item => [item.session_id, item])).values()] : visible
+  return <section className="sidebar-recent-group" aria-label={t('最近对话')}>
+    <RecentSessionFilter user={user} inactive={inactive} value={filter} onChange={setFilter} />
+    <div className="sidebar-session-list" key={JSON.stringify([pinned, favorite, tagId])}>
+      {unique.map(session => {
+        const displayName = sessionDisplayName(session)
+        return <SessionActions key={session.session_id} session={session} {...actions}
+          onOpen={() => onOpen(session.session_id)} openDisabled={switching}
+          deleteDisabled={switching}>
+          {(trigger, onContextMenu) => <div className={styles.recent} onContextMenu={onContextMenu}>
+            <button className={`session-item ${session.session_id === activeSessionId ? 'is-active' : ''}`}
+              onClick={() => onOpen(session.session_id)} disabled={switching}
+              title={displayName}>
+              <ReferenceIcon name="chat" small /><span className="si-title">{displayName || t('未命名对话')}</span>
+              {session.pinned && <KemoIcon name="pin" size={12} className={styles.badge} label={t('已置顶')} />}
+              {session.favorite && <KemoIcon name="star" size={12} className={styles.badge} filled label={t('已收藏')} />}
+              {session.summary_status === 'failed' && <span className="dot dot-warning" />}
+              <span className="si-time">{session.integration_count || 0} 次整合</span>
+            </button>{trigger}
+          </div>}
+        </SessionActions>
+      })}
+      {filtered && <>
+        {matches.isLoading ? <span role="status">{t('加载中…')}</span>
+          : matches.isError ? <button className="btn btn-ghost btn-sm" onClick={() => void (matches.isFetchNextPageError
+            ? matches.fetchNextPage() : matches.refetch())}>{t('重试')}</button>
+          : !unique.length ? <span role="status">{t('没有匹配的对话')}</span>
+          : more && <button className="btn btn-ghost btn-sm" disabled={matches.isFetching}
+            onClick={() => void matches.fetchNextPage()}>{matches.isFetchingNextPage ? t('加载中…') : t('加载更多')}</button>}
+      </>}
+      <button className="btn btn-ghost btn-sm" onClick={onHistory}><ReferenceIcon name="history" small />{t('浏览全部历史')}</button>
+    </div>
+  </section>
 }

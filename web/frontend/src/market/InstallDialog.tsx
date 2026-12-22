@@ -1,3 +1,4 @@
+import { SpringSelect } from '../components/SpringSelect'
 import { useId, useRef, useState, type FormEvent } from 'react'
 import { t } from '../i18n'
 import { randomUUID } from '../randomId'
@@ -39,7 +40,7 @@ function QuestionControl({ field, value, onChange }: {
     <label htmlFor={id}>{label}</label>
     {question.description && <small id={descId}>{question.description}</small>}
     {ui === 'select' ? <>
-      <select id={id} required={required} aria-describedby={descId} value={custom ? 'custom' : typeof value === 'string' && options.includes(value) ? String(options.indexOf(value)) : ''}
+      <SpringSelect id={id} required={required} aria-describedby={descId} value={custom ? 'custom' : typeof value === 'string' && options.includes(value) ? String(options.indexOf(value)) : ''}
         onChange={event => {
           const next = event.target.value
           setCustom(next === 'custom')
@@ -48,12 +49,12 @@ function QuestionControl({ field, value, onChange }: {
         <option value="">{t('请选择')}</option>
         {options.map((option, index) => <option key={option} value={index}>{option}</option>)}
         {question.allow_custom && <option value="custom">{t('自定义')}</option>}
-      </select>
+      </SpringSelect>
       {custom && <input aria-label={t('自定义')} required={required} value={String(value ?? '')} onChange={event => onChange(event.target.value)} />}
-    </> : ui === 'boolean' ? <select id={id} required={required} aria-describedby={descId}
+    </> : ui === 'boolean' ? <SpringSelect id={id} required={required} aria-describedby={descId}
       value={value === undefined ? '' : String(value)} onChange={event => onChange(event.target.value === '' ? undefined : event.target.value === 'true')}>
       <option value="">{t('请选择')}</option><option value="true">{t('是')}</option><option value="false">{t('否')}</option>
-    </select> : ui === 'textarea' ? <textarea id={id} required={required} rows={3} aria-describedby={descId}
+    </SpringSelect> : ui === 'textarea' ? <textarea id={id} required={required} rows={3} aria-describedby={descId}
       minLength={question.minLength} maxLength={question.maxLength} value={String(value ?? '')} onChange={event => onChange(event.target.value)} />
       : <div className={styles.inputRow}>
         <input id={id} type={ui === 'number' ? 'number' : ui === 'secret' && !reveal ? 'password' : 'text'}

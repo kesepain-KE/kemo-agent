@@ -1,7 +1,7 @@
 import { t as tr, useLanguage } from '../i18n'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { usePopoverMotion } from '../hooks/useTransitionPresence'
+import { spring, useSpringMenu } from './SpringMenu'
 import { KemoIcon } from './KemoIcon'
 import styles from './UserProfileCard.module.css'
 
@@ -66,7 +66,7 @@ export function UserProfileCard({
     left: 12, top: undefined as number | undefined,
     bottom: 12 as number | undefined, width: 285, maxHeight: 400,
   })
-  const popup = usePopoverMotion(isOpen, position.bottom != null ? 'bottom-left' : 'top-left', menuRef)
+  const popup = useSpringMenu(isOpen, position.bottom != null ? 'bottom' : 'top', menuRef)
   const switchableUsers = users.filter((item) => item.username !== username)
 
   useEffect(() => {
@@ -148,7 +148,7 @@ export function UserProfileCard({
       <button
         ref={triggerRef}
         type="button"
-        className={`${styles.profileCard} ${compact ? styles.compactCard : ''} ${isOpen ? styles.profileCardOpen : ''}`}
+        className={`${spring.trigger} ${styles.profileCard} ${compact ? styles.compactCard : ''} ${isOpen ? styles.profileCardOpen : ''}`}
         aria-label={tr("切换当前用户")}
         aria-expanded={isOpen}
         aria-haspopup="menu"
@@ -168,7 +168,7 @@ export function UserProfileCard({
         </span>
       </button>
 
-      {popup && createPortal(<div {...popup} id={menuId} className={styles.menu}
+      {popup && createPortal(<div {...popup} id={menuId} className={styles.menu + ' ' + spring.pop}
         style={position} role="menu" aria-label={tr('用户菜单')}
         onKeyDown={(event) => {
           if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return

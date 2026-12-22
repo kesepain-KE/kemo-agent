@@ -69,7 +69,7 @@ export const runtimeSchema = z.object({
   user: z.string(),
   storage: z.object({
     databases: z.array(z.object({
-      key: z.enum(['history', 'memory', 'agents', 'plans', 'logs']),
+      key: z.enum(['history', 'memory', 'agents', 'plans', 'usage', 'logs']),
       state: z.enum(['available', 'missing', 'unavailable']),
       main_bytes: number.nullable(), wal_bytes: number.nullable(),
     })),
@@ -82,7 +82,7 @@ export const runtimeSchema = z.object({
     received_tokens: number, total_tokens: number, cached_tokens: number,
     cache_rate: number, request_count: number, estimated: z.boolean(), trend: z.array(number),
     hourly: z.array(z.object({ sent_tokens: number, received_tokens: number, cached_tokens: number,
-      request_count: number })).optional() }).passthrough(),
+      request_count: number }).passthrough()).optional() }).passthrough(),
   prompt: z.object({ content: z.string(), total_chars: number, estimated_tokens: number,
     components: z.array(z.object({ id: z.string(), name: z.string(), state: z.string(),
       chars: number, tokens: number, source_files: z.array(z.string()),
@@ -99,6 +99,24 @@ export const runtimeSchema = z.object({
       queued_messages: number, max_queued: number }).passthrough(),
   }).passthrough(),
 }).passthrough()
+const usageReportSchema = z.object({
+  period: z.enum(['today', '7d', '30d', 'year', 'all']),
+  dimension: z.enum(['session', 'turn', 'agent', 'task', 'tool', 'call', 'model', 'purpose', 'request']),
+  page: z.number().int().positive(), more: z.boolean(), retention_days: cardCount,
+  tokens: runtimeSchema.shape.tokens.extend({
+    start: z.string(), labels: z.array(z.string()), unit: z.enum(['hour', 'day', 'month', 'year']),
+    cache_base: cardCount, tool_count: cardCount, unknown_count: cardCount,
+  }).refine(v => v.labels.length === v.trend.length && (!v.hourly || v.hourly.length === v.trend.length)),
+  rows: z.array(z.object({
+    id: z.string(), last_seen: z.string(), sent_tokens: cardCount, received_tokens: cardCount,
+    total_tokens: cardCount, cached_tokens: cardCount, cache_base: cardCount, cache_rate: number,
+    request_count: cardCount, tool_count: cardCount, estimated_count: cardCount, unknown_count: cardCount,
+    reasoning_tokens: cardCount.optional(), title: z.string().optional(), source: z.string().optional(),
+    session_id: z.string().optional(), integration_id: z.string().optional(), task_id: z.string().optional(),
+    agent: z.string().optional(), tool: z.string().optional(), model: z.string().optional(),
+    call_key: z.string().optional(), purpose: z.string().optional(), state: z.string().optional(),
+  }).passthrough()),
+})
 export const knowledgeSchema = z.object({
   roots: z.array(z.object({ scope: z.string(), relative_path: z.string(), absolute_path: z.string(), active_for_main_agent: z.boolean() })),
   directories: z.array(z.object({ scope: z.string(), relative_path: z.string(), name: z.string(), updated_at: number })),
@@ -135,6 +153,7 @@ export type MemorySourcesResponse = z.infer<typeof memorySourcesSchema>
 export function validateApiResponse(path: string, value: unknown): unknown {
   const pathname = path.split('?')[0]
   const schema = pathname.endsWith('/runtime/status') ? runtimeSchema
+    : pathname.endsWith('/runtime/tokens') ? usageReportSchema
     : /\/users\/[^/]+\/tasks$/.test(pathname) ? tasksSchema
     : /\/users\/[^/]+\/knowledge$/.test(pathname) ? knowledgeSchema
     : pathname.endsWith('/memory/summary') ? memorySchema

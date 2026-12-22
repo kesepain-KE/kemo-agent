@@ -278,12 +278,14 @@ return async (
         }
         if (event.type === 'usage') {
           const rate = event.metadata?.session_cache_hit_rate
+          const total = event.metadata?.session_total_tokens
           if (rate === null || typeof rate === 'number') {
             const queryKey = ['overview', user, activeSession]
             void queryClient.cancelQueries({ queryKey, exact: true }, { revert: false })
             const updated = queryClient.setQueryData<OverviewResponse>(queryKey, (current) => current ? {
               ...current,
-              context: { ...current.context, usage: { ...current.context.usage, cache_hit_rate: rate } },
+              context: { ...current.context, usage: { ...current.context.usage, cache_hit_rate: rate,
+                ...(typeof total === 'number' ? { total_tokens: total } : {}) } },
             } : current)
             if (!updated) void queryClient.invalidateQueries({ queryKey, exact: true })
           }

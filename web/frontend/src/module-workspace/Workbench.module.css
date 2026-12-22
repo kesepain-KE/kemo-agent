@@ -84,18 +84,63 @@
 .embedLoading { padding: 12px; color: var(--muted); text-align: center; font-size: var(--t-sm); }
 .webFrame { border: 0; width: 100%; flex: 1; min-height: 0; background: var(--surface); color-scheme: normal; }
 .code { white-space: pre-wrap; overflow-wrap: anywhere; padding: 15px; background: var(--surface-2); border-radius: 8px; border: 1px solid var(--line); max-height: 400px; overflow: auto; font-size: var(--t-xs); }
-.importArea { border: 1px solid var(--line); background: var(--surface-2); border-radius: 12px; padding: 18px; flex-shrink: 0; }
-.importArea h2 { margin: 0 0 8px; font-size: 17px; }
-.importArea p { color: var(--muted); font-size: var(--t-sm); line-height: 1.6; }
-.importActions { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 16px; }
-.importActions > button { min-height: 42px; white-space: nowrap; }
-.importScope { display: grid; gap: 6px; min-width: 144px; }
+.importTrigger[aria-expanded=true] > svg { rotate: 45deg; }
+.importTrigger[aria-disabled=true] { cursor: wait; }
+.importArea {
+  z-index: 165;
+  padding: 14px 16px 16px;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  color: var(--text);
+  font-size: var(--t-sm);
+  outline: none;
+}
+.importArea[data-edge=top] { transform-origin: 90% 0; }
+.importArea[data-edge=bottom] { transform-origin: 90% 100%; }
+.importArea header, .importActions, .importActions > span, .importArea button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.importArea header, .importActions { justify-content: space-between; }
+.importArea h2 { margin: 0; font-size: var(--t-md, 15px); }
+.importArea p { margin: 6px 0 0; color: var(--muted); font-size: var(--t-xs); line-height: 1.6; }
+.importArea button, .importScope select {
+  min-height: 36px;
+  padding: 6px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  color: var(--text);
+  background: var(--surface);
+  cursor: pointer;
+  font: inherit;
+}
+.importArea button { justify-content: center; }
+.importArea header button { min-height: 28px; padding: 5px; color: var(--muted); border: 0; background: transparent; }
+.importArea button:enabled:hover { background: var(--surface-hover); }
+.importArea button:disabled, .importArea select:disabled { opacity: .6; cursor: default; }
+.importArea button:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.importActions { margin-top: 12px; flex-wrap: wrap; align-items: end; }
+.importActions > span { align-self: center; color: var(--text-2); }
+.importScope { display: grid; flex: 1 1 120px; min-width: 0; gap: 5px; }
 .importScope > span { font-size: var(--t-xs); color: var(--muted); }
-.importScope select { width: 100%; min-width: 144px; min-height: 42px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
-.importScope select::picker(select) { min-width: 144px; }
-.importScope select:not([multiple]):not([size]) option { white-space: nowrap; }
-.importPreview { margin-top: 16px; }
-.importPreview details { margin-bottom: 12px; }
+.importScope select { width: 100%; }
+.importArea .error { margin-top: 12px; }
+.importPreview { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 12px; }
+.importPreview details { margin-block: 10px; }
+.importPreview summary { cursor: pointer; }
+.importPreview .code { max-height: 150px; margin-block: 7px; padding: 9px; }
+.importPreview button { width: 100%; background: var(--brand-soft); color: var(--brand); }
+@media (prefers-reduced-motion: no-preference) {
+  .importTrigger > svg { transition: rotate 350ms cubic-bezier(.34,1.45,.64,1); }
+  .importArea header, .importArea > p, .importActions, .importPreview details[open] .code {
+    animation: page-in 290ms var(--ease-out) backwards;
+  }
+  .importArea > p { animation-delay: 40ms; }
+  .importActions { animation-delay: 80ms; }
+}
 .expanded { position: fixed; inset: 0; z-index: 65; padding: 12px; background: var(--surface); }
 :global([data-workspace-open]):has(.expanded) { z-index: 90; }
 .expanded .pageHeader, .expanded .scopeNav, .expanded .moduleList, .expanded .functionTabs, .expanded .separator, .expanded .moduleHeader { display: none; }

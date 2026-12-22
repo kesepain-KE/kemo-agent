@@ -1,13 +1,11 @@
 import { SideDrawer } from './SideDrawer'
-import { usePopoverMotion } from '../hooks/useTransitionPresence'
+import { spring, useSpringMenu } from './SpringMenu'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   AlertTriangle,
   CalendarDays,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   History,
   LoaderCircle,
   MessageSquareText,
@@ -26,6 +24,7 @@ import { formatDateTime } from './ModuleUi'
 import { ReadOnlySessionHistoryDialog } from './ReadOnlySessionHistoryDialog'
 import { sessionDisplayName } from '../utils/sessionDisplayName'
 import { t, useLanguage } from '../i18n'
+import { HistoryCalendar, archiveDateLabel, shanghaiDateValue } from './HistoryCalendar'
 import { SessionActions, type SessionActionCallbacks } from './SessionActions'
 import { HistoryTagPicker, type HistoryTagAnchor, type HistoryTagTarget } from './HistoryTagPicker'
 import styles from './HistorySearchDrawer.module.css'
@@ -68,58 +67,6 @@ interface SummaryPreview {
   placement: 'above' | 'below'
 }
 
-
-
-function padDatePart(value: number): string {
-  return String(value).padStart(2, '0')
-}
-
-function dateValue(year: number, month: number, day: number): string {
-  return `${year}-${padDatePart(month + 1)}-${padDatePart(day)}`
-}
-
-function shanghaiDateValue(now = new Date()): string {
-  const parts = new Intl.DateTimeFormat('en', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(now)
-  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]))
-  return `${values.year}-${values.month}-${values.day}`
-}
-
-function monthFromDate(value: string): { year: number; month: number } {
-  const [year, month] = value.split('-').map(Number)
-  return {
-    year: Number.isFinite(year) ? year : 1970,
-    month: Number.isFinite(month) ? month - 1 : 0,
-  }
-}
-
-function archiveDateLabel(value: string): string {
-  if (!value) return ''
-  const [year, month, day] = value.split('-').map(Number)
-  return t('{year}年{month}月{day}日', { year, month, day })
-}
-
-function monthGrid(year: number, month: number) {
-  const firstWeekday = (new Date(Date.UTC(year, month, 1)).getUTCDay() + 6) % 7
-  return Array.from({ length: 42 }, (_, index) => {
-    const date = new Date(Date.UTC(year, month, index - firstWeekday + 1))
-    const itemYear = date.getUTCFullYear()
-    const itemMonth = date.getUTCMonth()
-    const day = date.getUTCDate()
-    return {
-      year: itemYear,
-      month: itemMonth,
-      day,
-      value: dateValue(itemYear, itemMonth, day),
-      inMonth: itemMonth === month,
-    }
-  })
-}
-
 export function HistorySearchDrawer({
   user = '',
   favoritesOnly = false, favoritesCount, onFavoritesChange, tag = null, onTagChange,
@@ -143,8 +90,7 @@ export function HistorySearchDrawer({
   onRetrySummary,
   onLoadMore = () => undefined,
 }: HistorySearchDrawerProps) {
-  const language = useLanguage()
-  const weekday = useMemo(() => new Intl.DateTimeFormat(language, { weekday: language === 'zh-CN' ? 'narrow' : 'short' }), [language])
+  useLanguage()
   const [query, setQuery] = useState('')
   const [pendingSessionId, setPendingSessionId] = useState('')
   const [deleteSessionId, setDeleteSessionId] = useState('')
@@ -157,13 +103,12 @@ export function HistorySearchDrawer({
   const [calendarOpen, setCalendarOpen] = useState(false)
   const [tagTarget, setTagTarget] = useState<(HistoryTagTarget & { user: string }) | null>(null)
   const todayDate = shanghaiDateValue()
-  const [visibleMonth, setVisibleMonth] = useState(() => monthFromDate(selectedDate || todayDate))
   const searchRef = useRef<HTMLInputElement>(null)
   const drawerRef = useRef<HTMLElement>(null)
   const dateToggleRef = useRef<HTMLButtonElement>(null)
   const tagToggleRef = useRef<HTMLButtonElement>(null)
   const calendarRef = useRef<HTMLDivElement>(null)
-  const calendarPopup = usePopoverMotion(open && calendarOpen, 'top-right', calendarRef)
+  const calendarPopup = useSpringMenu(open && calendarOpen, 'top', calendarRef)
   const backdropRef = useRef<HTMLButtonElement>(null)
   const calendarId = useId()
   const [calendarPosition, setCalendarPosition] = useState({ left: 12, top: 12, width: 300 })
@@ -193,14 +138,17 @@ export function HistorySearchDrawer({
       : orderedSessions,
     [normalizedQuery, orderedSessions, onSearchChange],
   )
-  const calendarDays = useMemo(
-    () => monthGrid(visibleMonth.year, visibleMonth.month),
-    [visibleMonth],
-  )
   const selectedDateText = archiveDateLabel(selectedDate)
-  const tagPicker = open && tagTarget?.user === user ? tagTarget : null
+  const [closingTags, setClosingTags] = useState(false)
+  const currentTagTarget = open && tagTarget?.user === user ? tagTarget : null
+  const tagPicker = closingTags ? null : currentTagTarget
+  const tagPopup = useSpringMenu<HTMLElement>(!!tagPicker, 'top')
+  const tagsPresent = !!tagPopup
+  useLayoutEffect(() => {
+    if (!tagsPresent && closingTags) setTagTarget(null)
+  }, [tagsPresent, closingTags])
   const closeTagPicker = useCallback((restoreFocus = true, preferFilterFocus = false) => {
-    setTagTarget(null)
+    setClosingTags(true)
     if (restoreFocus) {
       const trigger = tagPicker?.trigger
       const focus = !preferFilterFocus && trigger?.isConnected ? trigger : tagToggleRef.current
@@ -210,12 +158,14 @@ export function HistorySearchDrawer({
   const showArchiveTags = (session: SessionSummary, anchor: HistoryTagAnchor) => {
     setCalendarOpen(false)
     setSummaryPreview(null)
+    setClosingTags(false)
     setTagTarget({ ...anchor, user, archive: { source: session.source || 'web', session_id: session.session_id } })
   }
   const showTagFilter = (trigger: HTMLButtonElement) => {
     if (tagPicker && !tagPicker.archive) { closeTagPicker(); return }
     setCalendarOpen(false)
     setSummaryPreview(null)
+    setClosingTags(false)
     setTagTarget({ user, rect: trigger.getBoundingClientRect(), trigger })
   }
 
@@ -236,10 +186,6 @@ export function HistorySearchDrawer({
       setTagTarget(null)
     }
   }, [open])
-
-  useEffect(() => {
-    if (selectedDate) setVisibleMonth(monthFromDate(selectedDate))
-  }, [selectedDate])
 
   useLayoutEffect(() => {
     if (!open || !calendarOpen) return
@@ -263,9 +209,10 @@ export function HistorySearchDrawer({
         ? current : { left, top, width })
     }
     updatePosition()
-    calendarRef.current?.querySelector<HTMLButtonElement>(
-      '[aria-pressed="true"]:not(:disabled), [data-today="true"]:not(:disabled)',
-    )?.focus()
+    const calendar = calendarRef.current
+    const focusDay = calendar?.querySelector<HTMLButtonElement>('[data-date][aria-pressed=true]:enabled')
+      ?? calendar?.querySelector<HTMLButtonElement>('[aria-current=date]:enabled')
+    focusDay?.focus()
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(updatePosition)
     for (const element of [drawerRef.current, dateToggleRef.current, calendarRef.current]) {
       if (element) observer?.observe(element)
@@ -320,24 +267,6 @@ export function HistorySearchDrawer({
     setCalendarOpen(false)
     setTagTarget(null)
     onClose()
-  }
-  const moveCalendarMonth = (offset: number) => {
-    setVisibleMonth((current) => {
-      const next = new Date(Date.UTC(current.year, current.month + offset, 1))
-      return { year: next.getUTCFullYear(), month: next.getUTCMonth() }
-    })
-  }
-  const chooseArchiveDate = (value: string) => {
-    if (value > todayDate) return
-    onDateChange(value)
-    setCalendarOpen(false)
-    dateToggleRef.current?.focus()
-  }
-  const clearArchiveDate = () => {
-    onDateChange('')
-    setVisibleMonth(monthFromDate(todayDate))
-    setCalendarOpen(false)
-    dateToggleRef.current?.focus()
   }
   const confirmSwitch = () => {
     if (!pendingSessionId || switchingSessionId) return
@@ -443,19 +372,22 @@ export function HistorySearchDrawer({
           <button
             ref={dateToggleRef}
             type="button"
-            className={`${styles.dateFilterToggle} ${selectedDate ? styles.dateFilterActive : ''}`}
+            className={`${spring.trigger} ${spring.rich} ${styles.dateFilterToggle} ${selectedDate ? styles.dateFilterActive : ''}`}
             aria-label={t('按日期筛选历史归档')}
             aria-expanded={calendarOpen}
             aria-haspopup="dialog"
             aria-controls={calendarOpen ? calendarId : undefined}
+            onKeyDown={event => {
+              if (!calendarOpen && event.key === 'ArrowDown') { event.preventDefault(); setCalendarOpen(true) }
+            }}
             onClick={() => setCalendarOpen((value) => !value)}
           >
             <CalendarDays size={17} />
-            <span>
+            <span key={selectedDate} className={spring.value}>
               <strong>{selectedDateText || t('选择归档日期')}</strong>
               <small>{selectedDate ? t('正在查看该自然日的历史对话') : t('按上海自然日筛选历史归档')}</small>
             </span>
-            <ChevronDown className={calendarOpen ? styles.dateFilterChevronOpen : ''} size={17} />
+            <ChevronDown className={spring.arrow} size={17} />
           </button>
         </section>
 
@@ -466,10 +398,13 @@ export function HistorySearchDrawer({
             {favoritesCount !== undefined && <span>{favoritesCount}</span>}
           </button>
           {user && onTagChange && <div className={`${styles.tagChip} ${tag ? styles.tagActive : ''}`}>
-            <button ref={tagToggleRef} type="button" aria-pressed={Boolean(tag)}
+            <button ref={tagToggleRef} type="button" className={spring.trigger} aria-pressed={Boolean(tag)}
               aria-haspopup="dialog" aria-expanded={Boolean(tagPicker && !tagPicker.archive)}
               aria-label={tag ? `${t('按标签筛选')} · ${tag.name}` : t('标签')}
-              title={tag?.name} onClick={event => showTagFilter(event.currentTarget)}>
+              title={tag?.name} onClick={event => showTagFilter(event.currentTarget)}
+              onKeyDown={event => {
+                if (!tagPicker && event.key === 'ArrowDown') { event.preventDefault(); showTagFilter(event.currentTarget) }
+              }}>
               <KemoIcon name="tag" size={14} /><span>{tag?.name || t('标签')}</span>
             </button>
             {tag && <button type="button" aria-label={t('清除标签筛选')}
@@ -622,41 +557,16 @@ export function HistorySearchDrawer({
       </div>
       </>}
     </SideDrawer>
-    {tagPicker && onTagChange && <HistoryTagPicker key={JSON.stringify([user, tagPicker.archive])}
-      user={user} target={tagPicker} selectedTag={tag} backdrop={backdropRef.current}
+    {tagPopup && currentTagTarget && onTagChange && <HistoryTagPicker key={JSON.stringify([user, currentTagTarget.archive])}
+      panel={tagPopup.ref} visible={!!tagPicker} user={user} target={currentTagTarget} selectedTag={tag} backdrop={backdropRef.current}
       onClose={closeTagPicker}
       onSelect={selected => { onTagChange(selected); closeTagPicker() }}
       onRename={renamed => { if (tag?.id === renamed.id) onTagChange(renamed) }}
       onDelete={id => { if (tag?.id === id) onTagChange(null) }} />}
     {calendarPopup && createPortal(
-      <div {...calendarPopup} id={calendarId} className={styles.calendar}
+      <div {...calendarPopup} id={calendarId} className={styles.calendar + ' ' + spring.pop}
         style={calendarPosition} role="dialog" aria-label={t('选择历史归档日期')}>
-        <header className={styles.calendarHeader}>
-          <button type="button" onClick={() => moveCalendarMonth(-1)} aria-label={t('上一个月')}><ChevronLeft size={21} /></button>
-          <strong>{t('{year}年{month}月', { year: visibleMonth.year, month: visibleMonth.month + 1 })}</strong>
-          <button type="button" onClick={() => moveCalendarMonth(1)} aria-label={t('下一个月')}><ChevronRight size={21} /></button>
-        </header>
-        <div className={styles.calendarGrid}>
-          {Array.from({ length: 7 }, (_, i) => <span key={i} className={styles.weekday}>{weekday.format(new Date(2024, 0, 1 + i))}</span>)}
-          {calendarDays.map((item) => {
-            const selected = item.value === selectedDate
-            const today = item.value === todayDate
-            return <button
-              key={item.value}
-              type="button"
-              className={`${styles.calendarDay} ${!item.inMonth ? styles.calendarDayOutside : ''} ${today ? styles.calendarDayToday : ''} ${selected ? styles.calendarDaySelected : ''}`}
-              disabled={item.value > todayDate}
-              aria-label={archiveDateLabel(item.value)}
-              aria-pressed={selected}
-              data-today={today || undefined}
-              onClick={() => chooseArchiveDate(item.value)}
-            >{item.day}</button>
-          })}
-        </div>
-        <footer className={styles.calendarFooter}>
-          <button type="button" onClick={clearArchiveDate}>{t("清除")}</button>
-          <button type="button" onClick={() => chooseArchiveDate(todayDate)}>{t('今天')}</button>
-        </footer>
+        <HistoryCalendar today={todayDate} selected={selectedDate} onChange={onDateChange} />
       </div>,
       document.body,
     )}

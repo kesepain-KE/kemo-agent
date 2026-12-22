@@ -1,5 +1,6 @@
 /** Personal history controls; never translate user-authored conversation titles. */
 export const historyMarkMessages = `
+筛选|Filter|Filtrar|Filtrer|Filtern|Filtrar|Фильтр|絞り込み|필터
 置顶|Pin|Fijar|Épingler|Anheften|Fixar|Закрепить|ピン留め|고정
 取消置顶|Unpin|Desfijar|Désépingler|Loslösen|Desafixar|Открепить|ピン留めを解除|고정 해제
 收藏|Favorites|Favoritos|Favoris|Favoriten|Favoritos|Избранное|お気に入り|즐겨찾기

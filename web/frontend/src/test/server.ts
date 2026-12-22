@@ -2,6 +2,14 @@ import { cardHistory } from './cardHistory'
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
 
+const runtimeTokens = { date: '2026-07-21', timezone: 'Asia/Shanghai', sent_tokens: 168732, received_tokens: 159113, total_tokens: 327845, cached_tokens: 145329, cache_rate: 45.2, request_count: 1248, estimated: false, trend: [8, 10, 13, 11, 17, 21, 13, 18, 29, 52] }
+
+export function tokenReportFixture(tokens = runtimeTokens) {
+  return { period: 'today', dimension: 'session', rows: [], retention_days: 0, page: 1, more: false,
+    tokens: { start: tokens.date, unit: 'hour', cache_base: tokens.sent_tokens, tool_count: 0, unknown_count: 0,
+      labels: tokens.trend.map((_, index) => String(index)), ...tokens } }
+}
+
 const sourcePolicy = {
   knowledge: {
     enabled: true,
@@ -210,6 +218,7 @@ export const handlers = [
     generated_at: '2026-09-13T00:00:00Z', source_errors: [], cache: { hit: false, ttl_seconds: 5 },
     pagination: { page: 1, page_size: 25, total_items: 0, total_pages: 1, has_previous: false, has_next: false },
   })),
+  http.get('/api/users/kesepain/runtime/tokens', () => HttpResponse.json(tokenReportFixture())),
   http.get('/api/users/kesepain/runtime/status', ({ request }) => HttpResponse.json({
     schema_version: 1,
     included_sections: (new URL(request.url).searchParams.get('sections') || 'api,congestion,external,maintenance,prompt,summary,tokens').split(',').sort(),
@@ -218,7 +227,7 @@ export const handlers = [
     session_id: new URL(request.url).searchParams.get('session_id') || '',
     api: { type: 'chat', base_url: 'http://127.0.0.1:8741', model: 'test-model', thinking_effort: 'medium', configured: true, credential_source: 'environment' },
     context: { selected: false, used_tokens: 55900, max_tokens: 1000000, percent: 5.59, integration_count: 12, cards_active: 24, last_seq: 24, active_integrations: 0, view_epoch: 0, compression_threshold: 300000, source: 'runtime_estimate' },
-    tokens: { date: '2026-07-21', timezone: 'Asia/Shanghai', sent_tokens: 168732, received_tokens: 159113, total_tokens: 327845, cached_tokens: 145329, cache_rate: 45.2, request_count: 1248, estimated: false, trend: [8, 10, 13, 11, 17, 21, 13, 18, 29, 52] },
+    tokens: runtimeTokens,
     prompt: {
       content: '[user_soul]\n# 用户人格\n\n保持清晰。\n\n[global_soul]\n# 全局规则\n\n安全第一。',
       total_chars: 58,

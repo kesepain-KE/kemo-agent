@@ -158,4 +158,38 @@ Web 会话 · {id}|Web chat · {id}|Chat web · {id}|Discussion web · {id}|Webc
 共 {count} 个{label} · 每页最多 {size} 个|Total: {count} {label} · up to {size} per page|Total: {count} {label} · hasta {size} por página|Total : {count} {label} · {size} au maximum par page|Gesamt: {count} {label} · bis zu {size} pro Seite|Total: {count} {label} · até {size} por página|Всего: {count} {label} · до {size} на странице|合計 {count} {label} · 1ページ最大{size}件|총 {count} {label} · 페이지당 최대 {size}개
 指导|Guidance|Indicaciones|Consignes|Anweisung|Orientação|Указание|ガイダンス|안내
 取消子任务？|Cancel this subtask?|¿Cancelar esta subtarea?|Annuler cette sous-tâche ?|Diesen Unterauftrag abbrechen?|Cancelar esta subtarefa?|Отменить эту подзадачу?|このサブタスクをキャンセルしますか？|이 하위 작업을 취소할까요?
+独立任务 Token 日志|Standalone task token log|Registro de tokens de tareas independientes|Journal des tokens des tâches autonomes|Token-Protokoll eigenständiger Aufgaben|Registro de tokens de tarefas independentes|Журнал токенов независимых задач|独立タスクのトークンログ|독립 작업 토큰 로그
+Token 消耗|Token usage|Consumo de tokens|Consommation de tokens|Token-Verbrauch|Consumo de tokens|Расход токенов|トークン消費|토큰 사용량
+近 7 天|Last 7 days|Últimos 7 días|7 derniers jours|Letzte 7 Tage|Últimos 7 dias|За 7 дней|過去7日間|최근 7일
+近 30 天|Last 30 days|Últimos 30 días|30 derniers jours|Letzte 30 Tage|Últimos 30 dias|За 30 дней|過去30日間|최근 30일
+近一年|Last year|Último año|Dernière année|Letztes Jahr|Último ano|За год|過去1年間|최근 1년
+对话空间|Conversations|Conversaciones|Conversations|Gespräche|Conversas|Диалоги|会話|대화
+轮次|Turns|Turnos|Tours|Runden|Turnos|Ходы|ターン|턴
+任务|Tasks|Tareas|Tâches|Aufgaben|Tarefas|Задачи|タスク|작업
+用途|Purpose|Finalidad|Usage|Zweck|Finalidade|Назначение|用途|용도
+请求明细|Request log|Solicitudes|Requêtes|Anfragen|Requisições|Запросы|リクエスト詳細|요청 내역
+主对话|Main chat|Chat principal|Chat principal|Hauptchat|Conversa principal|Основной чат|メインチャット|기본 대화
+上下文压缩|Context compression|Compresión del contexto|Compression du contexte|Kontextkomprimierung|Compressão do contexto|Сжатие контекста|コンテキスト圧縮|컨텍스트 압축
+上下文决策|Context decision|Decisión de contexto|Décision de contexte|Kontextentscheidung|Decisão de contexto|Решение о контексте|コンテキスト判断|컨텍스트 결정
+会话维护|Conversation maintenance|Mantenimiento de conversación|Maintenance de la conversation|Gesprächspflege|Manutenção da conversa|Обслуживание диалога|会話のメンテナンス|대화 유지 관리
+后台任务|Background tasks|Tareas en segundo plano|Tâches en arrière-plan|Hintergrundaufgaben|Tarefas em segundo plano|Фоновые задачи|バックグラウンドタスク|백그라운드 작업
+历史汇总|Legacy aggregate|Total histórico|Total historique|Historische Summe|Total histórico|Старая сводка|旧集計|기존 합계
+后台或已删除对话|Background or deleted chats|Segundo plano o chats eliminados|Arrière-plan ou chats supprimés|Hintergrund oder gelöschte Chats|Segundo plano ou conversas apagadas|Фоновые или удалённые чаты|バックグラウンドまたは削除済みの会話|백그라운드 또는 삭제한 대화
+独立任务|Independent job|Tarea independiente|Tâche indépendante|Einzelauftrag|Tarefa independente|Отдельная задача|独立タスク|독립 작업
+部分回报|Partial report|Informe parcial|Rapport partiel|Teilbericht|Relatório parcial|Частичный отчёт|一部報告|일부 보고
+筛选此项|Filter by this|Filtrar por esto|Filtrer par cet élément|Danach filtern|Filtrar por isto|Отфильтровать|この項目で絞り込む|이 항목으로 필터링
+统计周期|Time range|Período|Période|Zeitraum|Período|Период|集計期間|집계 기간
+当前对话空间|Current conversation|Conversación actual|Conversation actuelle|Aktuelles Gespräch|Conversa atual|Текущий диалог|現在の会話|현재 대화
+统计维度|Group by|Agrupar por|Regrouper par|Gruppieren nach|Agrupar por|Группировка|集計単位|그룹 기준
+长期保留|No expiry|Sin caducidad|Sans expiration|Unbefristet|Sem expiração|Бессрочно|無期限|무기한
+保留 {days} 天|Kept for {days} days|Se conservan {days} días|Conservation : {days} jours|{days} Tage gespeichert|Retenção: {days} dias|Хранение: {days} дн.|保管期間：{days}日|{days}일 보관
+仅统计工具直接发起的模型请求；普通工具只计次数。|Tokens count only model requests made by the tool itself. Other tools show calls only.|Solo se cuentan tokens solicitados por la herramienta. Las demás solo muestran llamadas.|Seules les requêtes de modèle émises par l’outil consomment des tokens. Sinon, seuls les appels sont comptés.|Nur Modellanfragen des Tools zählen als Tokens, sonst zählen nur die Aufrufe.|Só contam os tokens de modelos chamados pela ferramenta. Outras mostram apenas chamadas.|Токены учитываются только для запросов к модели из инструмента. Иначе показаны только вызовы.|ツール自体によるモデルリクエストのみ計上し、通常のツールは回数のみ表示します。|도구가 직접 요청한 모델 토큰만 집계합니다. 다른 도구는 호출 수만 표시합니다.
+用量未知|Unknown usage|Uso desconocido|Usage inconnu|Verbrauch unbekannt|Uso desconhecido|Расход неизвестен|使用量不明|사용량 미상
+每日趋势|Daily trend|Por día|Par jour|Tagesverlauf|Por dia|По дням|日別推移|일별 추이
+月度趋势|Monthly trend|Por mes|Par mois|Monatsverlauf|Por mês|По месяцам|月別推移|월별 추이
+年度趋势|Yearly trend|Por año|Par année|Jahresverlauf|Por ano|По годам|年別推移|연도별 추이
+区间占比|Share of period|Proporción del período|Part de la période|Anteil am Zeitraum|Fração do período|Доля за период|期間内の割合|기간 내 비율
+查看明细|View breakdown|Ver desglose|Voir le détail|Details anzeigen|Ver detalhes|Подробнее|内訳を見る|세부 정보
+Token 日志保留天数|Token log retention (days)|Retención de tokens (días)|Conservation des tokens (jours)|Token-Protokoll (Tage)|Retenção de tokens (dias)|Срок хранения токенов (дни)|トークンログ保存日数|토큰 로그 보관 일수
+按北京时间保留，含今天。0 表示永久保留。缩短期限后将清理过期计量，不删除对话。|Beijing time, including today. 0 keeps logs indefinitely. Shortening retention removes expired usage, not chats.|Hora de Pekín, incluido hoy. 0 conserva todo. Acortar borra uso vencido, no chats.|Heure de Pékin, aujourd’hui inclus. 0 : durée illimitée. Réduire supprime les anciens relevés, pas les chats.|Pekinger Zeit, heute inklusive. 0 speichert unbegrenzt. Kürzen löscht alte Messwerte, nicht Chats.|Hora de Pequim, incluindo hoje. 0 mantém tudo. Reduzir apaga registros antigos, não conversas.|Пекинское время, включая сегодня. 0 — бессрочно. Сокращение удалит старые замеры, но не чаты.|北京時間で本日を含む日数。0は無期限。短縮すると古い集計のみ削除し、会話は残します。|베이징 시간 기준 오늘 포함. 0은 무기한 보관합니다. 기간 단축 시 오래된 집계만 삭제되며 대화는 남습니다.
 `
