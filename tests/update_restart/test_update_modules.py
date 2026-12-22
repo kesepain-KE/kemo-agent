@@ -544,7 +544,6 @@ class UpdateModuleTests(unittest.TestCase):
             "restart.py",
             "requirements-dev.txt",
             "kemo-agent.ico",
-            "kemo-web-UI.png",
         }
         self.assertTrue(expected.issubset(set(core_update.FILES)))
         self.assertNotIn("version.json", core_update.FILES)

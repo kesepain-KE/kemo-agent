@@ -64,7 +64,6 @@ FILES = (
     "LICENSE",
     "kemo-agent.ico",
     "kemo-agent.jpg",
-    "kemo-web-UI.png",
     "agents.md",
     "restart.py",
     "start_web.py",
