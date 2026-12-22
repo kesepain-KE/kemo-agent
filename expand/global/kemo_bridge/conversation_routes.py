@@ -1,15 +1,18 @@
 """Device conversation, replay and internal service health routes."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from datetime import date
+from typing import TYPE_CHECKING, Any, Literal
 from weakref import WeakValueDictionary
 
 import httpx
 
 from fastapi import Path as FastAPIPath
+from fastapi import Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from bridge_auth import device_lease_id
+from peer_store import BridgeError
 from upstream import UpstreamError
 
 if TYPE_CHECKING:
@@ -50,6 +53,12 @@ class ConversationTitle(BaseModel):
     title: str = Field(min_length=1, max_length=80)
 
 
+class DecisionAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    option_id: str = Field(default="", max_length=80)
+    text: str = Field(default="", max_length=8000)
+
+
 def is_phone_session(session_id: str) -> bool:
     return bool(session_id) and not session_id.startswith("kb_")
 
@@ -60,6 +69,11 @@ def register_conversation_routes(routes: BranchRoutes, context: dict[str, Any]) 
 
     def session_lock(peer, session_id):
         return session_locks.setdefault((peer.username, session_id), asyncio.Lock())
+
+    def conversation_path(peer, session_id):
+        if not is_phone_session(session_id):
+            raise HTTPException(404, "conversation_not_found")
+        return f"/api/users/{quote(peer.bound_user, safe='')}/sessions/{quote(session_id, safe='')}"
 
     async def stream(peer, run_id, session_id, *, after: int, endpoint: str):
         logged = False
@@ -269,16 +283,49 @@ def register_conversation_routes(routes: BranchRoutes, context: dict[str, Any]) 
         return result
 
 
-    @routes.route("GET", "/conversations", "chat")
-    async def conversations(
-        source: str = Query("app"), query: str = Query(""), limit: int = Query(50, ge=1, le=100), before: str = Query(""),
-        session: PeerIdentity = Depends(require_session),
-    ) -> Any:
-        params = {"source": APP_SOURCE, "query": query, "limit": limit}
+    async def conversation_page(peer, query, limit, before, **filters):
+        params = {"source": APP_SOURCE, "query": query, "limit": limit, **filters}
         if before:
             params["before"] = before
-        result = await UPSTREAM.request_json("GET", f"/api/users/{quote(session.username, safe='')}/sessions", params=params)
+        result = await UPSTREAM.request_json(
+            "GET", f"/api/users/{quote(peer.bound_user, safe='')}/sessions", params=params,
+        )
         return {**result, "sessions": [item for item in result["sessions"] if is_phone_session(item["session_id"])]}
+
+    @routes.route("GET", "/conversations", "chat")
+    async def conversations(
+        request: Request, response: Response,
+        source: str = Query("app"), query: str = Query(""), limit: int = Query(50, ge=1, le=100), before: str = Query(""),
+        session: PeerIdentity = Depends(require_session),
+        archive_date: str = Query("", pattern=r"^(?:[0-9]{4}-[0-9]{2}-[0-9]{2})?$"),
+        tag_id: str | None = Query(None, pattern=r"^[0-9]{1,16}$"),
+    ) -> Any:
+        filters: dict[str, Any] = {}
+        if archive_date:
+            try:
+                date.fromisoformat(archive_date)
+            except ValueError:
+                raise BridgeError(422, "invalid_request") from None
+            filters["archive_date"] = archive_date
+        if tag_id is not None:
+            if len(request.query_params.getlist("tag_id")) != 1 or not 1 <= int(tag_id) <= 9_007_199_254_740_991:
+                raise BridgeError(422, "invalid_request")
+            filters["tag_id"] = int(tag_id)
+        response.headers["Cache-Control"] = "private, no-store"
+        return await conversation_page(session, query, limit, before, **filters)
+
+    @routes.route("GET", "/history/tags", "chat")
+    async def history_tags(
+        response: Response, query: str = Query("", max_length=160), limit: int = Query(100, ge=1, le=200),
+        offset: int = Query(0, ge=0, le=1_000_000), session: PeerIdentity = Depends(require_session),
+    ) -> Any:
+        response.headers["Cache-Control"] = "private, no-store"
+        path = f"/api/users/{quote(session.bound_user, safe='')}/history/tags"
+        payload = await UPSTREAM.request_json("GET", path, params={"query": query, "limit": limit, "offset": offset})
+        return {
+            **{key: payload[key] for key in ("total", "offset", "next_offset", "has_more")},
+            "tags": [{"id": tag["id"], "name": tag["name"]} for tag in payload["tags"]],
+        }
 
 
     @routes.route("GET", "/conversations/active", "chat")
@@ -296,7 +343,7 @@ def register_conversation_routes(routes: BranchRoutes, context: dict[str, Any]) 
         sessions = []
         cursor = ""
         while True:
-            page = await conversations(source=APP_SOURCE, query="", limit=100, before=cursor, session=session)
+            page = await conversation_page(session, "", 100, cursor)
             sessions.extend(item["session_id"] for item in page["sessions"])
             if not page["has_more"]:
                 break
@@ -322,13 +369,75 @@ def register_conversation_routes(routes: BranchRoutes, context: dict[str, Any]) 
         return {"deleted_session_ids": deleted, "skipped_sessions": skipped, "failed_sessions": failed}
 
     @routes.route("GET", "/conversations/{session_id}/messages", "chat")
-    async def conversation_messages(session_id: str = FastAPIPath(..., min_length=1, max_length=SESSION_ID_MAX_LENGTH), source: str = Query("app"), limit: int = Query(100, ge=1, le=100), before: int | None = Query(None), session: PeerIdentity = Depends(require_session)) -> Any:
-        if not is_phone_session(session_id):
-            raise HTTPException(404, "conversation_not_found")
-        params: dict[str, Any] = {"source": APP_SOURCE, "limit": limit}
+    async def conversation_messages(
+        response: Response,
+        session_id: str = FastAPIPath(..., min_length=1, max_length=SESSION_ID_MAX_LENGTH),
+        source: str = Query("app"), limit: int | None = Query(None, ge=1, le=100),
+        before: int | None = Query(None, ge=1), after: int | None = Query(None, ge=0),
+        view: Literal["raw", "turns", "process", "tool"] = Query("raw"),
+        integration_id: str | None = Query(None, min_length=1, max_length=256),
+        tool_seq: int | None = Query(None, ge=1),
+        session: PeerIdentity = Depends(require_session),
+    ) -> Any:
+        path = conversation_path(session, session_id) + "/history"
+        if ((view in {"process", "tool"}) != bool(integration_id)
+                or (view == "tool") != (tool_seq is not None)
+                or (view == "tool" and before is not None)
+                or (after is not None and (view != "process" or before is not None))):
+            raise BridgeError(422, "invalid_request")
+        size = 1 if view == "tool" else limit or (100 if view == "raw" else 20)
+        params: dict[str, Any] = {"source": APP_SOURCE, "limit": size}
         if before is not None:
             params["before"] = before
-        return await UPSTREAM.request_json("GET", f"/api/users/{quote(session.username, safe='')}/sessions/{quote(session_id, safe='')}/history", params=params)
+        if view == "raw":
+            return await UPSTREAM.request_json("GET", path, params=params)
+        params.update(view=view)
+        params.update({key: value for key, value in (
+            ("integration_id", integration_id), ("after", after), ("tool_seq", tool_seq),
+        ) if value is not None})
+        payload = await UPSTREAM.request_json("GET", path, params=params)
+        response.headers["Cache-Control"] = "private, no-store"
+        return {key: payload[key] for key in ("session_id", "state", "cards", "messages", "integrations", "pagination")}
+
+    @routes.route("GET", "/conversations/{session_id}/summary-card", "chat")
+    async def conversation_summary(
+        response: Response, session_id: str = FastAPIPath(..., min_length=1, max_length=SESSION_ID_MAX_LENGTH),
+        session: PeerIdentity = Depends(require_session),
+    ) -> Any:
+        response.headers["Cache-Control"] = "private, no-store"
+        return await UPSTREAM.request_json("GET", conversation_path(session, session_id) + "/summary-card",
+                                           params={"source": APP_SOURCE})
+
+    @routes.route("GET", "/conversations/{session_id}/todo", "chat")
+    async def conversation_todo(
+        response: Response, session_id: str = FastAPIPath(..., min_length=1, max_length=SESSION_ID_MAX_LENGTH),
+        integration_id: str = Query("", max_length=128), session: PeerIdentity = Depends(require_session),
+    ) -> Any:
+        response.headers["Cache-Control"] = "private, no-store"
+        return await UPSTREAM.request_json("GET", conversation_path(session, session_id) + "/todo",
+                                           params={"source": APP_SOURCE, "integration_id": integration_id})
+
+    @routes.route("GET", "/conversations/{session_id}/decisions", "chat")
+    async def conversation_decisions(
+        response: Response, session_id: str = FastAPIPath(..., min_length=1, max_length=SESSION_ID_MAX_LENGTH),
+        session: PeerIdentity = Depends(require_session),
+    ) -> Any:
+        response.headers["Cache-Control"] = "private, no-store"
+        return await UPSTREAM.request_json("GET", conversation_path(session, session_id) + "/decisions",
+                                           params={"source": APP_SOURCE})
+
+    @routes.route("POST", "/conversations/{session_id}/decisions/{decision_id}/answer", "chat")
+    async def answer_decision(
+        body: DecisionAnswer, response: Response,
+        session_id: str = FastAPIPath(..., min_length=1, max_length=SESSION_ID_MAX_LENGTH),
+        decision_id: str = FastAPIPath(..., min_length=1, max_length=128),
+        session: PeerIdentity = Depends(require_session),
+    ) -> Any:
+        if bool(body.option_id) == bool(body.text.strip()):
+            raise BridgeError(422, "invalid_request")
+        response.headers["Cache-Control"] = "private, no-store"
+        path = conversation_path(session, session_id) + f"/decisions/{quote(decision_id, safe='')}/answer"
+        return await UPSTREAM.request_json("POST", path, params={"source": APP_SOURCE}, json_body=body.model_dump())
 
 
     async def delete_one(session: PeerIdentity, session_id: str) -> Any:
