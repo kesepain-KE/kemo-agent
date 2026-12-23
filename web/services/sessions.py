@@ -16,6 +16,7 @@ from run.history import (
     HistoryError,
     HistoryTagNotFound,
     InvalidHistoryTagName,
+    InvalidSessionCursor,
     TaggableArchiveNotFound,
     create_history_tag,
     delete_history_tag,
@@ -154,6 +155,8 @@ class SessionServiceMixin:
         before: Any = "",
         archive_date: Any = "",
         favorites_only: bool = False,
+        recent_first: bool = False,
+        pinned_only: bool = False,
         tag_id: int | None = None,
     ) -> dict[str, Any]:
         name = self.require_user(user)
@@ -178,8 +181,9 @@ class SessionServiceMixin:
                 calendar_date.fromisoformat(normalized_date)
             except ValueError as exc:
                 raise InvalidRequestError("date 不是有效的自然日") from exc
-        if not isinstance(favorites_only, bool):
-            raise InvalidRequestError("favorites_only 必须是布尔值")
+        for key, flag in (("favorites_only", favorites_only), ("recent_first", recent_first), ("pinned_only", pinned_only)):
+            if not isinstance(flag, bool):
+                raise InvalidRequestError(f"{key} 必须是布尔值")
         try:
             sessions, has_more, tag_name = list_sessions_page(
                 self.root,
@@ -190,11 +194,15 @@ class SessionServiceMixin:
                 before_updated_at=before.strip(),
                 archive_date=normalized_date,
                 favorites_only=favorites_only,
+                recent_first=recent_first,
+                pinned_only=pinned_only,
                 tag_id=tag_id,
             )
         except HistoryTagNotFound as exc:
             raise HistoryTagNotFoundError(str(exc)) from exc
-        next_cursor = session_page_cursor(sessions[-1]) if has_more and sessions else ""
+        except InvalidSessionCursor as exc:
+            raise InvalidRequestError("历史对话分页游标无效，请重新加载") from exc
+        next_cursor = session_page_cursor(sessions[-1], recent_first=recent_first) if has_more and sessions else ""
         return {
             "user": name,
             "source": normalized_source or "all",

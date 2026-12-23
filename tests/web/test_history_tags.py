@@ -146,6 +146,16 @@ def test_tag_filter_is_applied_before_existing_order_and_cursor(api):
     second = request("GET", "/sessions", params={**filters, "before": first["next_cursor"]}).json()
     assert [row["session_id"] for row in second["sessions"]] == ["second"]
     assert not second["has_more"]
+    recent = {**filters, "recent_first": True}
+    latest = request("GET", "/sessions", params=recent).json()
+    assert [row["session_id"] for row in latest["sessions"]] == ["second"]
+    assert request("GET", "/sessions", params={**recent, "before": first["next_cursor"]}).status_code == 400
+    older = request("GET", "/sessions", params={**recent, "before": latest["next_cursor"]}).json()
+    assert [row["session_id"] for row in older["sessions"]] == ["first"]
+    assert older["sessions"][0]["pinned"] and not older["has_more"]
+    pinned = request("GET", "/sessions", params={**recent, "pinned_only": True}).json()
+    assert [row["session_id"] for row in pinned["sessions"]] == ["first"]
+    assert not pinned["has_more"]
     assert request("GET").json()["tags"][0]["archive_count"] == len(rows)
     for params in ({"tag_id": 0}, {"tag_id": "1.0"}, [("tag_id", 1), ("tag_id", 1)]):
         assert request("GET", "/sessions", params=params).status_code == 400

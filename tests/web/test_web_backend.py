@@ -1518,6 +1518,30 @@ class WebBackendTests(unittest.TestCase):
                     self.assertEqual(bob["provenance"]["memory.tiered_prompt_injection"], "default")
         self.assertEqual(yaml.safe_load(global_path.read_text("utf-8"))["memory"], {"prompt_injection": True})
 
+    def test_split_memory_settings_round_trip_preserves_user_scope(self) -> None:
+        _, root = self.make_root()
+        (root / "config").mkdir()
+        (root / "config/global_config.yaml").write_text("{}", "utf-8")
+        path = root / "users/alice/user_config.yaml"
+        path.write_text("memory:\n  tiered_prompt_injection: false\n  portrait_sources: [seven_days]\n", "utf-8")
+        service = WebRunService(root)
+        app = create_app(service=service)
+        for field in ("temporary", "permanent"):
+            settings = service.settings("alice")
+            self.assertFalse(settings["features"][f"{field}_memory_injection"])
+            self.assertEqual(settings["provenance"][f"memory.{field}_prompt_injection"], "user")
+        for temporary, permanent in ((True, False), (False, True)):
+            choices = {"temporary_prompt_injection": temporary, "permanent_prompt_injection": permanent}
+            response = self.request(app, "PATCH", "/api/users/alice/config", json={"changes": {"memory": choices}})
+            self.assertEqual(response.status_code, 200, response.text)
+            features = service.settings("alice")["features"]
+            self.assertEqual(features["temporary_memory_injection"], temporary)
+            self.assertEqual(features["permanent_memory_injection"], permanent)
+            self.assertTrue(features["tiered_memory_injection"])
+            self.assertEqual(yaml.safe_load(path.read_text("utf-8"))["memory"], {
+                "tiered_prompt_injection": False, "portrait_sources": ["seven_days"], **choices,
+            })
+
     def test_memory_portrait_sources_user_opt_in_and_empty_scope(self) -> None:
         _, root = self.make_root()
         (root / "config").mkdir()
@@ -1548,7 +1572,8 @@ class WebBackendTests(unittest.TestCase):
         path = root / "users/alice/user_config.yaml"
         path.write_text("{}", "utf-8")
         app = create_app(service=WebRunService(root))
-        for field in ("tiered_prompt_injection", "important_prompt_injection"):
+        for field in ("tiered_prompt_injection", "temporary_prompt_injection", "permanent_prompt_injection",
+                      "important_prompt_injection"):
             response = self.request(app, "PATCH", "/api/global-config", json={
                 "changes": {"memory": {field: True}},
             })
@@ -2827,6 +2852,45 @@ class WebBackendTests(unittest.TestCase):
         with self.assertRaises(NotFoundError):
             read(view="process", integration_id="missing")
         self.assertEqual(read(limit=1)["pagination"]["cursor_unit"], "raw_seq")
+
+    def test_recovery_pins_pending_tools_without_advancing_the_raw_checkpoint(self):
+        _, root = self.make_root()
+        store = CardStore(root, "alice")
+        run = IntegrationStore(store, "web", "s1", "active")
+        run.start()
+        store.append("web", "s1", run.id, "user_text", {"text": "q"}, level="initial")
+        pending, _ = run.register_tool("slow", {"name": "shell", "arguments": {"command": "slow"}})
+        last = None
+        for index in range(54):
+            call, _ = run.register_tool(f"fast-{index}", {"name": "file", "arguments": {"path": "x"}})
+            last = run.tool_result(call["execution_id"], {"ok": True, "result": "on-demand"},
+                                   status="completed", duration_ms=15)
+        service = WebRunService(root)
+        app = create_app(service=service)
+        assert last is not None
+        path = f"/api/users/alice/sessions/s1/history?view=recovery&before={last.seq + 1}&limit=100"
+        for settled in (False, True):
+            if settled:
+                run.tool_result(pending["execution_id"], {"ok": True, "result": "after-watermark"},
+                                status="completed", duration_ms=200)
+            response = self.request(app, "GET", path)
+            self.assertEqual(response.status_code, 200)
+            page = response.json()
+            self.assertEqual(len(page["cards"]), 100)
+            self.assertEqual(page["pagination"]["next_before"], last.seq - 99)
+            self.assertEqual(page["pagination"]["last_seq"], last.seq)
+            self.assertEqual(page["integrations"][0]["initial_card"]["message"]["content"], "q")
+            anchor, = page["pending_tools"]
+            self.assertEqual(anchor["tool"]["execution_id"], pending["execution_id"])
+            self.assertEqual(anchor["tool"]["status"], "running")
+            self.assertNotIn("after-watermark", json.dumps(page))
+            self.assertNotIn("on-demand", json.dumps(page))
+            tool = page["cards"][-1]["tool"]
+            detail = service.history("alice", "s1", view="tool", integration_id=run.id, tool_seq=tool["detail_seq"])
+            self.assertIn("on-demand", detail["cards"][0]["tool"]["result_text"])
+        raw = service.history("alice", "s1", limit=1)
+        self.assertNotIn("pending_tools", raw)
+        self.assertIn("after-watermark", raw["cards"][0]["tool"]["result_text"])
 
     def test_layered_history_keeps_interim_distinct_and_bounds_unfinished_turns(self):
         _, root = self.make_root()

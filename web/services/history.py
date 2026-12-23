@@ -11,7 +11,7 @@ from run.extensions import public_media_assets
 from run.tasks import PLAN_ID_RE
 from run.tools import stop_snapshot_arguments
 from web.errors import InvalidRequestError, NotFoundError, WebServiceError
-from web.services.history_layers import process_page, tool_summary, turn_page
+from web.services.history_layers import pending_tools, process_page, tool_summary, turn_page
 from web.services._paths import _reject_link_path, _safe_relative_target
 from web.services.native_media import MediaSources, media_inputs
 
@@ -187,7 +187,8 @@ def summary_card(root: Path, user: str, source: str, session_id: str) -> dict:
 def history(service, user, session_id, *, source="web", limit=None, before=None,
             view="raw", integration_id=None, after=None, tool_seq=None):
     scoped = view in {"process", "tool"}
-    if (view not in {"raw", "turns", "process", "tool"} or scoped != bool(integration_id)
+    if (view not in {"raw", "turns", "process", "tool", "recovery"} or scoped != bool(integration_id)
+            or (view == "recovery" and before is None)
             or (view == "tool") != (tool_seq is not None)
             or (after is not None and view != "process") or (before is not None and view == "tool")):
         raise InvalidRequestError("历史读取范围无效")
@@ -247,6 +248,12 @@ def history(service, user, session_id, *, source="web", limit=None, before=None,
             rows = db.execute("SELECT card_id,integration_id,seq,raw_kind,raw_level,created_at,raw_payload,"
                               "tool_call_id,event_key FROM context_cards WHERE session_key=? AND seq<? "
                               "ORDER BY seq DESC LIMIT ?", (key, before_seq, size)).fetchall()[::-1]
+        first, last = (rows[0]["seq"], rows[-1]["seq"]) if rows else (0, 0)
+        pinned = []
+        if view == "recovery" and first > 1:
+            pinned = [row for row in pending_tools(db, key, first, before)
+                      if not saved_records.get(row["integration_id"], {}).get("withdrawn")]
+            rows = pinned + rows
         user_messages = []
         if before is None and not scoped:
             inputs = db.execute(
@@ -272,7 +279,7 @@ def history(service, user, session_id, *, source="web", limit=None, before=None,
         finished_todos = set()
         if page_ids and not scoped:
             placeholders = ",".join("?" for _ in page_ids)
-            if view == "raw":
+            if view in {"raw", "recovery"}:
                 initial_cards = {row["integration_id"]: dict(row) for row in db.execute(
                     "SELECT card_id,integration_id,seq,raw_kind,raw_level,created_at,raw_payload "
                     "FROM context_cards WHERE session_key=? AND seq IN ("
@@ -292,7 +299,7 @@ def history(service, user, session_id, *, source="web", limit=None, before=None,
         if ids:
             placeholders = ",".join("?" for _ in ids)
             executions = {row["execution_id"]: dict(row) for row in db.execute(
-                "SELECT t.execution_id,t.status,t.execution_live FROM card_tool_executions t "
+                "SELECT t.execution_id,t.status,t.execution_live,t.last_result_seq FROM card_tool_executions t "
                 "JOIN card_integrations i USING(integration_id) "
                 f"WHERE i.session_key=? AND t.tool_call_id IN ({placeholders}) "
                 + ("AND t.integration_id=?" if scoped else ""), (key, *ids, *((integration_id,) if scoped else ())))}
@@ -413,7 +420,9 @@ def history(service, user, session_id, *, source="web", limit=None, before=None,
             # Latest durable execution truth supersedes an older timeout notice.
             # The historical receipt remains RAW, including its original status.
             state = execution or state
-            live = bool(state.get("execution_live", execution.get("execution_live", False)))
+            if view == "recovery" and before is not None and (execution.get("last_result_seq") or 0) >= before:
+                state = payload.get("execution") or {"status": "running", "execution_live": True}
+            live = bool(state.get("execution_live", False))
             if state.get("status") == "cancelled":
                 status = "cancelled"
             elif state.get("status") == "stop_exit_unconfirmed" or (
@@ -461,18 +470,24 @@ def history(service, user, session_id, *, source="web", limit=None, before=None,
                             saved_item["available"] = True
                         item.update(saved_item, tool_call_id=call_id)
             visible_original = stop_snapshot_arguments(original)
+            # Keep rich plan and media projections. Ordinary receipts are fetched
+            # on expansion by integration + sequence and checked by execution ID.
+            summary = view == "process" or (
+                view == "recovery" and result is not None
+                and original["name"] not in {"attach_media", "subagent_dispatch"}
+                and not (isinstance(body, dict) and ("plan" in body or "plan_id" in body)))
             tool = {
                 "call_id": call_id, "execution_id": displayed_eid, "name": original["name"], "status": status,
                 "seq": row["seq"], "elapsed_ms": state.get(
                     "duration_ms", (payload.get("execution") or {}).get("duration_ms", 0)),
-                "arguments_text": "" if view == "process" else _tool_text_preview(visible_original["arguments"])[0],
-                "arguments_truncated": False, "result_text": _tool_text_preview(result)[0] if result is not None and view != "process" else "",
+                "arguments_text": "" if summary else _tool_text_preview(visible_original["arguments"])[0],
+                "arguments_truncated": False, "result_text": _tool_text_preview(result)[0] if result is not None and not summary else "",
                 "result_truncated": False, "original_call": visible_original,
                 "artifacts": _artifacts(service, name, body.get("artifacts") if isinstance(body, dict) else None),
                 "media_inputs": attached,
             }
-            if view == "process":
-                tool_summary(tool, visible_original, result, row["detail_seq"])
+            if summary:
+                tool_summary(tool, visible_original, result, row["detail_seq"] if view == "process" else row["seq"])
             card["tool"] = tool
             trace["tools"][displayed_eid] = tool
     # A page can contain the delivery audit without the tool card itself.
@@ -484,11 +499,11 @@ def history(service, user, session_id, *, source="web", limit=None, before=None,
     if view == "raw":
         for trace in traces.values():
             trace["tools"] = list(trace["tools"].values())
-    first, last = (rows[0]["seq"], rows[-1]["seq"]) if rows else (0, 0)
     return {
+        **({"pending_tools": cards[:len(pinned)]} if pinned else {}),
         "user": name, "source": source, "session_id": identity, "engine": "cardstream",
         "state": record["lifecycle"],
-        "messages": messages, "cards": cards, "integrations": list(metrics.values()),
+        "messages": messages, "cards": cards[len(pinned):] if pinned else cards, "integrations": list(metrics.values()),
         "integration_traces": list(traces.values()) if view == "raw" else [],
         **({"user_messages": user_messages} if before is None and not scoped else {}),
         "pagination": {"limit": size, "total_cards": record["last_seq"], "first_seq": first, "last_seq": last,

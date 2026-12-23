@@ -75,6 +75,22 @@ def turn_page(db, key, integrations, saved, plans, before, size):
     return sorted(rows, key=lambda row: row["seq"]), anchors, bounds
 
 
+def pending_tools(db, key, first, before):
+    """Pin calls outside the frozen RAW tail without moving its paging cursor."""
+    # A receipt can land between reading the run snapshot and reading history.
+    # In that case the call was pending at the watermark; replay supplies its result.
+    return db.execute(
+        "SELECT c.card_id,c.integration_id,c.seq,c.raw_kind,c.raw_level,c.created_at,"
+        "c.raw_payload,c.tool_call_id,c.event_key FROM card_integrations i "
+        "JOIN card_tool_executions t ON t.integration_id=i.integration_id "
+        "JOIN context_cards c ON c.session_key=i.session_key AND c.integration_id=i.integration_id "
+        "AND c.event_key=t.execution_id||':call' "
+        "WHERE i.session_key=? AND i.response_closed=0 AND c.raw_kind='tool_call' AND c.seq<? "
+        "AND (t.execution_live=1 OR t.last_result_seq>=?) "
+        "AND (t.last_result_seq IS NULL OR t.last_result_seq<? OR t.last_result_seq>=?) "
+        "ORDER BY c.seq DESC LIMIT 100", (key, first, before, first, before)).fetchall()[::-1]
+
+
 def process_page(db, key, iid, state, saved, before, after, size, tool_seq):
     """One call is one row, even when its receipt is many pages away."""
     if not state or saved.get("withdrawn"):

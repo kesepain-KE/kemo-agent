@@ -40,6 +40,8 @@ def register_session_routes(app: FastAPI, backend: WebRunService) -> None:
         before: str = Query(default=""),
         archive_date: str = Query(default="", alias="date"),
         favorites_only: bool = Query(default=False),
+        recent_first: bool = Query(default=False),
+        pinned_only: bool = Query(default=False),
         tag_id: int | None = Query(default=None, ge=1, le=9_007_199_254_740_991),
     ) -> dict[str, Any]:
         tag_ids = request.query_params.getlist("tag_id")
@@ -48,6 +50,10 @@ def register_session_routes(app: FastAPI, backend: WebRunService) -> None:
         options: dict[str, Any] = {}
         if favorites_only:
             options["favorites_only"] = True
+        if recent_first:
+            options["recent_first"] = True
+        if pinned_only:
+            options["pinned_only"] = True
         if tag_id is not None:
             options["tag_id"] = tag_id
         return await asyncio.to_thread(
@@ -279,7 +285,7 @@ def register_session_routes(app: FastAPI, backend: WebRunService) -> None:
         source: str = Query(default="web"),
         limit: int | None = Query(default=None, ge=1, le=100),
         before: int | None = Query(default=None, ge=1),
-        view: Literal["raw", "turns", "process", "tool"] = "raw",
+        view: Literal["raw", "turns", "process", "tool", "recovery"] = "raw",
         integration_id: str | None = Query(default=None, min_length=1, max_length=256),
         after: int | None = Query(default=None, ge=0),
         tool_seq: int | None = Query(default=None, ge=1),

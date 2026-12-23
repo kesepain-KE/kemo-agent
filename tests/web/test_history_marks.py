@@ -72,6 +72,13 @@ def test_filters_and_order_apply_before_pagination_and_counts_are_global(service
         cursor = page["next_cursor"]
     assert len(found) == len(set(found)) == 107
     assert found[:2] == ["s-050", "s-000"]
+    recent = service.sessions("alice", recent_first=True, limit=50)
+    assert [item["session_id"] for item in recent["sessions"]] == [f"s-{i:03}" for i in range(106, 56, -1)]
+    service.mark_session("alice", "s-056", pinned=True)
+    tail = service.sessions("alice", recent_first=True, limit=100, before=recent["next_cursor"])
+    assert [item["session_id"] for item in tail["sessions"]] == [f"s-{i:03}" for i in range(56, -1, -1)]
+    assert not tail["has_more"]
+    service.mark_session("alice", "s-056", pinned=False)
     favorites = service.sessions("alice", favorites_only=True, limit=2)
     assert [item["session_id"] for item in favorites["sessions"]] == ["s-050", "s-000"]
     assert favorites["has_more"]

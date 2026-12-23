@@ -15,6 +15,7 @@ from run.history.session_api import (
     queue_memory_extraction, rename_session, session_messages, withdraw_last_integration,
     session_statistics, integration_usage_rows,
 )
+from run.history.session_listing import InvalidSessionCursor
 from run.history.session_payload import session_payload
 from run.history.session_marks import favorite_count, update_session_marks
 from run.history.session_tags import (
