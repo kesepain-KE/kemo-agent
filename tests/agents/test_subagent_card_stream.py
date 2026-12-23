@@ -14,9 +14,13 @@ from run.agents.card_stream import AgentCardStream, SOURCE, agent_store, read_ch
 from run.agents.continuation import CheckpointStore
 from run.cards import CardStore
 from run.tools import ToolCancelledError
-from tests.agents.test_general_worker import OUTPUT, workspace  # noqa: F401
+from tests.agents import test_general_worker
+from tests.agents.test_general_worker import OUTPUT
 from tests.agents.test_subagent_continuation import Provider, call, legacy_task, write_plugin
 from tests.type_assertions import require_type
+
+
+workspace = test_general_worker.workspace
 
 
 def test_child_projects_native_call_order_and_tool_results_from_private_store(workspace, monkeypatch):
@@ -341,3 +345,38 @@ def test_unexported_large_result_keeps_success_without_a_parent_history_referenc
         "general_worker", {"task": "work"}, timeout=10,
     ).data == OUTPUT
     assert count == 1
+
+
+def test_changed_input_follows_output_same_input_is_not_duplicated_and_resume_reuses_it(workspace, monkeypatch):
+    root, config = workspace
+    task = "agent-task-" + "1" * 32
+    secret = "fixture-next-input-private"
+    initial = {"task": "first"}
+    following = {"task": "second", "api_key": secret}
+
+    def executor(context, data):
+        context.run_model(data)
+        context.run_model(following)
+        return context.run_model(dict(reversed(list(following.items()))))
+
+    provider = Provider([OUTPUT] * 4)
+    runner = AgentRunner(root, "alice", config=config, provider_factory=lambda _: provider)
+    with monkeypatch.context() as mock:
+        mock.setattr("run.agents.runner._load_executor", lambda _: executor)
+        result = runner.run("general_worker", initial, task_id=task, source="web", session_id="parent")
+    assert result.usage["provider_request_count"] == 3
+    items = [i for i in provider.requests[1].input if isinstance(i, MessageItem)
+             and text_from_content(i.content).startswith("{")]
+    assert [i.role for i in items] == ["user", "assistant", "user"]
+    assert [json.loads(text_from_content(i.content)) for i in items] == [initial, OUTPUT, following]
+    assert provider.requests[2].model_dump_json().count(secret) == 1
+    store = agent_store(root, "alice", task)
+    before = read_checkpoint(store, task, 1)
+    assert before["last_seq"] == 5
+    runner.run("general_worker", initial, task_id=task, source="web", session_id="parent",
+               resume_state=before, run_count=2)
+    raw = store.raw_page(SOURCE, task)
+    assert [(c.seq, c.raw_level) for c in raw if c.raw_kind == "user_text"] == [(1, "initial"), (3, "guidance")]
+    assert secret not in provider.requests[-1].model_dump_json()
+    assert all(secret not in c.raw_payload_json for c in raw)
+    assert read_checkpoint(store, task, 2)["last_seq"] == 6

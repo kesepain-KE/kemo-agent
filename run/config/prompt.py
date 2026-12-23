@@ -5,10 +5,10 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Protocol
 
 from plugins.manifest import PluginManifest, discover_plugin_manifests
-from run.config import memory_prompt_injection
+from run.config import interactive_decisions_enabled, memory_prompt_injection
 from run.memory import MemoryStore
 from run.config.prompt_sources import (
     SkillDescriptor,
@@ -225,7 +225,12 @@ def _descriptor_section(
     pieces: list[str] = []
     files: list[str] = []
     offsets: list[int] = []
-    notice = "以下为发现摘要；匹配当前任务时，先按来源路径读取完整说明，再使用已有获准工具执行。"
+    notice = (
+        "插件按需使用。仅取时、查看文件元数据或读取获准的文件片段时，若 Schema 已说明用法，可直接调用。"
+        "其他操作或有疑问时先读对应说明。读取说明本身无需预读手册。只用当前获准工具。"
+        if name == "plugins"
+        else "匹配的技能先按来源路径读取完整说明，再用获准工具执行。"
+    )
     used = len(notice) + 2
     for descriptor in values:
         piece = f"### {descriptor.title}\n来源（{descriptor.scope}）：`{descriptor.relative_path}`"
@@ -306,38 +311,75 @@ def _bounded_section(
     )
 
 
-def _global_subagent_registry_section(root: Path) -> PromptSection | None:
+class _PromptTool(Protocol):
+    name: str
+    permission: str
+
+
+class _PromptRegistry(Protocol):
+    plugin_manifests: tuple[PluginManifest, ...]
+
+    def enabled_tools(self) -> Iterable[_PromptTool]: ...
+
+
+def _prompt_tools(
+    root: Path,
+    config: dict[str, Any],
+    policy: MainAgentSourcePolicy,
+    manifests: tuple[PluginManifest, ...] | None,
+    registry: _PromptRegistry | None,
+) -> tuple[tuple[PluginManifest, ...], set[str]]:
+    if registry is not None and manifests is not None:
+        raise ValueError("tool_registry 和 plugin_manifests 不能同时指定")
+    if not (config.get("tools") or {}).get("enabled", True):
+        return (), set()
+
+    def allowed(name: str, permission: str) -> bool:
+        if not policy.plugins.allows(name) or permission not in policy.plugin_permissions:
+            return False
+        if name == "user_decision":
+            return interactive_decisions_enabled(config)
+        if name == "history_search":
+            return (config.get("memory") or {}).get("history_read_enabled", True)
+        return True
+
+    # 注入工具不一定有清单。运行时能力以实际工具为准，清单只提供说明。
+    available = None
+    if registry is not None:
+        available = {t.name for t in registry.enabled_tools() if allowed(t.name, t.permission)}
+        manifests = registry.plugin_manifests
+    elif manifests is None:
+        manifests = discover_plugin_manifests(root)
+
+    visible = []
+    for manifest in manifests:
+        name = manifest.tool["name"]
+        if available is not None and name not in available:
+            continue
+        if manifest.enabled and allowed(name, manifest.tool.get("permission", "write")):
+            visible.append(manifest)
+    if available is None:
+        available = {m.tool["name"] for m in visible}
+    return tuple(visible), available
+
+
+def _public_subagent_sections(root: Path, user: str) -> Iterable[PromptSection]:
     # 延迟导入避免 schema -> prompt_sources -> prompt 的初始化环。
     from agents._runtime.schema import discover_agents
 
-    definitions = [
-        definition
-        for definition in discover_agents(root).enabled_agents()
-        if definition.source == "builtin"
-    ]
-    return _subagent_registry_section(
-        root,
-        name="global_subagent_registry",
-        definitions=definitions,
-        introduction="框架内置子代理注册摘要；按条件调用，详情按需查对应 trigger.md。",
-    )
-
-
-def _user_subagent_registry_section(root: Path, user: str) -> PromptSection | None:
-    # 延迟导入避免 schema -> prompt_sources -> prompt 的初始化环。
-    from agents._runtime.schema import discover_agents
-
-    definitions = [
-        definition
-        for definition in discover_agents(root, user).enabled_agents()
-        if definition.source == "user"
-    ]
-    return _subagent_registry_section(
-        root,
-        name="user_subagent_registry",
-        definitions=definitions,
-        introduction="当前用户自建子代理注册摘要；按条件调用，详情按需查对应 trigger.md。",
-    )
+    public = discover_agents(root, user).public_agents(caller="main_agent")
+    for source, name, introduction in (
+        ("builtin", "global_subagent_registry", "可供主对话委派的内置子智能体。调用前读对应 trigger.md。"),
+        ("user", "user_subagent_registry", "你自建的可委派子智能体。调用前读对应 trigger.md。"),
+    ):
+        section = _subagent_registry_section(
+            root,
+            name=name,
+            definitions=(agent for agent in public if agent.source == source),
+            introduction=introduction,
+        )
+        if section:
+            yield section
 
 
 def _section_diagnostic(section: PromptSection) -> dict[str, Any]:
@@ -386,6 +428,7 @@ def build_prompt_bundle(
     config: dict[str, Any],
     *,
     plugin_manifests: tuple[PluginManifest, ...] | None = None,
+    tool_registry: _PromptRegistry | None = None,
     memory_store: MemoryStore | None = None,
     source: str | None = None,
     session_id: str | None = None,
@@ -398,16 +441,7 @@ def build_prompt_bundle(
     inject_important_memory = memory_prompt_injection(config, kind="important")
     inject_memory = inject_tiered_memory or inject_important_memory
     source_policy = MainAgentSourcePolicy.from_config(config)
-    manifests = (
-        discover_plugin_manifests(root)
-        if plugin_manifests is None
-        else plugin_manifests
-    )
-    manifests = tuple(
-        manifest
-        for manifest in manifests
-        if source_policy.plugins.allows(str(manifest.tool.get("name") or ""))
-    )
+    manifests, available = _prompt_tools(root, config, source_policy, plugin_manifests, tool_registry)
     store = memory_store or MemoryStore(root, user, config)
     registered_sources = load_prompt_source_registry(root, user)
     sections: list[PromptSection] = []
@@ -427,16 +461,12 @@ def build_prompt_bundle(
     )
     if section:
         sections.append(section)
-    section = _global_subagent_registry_section(root)
-    if section:
-        sections.append(section)
-    section = _user_subagent_registry_section(root, user)
-    if section:
-        sections.append(section)
+    if "subagent_dispatch" in available:
+        sections.extend(_public_subagent_sections(root, user))
 
     section = _descriptor_section(
         "plugins",
-        (manifest.descriptor for manifest in manifests if manifest.enabled),
+        (manifest.descriptor for manifest in manifests),
         max_chars=settings.char_limits["plugin_prompts"],
     )
     if section:
@@ -552,7 +582,7 @@ def build_prompt_bundle(
         if name in tier_sections:
             sections.append(tier_sections[name])
     if not inject_memory:
-        notice = "当前记忆没有开启注入，可以通过工具进行记忆检索"
+        notice = "当前记忆没有开启注入。只有在确有需要、查询工具可用且获准时才检索。"
         sections.append(PromptSection(
             "important_memory", notice,
             original_chars=len(notice), injected_chars=len(notice),
@@ -595,7 +625,7 @@ def build_system_prompt(root: Path, user: str, config: dict[str, Any]) -> str:
 def refresh_memory_prompt_bundle(bundle: PromptBundle, root: Path, user: str,
                                  config: dict[str, Any], *, memory_store: MemoryStore) -> PromptBundle:
     """Refresh only low-frequency memory; stable persona/capability bytes stay fixed."""
-    current = build_prompt_bundle(root, user, config, memory_store=memory_store)
+    current = build_prompt_bundle(root, user, config, plugin_manifests=(), memory_store=memory_store)
     names = {name for name in PROMPT_SECTION_ORDER if "memory" in name}
     replacement = {section.name: section for section in current.sections if section.name in names}
     sections = tuple(replacement.get(section.name, section) for section in bundle.sections)

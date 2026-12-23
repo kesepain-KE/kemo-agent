@@ -77,6 +77,16 @@ def _purge(db, keys):
     """Erase history in the caller's write transaction, retaining empty tombstones."""
     if not keys:
         return []
+    # Scope overwrites to the actual purge, not ordinary writes or "new chat".
+    previous = db.execute("PRAGMA secure_delete").fetchone()[0]
+    db.execute("PRAGMA secure_delete=ON")
+    try:
+        return _erase_sessions(db, keys)
+    finally:
+        db.execute(f"PRAGMA secure_delete={previous}")
+
+
+def _erase_sessions(db, keys):
     identities = []
     for key in keys:
         CardStore.require_idle(db, key)

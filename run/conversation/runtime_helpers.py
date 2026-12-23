@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 from types import SimpleNamespace
 import hashlib
+import logging
 import queue
 import threading
 from collections.abc import Callable
@@ -457,7 +458,7 @@ def call_is_explicitly_async(call) -> bool:
     return False
 
 
-def prepare_request_with_events(prepare, *, run_id: str, trigger: str, on_started):
+def prepare_request_with_events(prepare, *, run_id: str, trigger: str, on_started, cancel_event):
     """Run the synchronous request barrier while surfacing its compaction start."""
     events: queue.Queue[tuple[str, Any]] = queue.Queue()
 
@@ -476,10 +477,17 @@ def prepare_request_with_events(prepare, *, run_id: str, trigger: str, on_starte
         kind, value = events.get()
         if kind == "started":
             on_started(value)
-            yield RunEvent(type="context_compression", content="正在整理对话上下文", metadata={
-                "status": "started", "trigger": trigger,
-                "run_id": run_id, **value,
-            })
+            try:
+                yield RunEvent(type="context_compression", content="正在整理对话上下文", metadata={
+                    "status": "started", "trigger": trigger,
+                    "run_id": run_id, **value,
+                })
+            except GeneratorExit:
+                cancel_event.set()
+                worker.join(timeout=STOP_CLEANUP_SECONDS)
+                if worker.is_alive():
+                    logging.getLogger(__name__).warning("已请求取消压缩，工作线程尚未确认退出")
+                raise
             continue
         worker.join()
         if kind == "error":
@@ -726,7 +734,7 @@ def prepare_runtime_request(*, store, source, session_id, provider, config, runt
     try:
         barrier = yield from prepare_request_with_events(
             prepare_barrier, run_id=run_id,
-            trigger=trigger, on_started=mark_compression_started,
+            trigger=trigger, on_started=mark_compression_started, cancel_event=cancel_event,
         )
     except CardCapacityError as error:
         if overflow_error is not None and fidelity is None:

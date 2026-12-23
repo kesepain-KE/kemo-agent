@@ -494,3 +494,82 @@ def test_meter_maintenance_failure_does_not_block_memory_recovery(root, monkeypa
     assert summary["memory_recovery"] == "checked"
     assert summary["token_cleanup"] == {"error": "OperationalError"}
     assert "token_cleanup:alice" in errors
+
+
+@pytest.mark.parametrize("misses", [1, 2])
+def test_missing_main_receipt_cannot_be_replaced_by_equal_count_child(root, monkeypatch, misses):
+    from run.cards import usage_meter
+    from web.service import WebRunService
+
+    attempts = []
+
+    def unavailable(db, scope, *args, **kwargs):
+        if not scope.tool and len(attempts) < misses:
+            attempts.append(args[0])
+            raise sqlite3.OperationalError("temporary journal outage")
+        return usage.record(db, scope, *args, **kwargs)
+
+    monkeypatch.setattr(usage_meter, "record", unavailable)
+    calls = []
+
+    class Main:
+        def create(self, request):
+            calls.append(request.request_id)
+            return response(request, "", [call("multimodal")]) if len(calls) == 1 else response(request)
+
+    def media(context, **kwargs):
+        provider = MeteredProvider(Provider([OUTPUT]), root, "alice", context["usage_scope"])
+        provider.create(KemoRequest.create(model="media-test", input=[]))
+        return {"ok": True}
+
+    terminal = list(run(root, Main(), tools=[definition(root, media, "multimodal")]))[-1]
+    assert terminal.type == "done" and terminal.usage is not None and len(calls) == 2 and len(set(attempts)) == 1
+    assert terminal.usage["total_tokens"] == 13 and terminal.usage["provider_request_count"] == 3
+    item, = WebRunService(root).history("alice", "s1", view="turns")["integrations"]
+    assert item["usage"]["total_tokens"] == 13
+    assert bool(item["usage"].get("accounting_incomplete")) == (misses == 2)
+    assert report(root, "alice")["total_tokens"] == (8 if misses == 2 else 13)
+
+
+def test_direct_final_adjusts_closed_turn_even_without_child(root):
+    from web.service import WebRunService
+
+    turn = start(root)
+    s = turn.store
+    s.append("web", "a", turn.id, "user_text", {"text": "q"}, level="initial", event_key=turn.id + ":initial")
+    turn.request_started()
+    turn.request_finished(accepted_seq=s.snapshot("web", "a").last_seq)
+    with s.db(write=True) as db:
+        add(db, turn.usage_scope, "direct", 100, 1, state="partial")
+    turn.finish("completed", final_payload={"text": "done"}, metadata={"usage": {
+        "total_tokens": 101, "prompt_tokens": 100, "completion_tokens": 1, "provider_request_count": 1}})
+    with s.db(write=True) as db:
+        add(db, turn.usage_scope, "direct", 100, 10)
+    item, = WebRunService(root).history("alice", "a", view="turns")["integrations"]
+    assert item["usage"]["total_tokens"] == read(root)["total_tokens"] == 110
+
+
+def test_closed_turn_without_initial_receipts_keeps_main_when_child_arrives_first(root):
+    turn = start(root)
+    direct = dict(total_tokens=9, input_tokens=7, output_tokens=2, provider_request_count=1)
+    saved = usage.inclusive(direct, None, live=True)
+    assert saved["accounting_incomplete"] and saved["total_tokens"] == 9
+    with turn.store.db(write=True) as db:
+        add(db, turn.usage_scope.for_tool("image", "call"), "child", 3, 2)
+        child_only = usage.turn_totals(db, turn.key, [turn.id])[turn.id]
+        corrected = usage.inclusive(saved, child_only)
+        assert corrected["total_tokens"] == 14 and corrected["provider_request_count"] == 2
+        assert corrected["accounting_incomplete"]
+        assert usage.inclusive(direct, child_only) == direct  # Old unmarked snapshots are ambiguous.
+        add(db, turn.usage_scope, "main", 7, 5)
+        full = usage.turn_totals(db, turn.key, [turn.id])[turn.id]
+        updated = usage.inclusive(corrected, full)
+        assert updated["total_tokens"] == 17 and updated["provider_request_count"] == 2
+        assert "accounting_incomplete" not in updated and "direct_fallback" not in updated
+
+
+def test_unknown_receipt_is_not_replaced_by_empty_live_counters():
+    unknown = dict(zip(usage.COUNTERS, usage.counts({})))
+    direct = dict(total_tokens=0, input_tokens=0, output_tokens=0, provider_request_count=1)
+    result = usage.inclusive(direct, {False: unknown}, live=True)
+    assert result["unknown_count"] == 1 and "direct_fallback" not in result

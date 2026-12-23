@@ -73,7 +73,7 @@ def validate_input_budget(context, system, tools, tail, *, provider, runtime, ca
 
     def summarize(batch):
         check_cancel()
-        if fresh_input:
+        if fresh_input or (stream.pending_input and batch.host.seq >= stream.head):
             raise CardCapacityError("首次交付的任务输入不能用摘要替代")
         visible = stream.visible_history(batch.snapshot)
         cards = tuple(stream._live_card(card, summary=True) for card in visible.cards if card.seq <= batch.host.seq)

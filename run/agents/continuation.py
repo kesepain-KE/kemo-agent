@@ -20,6 +20,7 @@ from provider.protocol.diagnostics import redact_diagnostic_text
 from provider.protocol.models import (
     Item, MessageItem, ReasoningItem, ToolCallItem, ToolResultItem,
 )
+from run.infra import storage_paths
 from run.config import user_dir, _contains_reparse_point
 
 if TYPE_CHECKING:
@@ -27,7 +28,7 @@ if TYPE_CHECKING:
 
 MAX_CHECKPOINT_BYTES = 32 * 1024 * 1024
 MAX_RESUME_ROUNDS = 32
-TASK_ID = re.compile(r"agent-task-[a-f0-9]{32}")
+TASK_ID = storage_paths.SUBAGENT_ID
 _SECRETS = re.compile(r"(?:^|_)(?:api_key|api_token|password|passwd|secret|credential|credentials|authorization|cookie|cookies|private_key|access_token|refresh_token|session_token|auth_token|token)$")
 
 

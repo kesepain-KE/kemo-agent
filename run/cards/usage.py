@@ -281,22 +281,66 @@ def turn_totals(db, key, turns):
         batch = ids[offset:offset + 400]
         args = ",".join("?" for _ in batch)
         rows = db.execute(
-            f"SELECT integration_id,{SUMS} FROM ("
+            f"SELECT integration_id,extra,{SUMS} FROM ("
             f"SELECT integration_id,({EXTRA_REQUEST}) AS extra,{columns} FROM usage_events "
             f"WHERE session_key=? AND integration_id IN ({args}) UNION ALL "
             f"SELECT bucket,axis=?,{columns} FROM usage_totals WHERE axis IN (?,?) AND bucket IN ({args})"
-            ") GROUP BY integration_id HAVING max(extra)",
+            ") GROUP BY integration_id,extra",
             (key, *batch, "extra:" + key, "direct:" + key, "extra:" + key, *batch))
-        result.update((row["integration_id"], session_usage(row)) for row in rows)
+        for row in rows:
+            result.setdefault(row["integration_id"], {})[bool(row["extra"])] = {
+                k: row[k] for k in COUNTERS}
     return result
 
 
-def inclusive(direct, summary):
-    # An older archive may already have lost receipts. A partial ledger
-    # must not replace a more complete snapshot saved at turn close.
-    if not summary or number(summary.get("provider_request_count")) < number(direct.get("provider_request_count")):
+def inclusive(direct, summary, *, live=False):
+    """Only compare like-for-like receipts. A child cannot replace a missing main request."""
+    if not summary and not live:
         return direct
-    return {**direct, **{k: v for k, v in summary.items() if k not in ("media", "stages", "measurement")}}
+    summary = summary or {}
+    main, extra = summary.get(False, {}), summary.get(True, {})
+    saved = number(direct.get("provider_request_count"))
+    observed = main.get("request_count", 0)
+    delegated = extra.get("request_count", 0)
+    # At close the runtime knows *direct* usage. At read time a saved rollup
+    # may already contain children. Persist a numeric fallback only on gaps.
+    fallback: dict[str, int] | None = direct.get("direct_fallback")
+    if not isinstance(fallback, dict) or not all(isinstance(fallback.get(k), int) for k in COUNTERS):
+        fallback = None
+    missing = live and (observed < saved or (
+        observed == saved and main.get("unknown_count") and not direct.get("unknown_count")
+        and number(direct.get("total_tokens")) > main.get("total_tokens", 0)
+    ))
+    if missing:
+        fallback = dict(zip(COUNTERS, counts(direct)))
+        fallback.update(request_count=saved, tool_count=main.get("tool_count", 0))
+    if fallback and (observed < fallback["request_count"] or (
+            observed == fallback["request_count"] and main.get("unknown_count"))):
+        main = {**fallback, "tool_count": main.get("tool_count", fallback["tool_count"])}
+        fallback = main
+    elif not live and (observed + delegated < saved or
+                       (not observed and saved and not direct.get("included_extra"))):
+        # Ambiguous pre-upgrade rollup: never exchange a known main snapshot
+        # for only a child with an identical request count.
+        return direct
+    if not main and not extra:
+        return direct
+    merged = {k: main.get(k, 0) + extra.get(k, 0) for k in COUNTERS}
+    if not merged["request_count"]:
+        return direct
+    result = dict(direct)
+    if fallback and main is not fallback:
+        result.pop("accounting_incomplete", None)
+    for key in ("direct_fallback", "included_extra", "cached_prompt_tokens", "cached_input_tokens",
+                "cache_miss_tokens", "cache_hit_rate"):
+        result.pop(key, None)
+    result.update({k: v for k, v in session_usage(merged).items() if k not in ("media", "stages", "measurement")})
+    if delegated:
+        result["included_extra"] = delegated
+    if fallback and main is fallback:
+        result["direct_fallback"] = fallback
+        result["accounting_incomplete"] = True
+    return result
 
 
 def background_path(root, user):

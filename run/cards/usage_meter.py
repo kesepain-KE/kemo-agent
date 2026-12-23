@@ -30,32 +30,44 @@ class MeteredProvider:
         return getattr(self.provider, name)
 
     def write(self, request, usage, state):
-        try:
-            data = usage if isinstance(usage, dict) else (
-                usage.model_dump(mode="json", exclude_none=True) if usage is not None else {}
-            )
-            event, values = identity("request", request.request_id), counts(data)
-            with usage_writer(self.root, self.user, background=not self.scope.key) as db:
-                owner = record(db, self.scope, event, "request", values, model=request.model,
-                               state=state, previous=self._recent.get(event))
-                # The live checkpoint is a replacement (not a second receipt).
-                # Keep it in the same commit, and never let a late callback reopen a turn.
-                if owner and self.live and data and db.execute(
-                    "SELECT 1 FROM card_integrations WHERE integration_id=? AND response_closed=0",
-                    (self.scope.turn,),
-                ).fetchone():
-                    integration, prior = self.live
-                    snapshot = copy.deepcopy(prior)
-                    record_provider_request(snapshot, usage_from_dict(data))
-                    integration.update_usage(snapshot, transaction=db)
-            if owner is not None:
-                self._recent[event] = ReceiptSnapshot(state, values, owner)
-                self._recent.move_to_end(event)
-                if len(self._recent) > 32:
-                    self._recent.popitem(last=False)
-        except (sqlite3.Error, OSError, OverflowError, SchemaMigrationError, CardError, ValueError, TypeError):
-            # A local accounting failure must not retry a successful, possibly paid inference.
-            log.exception("Token 计量写入失败，不重放推理")
+        # Only retry the idempotent receipt, never create() or the live tool.
+        for attempt in range(2):
+            try:
+                self._write(request, usage, state)
+                return
+            except (sqlite3.Error, OSError, OverflowError, SchemaMigrationError, CardError, ValueError, TypeError) as exc:
+                if not attempt and isinstance(exc, sqlite3.OperationalError) and getattr(
+                    exc, "sqlite_errorcode", None
+                ) in (None, 5, 6):
+                    continue
+                if self.live:
+                    self.live[1]["accounting_incomplete"] = True
+                log.exception("Token 计量写入失败，不重放推理")
+                return
+
+    def _write(self, request, usage, state):
+        data = usage if isinstance(usage, dict) else (
+            usage.model_dump(mode="json", exclude_none=True) if usage is not None else {}
+        )
+        event, values = identity("request", request.request_id), counts(data)
+        with usage_writer(self.root, self.user, background=not self.scope.key) as db:
+            owner = record(db, self.scope, event, "request", values, model=request.model,
+                           state=state, previous=self._recent.get(event))
+            # The live checkpoint is a replacement (not a second receipt).
+            # Keep it in the same commit, and never let a late callback reopen a turn.
+            if owner and self.live and data and db.execute(
+                "SELECT 1 FROM card_integrations WHERE integration_id=? AND response_closed=0",
+                (self.scope.turn,),
+            ).fetchone():
+                integration, prior = self.live
+                snapshot = copy.deepcopy(prior)
+                record_provider_request(snapshot, usage_from_dict(data))
+                integration.update_usage(snapshot, transaction=db)
+        if owner is not None:
+            self._recent[event] = ReceiptSnapshot(state, values, owner)
+            self._recent.move_to_end(event)
+            if len(self._recent) > 32:
+                self._recent.popitem(last=False)
 
     def failure(self, request, error):
         failed = getattr(error, "failed_usage", None)

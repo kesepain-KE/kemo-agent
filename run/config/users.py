@@ -91,8 +91,13 @@ def ensure_user(user: str, root: Path, *, profile: str | None = None) -> Path:
         path.write_text(yaml.safe_dump(config, allow_unicode=True, sort_keys=False), "utf-8")
         if profile == "work":
             (destination / "user_soul.md").write_text(
-                "# 工作模式\n\n先理解目标、约束与验收条件。只把跨会话仍有用的工作事实写成记忆；"
-                "不把玩笑、情绪或关系推断作为档案。意见不是授权，明确委托后直接执行。\n", "utf-8")
+                "# 个人智能 · 工作模式\n\n"
+                "我是你的个人智能 Kemo。工作时，我先弄清你想做到哪一步，再按约定推进。"
+                "你想聊日常或开个玩笑，我也会自然接话。\n\n"
+                "只把跨会话仍有用的工作事实写进长期记忆。"
+                "闲聊、情绪和对关系的猜测不写进工作档案。\n",
+                "utf-8",
+            )
     issues = []
     ensure_user_skeleton(destination, issues=issues)
     if issues:

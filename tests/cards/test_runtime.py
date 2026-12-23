@@ -37,8 +37,7 @@ from provider.tool_arguments import parse_tool_arguments
 from run.cards import CardConflictError, CardStore, IntegrationStore, compact
 from run.conversation import GuidanceMailbox
 from run.conversation.runtime_helpers import build_failure_metadata
-from run.engine import handle_request, iter_request_events
-from run.infra import EngineError
+from run.engine import iter_request_events
 from run.tools import MAX_TOOL_RESULT_CHARS, ToolDefinition, ToolRegistry, ToolRuntime
 from tests.card_history_support import session_history
 from tests.type_assertions import require_present
@@ -924,3 +923,36 @@ def test_public_runtime_continues_after_dead_owner_without_replaying_pending_too
         assert db.execute("SELECT count(*) FROM card_tool_executions").fetchone()[0] == 1
         row = db.execute("SELECT * FROM card_tool_executions").fetchone()
         assert row["execution_live"] and row["status"] == "interrupted_unknown"
+
+
+def test_close_after_compression_started_releases_session_without_gc(root, monkeypatch):
+    import threading
+
+    stopped = threading.Event()
+    exited = threading.Event()
+
+    def barrier(*args, on_compaction_start, **kwargs):
+        on_compaction_start({"history_tokens_before": 1234, "absorbed_cards": 8})
+        if stopped.wait(4):
+            exited.set()
+        raise RuntimeError("cancelled barrier")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("run.cards.prepare_request", barrier)
+        events = iter_request_events(
+            {"user": "alice", "source": "web", "session_id": "s1", "prompt": "hello"},
+            root=root, provider_factory=lambda _: object(), tool_registry_factory=lambda *_: ToolRegistry({}),
+            cancel_event=stopped,
+        )
+        started = next(events)
+        assert started.type == "context_compression" and started.metadata["status"] == "started"
+        events.close()
+        assert exited.wait(1)
+    record, = require_present(session_history(root, "alice", "web", "s1")).integrations
+    assert record["response_closed"] and record["status"] == "cancelled"
+
+    class Provider:
+        def create(self, request):
+            return response(request)
+
+    assert list(run(root, Provider()))[-1].type == "done"

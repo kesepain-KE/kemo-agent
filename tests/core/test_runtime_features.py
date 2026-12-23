@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from tests.card_history_support import session_history
 
-from provider.protocol.enums import ErrorCode
-
 from typing import Sequence
 
 from tests.type_assertions import require_present
@@ -44,7 +42,6 @@ from provider.protocol.models import (
     ReasoningItem,
     ToolCallItem,
     ToolCapabilities,
-    UnifiedError,
 )
 from provider.protocol.streaming import ProviderStreamEvent
 from provider.protocol.validation import validate_request_against_capabilities
@@ -53,14 +50,12 @@ from run.agents import AgentRunResult
 from run.extensions import describe_uploaded_asset
 from run.conversation import GuidanceInput
 from run.engine import (
-    compress_context,
     context_status,
     handle_request,
     iter_request_events,
 )
 from run.tools import execution_watchdog_snapshot
 
-from run.history import find_record as find_history_record
 from run.memory import MemoryStore
 from run.memory import extract_round_memory
 from run.tasks import PlanStore, normalize_plan
@@ -1579,6 +1574,64 @@ def run(*, context):
         self.assertNotIn("plan_12345678", system_b)
         self.assertEqual(side_effects, [])
         self.assertEqual(len(require_present(session_history(root, 'alice', 'web', 'conversation-b')).refresh().integrations), 1)
+
+    def test_manifestless_dispatch_matches_request_and_context(self) -> None:
+        _, root = self.make_root()
+        (root / "config/global_soul.md").write_text("TEST_PERSONA", "utf-8")
+        self.write_tool(root / "plugins", "subagent_dispatch", "DISK_ONLY_DESCRIPTION")
+        registry = ToolRegistry(discover_tools(root, "alice").tools)
+        request = {"user": "alice", "source": "web", "session_id": "injected", "prompt": "检查委派"}
+        provider = ScriptedProvider(responses=[ChatResponse(text="完成")])
+        with (
+            patch.dict(os.environ, {"KEMO_API_KEY": "secret"}),
+            patch("run.config.prompt.discover_plugin_manifests", side_effect=AssertionError("disk fallback")),
+        ):
+            handle_request(request, root=root, provider_factory=lambda _: provider,
+                           tool_registry_factory=lambda *_: registry)
+            status = context_status(request, root=root, tool_registry_factory=lambda *_: registry)
+
+        sent = provider.requests[0]
+        self.assertEqual([t["function"]["name"] for t in require_present(sent.tools)], ["subagent_dispatch"])
+        system = next(m["content"] for m in sent.messages if m["role"] == "system")
+        self.assertIn("TEST_PERSONA", system)
+        self.assertIn("[global_subagent_registry]", system)
+        self.assertIn("### task_plan", system)
+        self.assertNotIn("### history_summary", system)
+        self.assertNotIn("DISK_ONLY_DESCRIPTION", system)
+        sections = status["prompt"]["sections"]
+        self.assertIn("task_plan", sections["global_subagent_registry"]["item_ids"])
+        self.assertEqual(sections["plugins"]["source_files"], [])
+
+    def test_injected_dispatch_respects_runtime_visibility(self) -> None:
+        _, root = self.make_root()
+        self.write_tool(root / "plugins", "subagent_dispatch", "DISK_ONLY_DESCRIPTION")
+        discovered = discover_tools(root, "alice")
+        dispatch = discovered.tools["subagent_dispatch"]
+        request = {"user": "alice", "source": "web", "session_id": "restricted"}
+        user_path = root / "users/alice/user_config.yaml"
+        user_config = json.loads(user_path.read_text("utf-8"))
+        for case, config in (
+            ("disabled", {}),
+            ("stale_manifest", {}),
+            ("tools_off", {}),
+            ("whitelist", {"plugins": {"whitelist": ["clock"]}}),
+            ("read_only", {"plugins": {"permissions": ["read"]}}),
+        ):
+            dispatch.enabled = case != "disabled"
+            registry = (ToolRegistry({}, discovered.plugin_manifests) if case == "stale_manifest"
+                        else ToolRegistry(discovered.tools))
+            global_config = {"tools": {"enabled": case != "tools_off"}}
+            (root / "config/global_config.yaml").write_text(json.dumps(global_config), "utf-8")
+            user_path.write_text(json.dumps({**user_config, **config}), "utf-8")
+            with self.subTest(case=case), patch(
+                "agents._runtime.schema.discover_agents", side_effect=AssertionError("unexpected discovery")
+            ):
+                status = context_status(request, root=root, tool_registry=registry)
+                self.assertEqual(status["context"]["schema_tokens"], 0)
+                sections = status["prompt"]["sections"]
+                self.assertEqual(sections["global_subagent_registry"]["item_ids"], [])
+                self.assertEqual(sections["user_subagent_registry"]["item_ids"], [])
+                self.assertEqual(sections["plugins"]["source_files"], [])
 
     def test_tool_continuation_records_distinct_consistent_card_snapshots(self) -> None:
         _, root = self.make_root()

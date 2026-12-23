@@ -24,11 +24,12 @@ from run.extensions import (
     MediaInputHost, context_input_budget, replay_extensions, model_output_token_limit, resolve_reasoning_selection)
 from run.agents.contracts import (
     AgentCancelledError, AgentInputError, AgentOutputError, AgentRunError, AgentRunResult, AgentToolRetryError,
-    _parse_json_object, resolve_agent_provider_config, validate_json_schema)
+    resolve_agent_provider_config, validate_json_schema)
 from run.agents.card_stream import begin_model_attempt
 from run.agents.continuation import response_items_for_next_request
 from run.agents.loop_safepoints import drain_tool, wrap_request
-from run.agents.model_failures import missing_final_answer, raise_provider_failure
+from run.agents.model_failures import raise_provider_failure
+from run.agents.model_output import STRUCTURED_OUTPUT_TOOL_NAME, guard_json_output, parse_final_text, validation_schemas
 from run.agents.budgets import SegmentBudget, capture_budget, stopped_result, overridable, provider_attempt, validate_input_budget
 from run.agents.controls import take_guidance
 from run.agents.retry_policy import (
@@ -47,7 +48,6 @@ if TYPE_CHECKING:
     from run.agents.runner import AgentExecutionContext
 
 
-_STRUCTURED_OUTPUT_TOOL_NAME = "submit_structured_output"
 _HEARTBEAT_INTERVAL_SECONDS = 600
 _heartbeat_clock = time.monotonic
 
@@ -70,33 +70,6 @@ def _request_reasoning(reasoning_selection) -> ReasoningConfig | None:
                 "return": return_mode, "context": context_mode,
             })
     return request_reasoning
-
-
-def _validation_schemas(schemas: list[dict], advertised: list[ToolDefinition]) -> dict[str, dict]:
-    # A temporarily unavailable tool still has a declared argument contract.
-    result = {}
-    for raw in schemas:
-        nested = raw.get("function")
-        function = nested if isinstance(nested, dict) else raw
-        name = str(function.get("name") or "").strip()
-        parameters = function.get("parameters") or function.get("input_schema")
-        if name and isinstance(parameters, dict):
-            result[name] = parameters
-    result.update((tool.name, tool.parameters) for tool in advertised if isinstance(tool.parameters, dict))
-    return result
-
-
-def _parse_final_text(text: str, schema: dict, *, managed_worker: bool = False) -> dict:
-    if not text.strip():
-        raise missing_final_answer()
-    try:
-        # Only the free-form worker accepts a complete list of records as an items envelope.
-        wrap = managed_worker and schema == {"type": "object", "additionalProperties": True}
-        data = _parse_json_object(text, wrap_items=wrap)
-        validate_json_schema(data, schema)
-        return data
-    except (AgentInputError, AgentOutputError) as exc:
-        raise AgentOutputError(str(exc), raw_text=text) from exc
 
 
 def _committed_tools(retry_state: _AgentRetryState, recovery_signatures_at_start: set[str],
@@ -198,12 +171,13 @@ class _ModelAttempt:
         if self.context.structured_output_tool:
             self.system += (
                 "\n\n[structured_output_transport]\n"
-                f"必须调用 {_STRUCTURED_OUTPUT_TOOL_NAME} 一次提交最终结果；"
+                f"必须调用 {STRUCTURED_OUTPUT_TOOL_NAME} 一次提交最终结果；"
                 "工具参数必须符合 output_schema。不要把最终结果作为普通文本输出。"
             )
         self.tool_records: list[dict[str, object]] = []
         self.final_text = ""
         self.final_data: dict | None = None
+        self.submitted_by_tool = False
         self.final_model = self.runtime["model"]
         self.parent_request_id: str | None = None
         tool_config = self.agent_runner.config.get("tools") or {}
@@ -287,17 +261,18 @@ class _ModelAttempt:
         if notice := self.failures.notice():
             tail.append(MessageItem.text(MessageRole.USER, f"[tool_availability]\n{notice}\n[/tool_availability]"))
         self.media_inputs.refresh_items(tail)
-        tool_schemas = self.context.tool_registry.schemas(exclude=self.failures.unavailable)
+        tool_schemas = ([] if self.context.json_output_guard is not None else
+                        self.context.tool_registry.schemas(exclude=self.failures.unavailable))
         tool_definitions = self.agent_runner._tool_definitions(tool_schemas)
         if self.context.structured_output_tool:
-            if any(tool.name == _STRUCTURED_OUTPUT_TOOL_NAME for tool in tool_definitions):
+            if any(tool.name == STRUCTURED_OUTPUT_TOOL_NAME for tool in tool_definitions):
                 raise AgentRunError(
                     f"子代理工具名与内部结构化输出工具冲突："
-                    f"{_STRUCTURED_OUTPUT_TOOL_NAME}"
+                    f"{STRUCTURED_OUTPUT_TOOL_NAME}"
                 )
             tool_definitions.append(
                 ToolDefinition(
-                    name=_STRUCTURED_OUTPUT_TOOL_NAME,
+                    name=STRUCTURED_OUTPUT_TOOL_NAME,
                     description="提交符合输出 Schema 的最终结构化结果。",
                     parameters=self.definition.output_schema,
                     # Open objects use non-strict transport; local schema validation still applies.
@@ -440,6 +415,9 @@ class _ModelAttempt:
                     prepared.snapshot, request_id=request_id, estimated=prepared.estimated_tokens,
                     actual=actual_input, items=prepared.items,
                 )
+            if (self.context.json_output_guard is not None
+                    and response.status in {ResponseStatus.COMPLETED, ResponseStatus.REQUIRES_ACTION}):
+                self.final_data = guard_json_output(response, self.context)
             invalid_error = response_invalid_tool_arguments_error(response)
             if invalid_error is None:
                 invalid_error = validate_tool_call_batch(
@@ -448,12 +426,14 @@ class _ModelAttempt:
                         for item in response.output
                         if isinstance(item, ToolCallItem)
                     ],
-                    _validation_schemas(self.context.tool_registry.schemas(), tool_definitions),
+                    validation_schemas(self.context.tool_registry.schemas(), tool_definitions),
                 )
             if invalid_error is None:
                 break
             if self.continuation.wrap_injected:
                 raise AgentOutputError("超时收尾输出无效，不自动重跑任务")
+            if self.context.json_output_guard is not None:
+                raise AgentOutputError("结构化提交格式无效", stage="schema")
             if invalid_tool_arguments_retries >= self.invalid_tool_arguments_retry_limit:
                 raise AgentRunError(
                     f"{invalid_error['message']}；已重试 "
@@ -487,7 +467,7 @@ class _ModelAttempt:
                     if public_text and calls else None)
         self.continuation.capture(self.total_usage, self.response_ids, conclusion=fragment)
         structured_calls = [
-            call for call in calls if call.name == _STRUCTURED_OUTPUT_TOOL_NAME
+            call for call in calls if call.name == STRUCTURED_OUTPUT_TOOL_NAME
         ]
         if (not calls or (len(calls) == 1 and len(structured_calls) == 1)) and not self.continuation.wrap_up.is_set():
             if not self.shell_inbox.wait(self.context.cancel_event,
@@ -521,6 +501,7 @@ class _ModelAttempt:
                     str(exc),
                     raw_text=raw_structured,
                 ) from exc
+            self.submitted_by_tool = True
             self.final_data = dict(structured_calls[0].arguments)
             self.final_text = raw_structured
             self.stream.result(structured_calls[0].call_id, {"ok": True}, "completed")
@@ -528,7 +509,7 @@ class _ModelAttempt:
             self.tool_records.append(
                 {
                     "id": structured_calls[0].call_id,
-                    "name": _STRUCTURED_OUTPUT_TOOL_NAME,
+                    "name": STRUCTURED_OUTPUT_TOOL_NAME,
                     "arguments": structured_calls[0].arguments,
                     "status": "structured_output",
                     "iteration": iteration,
@@ -765,7 +746,7 @@ class _ModelAttempt:
 
     def finalize(self, iteration: int) -> AgentRunResult:
         self.progress("validating", iteration=iteration)
-        data = self.final_data if self.final_data is not None else _parse_final_text(
+        data = self.final_data if self.final_data is not None else parse_final_text(
             self.final_text, self.definition.output_schema,
             managed_worker=(self.context.managed and self.definition.name == "general_worker"
                             and not self.context.structured_output_tool),
@@ -791,7 +772,7 @@ class _ModelAttempt:
                 "response_ids": self.response_ids,
                 "tool_argument_retries": self.tool_argument_retry_count,
                 "structured_output_transport": (
-                    "tool" if self.final_data is not None else "text"
+                    "tool" if self.submitted_by_tool else "text"
                 ),
             },
         )

@@ -233,13 +233,13 @@ from run.agents.contracts import (
     AgentCancelledError,
     AgentExecutionCapacityError,
     AgentInputError,
-    AgentOutputError,
-    AgentProviderError,
+    AgentOutputError as AgentOutputError,
+    AgentProviderError as AgentProviderError,
     AgentRunError,
     AgentRunResult,
     AgentTimeoutError,
     AgentToolLimitError,
-    AgentToolRetryError,
+    AgentToolRetryError as AgentToolRetryError,
     _event,
     validate_json_schema,
 )
@@ -270,6 +270,10 @@ class AgentExecutionContext:
     input_token_limit: int | None = None
     compression_budget: Any = None
     managed: bool = False
+    # Some paged executors supply their own bounded continuation instead of prior turns.
+    independent_inputs: bool = False
+    # JSON-only executors may reject private data before it reaches cards or tools.
+    json_output_guard: Callable[[Any], None] | None = field(default=None, repr=False)
 
     def run_model(self, input_data: dict[str, Any]) -> AgentRunResult:
         if self.cancel_event.is_set():

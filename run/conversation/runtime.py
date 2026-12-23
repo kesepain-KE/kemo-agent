@@ -15,7 +15,7 @@ from provider.request_scope import provider_priority, provider_request_scope
 from run.config import project_root
 from run.infra import EngineError
 from run.retry import view_from_event
-from run.tools import ToolRegistry, discover_tools
+from run.tools import discover_tools
 from run.conversation.request_input import required_text
 from run.conversation.session_runtime import session_lock
 
@@ -35,7 +35,12 @@ def iter_request_events(
         base = (root or project_root()).resolve()
         user, source, session_id = (required_text(request, key) for key in ("user", "source", "session_id"))
         lock = session_lock(base, user, source, session_id)
-        lock.acquire()
+        if not lock.wait_for_writer(cancel_event):
+            yield RunEvent(type="done", metadata={
+                "status": "cancelled", "cancelled": True, "committed": False,
+                "stop_reason": "user_emergency_stop",
+            })
+            return
     except Exception as error:
         event = error_event(error, phase="request")
         event.metadata.update(committed=False, retryable=False)

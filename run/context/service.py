@@ -27,12 +27,15 @@ def context_status(request: dict[str, Any], *, root: Path | None = None,
     base = (root or project_root()).resolve()
     config = load_config(user, base)
     agents = config.get("agents") or {}
-    registry = tool_registry
-    if registry is None:
-        registry = (apply_runtime_tool_policy(tool_registry_factory(base, user), config)
-                    if (config.get("tools") or {}).get("enabled", True) else ToolRegistry({}))
+    if not (config.get("tools") or {}).get("enabled", True):
+        registry = ToolRegistry({})
+    elif tool_registry is None:
+        registry = apply_runtime_tool_policy(tool_registry_factory(base, user), config)
+    else:
+        # 已选注册表保留调用方的 Todo 选择，同时按当前策略限制 Schema 与提示。
+        registry = apply_runtime_tool_policy(tool_registry, config, allow_run_todo=True)
     bundle = prompt_bundle or build_prompt_bundle(
-        base, user, config, plugin_manifests=registry.plugin_manifests,
+        base, user, config, tool_registry=registry,
         source=source, session_id=session_id)
     provider = config.get("provider") or {}
     store = CardStore(base, user, meter=CardMeter.for_model(

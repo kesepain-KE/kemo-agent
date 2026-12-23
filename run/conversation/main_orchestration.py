@@ -316,8 +316,10 @@ class _Conversation:
         inject_memory = (memory_prompt_injection(self.config, kind="important")
                          or memory_prompt_injection(self.config, kind="tiered"))
         initial_revision = self.memory.prompt_revision() if inject_memory else None
-        self.bundle = build_prompt_bundle(self.root, self.user, self.config, plugin_manifests=self.registry.plugin_manifests,
-                                     memory_store=self.memory, source=self.source, session_id=self.session_id)
+        self.bundle = build_prompt_bundle(
+            self.root, self.user, self.config, tool_registry=self.registry,
+            memory_store=self.memory, source=self.source, session_id=self.session_id,
+        )
         self.memory_revision = initial_revision
         self.memory_replans = 0
         self.request["_cardstream_integration_id"] = self.integration_id
@@ -458,7 +460,7 @@ class _Conversation:
         from run.cards import usage as accounting
         with self.store.inspect() as db:
             totals = accounting.turn_totals(db, self.integration.key, [self.integration_id]) if db else {}
-        usage = accounting.inclusive(copy.deepcopy(self.usage_total), totals.get(self.integration_id))
+        usage = accounting.inclusive(copy.deepcopy(self.usage_total), totals.get(self.integration_id), live=True)
         return {
             "user": self.user, "source": self.source, "session_id": self.session_id, "run_id": self.run_id,
             "integration_id": self.integration_id, "status": status,
@@ -1204,7 +1206,8 @@ class _Conversation:
         self.observed_reasoning.clear()
 
     def fail(self, error: BaseException):
-        if self.compression_started:
+        # An iterator being closed cannot accept a final progress event.
+        if self.compression_started and isinstance(error, Exception):
             yield compression_failure_event(
                 error, run_id=self.run_id, trigger=str(self.compression_started.get("trigger") or "occupancy"),
                 history_tokens_before=int(self.compression_started.get("history_tokens_before") or 0),

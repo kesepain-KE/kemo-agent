@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import json
 import math
 import re
+from codecs import BOM_UTF8
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -279,9 +280,10 @@ class AgentOutputError(AgentRunError):
     code = "invalid_agent_output"
     fallback_message = "子代理最终输出未通过校验"
 
-    def __init__(self, message: str, *, raw_text: str = "") -> None:
+    def __init__(self, message: str, *, raw_text: str = "", stage: str = "") -> None:
         super().__init__(message)
         self.raw_text = str(raw_text or "")
+        self.stage = stage
 
 
 class AgentProviderError(AgentRunError):
@@ -529,13 +531,71 @@ def _finite_json_float(text: str) -> float:
     return value
 
 
-def _parse_json_object(text: str, *, wrap_items: bool = False) -> dict[str, Any]:
+def _unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise AgentOutputError("只读 JSON 对象包含重复字段")
+    return result
+
+
+_JSON_BOUNDARY = re.compile(r"[\[\]{}]")
+
+
+def _clean_data_json(text: str) -> str:
+    """Clean only the candidate object, never quoted text or surrounding prose."""
+    text = text.removeprefix(BOM_UTF8.decode()).strip()
+    first = _JSON_BOUNDARY.search(text)
+    if first is None or first[0] != "{" or "," not in text or text.startswith('"'):
+        return text
+    chunks = []
+    start = depth = 0
+    quoted = escaped = False
+    previous = ""
+    for index in range(first.start(), len(text)):
+        char = text[index]
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+            continue
+        if char in " \t\r\n":
+            continue
+        if char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+        elif char in "]}":
+            depth -= 1
+            if depth == 0:
+                break
+        elif char == "," and previous not in "[{,:":
+            end = index + 1
+            while end < len(text) and text[end] in " \t\r\n":
+                end += 1
+            if end < len(text) and text[end] in "]}":
+                chunks.append(text[start:index])
+                start = index + 1
+        previous = char
+    else:
+        return text  # A truncated outer object cannot be repaired by punctuation.
+    return "".join([*chunks, text[start:]]) if chunks else text
+
+
+def _parse_json_object(text: str, *, wrap_items: bool = False, data_only: bool = False) -> dict[str, Any]:
     cleaned = text.strip()
-    decoder = json.JSONDecoder(parse_float=_finite_json_float, parse_constant=_finite_json_float)
+    if data_only:
+        cleaned = _clean_data_json(cleaned)
+        if not cleaned:
+            raise AgentOutputError("只读 JSON 响应缺少正文", stage="empty_output")
+    decoder = json.JSONDecoder(parse_float=_finite_json_float, parse_constant=_finite_json_float,
+                               object_pairs_hook=_unique_fields if data_only else None)
     try:
         value = decoder.decode(cleaned)
     except json.JSONDecodeError as original_error:
-        start = re.search(r"[\[\]{}]", cleaned)
+        start = _JSON_BOUNDARY.search(cleaned)
         if start is None:
             raise AgentOutputError("子代理响应中没有 JSON 对象") from None
         if cleaned.startswith('"') or (original_error.msg == "Extra data" and start.start() > 0):
@@ -559,7 +619,7 @@ def _parse_json_object(text: str, *, wrap_items: bool = False) -> dict[str, Any]
                     or len(suffix) != 2 or suffix[0]):
                 raise AgentOutputError("子代理 JSON 代码围栏未配对")
         tail = suffix[-1].strip()
-        if tail.startswith(('"', ',', ':')) or re.search(r"[\[\]{}]", tail):
+        if tail.startswith(('"', ',', ':')) or _JSON_BOUNDARY.search(tail):
             raise AgentOutputError("子代理 JSON 对象后包含额外结构")
         if tail:
             try:

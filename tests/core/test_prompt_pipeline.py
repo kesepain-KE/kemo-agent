@@ -5,6 +5,7 @@ from typing import Iterable
 import yaml
 import json
 import os
+import shutil
 import tempfile
 import threading
 import unittest
@@ -20,7 +21,7 @@ from provider.adapters.compat import (
     kemo_request_to_chat,
 )
 from provider.schema import ChatResponse, Usage
-from run.config import load_config
+from run.config import ensure_user, load_config
 from run.engine import EngineError, context_status, handle_request, iter_request_events
 from run.memory import MemoryStore
 from tests.support.memory_db import update_fragment_metadata
@@ -76,6 +77,9 @@ class PromptPipelineTests(unittest.TestCase):
         agents_manual = (root / "agents.md").read_text("utf-8")
 
         self.assertIn("个人智能", global_soul)
+        self.assertIn("与你长期相处的个人智能", global_soul)
+        self.assertIn("几种需要可以同时存在", agents_manual)
+        self.assertNotIn("先判断主模式", agents_manual)
         self.assertEqual(
             [line for line in global_soul.splitlines() if line.startswith("## ")],
             [
@@ -450,8 +454,31 @@ class PromptPipelineTests(unittest.TestCase):
         self.assertEqual(read_dynamic_tail(
             root, "alice", config, source="web", session_id="scope"), {})
 
+    def test_new_personas_and_existing_user_agreements(self) -> None:
+        _, root, _ = self.make_root()
+        repo = Path(__file__).resolve().parents[2]
+        shutil.copytree(repo / "template/user", root / "template/user")
+        for profile in ("companion", "work"):
+            with self.subTest(profile=profile):
+                folder = ensure_user(profile, root, profile=profile)
+                path = folder / "user_soul.md"
+                config = load_config(profile, root)
+                self.assertEqual(config["memory"]["profile"], profile)
+                bundle = build_prompt_bundle(root, profile, config)
+                if profile == "work":
+                    self.assertIn("闲聊、情绪和对关系的猜测不写进工作档案", bundle.text)
+                    self.assertIn("我也会自然接话", bundle.text)
+                else:
+                    self.assertEqual(path.read_bytes(), (repo / "template/user/user_soul.md").read_bytes())
+                    self.assertIn("你说「这次」就只用于这次", bundle.text)
+                path.write_text("已有私人约定", "utf-8")
+                ensure_user(profile, root, profile=profile)
+                self.assertEqual(path.read_text("utf-8"), "已有私人约定")
+                self.assertIn("已有私人约定", build_prompt_bundle(root, profile, config).text)
+
     def test_subagent_registries_split_global_and_user_registration_only(self) -> None:
         _, root, config = self.make_root()
+        self.write_plugin(root, "subagent_dispatch")
         directory = root / "agents" / "demo_agent"
         directory.mkdir(parents=True)
         (directory / "agent.json").write_text(
@@ -469,7 +496,7 @@ class PromptPipelineTests(unittest.TestCase):
             json.dumps(
                 {
                     "schema_version": 1,
-                    "internal_mode": True,
+                    "internal_mode": False,
                     "allowed_callers": ["main_agent"],
                     "tools": {
                         "plugins": {"allow": []},
@@ -510,7 +537,7 @@ class PromptPipelineTests(unittest.TestCase):
             json.dumps(
                 {
                     "schema_version": 1,
-                    "internal_mode": True,
+                    "internal_mode": False,
                     "allowed_callers": ["main_agent"],
                     "tools": {
                         "plugins": {"allow": []},
@@ -548,6 +575,63 @@ class PromptPipelineTests(unittest.TestCase):
         self.assertNotIn("### demo_agent", user_section.content)
         self.assertNotIn("USER_OPERATION_SECRET", user_section.content)
         self.assertEqual(user_section.item_ids, ("user_demo",))
+        for folder in (directory, user_directory):
+            meta = folder / "agent-config.json"
+            original = json.loads(meta.read_text("utf-8"))
+            for restriction in ({"internal_mode": True}, {"allowed_callers": ["scheduler"]}):
+                with self.subTest(folder=folder.name, restriction=restriction):
+                    meta.write_text(json.dumps({**original, **restriction}), "utf-8")
+                    filtered = build_prompt_bundle(root, "alice", config)
+                    hidden, shown = (global_section, user_section) if folder == directory else (user_section, global_section)
+                    sections = {s.name: s for s in filtered.sections}
+                    self.assertFalse(sections[hidden.name].content)
+                    self.assertEqual(sections[hidden.name].source_files, ())
+                    self.assertEqual(sections[shown.name], shown)
+            meta.write_text(json.dumps(original), "utf-8")
+
+    def test_hidden_dispatch_skips_agent_discovery(self) -> None:
+        _, root, config = self.make_root()
+        self.write_plugin(root, "subagent_dispatch")
+        path = root / "plugins/subagent_dispatch/plugin.yaml"
+        tool = {**json.loads(path.read_text("utf-8")), "permission": "external"}
+        path.write_text(json.dumps(tool), "utf-8")
+        manifests = discover_tools(root, "alice").plugin_manifests
+        path.write_text(json.dumps({**tool, "enabled": False}), "utf-8")
+        for override, supplied in (
+            ({"tools": {"enabled": False}}, manifests),
+            ({"plugins": {"whitelist": ["clock"]}}, manifests),
+            ({"plugins": {"permissions": ["read"]}}, manifests),
+            ({}, ()),
+            ({}, None),
+        ):
+            with self.subTest(config=override, supplied=supplied), patch(
+                "agents._runtime.schema.discover_agents", side_effect=AssertionError("unexpected discovery")
+            ):
+                bundle = build_prompt_bundle(root, "alice", {**config, **override}, plugin_manifests=supplied)
+                self.assertNotIn("subagent_dispatch", bundle.text)
+                for section in bundle.sections:
+                    if section.name.endswith("subagent_registry"):
+                        self.assertEqual((section.content, section.item_ids, section.source_files), ("", (), ()))
+
+    def test_memory_refresh_does_not_rediscover_run_tools(self) -> None:
+        _, root, config = self.make_root()
+        self.write_plugin(root, "subagent_dispatch")
+        store = MemoryStore(root, "alice", config)
+        original = build_prompt_bundle(root, "alice", config, plugin_manifests=(), memory_store=store)
+        with patch("run.config.prompt.discover_plugin_manifests", side_effect=AssertionError("rediscovery")):
+            refreshed = refresh_memory_prompt_bundle(original, root, "alice", config, memory_store=store)
+        self.assertEqual(refreshed.text, original.text)
+
+    def test_prompt_discovery_respects_decision_and_history_switches(self) -> None:
+        _, root, config = self.make_root()
+        for name in ("history_search", "user_decision"):
+            self.write_plugin(root, name)
+        for decisions, history in product((False, True), repeat=2):
+            config["interactive_decisions"] = {"enabled": decisions}
+            config["memory"] = {"history_read_enabled": history}
+            text = build_prompt_bundle(root, "alice", config).text
+            self.assertEqual("### user_decision" in text, decisions)
+            self.assertEqual("### history_search" in text, history)
 
     def test_legacy_graph_config_does_not_change_prompt_sources(self) -> None:
         _, root, config = self.make_root()
@@ -729,6 +813,8 @@ class PromptPipelineTests(unittest.TestCase):
         bundle = build_prompt_bundle(root, "alice", config)
         sections = {section.name: section for section in bundle.sections}
         self.assertIn("来源（plugins）：`plugins/clock/SKILL.md`", sections["plugins"].content)
+        self.assertIn("读取说明本身无需预读手册", sections["plugins"].content)
+        self.assertNotIn("若 Schema 已说明用法", sections["skills"].content)
         self.assertIn("来源（shared）：`skills/nested/method/SKILL.md`", sections["skills"].content)
         self.assertIn("来源（user）：`users/alice/user_skills/user_create/method/SKILL.md`", sections["skills"].content)
         self.assertEqual(sections["skills"].content.count("先按来源路径读取完整说明"), 1)
@@ -809,6 +895,23 @@ class PromptPipelineTests(unittest.TestCase):
         self.assertEqual(global_config["memory"]["profile"], "companion")
         self.assertEqual(user_config["memory"]["profile"], "companion")
         self.assertIn("相处偏好", (root / "kemo.yaml.example").read_text("utf-8"))
+
+    def test_builtin_plugin_summaries_stop_before_operating_details(self) -> None:
+        root = Path(__file__).resolve().parents[2]
+        manifests = discover_tools(root, "alice").plugin_manifests
+        descriptions = {m.tool["name"]: m.descriptor.description for m in manifests}
+        headings = {
+            "external_message": "发送与接入", "store_manage": "仅供市场调度任务使用",
+            "todo": "按本轮状态操作", "user_decision": "提问与等待",
+            **dict.fromkeys(("skill_creater", "sense_creater", "expand_creater", "multimodal"), "适用范围与准备"),
+        }
+        for name, heading in headings.items():
+            with self.subTest(name=name):
+                text = (root / "plugins" / name / "SKILL.md").read_text("utf-8")
+                summary, details = text.split(f"## {heading}\n", 1)
+                self.assertTrue(details.strip())
+                self.assertEqual(descriptions[name], summary.split(f"# {name}\n", 1)[1].strip())
+                self.assertTrue(0 < len(descriptions[name]) < 100)
 
     def test_natural_sort_and_skill_description_boundary(self) -> None:
         self.assertLess(natural_path_key("file2.md"), natural_path_key("file10.md"))
@@ -1030,7 +1133,7 @@ class PromptPipelineTests(unittest.TestCase):
             original, root, "alice", config, memory_store=store,
         )
         for bundle in (disabled, refreshed):
-            self.assertIn("当前记忆没有开启注入，可以通过工具进行记忆检索", bundle.text)
+            self.assertIn("当前记忆没有开启注入。只有在确有需要、查询工具可用且获准时才检索。", bundle.text)
             for text in ("PERMANENT", "IMPORTANT", "HALF", "MONTH", "SEVEN"):
                 self.assertNotIn(text, bundle.text)
             self.assertEqual(bundle.memory_ids, ())

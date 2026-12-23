@@ -17,6 +17,7 @@ from run.cards import (
     RequestSnapshot, json_text, session_key, load_agent_replay, save_agent_replay,
     UsageScope, MeteredProvider, card_read_connection,
 )
+from run.infra import storage_paths
 from run.config import user_dir
 from run.tools import tool_call_signature
 from run.agents.continuation import TASK_ID, decode_legacy_items, private_data
@@ -31,15 +32,13 @@ def begin_model_attempt(context, runtime, input_data, retry_state) -> AgentCardS
     state = context.continuation
     initial = state.initial
     stream = context.card_stream
+    text = json.dumps(input_data, ensure_ascii=False, sort_keys=True)
     if stream is None:
         stream = context.card_stream = AgentCardStream(context, runtime)
-        stream.start(MessageItem.text(
-            MessageRole.USER, json.dumps(input_data, ensure_ascii=False, sort_keys=True),
-        ), initial)
+        stream.start(MessageItem.text(MessageRole.USER, text), initial)
         state.stream = stream
-    else:
-        stream.retry(resume=bool(initial), recovery=_agent_recovery_items(retry_state.recovery)
-                     if initial is None else [])
+    elif initial is None:
+        stream.next_input(text, retry_state.recovery, independent=context.independent_inputs)
     if initial is not None:
         guidance = str(initial.get("guidance") or "")
         notice = MessageItem.text(
@@ -61,7 +60,7 @@ def begin_model_attempt(context, runtime, input_data, retry_state) -> AgentCardS
 def agent_store(root, user, task_id: str, *, meter=None) -> CardStore:
     if not TASK_ID.fullmatch(task_id):
         raise ValueError("子代理 CardStream 任务 ID 无效")
-    path = user_dir(user, root) / "runtime" / "subagent_stores" / task_id / "cards.sqlite3"
+    path = user_dir(user, root) / storage_paths.PRIVATE_STORES / task_id / "cards.sqlite3"
     return CardStore(root, user, meter=meter, store_path=path)
 
 
@@ -148,6 +147,7 @@ class AgentCardStream:
         self.head = 0
         self.initial_seq = 0
         self.retry_after = 0
+        self._input: Card | None = None
         self._retry_input: Card | None = None
         self._control: dict[str, tuple[int, MessageItem]] = {}
         self._ephemeral: dict[int, list[Item]] = {}
@@ -193,7 +193,8 @@ class AgentCardStream:
         if restored and restored["version"] == 1:
             self._import_legacy(restored)
         elif not restored:
-            self.initial_seq = self.message(initial, "initial", event_key="agent-input").seq
+            self._input = self.message(initial, "initial", event_key="agent-input")
+            self.initial_seq = self._input.seq
         else:
             with self.store.db() as db:
                 for row in db.execute(
@@ -258,26 +259,33 @@ class AgentCardStream:
     def control(self, name: str, item: MessageItem, *, first: bool = False) -> None:
         self._control[name] = (0 if first else self.head, item)
 
-    def retry(self, *, resume: bool, recovery: list[Any]) -> None:
-        if not resume:
-            # Calls without a resumable scope historically restart the prompt
-            # and see the duplicate-prevention receipts, not old tool output.
-            self.retry_after = self.head
-            snapshot = self.store.snapshot(SOURCE, self.task_id)
-            first = self.store.first_user(snapshot)
-            self._retry_input = (replace(first, view_kind=first.raw_kind, view_payload_json=first.raw_payload_json,
-                                         view_tokens=self.store.meter.tokens(first.raw_kind, first.raw_payload))
-                                 if first is not None else None)
-            self._ephemeral.clear()
-            self._reasoning.clear()
-            self._media_messages.clear()
-            for item in recovery:
-                self._ephemeral.setdefault(self.initial_seq, []).append(item)
+    @property
+    def pending_input(self) -> bool:
+        return self._input is not None and self._input.seq == self.head
+
+    def next_input(self, text: str, recovery, *, independent: bool) -> None:
+        # Compare the live canonical JSON, not a redacted or compacted VIEW.
+        previous = self._input
+        if previous is None or (self._messages.get(previous.card_id) or previous.raw_payload)["text"] != text:
+            previous = self._input = self.message(MessageItem.text(MessageRole.USER, text), "guidance",
+                                                  event_key=f"agent-input:{self.head + 1}")
+            if not independent:
+                return
+        elif self.pending_input and not recovery:
+            return  # A failed transport never committed a response to this input.
+        # Restart a non-resumable attempt from its own input, not page one.
+        self.retry_after = self.head
+        self._retry_input = previous
+        self._ephemeral.clear()
+        self._reasoning.clear()
+        self._media_messages.clear()
+        if recovery:
+            self._ephemeral[previous.seq] = _agent_recovery_items(recovery)
 
     def visible_history(self, snapshot: CardSnapshot) -> CardSnapshot:
         if not self.retry_after:
             return snapshot
-        # The task input is the only card that crosses an abandoned attempt.
+        # Only the active input crosses an abandoned attempt.
         cards = [self._retry_input] if self._retry_input is not None else []
         cards.extend(card for card in snapshot.cards if card.seq > self.retry_after)
         return replace(snapshot, cards=tuple(cards), history_tokens=sum(card.view_tokens for card in cards))
