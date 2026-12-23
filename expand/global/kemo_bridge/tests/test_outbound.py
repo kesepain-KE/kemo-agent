@@ -115,9 +115,7 @@ def test_outbound_import_is_workspace_only_atomic_private_and_preserves_legacy_r
     assert path.read_bytes() == before
 
     replace = os.replace
-    chmod = os.chmod
     replacements = []
-    modes = []
 
     def record(source, destination):
         assert source.parent == destination.parent and source != destination
@@ -127,17 +125,11 @@ def test_outbound_import_is_workspace_only_atomic_private_and_preserves_legacy_r
         return replace(source, destination)
 
     monkeypatch.setattr(outbound_credentials.os, "replace", record)
-    def record_mode(file, mode, **kwargs):
-        if kwargs:
-            assert kwargs == {"follow_symlinks": False}
-            return chmod(file, mode, **kwargs)
-        modes.append(mode)
-        return chmod(file, mode)
-
-    monkeypatch.setattr(outbound_credentials.os, "chmod", record_mode)
     imported = admin("import_outbound_credential", row)
     assert imported["ok"] and row["secret"] not in json.dumps(imported)
-    assert replacements == [path] and modes == [0o600]
+    assert replacements == [path]
+    if os.name != "nt":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     local_uuid = module.PEERS.local_identity()["instance_uuid"]
     assert data == {"access_key": "retained", "outbound": [
