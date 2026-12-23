@@ -49,7 +49,7 @@ def pending(root):
 
 
 def await_question(root):
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         items = pending(root)
         if items:

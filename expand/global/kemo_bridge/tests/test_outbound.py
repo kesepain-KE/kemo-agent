@@ -127,9 +127,9 @@ def test_outbound_import_is_workspace_only_atomic_private_and_preserves_legacy_r
         return replace(source, destination)
 
     monkeypatch.setattr(outbound_credentials.os, "replace", record)
-    def record_mode(file, mode):
+    def record_mode(file, mode, **kwargs):
         modes.append(mode)
-        return chmod(file, mode)
+        return chmod(file, mode, **kwargs)
 
     monkeypatch.setattr(outbound_credentials.os, "chmod", record_mode)
     imported = admin("import_outbound_credential", row)
