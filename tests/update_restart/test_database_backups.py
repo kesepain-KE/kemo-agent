@@ -288,3 +288,66 @@ def test_transactional_schema_executor_handles_semicolons_inside_literals():
         assert db.execute("SELECT body FROM sample").fetchone()[0] == "a;b"
         db.rollback()
         assert not db.execute("SELECT name FROM sqlite_master WHERE name='sample'").fetchall()
+
+
+def test_backup_covers_runtime_and_private_stores_and_control(tmp_path):
+    setup_databases(tmp_path)
+    user = tmp_path / "users/alice"
+    for relative in ("agent_tasks.sqlite3", "token_usage.sqlite3", "media_assets.sqlite3",
+                     f"subagent_stores/agent-task-{'a' * 32}/cards.sqlite3"):
+        path = user / "runtime" / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("CREATE TABLE sentinel(n)")
+            db.execute("INSERT INTO sentinel VALUES(7)")
+            if relative == "agent_tasks.sqlite3":
+                db.execute("CREATE TABLE agent_tasks(id TEXT, old_payload TEXT)")
+    memory = db_path(tmp_path, "memory")
+    marker = memory.with_name("memory.control")
+    with closing(sqlite3.connect(memory)) as db, db:
+        db.execute("INSERT OR REPLACE INTO memory_meta VALUES('control_anchor',?)", ("b" * 32,))
+    with pytest.raises(UpdateError, match="控制水位"):
+        migrations.backup_runtime_databases(root=tmp_path, dry_run=False)
+    marker.write_text("b" * 32, encoding="ascii")
+    backups = migrations.backup_runtime_databases(root=tmp_path, dry_run=False)
+    assert backups.directory
+    saved = backups.directory / marker.relative_to(tmp_path)
+    assert saved.read_bytes() == marker.read_bytes()
+    manifest = json.loads((backups.directory / "manifest.json").read_bytes())
+    assert len(manifest["databases"]) == 8
+    private, = [row for row in manifest["databases"] if row["kind"] == "subagent"]
+    assert private["retention"] == "protected" and private["bytes"] > 0
+    assert {row["kind"] for row in manifest["databases"]} >= {"agents", "usage", "media_cache", "subagent"}
+    migrations._database_backups(tmp_path, backups)
+    with closing(sqlite3.connect(memory)) as db, db:
+        db.execute("UPDATE memory_meta SET value=? WHERE key='control_anchor'", ("c" * 32,))
+    marker.write_text("c" * 32, encoding="ascii")
+    with pytest.raises(UpdateError, match="控制水位"):
+        migrations.initialize_user_memory_databases(root=tmp_path, dry_run=False, backups=backups)
+    assert marker.read_text("ascii") == "c" * 32
+
+
+def test_inventory_rejects_orphan_control_and_hardlinked_sidecars(tmp_path):
+    user = tmp_path / "users/alice"
+    (user / "improve").mkdir(parents=True)
+    (user / "user_config.yaml").write_text("{}", encoding="utf-8")
+    (user / "improve/memory.control").write_text("x", encoding="ascii")
+    with pytest.raises(UpdateError, match="控制水位"):
+        migrations.runtime_database_paths(tmp_path)
+    db = user / "improve/memory.sqlite3"
+    db.touch()
+    db.with_name("memory.sqlite3-wal").hardlink_to(user / "user_config.yaml")
+    with pytest.raises(UpdateError, match="独立常规"):
+        migrations.runtime_database_paths(tmp_path)
+
+
+def test_truncated_snapshot_prevents_initialization(tmp_path):
+    setup_databases(tmp_path)
+    backups = migrations.backup_runtime_databases(root=tmp_path, dry_run=False)
+    assert backups.directory
+    manifest = json.loads((backups.directory / "manifest.json").read_bytes())
+    target = backups.directory / manifest["databases"][0]["backup"]
+    with target.open("r+b") as stream:
+        stream.truncate(128)
+    with pytest.raises(UpdateError, match="不完整"):
+        migrations._database_backups(tmp_path, backups)

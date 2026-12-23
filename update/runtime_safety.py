@@ -19,7 +19,7 @@ def _within(value: str, root: Path) -> bool:
 
 def _find_database_writer(processes: list[tuple[int, float]], root: Path) -> int | None:
     """Contain native handle-enumeration faults and refuse unverifiable results."""
-    if not processes:
+    if not processes and sys.platform != "win32":
         return None
     try:
         completed = subprocess.run(
@@ -31,10 +31,18 @@ def _find_database_writer(processes: list[tuple[int, float]], root: Path) -> int
                 subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
             ),
         )
-        if completed.returncode != 0:
+        if completed.returncode not in (0, 3):
             raise ValueError("process inspection failed")
         receipt = json.loads(completed.stdout)
         writer = receipt["writer_pid"]
+        if sys.platform == "win32":
+            busy = completed.returncode == 3
+            if writer is not None or receipt["database_busy"] is not busy:
+                raise ValueError("invalid database inspection")
+            if busy:
+                raise UpdateError("检测到安装目录数据库或伴随文件正被占用；请先停止服务并关闭数据库连接。")
+        elif completed.returncode != 0 or "database_busy" in receipt:
+            raise ValueError("unexpected process inspection result")
         if writer is not None and (
             type(writer) is not int or writer not in {pid for pid, _ in processes}
         ):
@@ -85,6 +93,14 @@ def require_stopped_runtime(*, root: Path, dry_run: bool = False) -> None:
                     Path(argument).is_absolute() and _within(argument, root)
                     for argument in command[1:]
                 )
+                # Windows venv starts the base interpreter via a waiting redirector.
+                # Its identical --target-root argument is not another installation writer.
+                if (
+                    scoped and sys.platform == "win32" and sys.prefix != sys.base_prefix
+                    and process.pid == os.getppid() and command == sys.orig_argv
+                    and Path(process.exe()) == Path(sys.executable)
+                ):
+                    scoped = False  # Still check this PID for open databases below.
                 if scoped and process.is_running():
                     raise UpdateError(
                         f"检测到活跃写进程或可能承载 Web/cron/消息路由的进程 PID={process.pid}；"

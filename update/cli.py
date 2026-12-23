@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import platform
 import subprocess
 import sys
@@ -32,6 +33,7 @@ from ._utils import (
 from .build import build_web_frontend, refresh_dependencies
 from .config_plan import GLOBAL_CONFIG, POLICIES
 from .constants import (
+    APP_NAME,
     DEFAULT_BRANCH,
     DEFAULT_REPO_URL,
     DEFAULT_REPOSITORY_SLUG,
@@ -57,7 +59,7 @@ from .migrations import (
     migrate_user_skeletons,
 )
 from .runtime_safety import require_stopped_runtime
-from .source import clone_latest, source_revision
+from .source import clone_latest, clone_verified, source_revision, verified_revision
 from .transaction import RollbackFailed, update_transaction
 from .wizard_engine import BASELINE, StageUpdate, UpdatePlan, check_preconditions, prepare_plan
 
@@ -153,12 +155,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--overwrite-modified", action="store_true", help="允许备份后覆盖或删除本地修改、无基线的受管文件")
     parser.add_argument("--allow-shorter-log-retention", action="store_true", help="明确允许缩短日志保留期")
-    parser.add_argument("--repo-url", default=DEFAULT_REPO_URL, help="Git 仓库 URL")
-    parser.add_argument("--branch", default=DEFAULT_BRANCH, help="Git 分支")
+    parser.add_argument("--target-root", type=Path, help="从当前已核验的新版 Git 检出更新另一独立源码安装（绝对路径）")
+    parser.add_argument("--repo-url", help="Git 仓库 URL")
+    parser.add_argument("--branch", help="Git 分支")
     parser.add_argument(
         "--remote-version-url", default="", help="远程 version.json URL 覆盖"
     )
-    return parser.parse_args(sys.argv[1:] if argv is None else argv)
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    if args.target_root is not None and (
+        args.module != "all" or args.repo_url is not None or args.branch is not None or args.remote_version_url
+    ):
+        parser.error("--target-root 仅支持全量更新，不能指定远程来源。")
+    if args.repo_url is None:
+        args.repo_url = DEFAULT_REPO_URL
+    if args.branch is None:
+        args.branch = DEFAULT_BRANCH
+    return args
 
 
 def _default_remote_url(args: argparse.Namespace) -> str:
@@ -193,6 +205,9 @@ def _load_remote_for_run(
     check, then verify it again against the exact clone before writing.
     """
 
+    if args.target_root is not None:
+        source = clone_verified(ROOT, temporary_root)
+        return load_source_version_document(source), source
     if not _is_default_repository(args.repo_url) and not args.remote_version_url:
         require_commands(["git"])
         source = clone_latest(args.repo_url, args.branch, temporary_root)
@@ -211,6 +226,27 @@ def _source_install(root: Path) -> None:
         "docker": "请使用原 Docker Compose 项目更新镜像并保留数据卷。",
     }.get(kind, f'请在安装目录使用独立部署入口：python "{root / "deploy/deploy.py"}" update')
     raise UpdateError(f"检测到部署安装，源码向导不会接管。{guidance}")
+
+
+def _target_install(path: Path) -> Path:
+    if not path.is_absolute() or not path.is_dir():
+        raise UpdateError("--target-root 必须是已存在的源码安装目录的绝对路径。")
+    target = path.resolve(strict=True)
+    if any(
+        folder.parent.name.casefold() == ".backups" and folder.name.casefold().startswith("update-")
+        for folder in (target, *target.parents)
+    ):
+        raise UpdateError("不能将更新备份或其子目录作为目标安装；请先在独立目录恢复安装。")
+    if target.is_relative_to(ROOT) or ROOT.is_relative_to(target):
+        raise UpdateError("新版源码与目标安装目录不能相同或互相嵌套。")
+    _source_install(target)
+    for name in ("version.json", "update.py", "start_web.py", "update/cli.py"):
+        regular_path(target, target / name)
+        if not (target / name).is_file():
+            raise UpdateError(f"目标不是完整的 Kemo 源码安装：缺少 {name}。")
+    if read_json(target / "version.json").get("name") != APP_NAME:
+        raise UpdateError("目标不是 Kemo 源码安装。")
+    return target
 
 
 def _preflight(root: Path, interactive: bool) -> None:
@@ -350,12 +386,26 @@ def main(argv: list[str] | None = None, *, root: Path = ROOT) -> int:
     root = root.resolve()
     receipt = Receipt()
     try:
-        _source_install(root)
+        if args.target_root is not None:
+            root = _target_install(args.target_root)
+            print(f"新版源码：{ROOT}\n目标安装：{root}")
+        else:
+            _source_install(root)
+        target_stat = root.stat() if args.target_root is not None else None
+
+        def verify_target() -> None:
+            if target_stat is not None and (
+                _target_install(args.target_root) != root or not os.path.samestat(target_stat, root.stat())
+            ):
+                raise UpdateError("目标安装目录已变化，请重新核验。")
+
         interactive = not args.yes and not args.check and not args.dry_run and is_interactive()
         if not (interactive or args.yes or args.check or args.dry_run):
             raise UpdateError("当前没有交互终端；使用 --dry-run 预览，或明确使用 --yes 更新。")
 
-        needs_git = not args.check or (not _is_default_repository(args.repo_url) and not args.remote_version_url)
+        needs_git = args.target_root is not None or not args.check or (
+            not _is_default_repository(args.repo_url) and not args.remote_version_url
+        )
         _print_platform_warning(require_git=needs_git)
         modules = tuple(MODULES) if args.module == "all" else (args.module,)
         if not args.check and not args.dry_run and (
@@ -431,7 +481,12 @@ def main(argv: list[str] | None = None, *, root: Path = ROOT) -> int:
                                           allow_shortening=args.allow_shorter_log_retention)
 
                 def validate() -> None:
-                    _source_install(root)
+                    if args.target_root is not None:
+                        verify_target()
+                        if verified_revision(ROOT) != revision:
+                            raise UpdateError("目标安装或新版源码已变化，请重新核验。")
+                    else:
+                        _source_install(root)
                     require_stopped_runtime(root=root)
                     if source_revision(source) != revision:
                         raise UpdateError("下载源码的提交号已变化，请重新执行检查。")
@@ -444,6 +499,7 @@ def main(argv: list[str] | None = None, *, root: Path = ROOT) -> int:
                     check_preconditions(fresh)
 
                 try:
+                    verify_target()
                     _execute(plan, local, remote, args.module, receipt, validate)
                 except PlanChanged as exc:
                     if not interactive:

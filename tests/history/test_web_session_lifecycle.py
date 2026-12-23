@@ -575,3 +575,30 @@ class LifecycleWorkerTests(unittest.TestCase):
             self.assertEqual(calls, [1, 2])
         finally:
             scheduler.stop(timeout=2)
+
+
+@pytest.mark.parametrize("fail", [True, False])
+def test_secure_erase_only_during_purge_and_restores_original_policy(root, monkeypatch, fail):
+    from run.history import session_api
+
+    seed(root, data=True)
+    original = session_api._erase_sessions
+
+    def observe(db, keys):
+        assert db.execute("PRAGMA secure_delete").fetchone()[0] == 1
+        if fail:
+            raise RuntimeError("injected erase failure")
+        return original(db, keys)
+
+    monkeypatch.setattr(session_api, "_erase_sessions", observe)
+    with CardStore(root, "alice").db(write=True) as db:
+        db.execute("PRAGMA secure_delete=OFF")
+        assert session_api._purge(db, []) == []
+        assert db.execute("PRAGMA secure_delete").fetchone()[0] == 0
+        keys = [session_key("web", "empty")]
+        if fail:
+            with pytest.raises(RuntimeError, match="injected"):
+                session_api._purge(db, keys)
+        else:
+            session_api._purge(db, keys)
+        assert db.execute("PRAGMA secure_delete").fetchone()[0] == 0

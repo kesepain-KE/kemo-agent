@@ -48,11 +48,6 @@ def write_plugin(root: Path, name: str, content: str, *, origin: str | None = "b
 
 
 class UpdateModuleTests(unittest.TestCase):
-    @staticmethod
-    def load_dispatcher(name: str):
-        del name
-        return cli_update
-
     def test_sync_directory_dry_run_does_not_create_target(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -86,7 +81,6 @@ class UpdateModuleTests(unittest.TestCase):
             )
 
     def test_backup_excludes_live_module_execution_locks(self) -> None:
-        dispatcher = self.load_dispatcher("kemo_update_backup_runtime_locks")
         self.assertIn(".module.execution.lock", BACKUP_EXCLUDES)
 
     def test_builtin_expand_update_manifests_cover_runtime_and_panel_definitions(
@@ -109,7 +103,7 @@ class UpdateModuleTests(unittest.TestCase):
                 )
                 if relative == core_update.KEMO_BRIDGE_EXPAND:
                     expected.update({".gitignore", "README.md", "config.example.json",
-                                     "expand_control.md", "module/workspace.json"})
+                                     "expand_control.md", "mobile_api_contract.md", "module/workspace.json"})
                     expected.update(path.relative_to(module).as_posix()
                                     for path in (module / "ui").rglob("*")
                                     if path.suffix in {".py", ".html", ".js", ".css"} and path.is_file())
@@ -976,9 +970,7 @@ class UpdateModuleTests(unittest.TestCase):
             self.assertEqual((target / "README_EN.md").read_text(encoding="utf-8"), "new readme")
 
     def test_dispatcher_parses_module_and_component_versions(self) -> None:
-        dispatcher = self.load_dispatcher("kemo_update_dispatcher")
-
-        args = dispatcher.parse_args(["--module", "plugins", "--dry-run"])
+        args = cli_update.parse_args(["--module", "plugins", "--dry-run"])
         self.assertEqual(args.module, "plugins")
         self.assertTrue(args.dry_run)
         document = {
@@ -989,7 +981,6 @@ class UpdateModuleTests(unittest.TestCase):
         self.assertEqual(manifest_update.version_for_module(document, "plugins"), "1.3.0")
 
     def test_dispatcher_rejects_incomplete_version_manifest(self) -> None:
-        dispatcher = self.load_dispatcher("kemo_update_version_validation")
         document = {
             "version": "2.0.0",
             "components": {"core": {"version": "2.0.0"}},
@@ -999,7 +990,6 @@ class UpdateModuleTests(unittest.TestCase):
             manifest_update.validate_version_document(document, "远程")
 
     def test_dispatcher_loads_update_board_from_cloned_source(self) -> None:
-        dispatcher = self.load_dispatcher("kemo_update_remote_board")
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = root / "source"
@@ -1030,7 +1020,6 @@ class UpdateModuleTests(unittest.TestCase):
             )
 
     def test_dispatcher_disables_legacy_bridge_for_remote_web_board(self) -> None:
-        dispatcher = self.load_dispatcher("kemo_update_remote_web_board")
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = root / "source"
@@ -1055,7 +1044,6 @@ class UpdateModuleTests(unittest.TestCase):
             self.assertEqual(results[0]["details"], ["False"])
 
     def test_component_update_preserves_root_and_other_component_versions(self) -> None:
-        dispatcher = self.load_dispatcher("kemo_update_version_merge")
         local = {
             "version": "1.0.0",
             "compatibility": {"kemo-adapter-api": "0.8.2"},
@@ -1084,7 +1072,6 @@ class UpdateModuleTests(unittest.TestCase):
         self.assertEqual(local["components"]["plugins"]["version"], "1.0.0")
 
     def test_full_update_adopts_remote_compatibility_baseline(self) -> None:
-        self.load_dispatcher("kemo_update_full_version_merge")
         local = {
             "version": "1.2.9",
             "compatibility": {"kemo-adapter-api": "0.8.1"},
@@ -1113,7 +1100,6 @@ class UpdateModuleTests(unittest.TestCase):
         self.assertIsNot(merged["compatibility"], remote["compatibility"])
 
     def test_finalize_version_writes_only_after_explicit_commit(self) -> None:
-        dispatcher = self.load_dispatcher("kemo_update_version_commit")
         local = {
             "version": "1.0.0",
             "components": {"plugins": {"version": "1.0.0"}},

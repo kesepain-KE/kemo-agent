@@ -13,8 +13,8 @@ import pytest
 import yaml
 
 from update.constants import KEMO_BRIDGE_EXPAND
-from update.dispatcher import run_modules
 from update.transaction import update_transaction
+from update.wizard_engine import prepare_plan
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -60,7 +60,8 @@ def test_core_upgrade_keeps_existing_bridge_runtime(tmp_path: Path, rollback: bo
     release = ROOT / KEMO_BRIDGE_EXPAND
     bridge.mkdir(parents=True)
     for name in [*release.glob("*.py"), release / "config.example.json", release / "module.yaml"]:
-        shutil.copyfile(name, bridge / name.name)
+        if name.name != "mobile_api.py":
+            shutil.copyfile(name, bridge / name.name)
     original_app = b"# Previous installed application\n"
     app = bridge / "app.py"
     app.write_bytes(original_app)
@@ -105,20 +106,30 @@ def test_core_upgrade_keeps_existing_bridge_runtime(tmp_path: Path, rollback: bo
                "_device_commands.json.lock", "_activated.json", "_lifecycle.lock", ".runtime.lock",
                ".module.execution.lock", "logs/bridge.log", "input_data.md")]
     tracked_local = {path: path.read_bytes() for path in (*runtime, local_grant, artifact)}
+    additions = (bridge / "mobile_api.py", bridge / "mobile_api_contract.md")
+    assert not any(path.exists() for path in additions)
+    plan = prepare_plan(
+        target, ROOT, revision="fixture", current="3.0.0", target="3.1.0",
+        modules=("core",), policy="add-missing", build_web=False, refresh_deps=True,
+        source_core="3.1.0", local_core="3.0.0",
+    )
+    for path in additions:
+        assert plan.files.changes[path.relative_to(target).as_posix()].action == "新增"
+        assert not path.exists()
+    written: list[str] = []
 
     with pytest.raises(RuntimeError, match="simulated failure after sync") if rollback else nullcontext():
-        with update_transaction(root=target, dry_run=False) as backup:
+        with update_transaction(root=target, dry_run=False, written_paths=written,
+                                planned_paths=tuple(plan.files.changes)) as backup:
             assert backup is not None
             for path in tracked_local:
                 assert not (backup / path.relative_to(target)).exists(), path.name
-            [result] = run_modules(["core"], ROOT, target, dry_run=False, assume_yes=True)
-            assert result["status"] == "ok", result
+            plan.files.apply(written)
             assert app.read_bytes() == (release / "app.py").read_bytes() != original_app
-            for name in ("ui/dist/index.html", "ui/dist/admin.js", "ui/dist/admin.css",
+            for name in ("mobile_api.py", "mobile_api_contract.md", "ui/dist/index.html", "ui/dist/admin.js", "ui/dist/admin.css",
                          "ui/admin/index.html", "module/workspace.json", "workspace_actions.py"):
                 assert (bridge / name).read_bytes() == (release / name).read_bytes()
             assert yaml.safe_load(manifest.read_bytes())["ui"]["action_entry"] == "workspace_actions.py"
-            print("[upgrade] core status=ok; Bridge Web action entry and embedded UI installed")
             if rollback:
                 # A backup made by an older updater may include files now classified as private.
                 for path in (bridge / "_bridge_peers.sqlite3", bridge / "_activated.json",
@@ -130,6 +141,7 @@ def test_core_upgrade_keeps_existing_bridge_runtime(tmp_path: Path, rollback: bo
 
     if rollback:
         assert app.read_bytes() == original_app
+        assert not any(path.exists() for path in additions)
         assert not (bridge / "ui/admin/index.html").exists()
     else:
         current = yaml.safe_load(manifest.read_bytes())
@@ -150,3 +162,12 @@ def test_core_upgrade_keeps_existing_bridge_runtime(tmp_path: Path, rollback: bo
     phase = "rollback" if rollback else "commit"
     print(f"[{phase}] {len(tracked_local)} local files byte-identical; "
           "UUID unchanged; peers=1 audit=2 grants=1 runs=1; both SQLite integrity checks=ok")
+    if not rollback:
+        # Importing app initializes live connection state; verify the stopped installation first.
+        subprocess.run(
+            [sys.executable, "-B", "-c",
+             "import sys; from pathlib import Path; sys.path.insert(0, str(Path.cwd())); "
+             "import app, mobile_api; "
+             "assert all(Path(m.__file__).resolve().parent == Path.cwd() for m in (app, mobile_api))"],
+            cwd=bridge, check=True, timeout=30,
+        )

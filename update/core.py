@@ -69,6 +69,8 @@ FILES = (
     "start_web.py",
     "user_create.py",
     "README_EN.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
 )
 
 REGISTER_FILES = (
@@ -151,6 +153,8 @@ KEMO_BRIDGE_EXPAND_FILES = (
     "initialize_config.py",
     "lifecycle.py",
     "manage_user.py",
+    "mobile_api.py",
+    "mobile_api_contract.md",
     "mobile_files.py",
     "module/README.md",
     "module/panel.json",

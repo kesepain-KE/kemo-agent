@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 from importlib import import_module as _import_module
 from run.infra.read_cache import BoundedReadCache, cached_read_text, invalidate_source_cache
 
+from . import storage_paths as storage_paths
 from run.infra.atomic_io import replace_with_retry
 from run.infra.sqlite_migrations import schema_migration, enable_wal, SchemaMigrationError
 from run.infra.async_utils import run_awaitable
@@ -48,6 +49,7 @@ from run.infra.process_utils import (
 )
 
 __all__ = [
+    "storage_paths",
     "SystemCronLease",
     "BoundedReadCache",
     "cached_read_text",

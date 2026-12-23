@@ -5,7 +5,10 @@ from __future__ import annotations
 import builtins
 import hashlib
 import json
+import shutil
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock
@@ -35,7 +38,7 @@ def version(value: str) -> dict:
 
 
 @pytest.fixture
-def installation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+def source_pair(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     root, source = tmp_path / "installed", tmp_path / "source"
     write(root, "version.json", json.dumps(version("2.2.0")))
     write(source, "version.json", json.dumps(version("2.2.1")))
@@ -54,14 +57,143 @@ def installation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path,
     write(source, "web/frontend/package.json", '{"scripts": {"build": "node build.js"}}')
     write(source, "web/frontend/package-lock.json", "{}")
     write(source, "web/frontend/build.js", "// new source")
-    monkeypatch.setattr(cli, "_load_remote_for_run", lambda *args, **kwargs: (version("2.2.1"), source))
     monkeypatch.setattr(cli, "_print_platform_warning", Mock())
     monkeypatch.setattr(cli, "require_commands", Mock())
     monkeypatch.setattr(cli, "require_stopped_runtime", Mock())
-    monkeypatch.setattr(cli, "source_revision", lambda source: "isolated-commit")
     monkeypatch.setattr(cli, "is_interactive", lambda: True)
     monkeypatch.setattr(cli, "refresh_dependencies", Mock())
     return root, source
+
+
+@pytest.fixture
+def installation(source_pair, monkeypatch):
+    root, source = source_pair
+    monkeypatch.setattr(cli, "_load_remote_for_run", lambda *args, **kwargs: (version("2.2.1"), source))
+    monkeypatch.setattr(cli, "source_revision", lambda source: "isolated-commit")
+    return root, source
+
+
+@pytest.fixture
+def separate_install(source_pair, monkeypatch):
+    root, source = source_pair
+    for folder, number in ((root, "2.2.0"), (source, "2.2.1")):
+        write(folder, "version.json", json.dumps({"name": "kemo-agent", **version(number)}))
+    for name in ("update.py", "start_web.py", "update/cli.py"):
+        write(root, name, "# previous source\n")
+    monkeypatch.setattr(cli, "ROOT", source)
+    monkeypatch.setattr(cli, "build_web_frontend", Mock())
+    monkeypatch.setattr("update.wizard_engine._resolve_npm_command", lambda: "npm")
+    monkeypatch.setattr(cli, "clone_latest", Mock(side_effect=AssertionError("remote clone")))
+    monkeypatch.setattr(cli, "load_remote_version_document", Mock(side_effect=AssertionError("remote fetch")))
+    return root, source
+
+
+@pytest.mark.parametrize("case", [
+    "relative", "missing", "same", "ancestor", "child", "incomplete", "foreign", "npm", "docker", "release",
+])
+def test_target_root_rejects_invalid_installations(separate_install, case, monkeypatch, capsys):
+    root, source = separate_install
+    path = {"relative": Path("relative"), "missing": root.parent / "missing", "same": source,
+            "ancestor": source.parent, "child": source / "run"}.get(case, root)
+    if case == "incomplete":
+        (root / "update.py").rename(root / "other.py")
+    if case == "foreign":
+        write(root, "version.json", json.dumps({"name": "other", **version("2.2.0")}))
+    if case in {"npm", "docker", "release"}:
+        write(root, ".kemo-install.json", json.dumps({"install_kind": case}))
+    before = tree(root)
+    monkeypatch.setattr(cli, "clone_verified", Mock(side_effect=AssertionError("invalid target")))
+    assert cli.main(["--target-root", str(path), "--yes"]) == 1
+    assert "未写入" in capsys.readouterr().err
+    assert tree(root) == before
+
+
+@pytest.mark.parametrize("suffix", ["", "inner"])
+def test_target_root_protects_update_backups(separate_install, suffix, monkeypatch, capsys):
+    root, _ = separate_install
+    backup = root.parent / "other/.backups/update-20261223-101910-158400" / suffix
+    shutil.copytree(root, backup)
+    before = tree(backup)
+    snapshot = Mock(side_effect=AssertionError("must reject before source snapshot"))
+    monkeypatch.setattr(cli, "clone_verified", snapshot)
+    assert cli.main(["--target-root", str(backup), "--yes"]) == 1
+    assert "备份" in capsys.readouterr().err
+    snapshot.assert_not_called()
+    assert tree(backup) == before
+    ordinary = root.parent / "other/.backups/restored"
+    shutil.copytree(root, ordinary)
+    assert cli._target_install(ordinary) == ordinary.resolve()
+
+
+@pytest.mark.parametrize("option", [
+    ["--module", "core"], ["--repo-url", "other"], ["--branch", "main"], ["--remote-version-url", "other"],
+])
+def test_target_root_rejects_remote_and_partial_updates(tmp_path, option):
+    with pytest.raises(SystemExit) as exc:
+        cli.parse_args(["--target-root", str(tmp_path), *option])
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("mode", ["apply", "dirty", "drift", "replacement", "lock_race"])
+def test_target_root_uses_only_verified_local_commit(separate_install, mode, monkeypatch, capsys):
+    root, source = separate_install
+    write(source, ".gitignore", "run/ignored.py\n")
+    for command in (["init", "-q"], ["add", "-f", "."],
+                    ["-c", "user.name=fixture", "-c", "user.email=test@example.invalid",
+                     "commit", "--no-gpg-sign", "-qm", "fixture"]):
+        subprocess.run(["git", *command], cwd=source, check=True, timeout=30)
+    write(source, "run/ignored.py", "local-only")
+    args = ["--target-root", str(root)]
+    before = tree(root)
+    if mode == "dirty":
+        write(source, "run/example.py", "modified")
+        assert cli.main([*args, "--yes", "--overwrite-modified"]) == 1
+        assert "本地变更" in capsys.readouterr().err
+        assert tree(root) == before
+        return
+    assert cli.main([*args, "--dry-run"]) == 0
+    assert tree(root) == before
+    if mode in {"replacement", "lock_race"}:
+        hook = "_confirm" if mode == "replacement" else "update_transaction"
+        original_hook = getattr(cli, hook)
+        original = root.parent / "original"
+
+        def replace_install(*params, **kwargs):
+            result = original_hook(*params, **kwargs)
+            root.rename(original)
+            shutil.copytree(original, root)
+            assert not root.samefile(original)
+            return result
+
+        monkeypatch.setattr(cli, hook, replace_install)
+        assert cli.main([*args, "--yes", "--overwrite-modified"]) == 1
+        assert "目标安装" in capsys.readouterr().err
+        after = tree(root)
+        if mode == "lock_race":
+            assert after.pop(".update.lock")
+        assert after == tree(original) == before
+        return
+    if mode == "drift":
+        confirm = cli._confirm
+
+        def change_source(*params):
+            choice = confirm(*params)
+            write(source, "run/example.py", "changed after confirmation")
+            return choice
+
+        monkeypatch.setattr(cli, "_confirm", change_source)
+        assert cli.main([*args, "--yes", "--overwrite-modified"]) == 1
+        assert "本地变更" in capsys.readouterr().err
+        assert {k: v for k, v in tree(root).items() if k != ".update.lock"} == before
+        assert not (root / ".backups").exists()
+        return
+    assert cli.main([*args, "--yes"]) == 1
+    assert "--overwrite-modified" in capsys.readouterr().err
+    assert tree(root) == before
+    assert cli.main([*args, "--yes", "--overwrite-modified"]) == 0
+    assert not (root / "run/ignored.py").exists()
+    assert (root / "run/example.py").read_text() == "# updated source\n"
+    assert json.loads((root / "version.json").read_bytes())["version"] == "2.2.1"
 
 
 def inputs(monkeypatch: pytest.MonkeyPatch, *answers: str) -> Mock:
@@ -108,7 +240,9 @@ def test_normal_enter_updates_without_input_from_executor(installation, monkeypa
 
     monkeypatch.setattr(builtins, "input", answer)
     monkeypatch.setattr(cli, "refresh_dependencies", dependencies)
+    import_path = sys.path.copy()
     assert cli.main(["--module", "core"], root=root) == 0
+    assert sys.path == import_path
     assert len(prompts) == 2
     assert yaml.safe_load((root / GLOBAL_CONFIG).read_bytes()) == {"schema_version": 1, "model": "old", "retries": 3}
     [backup] = (root / ".backups").iterdir()
@@ -317,7 +451,9 @@ def test_initialization_failure_reports_forward_only_database_and_recovery_state
     if recovery_failed:
         monkeypatch.setattr(transaction, "restore_backup", Mock(side_effect=OSError("rollback unavailable")))
 
+    import_path = sys.path.copy()
     assert cli.main(["--module", "core", "--yes"], root=root) == (3 if recovery_failed else 1)
+    assert sys.path == import_path
     fail.assert_called_once()
     error = capsys.readouterr().err
     assert "可能已前向迁移，未自动回滚" in error

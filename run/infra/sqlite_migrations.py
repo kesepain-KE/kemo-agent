@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
+import logging
 import os
 from pathlib import Path
 import sqlite3
@@ -59,13 +60,19 @@ def backup_database(source: Path, destination: Path, *, timeout: float | None = 
     partial = destination.with_name(f".{uuid4().hex}.partial")
     # Allow large archives on slower disks; preserve explicit deadlines.
     def progress(status: int, remaining: int, total: int) -> None:
-        if time.monotonic() > deadline:
+        nonlocal next_report
+        now = time.monotonic()
+        if now > deadline:
             raise TimeoutError("SQLite 在线备份超时")
+        if now >= next_report:
+            logging.getLogger(__name__).info("SQLite 备份 %s：%d/%d 页", source.name, total - remaining, total)
+            next_report = now + 10
 
     try:
         if timeout is None:
             timeout = _backup_timeout(source)
         deadline = time.monotonic() + timeout
+        next_report = time.monotonic() + 5
         fd = os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(fd)
         with closing(sqlite3.connect(
@@ -187,6 +194,9 @@ def schema_migration(
             if main[2]:  # In-memory databases have no durable file to back up.
                 path = Path(main[2])
                 stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+                logging.getLogger(__name__).info(
+                    "SQLite %s：迁移 v%d → v%d，正在备份，期间写入需等待", path.name, current, target,
+                )
                 backup = backup_database(
                     path, path.with_name(f"{path.name}.bak.v{current}.{stamp}-{uuid4().hex[:8]}")
                 )

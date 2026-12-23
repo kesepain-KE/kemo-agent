@@ -35,6 +35,9 @@ class FakeProcess:
     def cmdline(self):
         return self.command
 
+    def exe(self):
+        return self.command[0]
+
     def open_files(self):
         return [SimpleNamespace(path=str(value)) for value in self.files]
 
@@ -144,6 +147,36 @@ def test_another_install_and_stale_pid_file_do_not_block_update(tmp_path, monkey
     assert cli.main(["--module", "core", "--yes", "--force"], root=tmp_path) == 0
     offline_cli["initialize_runtime_state_databases"].assert_called_once()
     assert marker.read_text("utf-8") == str(os.getpid())
+
+
+@pytest.mark.parametrize("case", ["launcher", "writer", "other_pid", "other_command", "other_exe", "base"])
+def test_windows_venv_launcher_is_not_a_second_updater(tmp_path, monkeypatch, case):
+    from update._utils import UpdateError
+
+    executable = str(tmp_path.parent / "venv/Scripts/python.exe")
+    command = [executable, "update.py", "--target-root", str(tmp_path)]
+    process = FakeProcess(tmp_path.parent, command.copy(), pid=os.getppid())
+    process.exe = Mock(return_value=executable if case != "other_exe" else "other.exe")
+    if case == "other_pid":
+        process.pid += 100000
+    if case == "other_command":
+        process.command.append("--force")
+    monkeypatch.setattr(runtime_safety, "sys", SimpleNamespace(
+        platform="win32", prefix="venv", base_prefix="venv" if case == "base" else "base",
+        executable=executable, orig_argv=command,
+    ))
+    monkeypatch.setattr(psutil, "process_iter", Mock(return_value=[process]))
+    probe = Mock(return_value=process.pid if case == "writer" else None)
+    monkeypatch.setattr(runtime_safety, "_find_database_writer", probe)
+    if case == "launcher":
+        runtime_safety.require_stopped_runtime(root=tmp_path)
+    else:
+        with pytest.raises(UpdateError, match=f"PID={process.pid}"):
+            runtime_safety.require_stopped_runtime(root=tmp_path)
+    if case in {"launcher", "writer"}:
+        probe.assert_called_once_with([(process.pid, process.create_time())], tmp_path.resolve())
+    else:
+        probe.assert_not_called()
 
 
 def test_absolute_entrypoint_is_detected_even_with_another_working_directory(tmp_path, monkeypatch, offline_cli):
