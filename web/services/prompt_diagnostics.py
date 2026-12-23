@@ -15,7 +15,7 @@ def prompt_sections(service, user: Any) -> dict[str, Any]:
         if (config.get("tools") or {}).get("enabled", True) else ToolRegistry({})
     )
     bundle = build_prompt_bundle(
-        service.root, name, config, plugin_manifests=registry.plugin_manifests,
+        service.root, name, config, tool_registry=registry,
     )
     selected = bundle.diagnostics.get("sections") or {}
     sections = []

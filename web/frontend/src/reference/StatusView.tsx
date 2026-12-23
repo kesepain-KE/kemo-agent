@@ -77,10 +77,12 @@ export function StatusView({ user, sessionId, initialTab }: { user: string; sess
   const panel = useRef<HTMLDivElement>(null)
   const tabs = useVisibleSelection<HTMLDivElement>(tab + ':' + language)
   const sequence = useRef(0)
+  const { capability, capabilityPending, capabilityError } = view
+  const apiLimit = tab === 'api' ? context?.max_tokens : undefined
   const [refreshed, setRefreshed] = useState(0)
   useLayoutEffect(() => {
+    sequence.current++
     setRefreshed(0)
-    return () => { sequence.current++ }
   }, [user, sessionId, tab])
   const viewState = useRef({})
   const logs = useRef<(() => Promise<boolean>) | undefined>(undefined)
@@ -94,7 +96,7 @@ export function StatusView({ user, sessionId, initialTab }: { user: string; sess
         navigate(path + '?' + query)
       },
     }
-    const detail = renderStatusPanel(ctx, view)
+    const detail = renderStatusPanel(ctx, { tab, runtime, capability, capabilityPending, capabilityError, context: { max_tokens: apiLimit } })
     host.append(detail.element)
     logs.current = ctx.refreshLogs
     return () => {
@@ -103,7 +105,7 @@ export function StatusView({ user, sessionId, initialTab }: { user: string; sess
       detail.dispose()
       detail.element.remove()
     }
-  }, [tab, runtime, user, sessionId, language, navigate, view.capability, view.capabilityPending, view.capabilityError, tab === 'api' ? context?.max_tokens : undefined])
+  }, [tab, runtime, user, sessionId, language, navigate, capability, capabilityPending, capabilityError, apiLimit])
   const refresh = async () => {
     const id = ++sequence.current
     setRefreshed(0)

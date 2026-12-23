@@ -1,6 +1,6 @@
 import { spring } from './SpringMenu'
 import { SideDrawer } from './SideDrawer'
-import { t as tr, useLanguage } from '../i18n'
+import { t as tr, translate, useLanguage } from '../i18n'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -108,7 +108,7 @@ export function KnowledgeReferenceDrawer({
     ...roots.filter((root) => isScope(root.scope)).map((root) => ({
       scope: root.scope as KnowledgeScope,
       relative_path: '',
-      name: tr(scopeLabels[root.scope as KnowledgeScope]),
+      name: translate(scopeLabels[root.scope as KnowledgeScope], language),
       kind: 'directory' as const,
       root: true,
       absolute_path: root.absolute_path,

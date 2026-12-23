@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react'
+import { useEffect, useId, useRef, useState, type RefObject } from 'react'
 import { KemoIcon } from '../components/KemoIcon'
 import { ExitFrame } from '../components/ExitFrame'
 import { spring, useSpringMenu } from '../components/SpringMenu'
@@ -27,7 +27,7 @@ function findTarget(root: HTMLElement, hit: SettingHit) {
 }
 
 export function SettingsSearch({ tab, onNavigate, contentRef, windows, provider, compression }: Props) {
-  const language = useLanguage()
+  useLanguage()
   const id = useId()
   const input = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLDivElement>(null)
@@ -35,8 +35,7 @@ export function SettingsSearch({ tab, onNavigate, contentRef, windows, provider,
   const [open, setOpen] = useState(false)
   const [index, setIndex] = useState(0)
   const [target, setTarget] = useState<SettingHit>()
-  const results = useMemo(() => searchSettings(query, { windows, provider, compression }),
-    [query, windows, provider, compression, language])
+  const results = searchSettings(query, { windows, provider, compression })
   const visible = open && Boolean(query.trim())
   const popup = useSpringMenu(visible, 'top')
   const active = index < results.length ? index : 0

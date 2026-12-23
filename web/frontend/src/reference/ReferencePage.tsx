@@ -104,8 +104,8 @@ export function ReferencePage() {
   const [portals, setPortals] = useState<Map<HTMLElement, React.ReactPortal>>(new Map())
   const route = location.pathname
   const isStatus = route === '/status'
-  const params = Object.fromEntries(new URLSearchParams(location.search))
-  const viewState = useMemo(() => ({}), [route, user, sessionId, location.search])
+  const params = useMemo(() => Object.fromEntries(new URLSearchParams(location.search)), [location.search])
+  const viewState = useMemo(() => ({ route, user, sessionId, params }), [route, user, sessionId, params])
   const legacy = ['/sense', '/expand'].includes(route)
   const [selected, setSelected] = useState<{ viewState: object; tab: string }>()
   const tab = selected?.viewState === viewState ? selected.tab : ['cron', 'exec'].includes(params.tab) ? params.tab : 'plans'
@@ -139,13 +139,16 @@ export function ReferencePage() {
     },
   })
   const snapshot = legacy ? pageQuery.data : Boolean(pageQuery.data)
+  const { refetch } = pageQuery
+  const runningRef = useRef(chatRunning)
+  useLayoutEffect(() => { runningRef.current = chatRunning }, [chatRunning])
   useLayoutEffect(() => {
     const host = hostRef.current
     const section = sectionRef.current
-    if (!pageQuery.data || !host || !section || isStatus) return
+    if (!snapshot || !host || !section || isStatus) return
     const cleanups: Array<() => void> = []
     const ctx: any = {
-      user, sessionId, running: chatRunning, params, viewState, active: true, busy: false, host,
+      user, sessionId, get running() { return runningRef.current }, params, viewState, active: true, busy: false, host,
       registerCleanup: (cleanup: () => void) => cleanups.push(cleanup),
       navigate: (path: string, extra: Record<string, string> = {}) => {
         const query = new URLSearchParams({ user, ...(sessionId ? { session: sessionId } : {}), ...extra })
@@ -154,13 +157,13 @@ export function ReferencePage() {
       refresh: async () => {
         forceRefreshRef.current = true
         try {
-          const result = await pageQuery.refetch()
+          const result = await refetch()
           if (result.error) throw result.error
         } finally { forceRefreshRef.current = false }
         await Promise.all(['overview', 'tasks', 'knowledge', 'skills', 'sense', 'expands', 'memory', 'agents', 'message-status']
           .map(key => client.invalidateQueries({ queryKey: [key, user] })))
       },
-      restoreSwitches: legacy ? () => { void pageQuery.refetch() } : undefined,
+      restoreSwitches: legacy ? () => { void refetch() } : undefined,
     }
     const mount = (content: React.ReactNode) => {
       const node = document.createElement('kemo-reference-slot') as ReferenceSlot
@@ -188,9 +191,9 @@ export function ReferencePage() {
         scope={options.scope || 'global'} initial={panel} panelError={options.panelError} refresh={ctx.refresh} />)
     }
     setContext(ctx)
-    if (legacy) {
+    if (legacy && typeof snapshot === 'object') {
       try {
-        section.append(renderSection(route, ctx, pageQuery.data))
+        section.append(renderSection(route, ctx, snapshot))
       } catch (error) {
         const alert = document.createElement('div')
         alert.className = 'banner banner-danger'; alert.setAttribute('role', 'alert')
@@ -207,7 +210,7 @@ export function ReferencePage() {
       if (legacy) section.textContent = ''
       setPortals(previous => previous.size ? new Map() : previous)
     }
-  }, [isStatus, tab, snapshot, route, user, sessionId, location.search, client, navigate, viewState, language])
+  }, [isStatus, tab, snapshot, legacy, route, user, sessionId, params, refetch, client, navigate, viewState, language])
 
   if (!user) return <div className="empty"><div className="empty-title">{tr("请先选择用户")}</div></div>
   if (isStatus) return <StatusView key={JSON.stringify([user, sessionId, location.search])} user={user} sessionId={sessionId} initialTab={params.tab} />

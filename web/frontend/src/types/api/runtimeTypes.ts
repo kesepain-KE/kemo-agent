@@ -258,6 +258,7 @@ export interface UsageReport {
   dimension: UsageDimension
   rows: UsageEntry[]
   page: number
+  page_size?: number
   more: boolean
   retention_days: number
 }

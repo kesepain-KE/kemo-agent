@@ -20,8 +20,8 @@ def run_source(
     request.setdefault("_agent_root_task_id", f"main-task-{uuid4().hex}")
     iterator = None
     try:
-        with session_lock(service.root, name, normalized_source, normalized_session):
-            if cancel_event.is_set():
+        with session_lock(service.root, name, normalized_source, normalized_session).writer(cancel_event) as acquired:
+            if not acquired or cancel_event.is_set():
                 put(RunEvent(type="done", metadata={
                     "status": "cancelled", "cancelled": True, "committed": False,
                     "stop_reason": "user_emergency_stop",

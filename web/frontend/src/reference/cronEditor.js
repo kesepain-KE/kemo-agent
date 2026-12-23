@@ -283,7 +283,8 @@ export function openCronDialog(task, { reenable, onSave, onClose, renderPickers 
     pending = true;
     body.inert = true;
     saveError.hidden = true;
-    closeButton.disabled = cancel.disabled = saveButton.disabled = true;
+    if (closeButton instanceof HTMLButtonElement) closeButton.disabled = true;
+    cancel.disabled = saveButton.disabled = true;
     saveButton.textContent = tr('正在保存…');
     modal.overlay.setAttribute('aria-busy', 'true');
     try {
@@ -295,7 +296,8 @@ export function openCronDialog(task, { reenable, onSave, onClose, renderPickers 
     } finally {
       pending = false;
       body.inert = false;
-      closeButton.disabled = cancel.disabled = false;
+      if (closeButton instanceof HTMLButtonElement) closeButton.disabled = false;
+      cancel.disabled = false;
       saveButton.textContent = saveLabel;
       modal.overlay.removeAttribute('aria-busy');
       validate();

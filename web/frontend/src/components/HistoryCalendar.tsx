@@ -57,6 +57,16 @@ export function HistoryCalendar({ today, selected, onChange, allowFuture = false
     pendingFocus.current = false
     grid.current?.querySelector<HTMLButtonElement>(`[data-date="${cursor}"]`)?.focus()
   }, [cursor])
+  const reference = selected || today
+  const previousSelection = useRef(reference)
+  useLayoutEffect(() => {
+    if (previousSelection.current === reference) return
+    previousSelection.current = reference
+    if (cursor !== reference) {
+      pendingFocus.current = Boolean(grid.current?.contains(document.activeElement))
+      setCursor(reference)
+    }
+  }, [cursor, reference])
   const navigate = (event: KeyboardEvent, index: number) => {
     const offset = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key]
     if (!offset || event.altKey || event.metaKey || event.ctrlKey) return
@@ -68,17 +78,19 @@ export function HistoryCalendar({ today, selected, onChange, allowFuture = false
   }
   const move = (step: number) => {
     if (weekly) {
-      setCursor(dateAt(year, month, day + step * 7))
+      const next = dateAt(year, month, day + step * 7)
+      setCursor(!allowFuture && next > today ? today : next)
       return
     }
     const last = new Date(Date.UTC(year, month + step, 0)).getUTCDate()
     const next = dateAt(year, month + step, Math.min(day, last))
     const preferred = selected || today
-    setCursor(next.slice(0, 7) === preferred.slice(0, 7) ? preferred : next)
+    const target = next.slice(0, 7) === preferred.slice(0, 7) ? preferred : next
+    setCursor(!allowFuture && target > today ? today : target)
   }
   const choose = (value: string) => {
     if (!allowFuture && value > today) return
-    if (value) setCursor(value)
+    setCursor(value || today)
     onChange(value)
   }
 
@@ -88,6 +100,7 @@ export function HistoryCalendar({ today, selected, onChange, allowFuture = false
     const gesture = drag.current
     if (!gesture || event.pointerId !== gesture.id) return
     const panel = event.currentTarget
+    if (panel.clientWidth <= 0) return
     const distance = gesture.start - event.clientY
     if (!panel.hasAttribute('data-dragging')) {
       if (Math.abs(distance) < 7) return

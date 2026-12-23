@@ -19,7 +19,7 @@ export function ScaleControl<T extends string>({ label, icon, choices, value, de
   const select = (i: number) => {
     if (choices[i] !== value) onSelect(choices[i])
   }
-  return <label className={styles.control}>
+  return <label data-choice-row className={styles.control}>
     <span className={styles.heading}><KemoIcon name={icon} />{label}</span>
     <span className={styles.track}>
       <span className={styles.thumb} style={{ transform: 'translateX(' + index * 100 + '%)' }} />

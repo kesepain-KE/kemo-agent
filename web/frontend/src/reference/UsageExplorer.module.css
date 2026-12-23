@@ -68,3 +68,9 @@
   .chevron { transition: transform 180ms var(--ease-out); }
   @keyframes reveal { from { opacity: 0; translate: -6px 4px; } }
 }
+
+.skeleton { display: grid; gap: 26px; padding: 52px 8px 12px; }
+.skeleton span {
+  height: 34px; border-radius: var(--r-md);
+  background: linear-gradient(90deg, var(--bg-inset) 35%, transparent 35% 43%, var(--bg-inset) 43%);
+}

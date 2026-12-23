@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import styles from './HoverPreview.module.css'
 
@@ -19,16 +19,16 @@ export function HoverPreview({
   const closeTimerRef = useRef<number | null>(null)
   const [position, setPosition] = useState<{ left: number; top: number; width: number; above: boolean } | null>(null)
 
-  const cancelTimers = () => {
+  const cancelTimers = useCallback(() => {
     if (openTimerRef.current !== null) window.clearTimeout(openTimerRef.current)
     if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current)
     openTimerRef.current = null
     closeTimerRef.current = null
-  }
-  const closeNow = () => {
+  }, [])
+  const closeNow = useCallback(() => {
     cancelTimers()
     setPosition(null)
-  }
+  }, [cancelTimers])
   const close = () => {
     if (openTimerRef.current !== null) window.clearTimeout(openTimerRef.current)
     if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current)
@@ -72,11 +72,11 @@ export function HoverPreview({
       window.removeEventListener('resize', dismiss)
       window.removeEventListener('scroll', dismissScroll, true)
     }
-  }, [position])
+  }, [position, closeNow])
 
   useEffect(() => () => {
     cancelTimers()
-  }, [])
+  }, [cancelTimers])
 
   return <>
     <Host

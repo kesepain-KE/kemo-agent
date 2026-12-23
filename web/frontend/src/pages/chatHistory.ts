@@ -230,11 +230,16 @@ export function mergeHistoryAndLiveItems(historyItems: ChatItem[], liveItems: Ch
 }
 
 export function mergeHistoryPages(pages: HistoryResponse[] | undefined): HistoryResponse | undefined {
+  return mergeChronologicalPages(pages?.slice().reverse())
+}
+
+// InfiniteQuery stores process pages oldest-first, unlike the outer chat window.
+export function mergeChronologicalPages(pages: readonly HistoryResponse[] | undefined): HistoryResponse | undefined {
   if (!pages?.length) return undefined
   if (pages.length === 1) return pages[0]
-  const ordered = [...pages].reverse()
+  const ordered = pages
   const earliest = ordered[0]
-  const latest = pages[0]
+  const latest = ordered[ordered.length - 1]
   const byCard = new Map(ordered.flatMap((page) => page.cards || []).map((card) => [card.card_id, card]))
   const byIntegration = new Map(ordered.flatMap((page) => page.integrations || [])
     .map((integration) => [integration.integration_id, integration]))
@@ -252,6 +257,7 @@ export function mergeHistoryPages(pages: HistoryResponse[] | undefined): History
       first_integration_number: earliest.pagination?.first_integration_number ?? 0,
       last_integration_number: latest.pagination?.last_integration_number ?? 0,
       has_more_before: earliest.pagination?.has_more_before ?? false,
+      has_more_after: latest.pagination?.has_more_after ?? false,
       next_before: earliest.pagination?.next_before ?? null,
       cursor_unit: latest.pagination?.cursor_unit ?? 'raw_seq',
       total_cards: latest.pagination?.total_cards ?? byCard.size,

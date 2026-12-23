@@ -71,16 +71,19 @@ function MessageWorkspace({ user }: { user: string }) {
   const page = Math.min(Math.floor(Math.max(0, transports.findIndex(item => item.id === transport?.id)) / 6) + 1, totalListPages)
   const visible = transports.slice((page - 1) * 6, page * 6)
   const needsPermission = customPage?.type === 'web' && customPage.permissions?.some(value => !item?.granted_permissions.includes(value))
+  const { refetch: readStatus } = status
+  const { refetch: readInventory } = inventory
   const refresh = useCallback(async () => {
-    await Promise.all([status.refetch({ throwOnError: true }), inventory.refetch({ throwOnError: true })])
-  }, [status.refetch, inventory.refetch])
+    await Promise.all([readStatus({ throwOnError: true }), readInventory({ throwOnError: true })])
+  }, [readStatus, readInventory])
   const changeDirty = useCallback((value: boolean) => { dirtyRef.current = value; setDirty(value) }, [])
 
+  const transportKey = transport?.id
   useEffect(() => {
-    if (!transport || inventory.isLoading) return
-    try { localStorage.setItem(storageKey, JSON.stringify({ module: transport.id, page: activeId })) }
+    if (!transportKey || inventory.isLoading) return
+    try { localStorage.setItem(storageKey, JSON.stringify({ module: transportKey, page: activeId })) }
     catch { /* Browser storage is optional; URL state still works. */ }
-  }, [transport?.id, activeId, inventory.isLoading, storageKey])
+  }, [transportKey, activeId, inventory.isLoading, storageKey])
   useEffect(() => {
     const beforeUnload = (event: BeforeUnloadEvent) => {
       if (dirtyRef.current) { event.preventDefault(); event.returnValue = '' }

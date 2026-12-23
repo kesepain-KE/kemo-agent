@@ -102,7 +102,7 @@ export const runtimeSchema = z.object({
 const usageReportSchema = z.object({
   period: z.enum(['today', '7d', '30d', 'year', 'all']),
   dimension: z.enum(['session', 'turn', 'agent', 'task', 'tool', 'call', 'model', 'purpose', 'request']),
-  page: z.number().int().positive(), more: z.boolean(), retention_days: cardCount,
+  page: z.number().int().positive(), page_size: z.number().int().positive().optional(), more: z.boolean(), retention_days: cardCount,
   tokens: runtimeSchema.shape.tokens.extend({
     start: z.string(), labels: z.array(z.string()), unit: z.enum(['hour', 'day', 'month', 'year']),
     cache_base: cardCount, tool_count: cardCount, unknown_count: cardCount,

@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { InputAttachment } from '../types/api'
+import type { AuthStatusResponse, InputAttachment } from '../types/api'
 import type { PackageReferenceIntent } from '../api/streamClient'
 
 export interface PendingUploadedFile {
@@ -95,7 +95,10 @@ export const useChatDraftStore = create<ChatDraftState>((set) => ({
     if (text === current.text) return state
     const lines = text.split('\n').map(line => line.trim())
     const packageReferences = current.packageReferences.filter(reference => lines.includes(reference.line))
-    return { drafts: { ...state.drafts, [key]: { ...current, text, packageReferences } } }
+    const drafts = { ...state.drafts }
+    delete drafts[key] // Reinsert the most recently edited draft last for bounded restoration.
+    drafts[key] = { ...current, text, packageReferences }
+    return { drafts }
   }),
   replaceDraft: (key, snapshot) => set(state => ({
     drafts: { ...state.drafts, [key]: snapshot },
@@ -133,3 +136,76 @@ export const useChatDraftStore = create<ChatDraftState>((set) => ({
   }),
   clearAll: () => set({ drafts: {} }),
 }))
+
+export function discardArchivedDrafts(user: string, sessionId?: string) {
+  if (!user) return
+  if (sessionId) {
+    useChatDraftStore.getState().clearDraft(chatDraftKey(user, sessionId))
+    return
+  }
+  const prefix = '[' + JSON.stringify(user) + ','
+  useChatDraftStore.setState(({ drafts }) => ({
+    drafts: Object.fromEntries(Object.entries(drafts).filter(([key]) =>
+      !key.startsWith(prefix) || key === chatDraftKey(user, ''))),
+  }))
+}
+
+// Tab lifetime only. Never serialize attachment objects, references or edit history.
+const storageKey = 'kemo:chat-drafts:v1'
+let scope = ''
+let flushTimer: ReturnType<typeof setTimeout> | undefined
+
+function flushDrafts() {
+  clearTimeout(flushTimer)
+  flushTimer = undefined
+  const entries = Object.entries(useChatDraftStore.getState().drafts)
+    .flatMap(([key, draft]) => {
+      const current = draft.editingSource?.previousDraft ?? draft
+      return current.text && current.text.length <= 32_768 && !current.packageReferences.length
+        && !current.pendingUploads.length && !current.editingSource ? [[key, current.text]] : []
+    }).slice(-12)
+  try {
+    if (!entries.length || !scope) sessionStorage.removeItem(storageKey)
+    else sessionStorage.setItem(storageKey, JSON.stringify({ scope, entries }))
+  } catch {
+    // Quota, blocked storage, or a private browsing policy: memory drafts still work.
+    try { sessionStorage.removeItem(storageKey) } catch { /* unavailable */ }
+  }
+}
+
+export function bindDraftSession(auth: Pick<AuthStatusResponse, 'actor' | 'profile' | 'role' | 'authenticated' | 'enabled'> | null) {
+  const next = auth?.authenticated ? JSON.stringify([auth.enabled, auth.actor, auth.role, auth.profile]) : ''
+  if (next && next === scope) return
+  const drafts: Record<string, ChatDraftSnapshot> = {}
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null')
+    if (next && saved?.scope === next && Array.isArray(saved.entries)) {
+      for (const [key, text] of saved.entries.slice(-12)) {
+        const pair = JSON.parse(key)
+        if (Array.isArray(pair) && pair.length === 2 && pair.every(value => typeof value === 'string')
+          && typeof text === 'string' && text.length <= 32_768) {
+          drafts[key] = { ...EMPTY_CHAT_DRAFT, text, packageReferences: [] }
+        }
+      }
+    }
+  } catch { /* Ignore malformed or unavailable local data. */ }
+  clearTimeout(flushTimer)
+  scope = next
+  useChatDraftStore.setState({ drafts })
+  flushDrafts()
+}
+
+useChatDraftStore.subscribe(({ drafts }, previous) => {
+  if (!scope || drafts === previous.drafts) return
+  clearTimeout(flushTimer)
+  // Removal on send, move or sign-out must beat a subsequent reload.
+  if (!Object.keys(drafts).length || Object.keys(previous.drafts).some(key =>
+    previous.drafts[key].text && (!drafts[key]?.text || drafts[key].packageReferences.length || drafts[key].pendingUploads.length))) {
+    flushDrafts()
+  } else {
+    flushTimer = setTimeout(flushDrafts, 300)
+  }
+})
+if (typeof window !== 'undefined') window.addEventListener('pagehide', () => {
+  if (scope && flushTimer !== undefined) flushDrafts()
+})

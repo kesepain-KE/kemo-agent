@@ -67,7 +67,7 @@ import lifecycleStyles from './SessionLifecycle.module.css'
 import modelStyles from './ModelRuntimePopover.module.css'
 import type { AuthStatusResponse, ChatItem, HistoryResponse, OverviewResponse, SessionSummary } from '../types/api'
 import { useUiStore } from '../store/ui'
-import { chatDraftKey, useChatDraftStore, type PendingUploadedFile } from '../store/chatDrafts'
+import { bindDraftSession, chatDraftKey, discardArchivedDrafts, useChatDraftStore, type PendingUploadedFile } from '../store/chatDrafts'
 import { createSessionChannel, getPageClientId } from '../sessionClient'
 import { forgetSession, rememberSession, restoreWebSession } from '../sessionNavigation'
 import { cacheCreatedSession, hasCreatedSessionLease } from '../sessionCreation'
@@ -148,7 +148,8 @@ export function AppShell() {
   useEffect(() => {
     if (!mobileSidebarOpen) return
     const trigger = menuButton.current
-    sidebar.current?.querySelector<HTMLButtonElement>('button.mobile-only')?.focus()
+    const panel = sidebar.current
+    panel?.querySelector<HTMLButtonElement>('button.mobile-only')?.focus()
     const handle = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.isComposing) setMobileSidebarOpen(false)
       if (event.key !== 'Tab' || !sidebar.current?.contains(document.activeElement)) return
@@ -164,7 +165,7 @@ export function AppShell() {
     window.addEventListener('keydown', handle)
     return () => {
       window.removeEventListener('keydown', handle)
-      if (document.activeElement === document.body || sidebar.current?.contains(document.activeElement)) trigger?.focus()
+      if (document.activeElement === document.body || panel?.contains(document.activeElement)) trigger?.focus()
     }
   }, [mobileSidebarOpen])
   const queryClient = useQueryClient()
@@ -290,7 +291,7 @@ export function AppShell() {
   const fontSizeRef = useRef<HTMLDivElement>(null)
   const modelMenuRef = useRef<HTMLDivElement>(null)
   const commandTrigger = useRef<HTMLElement | null>(null)
-  const openCommands = () => {
+  const openCommands = useCallback(() => {
     commandTrigger.current = mobileSidebarOpen ? menuButton.current : document.activeElement as HTMLElement
     setMobileSidebarOpen(false)
     setHistoryDrawerOpen(false)
@@ -298,11 +299,11 @@ export function AppShell() {
     setModelMenuOpen(false)
     ui.setDrawerOpen(false)
     setCommandOpen(true)
-  }
+  }, [mobileSidebarOpen, ui])
   const historyBrowser = useHistoryBrowser(user, historyDrawerOpen, sessionsQuery)
   const { archiveDate: historyArchiveDate, setArchiveDate: setHistoryArchiveDate,
     loadingMore: historyLoadingMore, query: historyQuery } = historyBrowser
-  const historySessionsData = historyQuery.data
+  const { data: historySessionsData, refetch: refetchHistory } = historyQuery
 
   locationRef.current = location
   const {
@@ -371,7 +372,7 @@ export function AppShell() {
     }
     document.addEventListener('keydown', handler)
     return () => document.removeEventListener('keydown', handler)
-  }, [ui, commandOpen, mobileSidebarOpen])
+  }, [ui, commandOpen, openCommands])
 
   useLayoutEffect(() => {
     if (commandOpen || !commandTrigger.current) return
@@ -399,10 +400,10 @@ export function AppShell() {
       delay = Math.min(30_000, Math.max(2_000, nextRetryAt - Date.now() + 1_500))
     }
     const timer = window.setTimeout(() => {
-      void historyQuery.refetch()
+      void refetchHistory()
     }, delay)
     return () => window.clearTimeout(timer)
-  }, [historyQuery.refetch, historyDrawerOpen, historySessionsData?.sessions])
+  }, [refetchHistory, historyDrawerOpen, historySessionsData?.sessions])
 
   useEffect(() => {
     const refreshAvatar = (event: Event) => {
@@ -430,7 +431,7 @@ export function AppShell() {
     setParams(next)
   }
 
-  const setSessionId = (nextSession: string, moveDraft = true) => {
+  const setSessionId = useCallback((nextSession: string, moveDraft = true) => {
     if (userRef.current !== user) return
     const current = locationRef.current
     const next = new URLSearchParams(current.search)
@@ -442,7 +443,7 @@ export function AppShell() {
     if (nextSession) next.set('session', nextSession)
     else next.delete('session')
     navigate({ pathname: current.pathname, search: `?${next}`, hash: current.hash }, { replace: true })
-  }
+  }, [userRef, user, navigate])
 
   const detachSession = () => {
     setSessionTransitioning(true)
@@ -458,6 +459,7 @@ export function AppShell() {
 
   const notifySessionDeleted = (deletedSessionId: string) => {
     if (!user || !deletedSessionId) return
+    discardArchivedDrafts(user, deletedSessionId)
     forgetSession(user, deletedSessionId)
     sessionChannelRef.current?.post({
       type: 'session-deleted',
@@ -488,7 +490,7 @@ export function AppShell() {
         void queryClient.invalidateQueries({ queryKey: ['sessions', user] })
       }
     }
-  }, [activeSessionQuery.data?.session?.session_id, activeSessionQuery.isSuccess, activeSessionQuery.isFetching,
+  }, [activeSessionQuery.data, activeSessionQuery.isSuccess, activeSessionQuery.isFetching, clientId, queryClient, setParams, setSessionId,
     chatRunning, sessionId, sessionTransitioning, user, newUserTab])
 
   useEffect(() => {
@@ -519,6 +521,7 @@ export function AppShell() {
         if (state.kind === 'open' || state.kind === 'closed' || state.kind === 'readable') {
           rememberSession(user, sessionId, updateLatest)
         } else if (state.kind === 'missing') {
+          discardArchivedDrafts(user, sessionId)
           forgetSession(user, sessionId)
           setMissingSession(true)
           queryClient.removeQueries({ queryKey: ['active-session', user, clientId] })
@@ -540,7 +543,7 @@ export function AppShell() {
       if (presenceRef.current === presence) presenceRef.current = null
       presence.dispose()
     }
-  }, [clientId, sessionId, user])
+  }, [clientId, sessionId, user, conversationKey, queryClient, refreshChatRun, sessionIdRef, setSessionId, userRef])
 
   const continueArchivedSession = async () => {
     const presence = presenceRef.current
@@ -582,6 +585,7 @@ export function AppShell() {
         void presenceRef.current?.recheck()
         return
       }
+      discardArchivedDrafts(event.user, event.sessionId)
       forgetSession(event.user, event.sessionId)
       queryClient.removeQueries({ queryKey: ['history', event.user, event.sessionId] })
       void queryClient.invalidateQueries({ queryKey: ['sessions', event.user] })
@@ -593,7 +597,7 @@ export function AppShell() {
       sessionChannelRef.current = null
       channel.close()
     }
-  }, [clientId, navigate, queryClient])
+  }, [clientId, navigate, queryClient, sessionIdRef, userRef])
 
   const refreshSessions = async () => (await sessionsQuery.refetch()).data
 
@@ -729,6 +733,7 @@ export function AppShell() {
     if (!user) throw new Error('当前没有可用用户')
     if (chatRunning) throw new Error('当前对话正在运行，暂时不能删除全部历史对话')
     await deleteAllSessions(user, clientId)
+    discardArchivedDrafts(user)
     forgetSession(user)
     queryClient.removeQueries({ queryKey: ['history', user] })
     queryClient.removeQueries({ queryKey: ['readonly-history', user] })
@@ -748,6 +753,7 @@ export function AppShell() {
     setLogoutPending(true)
     try {
       await logoutAuth()
+      bindDraftSession(null)
       useKnowledgeClipboard.getState().clear()
       queryClient.removeQueries({
         predicate: (query) => query.queryKey[0] !== 'auth-status',
@@ -964,11 +970,11 @@ export function AppShell() {
                 <ScaleControl label={tr('界面密度')} icon="dotMatrix" value={layout.density}
                   choices={['comfortable', 'compact', 'dense'] as const} describe={density => tr(densities[density])}
                   onSelect={density => changeLayout({ density })} />
-                <button type="button" className="menu-item" role="switch" aria-checked={layout.followLatest}
+                <button type="button" data-choice-row className="menu-item" role="switch" aria-checked={layout.followLatest}
                   onClick={() => changeLayout({ followLatest: !layout.followLatest })}>
                   {tr('跟随最新输出')}<span aria-hidden="true" className={layout.followLatest ? 'switch is-on' : 'switch'} />
                 </button>
-                {!narrowScreen && <button type="button" className="menu-item"
+                {!narrowScreen && <button type="button" data-choice-row className="menu-item"
                   onClick={() => changeLayout({ sidebar: hidden ? 'expanded' : 'hidden' })}>
                   {hidden ? tr('显示侧边栏') : tr('隐藏侧边栏')}<ReferenceIcon name="panelLeft" small />
                 </button>}

@@ -90,6 +90,7 @@ export function OverflowPeek({
     setPinned(false)
   }
 
+  const namesKey = names.join('|')
   useEffect(() => {
     measureOverflow()
     const anchor = anchorRef.current
@@ -97,7 +98,7 @@ export function OverflowPeek({
     const observer = new ResizeObserver(measureOverflow)
     observer.observe(anchor)
     return () => observer.disconnect()
-  }, [text, names.join('|')])
+  }, [text, namesKey])
 
   useEffect(() => {
     if (mediaDialog) tooltipRef.current?.focus()

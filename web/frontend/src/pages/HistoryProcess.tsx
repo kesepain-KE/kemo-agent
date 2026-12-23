@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { getHistory } from '../api/client'
 import { t } from '../i18n'
 import { useTransitionPresence } from '../hooks/useTransitionPresence'
-import { buildHistoryItems, mergeHistoryPages } from './chatHistory'
+import { buildHistoryItems, mergeChronologicalPages } from './chatHistory'
 import { groupAssistantOutput, type OutputItem } from './assistantOutput'
 
 type Cursor = { before?: number; after?: number }
@@ -44,7 +44,7 @@ function ProcessWindow({ user, sessionId, integrationId, lastSeq, renderItem }: 
     maxPages: 3, staleTime: Infinity, gcTime: 0, retry: false,
   })
   const entries = useMemo(() => {
-    const history = mergeHistoryPages(query.data?.pages.slice().reverse())
+    const history = mergeChronologicalPages(query.data?.pages)
     return groupAssistantOutput(buildHistoryItems(history)).flatMap(section =>
       section.kind === 'process' ? section.items : [section.entry])
   }, [query.data])

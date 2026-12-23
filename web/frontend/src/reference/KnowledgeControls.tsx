@@ -1,5 +1,5 @@
 import { spring } from '../components/SpringMenu'
-import { useLayoutEffect, useRef, useState, type PointerEvent, type KeyboardEvent } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState, type PointerEvent, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import * as api from '../api/client'
 import { ReferenceIcon as Icon } from '../components/KemoIcon'
@@ -13,16 +13,16 @@ export function Separator({ index }: { index: number }) {
   const ref = useRef<HTMLDivElement>(null)
   const drag = useRef<{ id: number; x: number; widths: number[] } | null>(null)
   const label = tr(index ? '调整文件列表宽度' : '调整知识目录宽度')
-  const workspace = () => ref.current!.parentElement!
-  const widths = () => Array.from(workspace().children).filter((_, i) => i % 2 === 0).map(el => el.getBoundingClientRect().width)
-  function update(values: number[]) {
+  const workspace = useCallback(() => ref.current!.parentElement!, [])
+  const widths = useCallback(() => Array.from(workspace().children).filter((_, i) => i % 2 === 0).map(el => el.getBoundingClientRect().width), [workspace])
+  const update = useCallback((values: number[]) => {
     workspace().querySelectorAll('.knowledge-pane-resizer').forEach((el, i) => {
       if (!values[i] || !values[i + 1]) return
       el.setAttribute('aria-valuemax', String(Math.round(values[i] + values[i + 1] - minimum[i + 1])))
       el.setAttribute('aria-valuenow', String(Math.round(values[i])))
     })
-  }
-  useLayoutEffect(() => { update(widths()) }, [])
+  }, [workspace])
+  useLayoutEffect(() => { update(widths()) }, [update, widths])
   function resize(values: number[], delta: number) {
     const offset = Math.max(minimum[index] - values[index], Math.min(delta, values[index + 1] - minimum[index + 1]))
     const next = [...values]
@@ -95,10 +95,13 @@ export function KnowledgeMenu({ x, y, actions, close, shortcut }: {
     menu.style.left = Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8)) + 'px'
     menu.style.top = Math.max(8, Math.min(y, innerHeight - menu.offsetHeight - 8)) + 'px'
     menu.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
+  }, [x, y])
+  useLayoutEffect(() => {
+    const menu = ref.current!
     const outside = (e: Event) => { if (!menu.contains(e.target as Node)) close() }
     document.addEventListener('pointerdown', outside, true)
     return () => document.removeEventListener('pointerdown', outside, true)
-  }, [x, y])
+  }, [close])
   return createPortal(<div className={`menu knowledge-context-menu ${spring.pop}`} ref={ref} role="menu" aria-label={tr('知识条目操作')} onKeyDown={e => {
     shortcut(e)
     if (e.key === 'Escape') { e.stopPropagation(); close(true) }

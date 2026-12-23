@@ -21,7 +21,8 @@ import {
   X,
 } from 'lucide-react'
 import { useNavigate, useOutletContext, useSearchParams } from 'react-router-dom'
-import { ApiError, cancelRun, closeSession, commandPlan, compressSession, deleteSession, getExpands, getKnowledge, getRuntimeStatus, getSkills, getTasks, getUserArtifactUrl, getUserAttachmentThumbnailUrl, getUserFileDownloadUrl, getUserFilePreviewUrl, retryPlanStep, streamChat, submitGuidance, uploadUserFile } from '../api/client'
+import { ApiError, cancelRun, closeSession, commandPlan, compressSession, deleteSession, getExpands, getKnowledge, getRuntimeStatus, getSkills, getTasks, getUserArtifactUrl, getUserAttachmentThumbnailUrl, getUserFileDownloadUrl, getUserFilePreviewUrl, retryPlanStep, streamChat, submitGuidance } from '../api/client'
+import { uploadBatch } from './chatUploads'
 import { AgentComposer } from '../components/AgentComposer'
 import { GlobalConfirmDialog } from '../components/GlobalConfirmDialog'
 import { buildCapabilityReferenceItems, capabilityReferencePrompt, capabilityReferenceMarker, packageReferenceDraft, packageReferenceMarker, withPackageReferenceLines } from '../components/capabilityReferences'
@@ -169,7 +170,7 @@ export function ChatPage() {
   const moveDraft = useChatDraftStore((state) => state.moveDraft)
   const clearDraft = useChatDraftStore((state) => state.clearDraft)
   const { text: draft, packageReferences, uploadFeedback, pendingUploads, uploading } = draftSnapshot
-  const setDraft = (value: string | ((current: string) => string)) => setDraftText(draftKey, value)
+  const setDraft = useCallback((value: string | ((current: string) => string)) => setDraftText(draftKey, value), [draftKey, setDraftText])
   const setUploadFeedback = (value: typeof uploadFeedback) => setDraftUploadFeedback(draftKey, value)
   const setPendingUploads = (value: PendingUploadedFile[] | ((current: PendingUploadedFile[]) => PendingUploadedFile[])) => setDraftUploads(draftKey, value)
   const editingSource = draftSnapshot.editingSource ?? null
@@ -325,7 +326,7 @@ export function ChatPage() {
       if (!tasksQuery.data?.plans.length) return
     }
     void queryClient.invalidateQueries({ queryKey: ['history', user, sessionId] })
-  }, [queryClient, sessionId, tasksQuery.dataUpdatedAt, user])
+  }, [queryClient, sessionId, tasksQuery.dataUpdatedAt, tasksQuery.data?.plans.length, user])
   const knowledgeQuery = useQuery({
     queryKey: ['knowledge', user],
     queryFn: ({ signal }) => getKnowledge(user, signal),
@@ -435,7 +436,7 @@ export function ChatPage() {
     setPlanMutationNotices({})
     setRunRetryNotice(null)
     setRunErrorNotice(null)
-  }, [abortChatRun, user, sessionId])
+  }, [abortChatRun, user, sessionId, running, followLatest, setActiveRunId])
 
   useLayoutEffect(() => {
     historyLoadRef.current = null
@@ -485,7 +486,7 @@ export function ChatPage() {
     const next = new URLSearchParams(searchParams)
     next.delete('prompt')
     setSearchParams(next, { replace: true })
-  }, [searchParams, setSearchParams])
+  }, [searchParams, setSearchParams, setDraft])
 
   useEffect(() => {
     const element = scrollRef.current
@@ -545,12 +546,14 @@ export function ChatPage() {
   useEffect(() => useScratchSender.getState().bind(draftKey, text =>
     scratchScopeRef.current === draftKey ? scratchSendRef.current(text) : Promise.resolve(false)), [draftKey])
 
+  const sendRef = useRef(send)
+  useLayoutEffect(() => { sendRef.current = send })
   useEffect(() => {
     const pending = liveRun?.nextTurnQueue[0]
     if (!sessionWritable || !pending || pending.status !== 'queued' || running || uploading || stopping || providerConfigSaving || editingSource || consumingNextTurnRef.current || !user || !liveSessionId) return
     consumingNextTurnRef.current = true
     setNextTurnMessageStatus(user, liveSessionId, pending.id, 'sending')
-    void send(pending.content, {
+    void sendRef.current(pending.content, {
       sessionId: liveSessionId,
       historyUserMessages: Math.max(pending.historyUserMessages, persistedUserMessages, liveRun?.historyUserMessages ?? 0),
       uploadedFiles: pending.uploadedFiles,
@@ -572,7 +575,7 @@ export function ChatPage() {
     }).finally(() => {
       consumingNextTurnRef.current = false
     })
-  }, [liveRun?.nextTurnQueue, liveSessionId, removeNextTurnMessage, running, setNextTurnMessageStatus, stopping, uploading, user, editingSource, sessionWritable, providerConfigSaving])
+  }, [liveRun?.nextTurnQueue, liveRun?.historyUserMessages, persistedUserMessages, liveSessionId, removeNextTurnMessage, running, setNextTurnMessageStatus, stopping, uploading, user, editingSource, sessionWritable, providerConfigSaving])
 
   const uploadFiles = async (files: File[]) => {
     if (!sessionWritable || !user || uploading || conversationBusy || !files.length) return
@@ -585,41 +588,10 @@ export function ChatPage() {
     const skipped = files.length - accepted.length
     const batchDraftKey = draftKey
     const uploadUser = user
-    const results: Array<PendingUploadedFile | Error | undefined> = new Array(accepted.length)
-    let cursor = 0
     setDraftUploading(batchDraftKey, true)
     setDraftUploadFeedback(batchDraftKey, { tone: 'pending', text: `正在上传 ${accepted.length} 个文件…` })
     try {
-      const worker = async () => {
-        while (cursor < accepted.length) {
-          const index = cursor
-          cursor += 1
-          const file = accepted[index]
-          try {
-            const result = await uploadUserFile(uploadUser, 'file_upload', file.name, file)
-            const path = result.path || file.name
-            results[index] = {
-              path,
-              name: path.split('/').at(-1) || file.name,
-              size: result.size ?? file.size,
-              mimeType: result.mime_type || file.type || 'application/octet-stream',
-              mediaKind: result.media_kind || (file.type.startsWith('image/')
-                ? 'image'
-                : file.type.startsWith('audio/')
-                  ? 'audio'
-                  : file.type.startsWith('video/')
-                    ? 'video'
-                    : 'file'),
-              checksumSha256: result.checksum_sha256,
-            }
-          } catch (error) {
-            results[index] = error instanceof Error ? error : new Error('上传失败')
-          }
-        }
-      }
-      await Promise.all(Array.from({ length: Math.min(3, accepted.length) }, () => worker()))
-      const uploaded = results.filter((item): item is PendingUploadedFile => Boolean(item) && !(item instanceof Error))
-      const failures = results.filter((item): item is Error => item instanceof Error)
+      const { uploaded, failures } = await uploadBatch(uploadUser, accepted)
       if (uploaded.length) setDraftUploads(batchDraftKey, (current) => [...current, ...uploaded].slice(0, 20))
       const messages: string[] = []
       if (failures.length) messages.push(`${failures.length} 个文件上传失败：${failures[0].message}`)
@@ -993,9 +965,9 @@ export function ChatPage() {
       preserveDraft: true,
     })
   }
-  useEffect(() => {
-    const handleConversationCommand = (event: Event) => {
-      const action = (event as CustomEvent<ConversationCommandAction>).detail
+  const commandRef = useRef<(action: ConversationCommandAction) => void>(() => {})
+  useLayoutEffect(() => {
+    commandRef.current = action => {
       if (action === 'new') void directlyNewConversation()
       else if (!sessionWritable) return
       else if (action === 'save') void saveAndNewConversation()
@@ -1003,9 +975,13 @@ export function ChatPage() {
       else if (action === 'compress') void compressCurrentConversation()
       else if (action === 'retry') void regenerateLastResponse()
     }
+  })
+  useEffect(() => {
+    const handleConversationCommand = (event: Event) =>
+      commandRef.current((event as CustomEvent<ConversationCommandAction>).detail)
     window.addEventListener(CONVERSATION_COMMAND_EVENT, handleConversationCommand)
     return () => window.removeEventListener(CONVERSATION_COMMAND_EVENT, handleConversationCommand)
-  }, [clearConversation, compressCurrentConversation, directlyNewConversation, regenerateLastResponse, saveAndNewConversation, sessionWritable])
+  }, [])
   const recentTasks = useMemo(() => buildScheduledTaskItems(tasksQuery.data?.cron_tasks || []), [tasksQuery.data])
   const { commandPlanStatus, planActions: writablePlanActions } = createPlanWorkflow({
     user, running, sessionId, clientId, persistedUserMessages, planMutationNotices,

@@ -1,6 +1,7 @@
 import { RecentFan, WelcomeMetrics } from '../components/WelcomeCards'
 import { t as tr, useLanguage } from '../i18n'
-import { Fragment, Suspense, lazy, memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { RenderBoundary } from '../components/RenderBoundary'
+import { Suspense, lazy, memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronUp, ListChecks, X } from 'lucide-react'
 import { KemoIcon, ReferenceIcon } from '../components/KemoIcon'
 import { AgentComposer } from '../components/AgentComposer'
@@ -188,15 +189,17 @@ const AssistantResponse = memo(function AssistantResponse({
   return (
     <div className="assistant-response" data-output-id={item.id}>
       <div className="bubble">
-        <Suspense fallback={<PlainTextMessage content={content} />}>
-          <MarkdownMessage
-            content={content}
-            streaming={Boolean(item.streaming)}
-            reveal={reveal && Boolean(item.streaming)}
-            onRevealLayout={followReveal}
-            onWidgetAction={handleWidgetAction}
-          />
-        </Suspense>
+        <RenderBoundary fallback={<PlainTextMessage content={content} />}>
+          <Suspense fallback={<PlainTextMessage content={content} />}>
+            <MarkdownMessage
+              content={content}
+              streaming={Boolean(item.streaming)}
+              reveal={reveal && Boolean(item.streaming)}
+              onRevealLayout={followReveal}
+              onWidgetAction={handleWidgetAction}
+            />
+          </Suspense>
+        </RenderBoundary>
       </div>
     </div>
   )
@@ -399,6 +402,44 @@ interface ChatPageViewProps {
   followReveal?: () => void
 }
 
+const UserTurn = memo(function UserTurn({
+  item, user, userAvatarUrl, copied, edited, copyMessage, editAndResend, undoing, busy,
+}: {
+  item: Extract<ChatItem, { kind: 'message' }>
+  user: string
+  userAvatarUrl?: string
+  copied: boolean
+  edited: boolean
+  copyMessage: (id: string, content: string) => void
+  editAndResend?: () => void
+  undoing: boolean
+  busy: boolean
+}) {
+  useLanguage()
+  return (
+    <article className="msg is-user" data-user-message-id={item.id}
+      data-integration-number={item.integrationNumber}>
+      <UserMessageAvatar avatarUrl={userAvatarUrl} user={user} />
+      <div className="msg-body">
+        {item.content ? <div className="bubble"><PlainTextMessage content={item.content} /></div> : null}
+        {item.attachments?.length ? (
+          <div className="user-attachment-list">
+            {item.attachments.map((attachment, index) => (
+              <UserAttachmentCard key={attachment.asset_id || `${attachment.name}_${index}`} user={user} attachment={attachment} />
+            ))}
+          </div>
+        ) : null}
+      </div>
+      <div className="user-message-actions">
+        {item.edited ? <span className="edited-label">{tr("编辑后重发")}</span> : null}
+        {edited ? <span className="edited-label">{tr("已用于重发")}</span> : null}
+        {editAndResend ? <button type="button" onClick={editAndResend} disabled={!item.integrationId || busy} aria-label={tr("编辑后重发")}><KemoIcon name="edit" size={12} />{undoing ? tr('正在撤销…') : tr('编辑重发')}</button> : null}
+        <button type="button" className={copied ? 'copy-feedback' : undefined} onClick={() => void copyMessage(item.id, item.content)} disabled={!item.content} aria-label={tr("复制消息")}><CopyLabel copied={copied} size={12} /></button>
+      </div>
+    </article>
+  )
+})
+
 export function ChatPageView(props: ChatPageViewProps) {
   useLanguage()
   const {
@@ -552,53 +593,36 @@ return (
         {conversationBlocks.map((block) => {
           if (block.kind === 'user') {
             const item = block.item
-            return (
-              <Fragment key={block.id}>
-                <article className="msg is-user" data-user-message-id={item.id}
-                  data-integration-number={item.integrationNumber}>
-                  <UserMessageAvatar avatarUrl={userAvatarUrl} user={user} />
-                  <div className="msg-body">
-                    {item.content ? <div className="bubble"><PlainTextMessage content={item.content} /></div> : null}
-                    {item.attachments?.length ? (
-                      <div className="user-attachment-list">
-                        {item.attachments.map((attachment, index) => (
-                          <UserAttachmentCard key={attachment.asset_id || `${attachment.name}_${index}`} user={user} attachment={attachment} />
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                  <div className="user-message-actions">
-                    {item.edited ? <span className="edited-label">{tr("编辑后重发")}</span> : null}
-                    {editedSources.has(item.id) ? <span className="edited-label">{tr("已用于重发")}</span> : null}
-                    {sessionWritable && !running && Boolean(item.content || item.attachments?.length) && lastUserMessage?.id === item.id ? <button type="button" onClick={editAndResend} disabled={!item.integrationId || Boolean(conversationBusy) || uploading || Boolean(editingSource)} aria-label={tr("编辑后重发")}><KemoIcon name="edit" size={12} />{conversationBusy === 'edit' ? tr('正在撤销…') : tr('编辑重发')}</button> : null}
-                    <button type="button" className={copiedItem === item.id ? 'copy-feedback' : undefined} onClick={() => void copyMessage(item.id, item.content)} disabled={!item.content} aria-label={tr("复制消息")}><CopyLabel copied={copiedItem === item.id} size={12} /></button>
-                  </div>
-                </article>
-              </Fragment>
-            )
+            const editable = sessionWritable && !running && lastUserMessage?.id === item.id
+              && Boolean(item.content || item.attachments?.length)
+            return <UserTurn key={block.id} item={item} user={user} userAvatarUrl={userAvatarUrl}
+              copied={copiedItem === item.id} edited={editedSources.has(item.id)} copyMessage={stableCopyMessage}
+              editAndResend={editable ? editAndResend : undefined} undoing={editable && conversationBusy === 'edit'}
+              busy={editable && Boolean(conversationBusy || uploading || editingSource)} />
           }
 
           return (
-            <AssistantTurn
-              key={block.id}
-              block={block}
-              user={user}
-              sessionId={sessionId || liveSessionId || ''}
-              finishedTodoId={todoBoard?.finished ? todoBoard.integration_id : undefined}
-              dockedPlanId={dockedPlan?.plan_id}
-              running={running}
-              revealItems={turnRevealItems(block.items, revealItems)}
-              followReveal={followReveal}
-              handoffRunId={running && !stopping ? effectiveRunId : undefined}
-              conversationBusy={conversationBusy || (editingSource ? 'edit' : '')}
-              lastUserMessage={sessionWritable ? lastUserMessage : undefined}
-              copiedItem={copiedItem}
-              resolvePlan={resolvePlan}
-              revealPlan={stableRevealPlan}
-              regenerateLastResponse={stableRegenerateLastResponse}
-              copyMessage={stableCopyMessage}
-              handleWidgetAction={handleWidgetAction}
-            />
+            <RenderBoundary key={JSON.stringify([user, sessionId || liveSessionId, block.id])}>
+              <AssistantTurn
+                block={block}
+                user={user}
+                sessionId={sessionId || liveSessionId || ''}
+                finishedTodoId={todoBoard?.finished ? todoBoard.integration_id : undefined}
+                dockedPlanId={dockedPlan?.plan_id}
+                running={running}
+                revealItems={turnRevealItems(block.items, revealItems)}
+                followReveal={followReveal}
+                handoffRunId={running && !stopping ? effectiveRunId : undefined}
+                conversationBusy={conversationBusy || (editingSource ? 'edit' : '')}
+                lastUserMessage={sessionWritable ? lastUserMessage : undefined}
+                copiedItem={copiedItem}
+                resolvePlan={resolvePlan}
+                revealPlan={stableRevealPlan}
+                regenerateLastResponse={stableRegenerateLastResponse}
+                copyMessage={stableCopyMessage}
+                handleWidgetAction={handleWidgetAction}
+              />
+            </RenderBoundary>
           )
         })}
         {liveItems.map((item) => item.kind === 'subagent_progress' && item.heartbeatSeconds !== undefined

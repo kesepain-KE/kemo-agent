@@ -174,6 +174,8 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 .reference-loading, .route-loading, .center-state { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 36px; color: var(--text-tertiary); width: 100%; font-size: var(--t-sm); }
 .reference-menu-anchor { position: relative; }
 .reference-top-menu { position: absolute; right: 0; top: calc(100% + 8px); width: 280px; z-index: 55; }
+/* 由 SpringMenu 接管进退场，避免 .menu 的 kemo-rise 保持末帧、覆盖收回过渡。 */
+.menu.reference-top-menu[data-edge] { animation: none; transform-origin: top right; }
 .reference-top-menu .menu-item { justify-content: space-between; min-height: 38px; }
 .reference-menu-copy { display: flex; flex-direction: column; gap: 6px; padding: 10px; font-size: var(--t-xs); overflow-wrap: anywhere; }
 .reference-menu-copy small { color: var(--text-tertiary); }

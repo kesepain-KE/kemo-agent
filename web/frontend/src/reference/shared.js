@@ -135,13 +135,13 @@ export function h(spec, props, ...children) {
 
   if (isSvg) el.setAttribute('viewBox', '0 0 24 24');
   if (id) el.id = id;
-  if (classes.length) el.className = classes.join(' ');
+  if (classes.length) el.setAttribute('class', classes.join(' '));
 
   if (props && typeof props === 'object' && !(props instanceof Node) && !Array.isArray(props)) {
     for (const [k, v] of Object.entries(props)) {
       if (v === null || v === undefined || v === false) continue;
       if (k === 'class' || k === 'className') {
-        el.className = (el.className ? el.className + ' ' : '') + v;
+        el.setAttribute('class', [el.getAttribute('class'), v].filter(Boolean).join(' '));
       } else if (k === 'style' && typeof v === 'object') {
         for (const [sk, sv] of Object.entries(v)) {
           if (sk.startsWith('--')) el.style.setProperty(sk, sv);
@@ -168,7 +168,7 @@ export function h(spec, props, ...children) {
   }
 
   append(el, children);
-  if (el.tagName === 'DIV' && classes.includes('entry') && typeof props?.onclick === 'function') {
+  if (el instanceof HTMLDivElement && classes.includes('entry') && typeof props?.onclick === 'function') {
     el.setAttribute('role', 'button'); el.tabIndex = 0;
     el.addEventListener('keydown', event => {
       if (event.target === el && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); el.click(); }
@@ -202,6 +202,7 @@ export function fill(el, ...children) {
 }
 
 export const $ = (sel, root = document) => root.querySelector(sel);
+/** @param {string} sel @param {ParentNode} [root] */
 export const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
 export function on(el, type, fn, opts) {
@@ -493,7 +494,7 @@ export const Overlay = {
       document.removeEventListener('keydown', onKey);
       Overlay.stack = Overlay.stack.filter((s) => s !== entry);
       if (opts.onClose) opts.onClose();
-      if(previousFocus?.isConnected)previousFocus.focus();
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
     };
     const dismiss = () => {
       if (opts.canClose?.() !== false) close();
@@ -503,11 +504,11 @@ export const Overlay = {
       if (ev.key === 'Escape' && opts.dismissable !== false) { ev.stopPropagation(); dismiss(); }
       if(ev.key==='Tab'){
         const focusable=$$('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),a[href]',modal)
-          .filter(el => !el.closest('[inert], [hidden]'));
+          .filter(el => el instanceof HTMLElement && !el.closest('[inert], [hidden]'));
         if (!focusable.length) { ev.preventDefault(); return; }
         const first=focusable[0],last=focusable.at(-1);
-        if(ev.shiftKey && document.activeElement===first){ev.preventDefault();last?.focus()}
-        else if(!ev.shiftKey && document.activeElement===last){ev.preventDefault();first?.focus()}
+        if(ev.shiftKey && document.activeElement===first){ev.preventDefault();if (last instanceof HTMLElement) last.focus()}
+        else if(!ev.shiftKey && document.activeElement===last){ev.preventDefault();if (first instanceof HTMLElement) first.focus()}
       }
     };
     if (opts.dismissable !== false) {
@@ -520,7 +521,7 @@ export const Overlay = {
     setTimeout(() => {
       if (closed) return;
       const f = modal.querySelector('input, textarea, button.btn-primary');
-      if (f) f.focus();
+      if (f instanceof HTMLElement) f.focus();
     }, 60);
     return entry;
   },
@@ -640,7 +641,7 @@ export function statusBadge(status, labelOverride) {
 
 /* ---------------------------- 开关 ---------------------------- */
 export function makeSwitch(on, onChange, opts = {}) {
-  const el = h('button.switch' + (on ? '.is-on' : ''), {
+  const el = /** @type {HTMLButtonElement} */ (h('button.switch' + (on ? '.is-on' : ''), {
     role: 'switch',
     'aria-checked': on ? 'true' : 'false',
     'aria-label': opts.label || tr('切换'),
@@ -658,18 +659,18 @@ export function makeSwitch(on, onChange, opts = {}) {
         } else on = next;
       } finally { el.disabled = !!opts.disabled; }
     },
-  });
+  }));
   return el;
 }
 
 /* ---------------------------- 搜索框 ---------------------------- */
 export function makeSearchBox(opts = {}) {
-  const input = h('input.input', {
+  const input = /** @type {HTMLInputElement} */ (h('input.input', {
     type: 'search',
     placeholder: opts.placeholder || '搜索…',
     value: opts.value || '',
     'aria-label': opts.placeholder || tr('搜索'),
-  });
+  }));
   const clear = h('button.search-clear', { 'aria-label': tr('清除搜索'), onclick: () => { input.value = ''; input.dispatchEvent(new Event('input')); input.focus(); } },
     h('span', { html: icon('close', 'icon-sm') }));
   const box = h('div.search-box',
@@ -678,8 +679,7 @@ export function makeSearchBox(opts = {}) {
     clear,
   );
   if (opts.onInput) input.addEventListener('input', () => opts.onInput(input.value));
-  box.input = input;
-  return box;
+  return Object.assign(box, { input });
 }
 
 /* ---------------------------- 复制按钮 ---------------------------- */

@@ -8,7 +8,8 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "npm run check:ui && tsc -b && node scripts/build.mjs",
+    "lint": "eslint src --max-warnings 0 && tsc -p tsconfig.reference.json",
+    "build": "npm run lint && npm run check:ui && tsc -b && node scripts/build.mjs",
     "build:module-uis": "node scripts/build-module-uis.mjs",
     "check:i18n": "node scripts/check-i18n.mjs",
     "check:ui": "node scripts/check-ui-entry.mjs",

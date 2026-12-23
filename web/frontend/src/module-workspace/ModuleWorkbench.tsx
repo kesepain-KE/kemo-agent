@@ -58,7 +58,7 @@ function Workbench({ user, kind }: { user: string; kind: ModuleKind }) {
     enabled: Boolean(user), refetchInterval: 5000, refetchOnWindowFocus: false,
     retry: false,
   })
-  const rows = query.data?.items || []
+  const rows = useMemo(() => query.data?.items ?? [], [query.data?.items])
   const scoped = useMemo(() => rows.filter(item => scope === 'all' || item.scope === scope), [rows, scope])
   const filtered = useMemo(() => rows.filter(item => (
     (scope === 'all' || item.scope === scope)
@@ -66,7 +66,8 @@ function Workbench({ user, kind }: { user: string; kind: ModuleKind }) {
   )), [rows, scope, search])
   const item = scoped.find(row => row.key === selected) || scoped[0]
   const page = item?.pages.find(entry => entry.id === pageId) || item?.pages.find(entry => entry.id === item.default_page) || item?.pages[0]
-  const refresh = useCallback(async () => { await query.refetch() }, [query.refetch])
+  const { refetch } = query
+  const refresh = useCallback(async () => { await refetch() }, [refetch])
   const changeDirty = useCallback((value: boolean) => { dirtyRef.current = value; setDirty(value) }, [])
 
   useEffect(() => {

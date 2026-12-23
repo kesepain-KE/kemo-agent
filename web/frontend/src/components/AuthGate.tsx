@@ -7,7 +7,7 @@ import {
   AUTH_REQUIRED_EVENT,
   getAuthStatus,
 } from '../api/client'
-import { useChatDraftStore } from '../store/chatDrafts'
+import { bindDraftSession, useChatDraftStore } from '../store/chatDrafts'
 import { useKnowledgeClipboard } from '../store/knowledgeClipboard'
 import { useWorkspaceStore } from '../store/workspace'
 import type { AuthStatusResponse } from '../types/api'
@@ -28,6 +28,7 @@ export function AuthGate({ children }: AuthGateProps) {
     queryKey: ['auth-status'],
     queryFn: async ({ signal }) => {
       const next = await getAuthStatus(signal)
+      if (signal.aborted) return next
       const current = client.getQueryData<AuthStatusResponse>(['auth-status'])
       if (current?.actor && (current.actor !== next.actor || current.profile !== next.profile || current.role !== next.role)) {
         useChatDraftStore.getState().clearAll()
@@ -35,17 +36,19 @@ export function AuthGate({ children }: AuthGateProps) {
         useKnowledgeClipboard.getState().clear()
         client.removeQueries({ predicate: query => query.queryKey[0] !== 'auth-status' })
       }
+      bindDraftSession(next)
       return next
     },
     retry: false,
     staleTime: 0,
   })
 
+  const { refetch } = query
   useEffect(() => {
-    const refresh = () => { void query.refetch() }
+    const refresh = () => { void refetch() }
     window.addEventListener(AUTH_REQUIRED_EVENT, refresh)
     return () => window.removeEventListener(AUTH_REQUIRED_EVENT, refresh)
-  }, [query.refetch])
+  }, [refetch])
 
   useEffect(() => {
     const current = new URLSearchParams(location.search)

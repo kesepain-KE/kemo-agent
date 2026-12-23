@@ -39,7 +39,8 @@ export function ModuleConsole({ user, active, onDirtyChange }: {
   const rows = query.data?.items.filter(row => scope === 'all' || row.scope === scope) || []
   const item = rows.find(row => row.key === module)
   const page = item?.pages.find(row => row.id === selectedPage) || item?.pages.find(row => row.id === item.default_page) || item?.pages[0]
-  const refresh = useCallback(() => query.refetch(), [query.refetch])
+  const { refetch } = query
+  const refresh = useCallback(() => refetch(), [refetch])
   const changeDirty = useCallback((value: boolean) => { setDirty(value); onDirtyChange(value) }, [onDirtyChange])
   useEffect(() => {
     if (!active) content.current?.querySelectorAll<HTMLMediaElement>('video,audio').forEach(media => {

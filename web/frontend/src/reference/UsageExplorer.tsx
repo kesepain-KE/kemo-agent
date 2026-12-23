@@ -164,7 +164,10 @@ export function UsageExplorer({ user, sessionId = '', tokens, initial, current =
       {(axis === 'tool' || axis === 'call') && <div className={styles.caption}>{t('仅统计工具直接发起的模型请求；普通工具只计次数。')}</div>}
       {error}
       <ReportSlot pending={query.isPlaceholderData || query.isPending}>
-        {query.isPlaceholderData && <RuntimePending key={axis + page} />}
+        {query.isPending && <RuntimePending />}
+        {query.isPlaceholderData && <div className={styles.skeleton} aria-hidden="true">
+          {query.data?.rows.map(row => <span key={row.id} />)}
+        </div>}
         {data && <>
           <div className={styles.row} aria-hidden>
             <span>{t(dimensions[axis])}</span><span className={styles.detail}>{t('发送')}</span>
@@ -172,7 +175,7 @@ export function UsageExplorer({ user, sessionId = '', tokens, initial, current =
             <span>{t('请求')} / {t('工具')}</span><span>{t('总 Token')}</span><span />
           </div>
           {!data.rows.length && <div className={styles.empty}>{t('无数据')}</div>}
-          {data.rows.map(item => <Entry key={axis + ':' + item.id} axis={axis} item={item} select={select} />)}
+          {data.rows.map(item => <Entry key={axis + ':' + page + ':' + item.id} axis={axis} item={item} select={select} />)}
           {(page > 1 || data.more) && <div className={styles.pages}>
             <button className="btn btn-outline btn-sm" type="button" disabled={page === 1} onClick={() => setPage(page - 1)}>{t('上一页')}</button>
             <span>{page}</span>

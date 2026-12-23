@@ -72,6 +72,7 @@ Web、APP、CLI、定时任务及外部消息的完整历史（含未加载记�
 系统维护任务状态未提供|System maintenance task status was not provided|No se proporcionó el estado de las tareas de mantenimiento del sistema|L’état des tâches de maintenance système n’a pas été fourni|Der Status der Systemwartungsaufgaben wurde nicht angegeben|O status das tarefas de manutenção do sistema não foi informado|Состояние задач обслуживания системы не предоставлено|システム保守タスクの状態が提供されていません|시스템 유지 관리 작업 상태가 제공되지 않았습니다
 系统维护任务状态读取失败|Could not load system maintenance task status|No se pudo cargar el estado de las tareas de mantenimiento del sistema|Impossible de charger l’état des tâches de maintenance système|Der Status der Systemwartungsaufgaben konnte nicht geladen werden|Não foi possível carregar o status das tarefas de manutenção do sistema|Не удалось загрузить состояние задач обслуживания системы|システム保守タスクの状態を読み込めませんでした|시스템 유지 관리 작업 상태를 불러오지 못했습니다
 正在读取日志…|Loading logs…|Cargando registros…|Chargement des journaux…|Protokolle werden geladen…|Carregando logs…|Загрузка журналов…|ログを読み込み中…|로그를 불러오는 중…
+显示失败|Could not display|No se pudo mostrar|Affichage impossible|Anzeige fehlgeschlagen|Falha ao exibir|Не удалось отобразить|表示できません|표시할 수 없음
 读取失败|Could not load|Error al cargar|Échec du chargement|Laden fehlgeschlagen|Falha ao carregar|Ошибка загрузки|読み込み失敗|불러오기 실패
 操作失败|Operation failed|Operación fallida|Échec de l’opération|Aktion fehlgeschlagen|Falha na operação|Ошибка операции|操作失敗|작업 실패
 刷新成功|Refreshed|Actualización correcta|Actualisation réussie|Aktualisiert|Atualizado|Обновлено|更新しました|새로 고침 완료

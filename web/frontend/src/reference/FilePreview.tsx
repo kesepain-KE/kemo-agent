@@ -3,6 +3,7 @@ import { t as tr, useLanguage } from '../i18n'
 import { lazy, Suspense, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { FileListEntry } from '../types/api'
+import { RenderBoundary } from '../components/RenderBoundary'
 import { DocumentMarkdown } from '../components/DocumentMarkdown'
 import { formatBytes, formatDateTime } from '../components/ModuleUi'
 import { copyText } from '../utils/clipboard'
@@ -115,7 +116,7 @@ export function FilePreview({ file, user, area = 'file_upload', source, toolbar,
     }
     document.addEventListener('keydown', key)
     return () => { document.removeEventListener('keydown', key); previous?.isConnected && previous.focus() }
-  }, [expanded])
+  }, [expanded, dialogRef])
 
   const content = () => error ? <div className="empty" role="alert"><ReferenceIcon name="alertTriangle" />
     <div className="empty-title">{tr('无法预览')}</div><div className="empty-desc">{error}</div>
@@ -134,6 +135,7 @@ export function FilePreview({ file, user, area = 'file_upload', source, toolbar,
               } }}><DocumentMarkdown content={textDocument(text, ext)} /></DocumentLinksContext.Provider>
               : <div className="reference-loading" role="status"><span className="spinner" />{tr('正在读取文件…')}</div>
               : <div className="empty"><ReferenceIcon name="file" /><div className="empty-title">{tr('此格式暂不支持预览')}</div><div className="empty-desc">{tr('下载后使用本地应用查看。')}</div></div>
+  const preview = <RenderBoundary key={JSON.stringify([url, file.updated_at, file.size, retry])}>{content()}</RenderBoundary>
   const footer = <>{copyPath && <button className="btn btn-ghost btn-sm" onClick={() => void copyText(copyPath)
     .then(() => toast('已复制相对路径', { kind: 'success' })).catch(() => toast(tr('复制失败'), { kind: 'error' }))}>
     <ReferenceIcon name="copy" small />{tr('复制路径')}</button>}<div className="spacer" />
@@ -147,7 +149,7 @@ export function FilePreview({ file, user, area = 'file_upload', source, toolbar,
     <div className="file-detail-meta"><span>{ext.toUpperCase() || 'FILE'}{file.size || file.updated_at ? ' · ' + formatBytes(file.size) : ''}</span><span>{formatDateTime(file.updated_at)}</span></div>
     {toolbar}
     <div className="file-detail-body reference-file-preview">{visible
-      ? <div className="empty"><ReferenceIcon name="maximize" /><div className="empty-desc">{tr('正在放大预览')}</div></div> : content()}</div>
+      ? <div className="empty"><ReferenceIcon name="maximize" /><div className="empty-desc">{tr('正在放大预览')}</div></div> : preview}</div>
     <div className="editor-foot">{footer}</div>
     {visible && createPortal(<div className="overlay overlay-center file-preview-overlay spatial-layer"
       inert={!expanded} aria-hidden={!expanded} role="dialog" aria-modal="true"
@@ -155,7 +157,7 @@ export function FilePreview({ file, user, area = 'file_upload', source, toolbar,
       <div className="modal modal-xl"><div className="modal-head"><div className="reference-entry-copy"><div className="modal-title">{file.name}</div>
         <div className="modal-sub">{file.relative_path && `${file.relative_path} · `}{formatBytes(file.size)}</div></div>
         <button ref={closeRef} className="icon-btn" aria-label={tr('关闭放大预览')} onClick={() => setExpanded(false)}><ReferenceIcon name="close" /></button></div>
-        <div className="modal-body reference-file-preview">{content()}</div><div className="modal-foot">{footer}</div></div>
+        <div className="modal-body reference-file-preview">{preview}</div><div className="modal-foot">{footer}</div></div>
     </div>, document.body)}
   </section>
 }

@@ -42,8 +42,20 @@ export function RecentSessionFilter({ user, inactive, value, onChange }: Props) 
     </button>
     {popup && createPortal(<div {...popup} className={styles.panel + ' ' + spring.pop} style={position}
       data-filtered={!!search || undefined}
-      onKeyDown={event => moveChoice(event, panel.current, event.target instanceof HTMLInputElement ? '[role="group"] button' : 'button')}
-      id={id} role="dialog" aria-label={t('筛选')}>
+      onKeyDown={event => {
+        if (event.key === 'Tab') {
+          const options = event.currentTarget.querySelectorAll<HTMLElement>('button:enabled, input:enabled')
+          const first = options[0], last = options[options.length - 1]
+          if (event.target === (event.shiftKey ? first : last)) {
+            event.preventDefault()
+            const target = event.shiftKey ? last : first
+            target?.focus()
+          }
+          return
+        }
+        moveChoice(event, panel.current, event.target instanceof HTMLInputElement ? '[role="group"] button' : 'button')
+      }}
+      id={id} role="dialog" aria-modal="false" aria-label={t('筛选')}>
       <button type="button" data-choice-row aria-pressed={!count} onClick={() => onChange({ favorite: false, pinned: false })}>
         <MessagesSquare />{t('全部')}<ChoiceMark />
       </button>

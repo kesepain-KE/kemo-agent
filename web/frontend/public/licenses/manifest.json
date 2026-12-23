@@ -7,7 +7,7 @@
   "source_head": "8ad6d81f190cdedd6aace4dda7df387b7f3ba6af",
   "generator": "deploy/generate_license_assets.py",
   "inputs": {
-    "web/frontend/package.json": "sha256:1002b4db9783e2da8cc8c43b1f3aaed2a393a362be5d93215b1809a012de1dcc",
+    "web/frontend/package.json": "sha256:13a4a051b5eb4f51895492238ced4ae7b1fa953f4b668959b610271448e9048f",
     "web/frontend/package-lock.json": "sha256:4660202184ead8208a417d892439e9aba7f79ae100b9844d6a374800b89668a4",
     "requirements.txt": "sha256:d67fc8c37cc36a9f336bbef80b2156b08164225cc17b709e586f39741306d492"
   },
@@ -18,7 +18,7 @@
     "production_paths": 256
   },
   "python_environment": {
-    "resolution": "range-resolved",
+    "resolution": "windows-amd64-cp313-lock",
     "version": "3.13.15",
     "platform": "Windows AMD64"
   },

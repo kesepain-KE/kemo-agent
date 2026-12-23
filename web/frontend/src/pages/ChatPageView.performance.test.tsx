@@ -191,7 +191,7 @@ describe('ChatPageView streaming render boundaries', () => {
       view.rerender(<ChatStreamFixture items={items} tick={index} reveal />)
       samples.push(performance.now() - started)
     }
-    expect(Math.max(...samples)).toBeLessThan(50)
+    expect(Math.max(...samples), '10 renders (ms): ' + samples.map(ms => ms.toFixed(2)).join(', ')).toBeLessThan(50)
   })
 
   it('keeps the historical turn and its expanded tool DOM when earlier turns are prepended', async () => {

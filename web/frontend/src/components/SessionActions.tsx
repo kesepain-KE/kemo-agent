@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { spring, useSpringMenu } from './SpringMenu'
 import { MoreHorizontal, PinOff } from 'lucide-react'
@@ -46,11 +46,11 @@ export function SessionActions({
   const hasResolvedTitle = session.title_source === 'manual'
     || session.title_source === 'summary'
     || session.summary_status === 'completed'
-  const restoreFocus = () => {
+  const restoreFocus = useCallback(() => {
     const element = restoreRef.current?.isConnected ? restoreRef.current : triggerRef.current
     element?.focus({ preventScroll: true })
-  }
-  const dismiss = () => { setAnchor(null); restoreFocus() }
+  }, [])
+  const dismiss = useCallback(() => { setAnchor(null); restoreFocus() }, [restoreFocus])
   const show = (x: number, y: number) => {
     restoreRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : triggerRef.current
     setError('')
@@ -114,7 +114,7 @@ export function SessionActions({
       window.removeEventListener('wheel', scrollIntent, true)
       window.removeEventListener('touchmove', scrollIntent, true)
     }
-  }, [anchor, dialog, pending])
+  }, [anchor, dialog, pending, dismiss])
 
   const mark = async (changes: { pinned?: boolean; favorite?: boolean }) => {
     if (pending || !onMark) return
