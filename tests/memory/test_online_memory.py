@@ -15,9 +15,13 @@ from run.memory.generated_skills import record_sources, reconcile
 from run.memory.online import maintain_online
 from run.memory.store import connection
 from run.memory.work import WorkLedger
-from tests.cards.test_runtime import call, definition, response, root, run
+from tests.cards import test_runtime
+from tests.cards.test_runtime import call, definition, response, run
 from tests.memory.test_memory_controls import batch, context
 from tests.type_assertions import require_present
+
+
+root = test_runtime.root
 
 
 TIER = "seven_days"
@@ -75,7 +79,7 @@ def test_question_in_main_conversation_can_classify_all_tiers(store):
     assert require_present(store.get_entry("permanent", "记录18"))["content"] == "待分类的项目资料18"
 
 
-def test_permanent_classification_respects_snapshots_and_cannot_restructure(store):
+def test_permanent_classification_respects_snapshots_and_allows_cross_tier_links(store):
     for n in ("甲", "乙", "丙"):
         store.create_fragment("permanent", n, "名称对应" + n)
     store.create_fragment(TIER, "临时", "临时项目")
@@ -94,7 +98,7 @@ def test_permanent_classification_respects_snapshots_and_cannot_restructure(stor
                 dict(op="merge", memory_ref=ref("临时"), targets=["permanent:乙.md"]),
                 dict(op="link", memory_ref=ref("临时"), targets=["permanent:甲.md"], kind="related")]
     report = manage("maintain", changes=changes, context=ctx)
-    assert report["applied"] == 1 and report["rejected"] == 6 and not report["exports"]
+    assert report["applied"] == 2 and report["rejected"] == 5 and not report["exports"]
     assert "已变化" in report["results"][1]["reason"]
     assert maintain(store, changes[2])["rejected"] == 1
     assert [m["memory_ref"] for m in query_memory(store.root, "alice", importance=["low"])["matches"]] == ["permanent:甲.md"]
@@ -228,8 +232,8 @@ def test_independent_denials_and_real_owner_revocation(store):
     update_catalog(store.root, "alice", action="classify", id="f2", revision=1, tags=TAGS, importance="high")
     denied = maintain(store, *[{"op": "archive", "memory_ref": ref(n)} for n in ("甲", "乙", "丙")])
     assert denied["rejected"] == 3 and not denied["applied"] and not denied["exports"]
-    with pytest.raises(PermissionError):
-        manage("delete", tier="permanent", filename="长期", context=context(store.root, TEXT))
+    with pytest.raises(ValueError, match="已变化"):
+        manage("delete", tier="permanent", filename="长期", id="f4", revision=2, context=context(store.root, TEXT))
     ctx = context(store.root, "这条不用了？")
     with pytest.raises(ValueError, match="读取版本"):
         manage("forget", tier="permanent", filename="长期", context=ctx)
@@ -315,11 +319,18 @@ def test_exact_repeats_keep_qualifiers_and_ignore_different_creation_dates(store
     assert not store.locate("右")
 
 
-def test_snapshot_rejects_reused_name_and_accepts_ordinary_state_withdrawal(store):
-    store.create_fragment(TIER, NAME, "旧状态", domain="state")
+def test_state_cannot_be_withdrawn_by_online_maintenance(store):
+    store.create_fragment(TIER, NAME, "近期状态", domain="state")
+    with pytest.raises(ValueError, match="近期状态"):
+        delete(store)
+    assert store.locate(NAME)
+
+
+def test_snapshot_rejects_reused_name_after_withdrawal(store):
+    store.create_fragment(TIER, NAME, "旧状态")
     old = manage("get", tier=TIER, filename=NAME, context=context(store.root, TEXT))
     assert delete(store, id=old["id"], revision=old["revision"])["archived"]
-    store.create_fragment(TIER, NAME, "新状态", domain="state")
+    store.create_fragment(TIER, NAME, "新状态")
     with pytest.raises(ValueError, match="记忆已变化"):
         delete(store, id=old["id"], revision=old["revision"])
     assert require_present(store.get_entry(TIER, NAME))["content"] == "新状态"
@@ -499,3 +510,72 @@ def test_main_loop_still_reads_after_five_denials_and_checks_repair_version(stor
     assert results[6].result["error"]["category"] == "precondition_failed"
     assert "已变化" in results[6].result["error"]["message"]
     assert require_present(store.get_entry(TIER, "新标题"))["content"] == "人工修改"
+
+
+def test_permanent_rename_and_withdraw_keep_revision_and_portrait_boundaries(store):
+    body = "正式文档按中文撰写。"
+    store.create_fragment("permanent", "旧名", body)
+    ctx = context(store.root, TEXT)
+    groups = [{"id": "M1", "length": 7, "sources": [1]}]
+    store.set_important_view_sources(["旧名"], body="[M1] 中文", segments=groups)
+    args: dict[str, Any] = dict(tier="permanent", filename="旧名", new_filename="新名",
+                                content=body, memory_type="A", context=ctx)
+    with pytest.raises(PermissionError):
+        manage("edit", **args)
+    with pytest.raises(PermissionError):
+        manage("edit", **args, id="f1", revision=2)
+    from run.memory import MemoryError
+    with pytest.raises(MemoryError, match="敏感"):
+        manage("edit", **{**args, "new_filename": "password=example"}, id="f1", revision=1)
+    assert store.important_view_is_current()
+    assert manage("edit", **args, id="f1", revision=1)["memory_ref"] == "permanent:新名.md"
+    status = store.important_view_status()
+    assert status["invalid_memory"] == ["M1"] and "source_corrected" in status["reason_codes"]
+    store.set_important_view_sources(["新名"], body="[M1] 中文", segments=groups)
+    result = manage("delete", tier="permanent", filename="新名", id="f1", revision=2, context=ctx)
+    assert result["archived"] and not result["forgotten"] and result["archive_export"] == "published"
+    assert not store.locate("新名")
+    status = store.important_view_status()
+    assert status["invalid_memory"] == ["M1"] and "source_withdrawn" in status["reason_codes"]
+    receipt = WorkLedger(store.root, "alice").require(result["archive_id"])["payload"]
+    assert receipt["fragment"]["content"] == body and receipt["fragment"]["tier"] == "permanent"
+    exported, = (store.root / "users/alice/improve/expired_memory/maintenance").glob("*/*.md")
+    assert body in exported.read_text("utf8")
+    assert manage("delete", tier="permanent", filename="新名", context=ctx)["status"] == "already_archived"
+
+
+def test_permanent_online_restructure_rebinds_only_automatic_links(store):
+    a, b, c = "permanent:甲.md", "permanent:乙.md", ref("丙")
+    body = "报告目录按日期排序。报告目录可以展开。"
+    now = utc_now()
+    for name in ("甲", "乙"):
+        store.create_fragment("permanent", name, body, now=now)
+    store.create_fragment(TIER, "丙", body)
+    store.set_important_view_sources(["乙"], body="[M1] 目录", segments=[{"id": "M1", "length": 7, "sources": [2]}])
+    def change(op, source, *targets, **fields):
+        item = dict(op=op, memory_ref=source, **fields)
+        if targets:
+            item["targets"] = list(targets)
+        return maintain(store, item)
+    assert change("merge", a, c)["rejected"] == 1
+    assert change("link", b, c, kind="supersedes")["rejected"] == 1
+    assert change("repair", a, id="f1", revision=1, new_filename="新名")["rejected"] == 1
+    assert change("link", c, b, kind="related")["applied"] == 1
+    assert change("link", b, c, kind="supplements")["applied"] == 1
+    assert change("merge", b, a)["applied"] == 1
+    assert store.important_view_status()["segments"][0]["sources"] == [1]
+    assert store.important_view_is_current()
+    assert change("split", a, cuts=[1])["applied"] == 1
+    status = store.important_view_status()
+    assert status["segments"][0]["sources"] == [4, 5] and status["invalid_memory"] == ["M1"]
+    with connection(store.root, "alice") as db:
+        assert set(map(tuple, db.execute("SELECT * FROM memory_auto_links"))) == {
+            (3, 4, "related"), (4, 3, "supplements")}
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+    assert change("unlink", a, c, kind="related")["applied"] == 1
+    assert change("unlink", c, a, kind="supplements")["rejected"] == 1
+    assert change("unlink", a, c, kind="supplements")["applied"] == 1
+    store.create_fragment("permanent", "丁", body + body)
+    assert change("compact", "permanent:丁.md")["applied"] == 1
+    assert change("archive", "permanent:丁.md")["applied"] == 1
+    assert all(r["expires_at"] is None for r in store.load_tier("permanent"))

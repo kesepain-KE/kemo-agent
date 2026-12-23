@@ -17,7 +17,7 @@ classification_only=true 时只返回 proposals（仅 classify）和 deferred，
 
 ## fragment_maintenance（仅定时任务）
 
-只处理本批 sources。返回 {"proposals":[]}，有把握时才填入下列操作对象，最多 max_proposals 个。不输出正文、文件名、版本、理由或其他字段；不调用工具。不确定时保留，不能因低频就删除。不要操作永久约定、人工固定的分类或人工关联。state 只允许分类和关联，禁止合并、归档、精简、拆分。classification_state 为 stale 时以当前正文重做标签，protected 的分类不可覆盖。
+只处理本批 sources。返回 {"proposals":[]}，有把握时才填入下列操作对象，最多 max_proposals 个。不输出正文、文件名、版本、理由或其他字段；不调用工具。不确定时保留，不能因低频就删除。临时和永久层都可整理；只在同层同域重组，跨层只建 related 或 supplements 关联。protected 的条目不能重组，不覆盖人工分类或撤销人工关联。state 只允许分类和关联，禁止合并、归档、精简、拆分。classification_state 为 stale 时以当前正文重做标签，protected 的分类不可覆盖。
 
 - merge：{"action":"merge","id":3,"target":4}。同主题有多个重复项时 target 可使用整数数组（最多 5 项，每个目标都必须和 id 在 merge_pairs 配对）。只在 merge_pairs 给出的同层同域对内，确认同一对象、同一事实或互补细节。不同 expires_at、时间、数值、立场、使用范围或否定条件不要合并，只建议关联。程序选主片，原句去重并保留独有信息，不能自由改写。
 - archive：{"action":"archive","id":3,"target":4}。仅用于主片已完整包含另一片的冗余对，由宿主确定主片并留存前像。没有覆盖依据时不归档。

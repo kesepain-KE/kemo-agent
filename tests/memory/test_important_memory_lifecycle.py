@@ -88,9 +88,11 @@ class ImportantMemoryLifecycleTests(unittest.TestCase):
         self.store.create_fragment("seven_days", "new.md", "fact", now=self.now)
         self.store.set_important_view_sources(["new.md"])
         self.store._promote_location(self.store.locate("new.md"), "permanent", self.now)
-        self.assertEqual(self.store.important_view_status()["reason_codes"], ["source_promoted"])
-
-        self.assertIn("注意甄别", build_prompt_bundle(self.root, "alice", {}, plugin_manifests=()).text)
+        self.assertTrue(self.store.important_view_status()["is_current"])
+        self.assertNotIn("注意甄别", build_prompt_bundle(self.root, "alice", {}, plugin_manifests=()).text)
+        self.store.config["memory"] = {"portrait_sources": ["seven_days"]}
+        self.assertEqual(self.store.important_view_status()["reason_codes"], ["source_revoked"])
+        self.assertFalse(self.store.important_view(enabled=True, budget=24000)[2])
 
     def test_archive_is_distinguished_from_unexplained_loss_until_rebuild(self) -> None:
         before = self.store.prompt_revision()

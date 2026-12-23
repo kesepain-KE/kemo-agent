@@ -8,6 +8,7 @@ import json
 from run.memory import contains_sensitive_credential, iso, memory_domains_for_profile
 from run.memory.archive import publish_duplicate
 from run.memory.clock import is_active
+from run.memory.control import temporary_only
 from run.memory.replacements import fragment_ref, pair_snapshot
 from run.memory.scoring import structural_floor
 from run.memory.sources import merge_history_sources
@@ -38,13 +39,14 @@ def _rank(row):
 
 def can_merge_duplicate(db, keep, duplicate, now):
     return (
-        all(is_active(row, now) and row["tier"] != "permanent" and row["domain"] != "state"
+        all(is_active(row, now) and row["domain"] != "state"
             for row in (keep, duplicate))
         and _rank(keep) < _rank(duplicate)
         and (keep["tier"], keep["domain"], keep["content"]) ==
             (duplicate["tier"], duplicate["domain"], duplicate["content"])
         and not contains_sensitive_credential(duplicate["content"])
-        and not contains_sensitive_credential(duplicate["filename"])
+        and not temporary_only(duplicate["content"])
+        and not any(contains_sensitive_credential(row["filename"]) for row in (keep, duplicate))
         and not (db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_fact_replacements'").fetchone()
                  and db.execute(
                      "SELECT 1 FROM memory_fact_replacements WHERE older_id IN (?,?) OR newer_id IN (?,?) LIMIT 1",
@@ -63,7 +65,7 @@ def _exact_pairs(db, now, excluded, domains):
                       first_value(filename) OVER (PARTITION BY tier,domain,content_hash,content
                            ORDER BY weight DESC,created_at,id) AS keep_name
                FROM memory_fragments f
-               WHERE paused=0 AND tier!='permanent' AND domain!='state' AND (expires_at IS NULL OR expires_at>?)
+               WHERE paused=0 AND domain!='state' AND (expires_at IS NULL OR expires_at>?)
                  AND NOT EXISTS(SELECT 1 FROM memory_fact_replacements r WHERE r.older_id=f.id)
                  AND NOT EXISTS(SELECT 1 FROM memory_fact_replacements r WHERE r.newer_id=f.id)
                  AND NOT EXISTS(SELECT 1 FROM memory_index i WHERE i.fragment_id=f.id AND i.pinned)
@@ -74,6 +76,7 @@ def _exact_pairs(db, now, excluded, domains):
     )
     pairs = ((r["keep_id"], r["id"]) for r in rows
              if r["domain"] in domains and r["id"] not in excluded and r["keep_id"] not in excluded
+             and not temporary_only(r["content"])
              and not any(contains_sensitive_credential(r[k]) for k in ("filename", "keep_name", "content")))
     batch = list(islice(pairs, _LIMIT + 1))
     return batch[:_LIMIT], len(batch) > _LIMIT
@@ -199,7 +202,7 @@ def merge_rows(db, keep, duplicate, current, *, key=None, body=None, action="dup
     transfer_sources(db, ident, duplicate["content_hash"], [(retained, keep["filename"], hashed)])
     merge_history_sources(db, ident, retained)
     if payload["memory_links"]:
-        transfer_links(db, ident, retained, exact=exact)
+        transfer_links(db, payload, retained, exact=exact)
     merge_index(db, retained, hashed, duplicate)
     db.execute("""INSERT OR IGNORE INTO memory_weight_events
                (fragment_id,evidence_date,reason,source,created_at)
@@ -210,8 +213,9 @@ def merge_rows(db, keep, duplicate, current, *, key=None, body=None, action="dup
     _merge_portrait_source(db, duplicate, keep, iso(current), exact=exact)
     if not exact and payload["memory_important_sources"]:
         mark_important_source(db, retained, "corrected")
-    db.execute("UPDATE memory_fragments SET revision=revision+1,evidence_at=?,evidence_order=? WHERE id=?",
-               (*floor, retained))
+    # A changed body already advanced the revision in rewrite().
+    db.execute("UPDATE memory_fragments SET revision=revision+?,evidence_at=?,evidence_order=? WHERE id=?",
+               (int(hashed == keep["content_hash"]), *floor, retained))
     db.execute("DELETE FROM memory_fragments WHERE id=?", (ident,))
 
 

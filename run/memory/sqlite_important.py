@@ -119,10 +119,7 @@ class ImportantStoreMixin:
                 reasons["invalid_metadata"] = "来源记录异常"
             if row["paused"] or row["domain"] not in rules.memory_domains_for_profile(self.config):
                 reasons["source_revoked"] = "来源已暂停或当前模式不允许"
-            if str(row["tier"]) == "permanent" and not publication:
-                reasons["source_promoted"] = "来源已转为长期记忆"
-            elif row["tier"] not in portrait.permitted(self.config) or (
-                    row["tier"] == "permanent" and row["domain"] != "relation"):
+            if row["tier"] not in portrait.permitted(self.config):
                 reasons["source_revoked"] = "画像来源未获许可"
             elif row["expires_at"] is not None:
                 expires_at = clock.parse_time(row["expires_at"])
@@ -246,7 +243,7 @@ class ImportantStoreMixin:
                         raise rules.MemoryError("热画像不能引用已到期的来源")
                 if row is None or not portrait.eligible(self.config, row, current):
                     raise rules.MemoryError(
-                        f"临时重要记忆来源不是有效临时碎片：{filename}"
+                        f"临时重要记忆来源不是有效授权碎片：{filename}"
                     )
                 if manifest is not None and not any(r["id"] == row["id"] for r in frozen):
                     raise rules.MemoryError("画像来源未包含在授权清单")

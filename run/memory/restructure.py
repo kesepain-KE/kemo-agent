@@ -56,6 +56,10 @@ def _split(db, row, cuts, now):
     for (_, name, _), child in zip(targets, children):
         _check_text(db, name, child["content"])
     payload["target_ids"] = [ident for ident, _, _ in targets]
+    # Only the primary child inherits automatic links. Do not invent links to every sentence.
+    if payload["memory_links"]:
+        from run.memory.catalog import transfer_links
+        transfer_links(db, payload, targets[0][0], exact=False)
     if payload["memory_important_sources"]:
         from run.memory.sqlite_important import mark_important_source
         source = payload["memory_important_sources"][0]

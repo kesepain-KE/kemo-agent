@@ -87,6 +87,7 @@ def test_real_scheduler_agent_and_no_second_model_request(store):
     for directory in ("agents/memory_temporary_important", "plugins/skill_creater"):
         shutil.copytree(source / directory, store.root / directory, ignore=shutil.ignore_patterns("__pycache__"))
     add(store, FIRST, SECOND)
+    store.config["memory"]["portrait_sources"] = [TIER]
     store.create_fragment("permanent", "保密约定", "此处不应发送给模型。")
     store.create_fragment(TIER, "状态", "目前的任务尚未完成。", domain="state")
     provider = MockProvider(text=json.dumps({"proposals": [{"action": "merge", "id": 1, "target": 2}]}))
@@ -401,3 +402,66 @@ def test_config_mode_write_gate_and_automatic_tag_correction(store):
     with connection(store.root, USER) as db:
         tags = json.loads(db.execute("SELECT tags FROM memory_index WHERE fragment_id=1").fetchone()[0])
         assert "视图" in tags and "目录" not in tags
+
+
+@pytest.mark.parametrize("action", ["classify", "link", "unlink", "merge", "archive", "compact", "split"])
+def test_scheduled_permanent_proposals(store, action):
+    from run.memory.catalog import connect
+    now = utc_now()
+    store.create_fragment("permanent", "主片", SECOND if action != "compact" else FIRST + FIRST, now=now)
+    store.create_fragment(TIER if action in ("link", "unlink") else "permanent", "另一片", FIRST, now=now)
+    proposal = {"action": action, "id": 1}
+    if action == "classify":
+        proposal.update(tags=TAGS, importance="high")
+    elif action == "split":
+        proposal.update(cuts=[1])
+    elif action != "compact":
+        proposal.update(target=2)
+    if action in ("link", "unlink"):
+        proposal.update(kind="supplements")
+    if action == "unlink":
+        with connection(store.root, USER, write=True) as db:
+            connect(db, 1, 2, "supplements", automatic=True)
+    assert run(store, proposal)[action] == 1
+    current = rows(store)
+    permanent = [r for r in current if r["tier"] == "permanent"]
+    assert all(r["weight"] == 0 and r["expires_at"] is None for r in permanent)
+    if action == "split":
+        assert [r["id"] for r in permanent] == [2, 3, 4]
+    else:
+        assert permanent[0]["revision"] == 2
+    if action in ("archive", "merge"):
+        assert len(current) == 1 and current[0]["content"] in (SECOND, FIRST + "\n用户可以按需展开目录。")
+    with connection(store.root, USER) as db:
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_permanent_automatic_guards_and_exact_survivor(store):
+    from run.memory.catalog import connect
+    now = utc_now()
+    for index in range(1, 6):
+        store.create_fragment("permanent", f"条目{index}", FIRST, now=now - timedelta(days=index > 1))
+    update_catalog(store.root, USER, action="classify", id=4, revision=1, tags=TAGS, importance="high")
+    store.create_fragment(TIER, "关联片", FIRST)
+    with connection(store.root, USER, write=True) as db:
+        connect(db, 5, 6, "related")
+    for name in ("受限一", "受限二"):
+        store.create_fragment("permanent", name, "仅本次使用简洁模板。")
+    assert schedule(store, "exact")["merged"] == 2
+    assert [r["id"] for r in rows(store)] == [2, 4, 5, 6, 7, 8]
+    assert run(store, {"action": "merge", "id": 2, "target": 5},
+               {"action": "classify", "id": 4, "tags": TAGS[::-1], "importance": "low"})["rejected"] == 2
+
+
+def test_permanent_legacy_credentials_never_reach_model_or_exact_pass(store):
+    from run.memory import freeze
+    from run.memory.maintenance import maintenance_sources
+    for n in (1, 2):
+        store.create_fragment("permanent", f"资料{n}", FIRST)
+    with connection(store.root, USER, write=True) as db:
+        db.execute("UPDATE memory_fragments SET content='password=example'")
+    with connection(store.root, USER) as db:
+        assert not maintenance_sources(db, store, utc_now())
+        assert not maintenance_sources(db, store, utc_now(), [1, 2], online=True)
+    assert not freeze(store)[0] and prepare_maintenance(store) is None
+    assert not schedule(store, "exact")["merged"] and len(rows(store)) == 2

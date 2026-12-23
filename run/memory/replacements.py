@@ -17,7 +17,7 @@ def pair_snapshot(older, newer):
     return digest([[row[key] for key in fields] for row in (older, newer)])
 
 
-def recall_replacements(root, user, *, refs=(), now=None):
+def recall_replacements(root, user, *, refs=(), now=None, tiers=None):
     """Keep the old claim historical even if its successor stops being usable."""
     limit = 500
     with inspect_database(root, user) as db:
@@ -36,13 +36,20 @@ def recall_replacements(root, user, *, refs=(), now=None):
             if not ids:
                 return {}
             slots = ",".join("?" for _ in ids)
-            where = f"WHERE r.older_id IN ({slots}) OR r.newer_id IN ({slots})"
+            where = f"(r.older_id IN ({slots}) OR r.newer_id IN ({slots}))"
             args = (*ids, *ids)
         else:
-            where = "WHERE o.id IS NOT NULL OR n.id IS NOT NULL"
+            where = "(o.id IS NOT NULL OR n.id IS NOT NULL)"
+        if tiers is not None:
+            # Either visible endpoint may need a status. Project their text separately below.
+            if not tiers:
+                return {}
+            slots = ",".join("?" for _ in tiers)
+            where += f" AND (o.tier IN ({slots}) OR n.tier IN ({slots}))"
+            args = (*args, *tiers, *tiers)
         paused = "0"
         if "paused" in [col[1] for col in db.execute("PRAGMA table_info(memory_fragments)")]:
-            where = f"WHERE ({where[6:]}) AND o.paused=0"
+            where += " AND o.paused=0"
             paused = "COALESCE(n.paused,0)"
         rows = db.execute(
             f"""SELECT r.*,{paused} AS paused,o.tier AS older_tier,o.filename AS older_filename,
@@ -52,7 +59,7 @@ def recall_replacements(root, user, *, refs=(), now=None):
                 FROM memory_fact_replacements r
                 LEFT JOIN memory_fragments o ON o.id=r.older_id
                 LEFT JOIN memory_fragments n ON n.id=r.newer_id
-                {where}
+                WHERE {where}
                 ORDER BY r.confirmed_at DESC,r.id DESC LIMIT ?""", (*args, limit + 1),
         ).fetchall()
         if not rows:
@@ -62,15 +69,17 @@ def recall_replacements(root, user, *, refs=(), now=None):
         facts = []
         for row in rows[:limit]:
             older_expiry = parse_time(row["older_expiry"])
-            old_visible = (row["older_content"] is not None and row["older_text"] in row["older_content"]
+            allow_old = tiers is None or row["older_tier"] in tiers
+            old_visible = (allow_old and row["older_content"] is not None and row["older_text"] in row["older_content"]
                            and (row["older_expiry"] is None or older_expiry is not None and older_expiry > current))
-            new_ref = fragment_ref(row) if row["filename"] is not None and is_active(row, current) else None
+            allow_new = tiers is None or row["tier"] in tiers
+            new_ref = fragment_ref(row) if allow_new and row["filename"] is not None and is_active(row, current) else None
             newer_is_valid = (history and new_ref is not None and not row["chained"]
                               and row["content_hash"] == row["newer_hash"] and is_active(row, current)
                               and replacement_evidence(db, row["newer_id"], row["newer_card"]))
             old_evidence_valid = bool(history and replacement_evidence(db, row["older_id"], row["older_card"]))
             facts.append({
-                "scope": "" if row["paused"] else row["scope"],
+                "scope": row["scope"] if allow_old and allow_new and not row["paused"] else "",
                 "status": "current" if newer_is_valid and old_evidence_valid else "needs_review",
                 "historical": ({"memory_ref": f"{row['older_tier']}:{row['older_filename']}",
                                 "text": row["older_text"]} if old_visible else None),

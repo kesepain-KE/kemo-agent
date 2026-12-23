@@ -196,10 +196,11 @@ def test_duplicate_scan_excludes_other_domains_tiers_and_expired_rows(root, dupl
     ):
         store.create_fragment(tier, name, BODY, domain=domain)
     store.create_fragment("seven_days", "已到期", BODY, now=utc_now() - timedelta(days=8))
-    assert schedule(root, "preview")["requested"] == 1
-    assert schedule(root)["merged"] == 1
+    assert schedule(root, "preview")["requested"] == 2
+    assert schedule(root)["merged"] == 2
     assert store.locate("重复.md") is None and store.locate("保留.md")
-    assert store.locate("永久甲.md") and store.locate("永久乙.md")
+    assert store.locate("永久甲.md") and not store.locate("永久乙.md")
+    assert all(store.locate(name) for name in ("月", "关系", "状态甲", "状态乙"))
 
 
 def test_no_expiration_uses_existing_temporary_tier_and_remains_eligible(root, duplicates):

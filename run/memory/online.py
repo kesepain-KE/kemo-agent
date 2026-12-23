@@ -110,8 +110,8 @@ def _refs(change):
     elif "targets" in change:
         raise ValueError("该操作不需要 targets")
     refs = [_reference(ref) for ref in [change.get("memory_ref"), *targets]]
-    if change["op"] != "classify" and any(tier == "permanent" for tier, _ in refs):
-        raise ValueError("永久层仅支持 classify 更新标签和重要度，不参与结构整理")
+    if change["op"] == "repair" and any(tier == "permanent" for tier, _ in refs):
+        raise ValueError("永久层不支持自动修复标题，请读取版本后使用 edit")
     return refs
 
 
@@ -138,8 +138,11 @@ def _previous_archive(db, ref, change, snapshots):
 
 def _withdraw(db, row, now):
     """Remove from active use, not an owner's instruction to erase all future evidence."""
-    if row["protected"]:
-        raise ValueError("人工固定分类或人工关联受保护")
+    if row["protected"] or row["domain"] == "state":
+        raise ValueError("人工固定分类、人工关联或近期状态受保护")
+    if db.execute("SELECT 1 FROM memory_links WHERE (origin=? OR target=?) AND kind NOT IN ('related','supplements')",
+                  (row["id"], row["id"])).fetchone():
+        raise ValueError("不能移除带有历史替代或未知关联的碎片")
     archive_before(db, row, now, action="withdraw", keep_ref="")
     record_withdrawal(db, row, now)
     mark_important_source(db, row["id"], "withdrawn")

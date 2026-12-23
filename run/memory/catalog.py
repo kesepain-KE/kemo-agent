@@ -92,22 +92,22 @@ def _store_link(db, a, b, kind, *, automatic):
     return bool(created)
 
 
-def transfer_links(db, old, retained, *, exact):
-    """Rebind existing edges only; the merge transaction owns both endpoints."""
-    edges = db.execute("""SELECT l.origin,l.target,l.kind,x.origin IS NOT NULL AS automatic
-        FROM memory_links l LEFT JOIN memory_auto_links x USING(origin,target,kind)
-        WHERE l.origin=? OR l.target=?""", (old, old)).fetchall()
-    for edge in edges:
+def transfer_links(db, payload, retained, *, exact):
+    """Rebind preimage edges inside the merge or split transaction, even after a cascade."""
+    old = payload["fragment"]["id"]
+    automatic_edges = {(r["origin"], r["target"], r["kind"]) for r in payload["memory_auto_links"]}
+    for edge in payload["memory_links"]:
         a, b, kind = edge["origin"], edge["target"], edge["kind"]
+        automatic = (a, b, kind) in automatic_edges
         other = b if a == old else a
         if other == retained:
             continue
         a, b = (retained, b) if a == old else (a, retained)
         # Only identical fragments can inherit a legacy automatic edge. This
         # neither establishes a new fact replacement nor changes manual ownership.
-        if not (exact and edge["automatic"] and kind == "supersedes"):
+        if not (exact and automatic and kind == "supersedes"):
             validate_link(a, b, kind)
-        _store_link(db, a, b, kind, automatic=edge["automatic"])
+        _store_link(db, a, b, kind, automatic=automatic)
         db.execute("UPDATE memory_fragments SET revision=revision+1 WHERE id=?", (other,))
 
 

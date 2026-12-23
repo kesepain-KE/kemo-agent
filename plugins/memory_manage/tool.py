@@ -135,8 +135,6 @@ def run(
                                      expected=expected, require_snapshot=True)
             return {**result, "action": "forget"}
         if action == "delete":
-            if tier == "permanent":
-                raise PermissionError("永久记忆不自动归档；确需遗忘时用独立的 forget 操作")
             store = MemoryStore(root, user, load_config(user, root))
             item = {"op": "archive", "memory_ref": ref, "id": id, "revision": revision}
             result = maintain_online(store, [item], snapshots=snapshots)
@@ -152,8 +150,8 @@ def run(
         if action == "add" and tier not in {"seven_days", "permanent"}:
             raise PermissionError("临时记忆从 seven_days 开始，由框架按有效证据晋升")
         if action == "edit":
-            if tier == "permanent" and (expected is None or new_filename is not None):
-                raise PermissionError("永久编辑需要原条目的读取版本或 id、revision，不支持改名")
+            if tier == "permanent" and expected is None:
+                raise PermissionError("永久编辑需要原条目的读取版本或 id、revision")
             if new_filename is not None:
                 new_filename = exact_memory_filename(new_filename)
     if action in {"add", "edit"} and content is not None:

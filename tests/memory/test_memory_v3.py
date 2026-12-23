@@ -218,14 +218,16 @@ def test_catalog_paging_link_scope_and_pause(store):
     assert len(store.load_tier("seven_days")) == 1
 
 
-def test_segment_tail_and_permanent_opt_in(store):
+def test_segment_tail_and_permanent_source_scope(store):
     from types import SimpleNamespace
     from agents.memory_temporary_important.executor import execute
     from run.agents import AgentRunResult
     from run.memory import freeze, memory_tail
     store.create_fragment("permanent", "交流", "正式报告简洁", domain="relation")
     store.create_fragment("seven_days", "近况", "今天休息")
-    assert len(freeze(store)[0]) == 1
+    assert len(freeze(store)[0]) == 2
+    store.config.update(memory={"portrait_sources": ["seven_days", "one_month", "half_year"]})
+    assert [r["tier"] for r in freeze(store)[0]] == ["seven_days"]
     store.config.update(memory={"portrait_sources": ["seven_days", "permanent"],
                                 "tiered_prompt_injection": False})
 
@@ -530,3 +532,30 @@ def test_invalid_explicit_candidate_cannot_bootstrap_indirect_promotion(store):
                 "evidence": "我习惯了这种说法", "evidence_rounds": [1]}], history_sources=batch)
             assert result["rejected"] == 1
     assert not store.load_all()
+
+
+@pytest.mark.parametrize("domain", ["fact", "relation", "state"])
+def test_permanent_portrait_source_uses_profile_not_tier(store, domain):
+    from run.memory import freeze, memory_tail
+    from run.memory.store import connection
+    if domain == "state":
+        # Existing data only. State creation and promotion still stop at seven days.
+        store.create_fragment("seven_days", "资料", "当前项目报告使用中文。", domain=domain)
+        with connection(store.root, store.user, write=True) as db:
+            db.execute("UPDATE memory_fragments SET tier='permanent',expires_at=NULL")
+    else:
+        store.create_fragment("permanent", "资料", "当前项目报告使用中文。", domain=domain)
+    rows, _ = freeze(store)
+    assert [(r["tier"], r["domain"]) for r in rows] == [("permanent", domain)]
+    _review(store, lambda page: _answer({"segments": [{"text": "报告使用中文", "sources": [1]}]}))
+    assert store.important_view_status()["segments"][0]["sources"] == [1]
+    store.config["memory"] = {"profile": "work"}
+    assert bool(freeze(store)[0]) == (domain == "fact")
+    assert store.important_view_is_current() == (domain == "fact")
+    store.config["memory"] = {}
+    store.edit_fragment("permanent", "资料", "报告改用英文。")
+    assert "source_changed" in store.important_view_status()["reason_codes"]
+    assert memory_tail(store, 24000)["invalid_memory"] == ["M1"]
+    store.delete_fragment("permanent", "资料")
+    assert "source_missing" in store.important_view_status()["reason_codes"]
+    assert not store.important_view(enabled=True, budget=24000)[2]

@@ -13,8 +13,12 @@ from run.memory import MemoryStore, local_day, query_memory, update_catalog, utc
 from provider.schema import ProviderError
 from run.memory.evidence import bind_reference
 from run.memory.sources import HistorySourceBatch
-from tests.cards.test_runtime import call, definition, response, root, run
+from tests.cards import test_runtime
+from tests.cards.test_runtime import call, definition, response, run
 from tests.type_assertions import require_present
+
+
+root = test_runtime.root
 
 
 def context(root, text):
@@ -123,7 +127,7 @@ def test_named_permanent_edit_checks_identity_and_revision(root):
         context=context(root, "之前那个报告呢？按最新的来"),
         id=item["id"], revision=item["revision"],
     )
-    for bad in (dict(id="f999"), dict(revision=99), dict(new_filename="别名"),
+    for bad in (dict(id="f999"), dict(revision=99), dict(new_filename="别名", id=None, revision=None),
                 dict(context=dict(context(root, "请记住，正式报告用中文"), memory_intent_current=False))):
         with pytest.raises(PermissionError):
             invalid = args.copy()

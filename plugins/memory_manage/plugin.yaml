@@ -1,5 +1,5 @@
 name: memory_manage
-description: 查询、增改与自主整理当前档案记忆。主智能体可直接用 maintain 批量修复标题、合并、拆分、精简、归档、分类和关联临时碎片，永久层也可 classify 更新标签与重要度。delete 只归档临时片；本人明确要求遗忘时使用独立的 forget。query 按标签、重要度与时效查询，neighbors 查关联，sources 查历史坐标。search_many 批量检索四层，match_mode=fulltext 使用中文分词和 BM25。关闭注入不关闭工具。
+description: 查询、增改与自主整理当前档案记忆。主智能体可直接用 maintain 批量合并、拆分、精简、归档、分类和关联四层碎片。repair 只修复临时层标题；永久改名用带版本的 edit。delete 仅做可恢复归档；本人明确要求遗忘时使用独立的 forget。query 按标签、重要度与时效查询，neighbors 查关联，sources 查历史坐标。search_many 批量检索四层，match_mode=fulltext 使用中文分词和 BM25。关闭注入不关闭工具。
 input_schema:
   type: object
   properties:
@@ -24,7 +24,7 @@ input_schema:
       type: array
       minItems: 1
       maxItems: 20
-      description: 按精确引用整理。classify 支持全部四层，含 permanent；其他操作仅限临时层。各项独立回执，冲突项跳过；自动校验已有读取版本。
+      description: 按精确引用整理。四层均可分类、关联与同层同域整理，跨层只允许关联；state 仅分类与关联。repair 仅限临时层。各项独立回执，冲突项跳过；自动校验已有读取版本。
       items:
         type: object
         required: ["op", "memory_ref"]

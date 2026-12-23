@@ -12,9 +12,13 @@ from run.memory import MemoryStore, local_day, utc_now
 from run.memory.replacements import pair_snapshot, recall_replacements
 from run.memory.sources import HistorySourceBatch, register_sources
 from run.memory.store import connection, database_path
-from tests.cards.test_runtime import response, root, run
+from tests.cards import test_runtime
+from tests.cards.test_runtime import response, run
 from web.app import create_app
 from web.service import WebRunService
+
+
+root = test_runtime.root
 
 
 OLD_REF = "permanent:项目旧地址.md"
@@ -208,3 +212,34 @@ def test_paused_cannot_leak_through_recall_or_dynamic_tail(root, pair):
     assert EXTRA in build_prompt_bundle(root, "alice", {}).text
     assert NEW not in build_prompt_bundle(root, "alice", {}).text
     assert NEW not in str(query_memory(root, "alice", validity=["active", "historical", "needs_review"]))
+
+
+def test_dynamic_replacement_tail_respects_each_tier_without_reviving_history(root, pair):
+    seed_replacement(root, **pair)
+    for temporary, permanent in ((False, True), (True, False), (False, False)):
+        config = {"memory": {"temporary_prompt_injection": temporary, "permanent_prompt_injection": permanent}}
+        tail = read_dynamic_tail(root, "alice", config, source="web", session_id="s1")
+        assert (OLD in str(tail)) == permanent
+        assert (NEW in str(tail)) == temporary and SCOPE not in str(tail)
+        if permanent:
+            fact, = tail["memory_fact_replacements"]["facts"]
+            assert fact["status"] == "needs_review" and fact["current"] is None and fact["newer_ref"] is None
+        elif temporary:
+            fact, = tail["memory_fact_replacements"]["facts"]
+            assert fact["historical"] is None and fact["current"]["text"] == NEW and OLD_REF not in str(tail)
+        else:
+            assert "memory_fact_replacements" not in tail
+    assert recall_replacements(root, "alice")["facts"][0]["current"]["text"] == NEW
+
+
+def test_replacement_endpoints_are_not_permanent_maintenance_candidates(root, pair):
+    from run.memory.maintenance import maintenance_sources
+    from run.memory.online import maintain_online
+    seed_replacement(root, **pair)
+    store = MemoryStore(root, "alice", {})
+    with connection(root, "alice") as db:
+        assert not maintenance_sources(db, store, utc_now())
+    report = maintain_online(store, [{"op": "archive", "memory_ref": OLD_REF},
+                                     {"op": "merge", "memory_ref": NEW_REF, "targets": [OLD_REF]}])
+    assert report["rejected"] == 2 and not report["applied"]
+    assert recall_replacements(root, "alice")["facts"][0]["current"]["text"] == NEW

@@ -24,7 +24,7 @@ class PortraitPageError(ValueError):
 
 
 def permitted(config):
-    tiers = (config.get("memory") or {}).get("portrait_sources", list(rules.TEMPORARY_TIERS))
+    tiers = (config.get("memory") or {}).get("portrait_sources", list(rules.TIERS))
     if not isinstance(tiers, list) or any(t not in rules.TIERS for t in tiers):
         raise rules.MemoryConfigError("memory.portrait_sources 必须为记忆层级数组")
     return frozenset(tiers)
@@ -32,8 +32,7 @@ def permitted(config):
 
 def eligible(config, row, now):
     return (row["tier"] in permitted(config) and clock.is_active(row, now)
-            and row["domain"] in rules.memory_domains_for_profile(config)
-            and (row["tier"] != "permanent" or row["domain"] == "relation"))
+            and row["domain"] in rules.memory_domains_for_profile(config))
 
 
 def snapshot(db, store, now):
@@ -47,7 +46,8 @@ def snapshot(db, store, now):
     fields = ("id", "filename", "tier", "domain", "content", "revision", "tags", "priority", "classification_state")
     return [{**{k: r[k] for k in fields}, "classification_required": r["classification_state"] in classification.REQUIRED}
             for r in rows if r["id"] not in history and r["id"] not in uncertain
-            and eligible(config, r, now) and not contains_sensitive_credential(r["content"])
+            and eligible(config, r, now) and not any(
+                contains_sensitive_credential(r[k] or "") for k in ("content", "filename", "tags"))
             and not excluded(r)]
 
 

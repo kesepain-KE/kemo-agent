@@ -9,9 +9,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from run.memory.sqlite import SqliteMemoryStore
 
-from datetime import date, datetime, timedelta
-import json
-import math
+from datetime import datetime
 from pathlib import Path
 import sqlite3
 from typing import Any
@@ -356,13 +354,20 @@ class FragmentStoreMixin:
         if not clock.is_active(row, current):
             raise validation.FragmentValidationError("记忆已到期，不能通过编辑重新启用")
         body, _ = validation.validate_memory_fragment_size(body, None, operation="记忆")
-        if validation.contains_sensitive_credential(body):
-            raise rules.MemoryError("记忆内容包含疑似敏感凭据")
+        if validation.contains_sensitive_credential(body) or validation.contains_sensitive_credential(name):
+            raise rules.MemoryError("记忆内容或标题包含疑似敏感凭据")
         conflict = self._row_by_filename(db, name)
         if conflict is not None and conflict["id"] != row["id"]:
             raise validation.MemoryNameConflict(f"目标记忆已存在：{name}")
         if body == row["content"] and name == row["filename"]:
             return row
+        if name != row["filename"]:
+            from run.memory.sqlite_important import mark_important_source
+            from run.memory.generated_skills import transfer_sources
+            mark_important_source(db, row["id"], "corrected")
+            # A new name can follow the same fact, but new text must invalidate dependent skills.
+            if body == row["content"]:
+                transfer_sources(db, row["id"], row["content_hash"], [(row["id"], name, row["content_hash"])])
         db.execute(
             """UPDATE memory_fragments SET filename=?, filename_key=?, content=?,
                content_hash=?, content_updated_at=?, evidence_at=?, evidence_order=NULL, revision=revision+1 WHERE id=?""",

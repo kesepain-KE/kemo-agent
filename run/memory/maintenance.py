@@ -45,13 +45,13 @@ def _signature(row):
 
 
 def maintenance_sources(db, store, now, ids=None, *, online=False):
-    """Cron uses temporary sources only; online references are scoped by operation in _refs."""
+    """Scheduled model input follows portrait consent; explicit online references use profile scope."""
     if online and not ids:
         return {}
     domains = rules.memory_domains_for_profile(store.config)
     waiting = awaiting_evidence(db, store)
     excluded = retirement_filter(db)
-    condition = "" if online else " AND f.tier!='permanent'"
+    condition = ""
     if ids is not None:
         condition += " AND f.id IN (" + ",".join("?" for _ in ids) + ")"
     query = f"""SELECT f.*,{classification.INDEX_FIELDS},m.signature,

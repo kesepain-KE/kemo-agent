@@ -9,9 +9,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from run.memory.sqlite import SqliteMemoryStore
 
-from datetime import date, datetime, timedelta
-import json
-import math
+from datetime import datetime
 from pathlib import Path
 import sqlite3
 from typing import Any
@@ -20,14 +18,13 @@ import run.memory.clock as clock
 import run.memory.rules as rules
 import run.memory.validation as validation
 from run.memory.sqlite_important import mark_important_source
-from run.memory.store import connection, database_path
+from run.memory.store import connection
 from run.memory.sources import (
     had_history_sources, inherit_source_archives, split_source_archives,
 )
 from run.memory.generated_skills import transfer_sources
 from run.memory.sqlite_support import (
     content_hash as _hash,
-    entry_from_row as _entry_from_row,
     filename_key as _filename_key,
     row_meta as _row_meta,
 )
@@ -181,7 +178,7 @@ def split_row(database, row, target_tier, current, split_into, *, memory_type=No
             "SELECT 1 FROM memory_fact_replacements WHERE older_id=? OR newer_id=?",
             (row["id"], row["id"])).fetchone():
         raise rules.MemoryError("暂停或存在替代关系的记忆不能拆分")
-    if str(row["tier"]) == "permanent":
+    if str(row["tier"]) == "permanent" and not rebind_portrait:
         raise rules.MemoryError("永久记忆不能继续晋升")
     if str(row["domain"]) == "state":
         raise rules.MemoryError("state 记忆不参与晋升")
@@ -231,9 +228,10 @@ def split_row(database, row, target_tier, current, split_into, *, memory_type=No
     # foreign-key cascade also removes the source's old weight events.
     if target_tier != row["tier"]:
         raise rules.MemoryError("拆分不能跨层或借机延寿")
-    if database.execute("""SELECT 1 FROM memory_links WHERE origin=? OR target=?
+    if database.execute("""SELECT 1 FROM memory_links l LEFT JOIN memory_auto_links a USING(origin,target,kind)
+            WHERE (l.origin=? OR l.target=?) AND (NOT ? OR a.origin IS NULL OR l.kind NOT IN ('related','supplements'))
             UNION ALL SELECT 1 FROM memory_index WHERE fragment_id=? AND pinned""",
-            (source_id,) * 3).fetchone():
+            (source_id, source_id, rebind_portrait, source_id)).fetchone():
         raise rules.MemoryError("原碎片有手动索引或关联，无法确定归属，请先人工核对后再拆分")
     days = database.execute("SELECT evidence_date,reason,source,created_at FROM memory_weight_events "
                             "WHERE fragment_id=?", (source_id,)).fetchall()
