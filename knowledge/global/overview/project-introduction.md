@@ -209,14 +209,20 @@ Release 带预构建前端。完整渠道选择、日常操作和发布合同见
 Windows PowerShell：
 
 ```powershell
-irm https://raw.githubusercontent.com/kesepain-KE/kemo-agent/main/deploy/windows/install.ps1 | iex
+$file = New-TemporaryFile
+Invoke-WebRequest 'https://raw.githubusercontent.com/kesepain-KE/kemo-agent/19a24261f3faedeead1b4a39082c1244289b1c79/deploy/bootstrap.py' -OutFile $file.FullName
+if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne 'a31851ae3693dab3df99d234a247529e58012f5aa5e3a00ac53c3cde92631c2d') { throw 'Bootstrap SHA256 mismatch' }
+python $file.FullName --platform windows --version 3.1.0
+if ($LASTEXITCODE) { throw 'Install failed' }
 python "$env:USERPROFILE\.kemo-agent\deploy\deploy.py" start
 ```
 
 Linux：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/kesepain-KE/kemo-agent/main/deploy/linux/install.sh | sh
+file=$(mktemp) && curl -fsSL 'https://raw.githubusercontent.com/kesepain-KE/kemo-agent/19a24261f3faedeead1b4a39082c1244289b1c79/deploy/bootstrap.py' -o "$file" &&
+python3 -c 'import hashlib, pathlib, sys; sys.exit(0 if hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest() == "a31851ae3693dab3df99d234a247529e58012f5aa5e3a00ac53c3cde92631c2d" else "Bootstrap SHA256 mismatch")' "$file" &&
+python3 "$file" --platform linux --version 3.1.0 --yes
 python3 "$HOME/.kemo-agent/deploy/deploy.py" start
 ```
 

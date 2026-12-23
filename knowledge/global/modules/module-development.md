@@ -253,7 +253,7 @@ control_open: false
 
 ## 技能创建文档
 
-技能（Skill）是为一类任务提供工作方法、判断分支和验收标准的可复用指令包。主智能体自动注入标题和发现摘要（附作用域、来源路径），匹配任务后按需读取正文和资源，不会自动加载全文或执行脚本。技能不会注册 Provider function call；真正可执行的工具只能放在 `plugins/`。
+技能（Skill）是为一类任务提供工作方法、判断分支和验收标准的可复用指令包。主智能体自动注入标题和发现摘要（附作用域、来源路径），匹配任务后先读完整技能说明，再按需读取配套资源，不会自动加载全文或执行脚本。技能不会注册 Provider function call；真正可执行的工具只能放在 `plugins/`。
 
 ### 作用域
 
@@ -457,7 +457,7 @@ control_open: false
 说明输入对象、输出对象、错误和注意事项。
 ```
 
-运行时只把“注册信息”摘要注入主智能体；操作信息按需读取。
+只有本轮有效插件清单包含 `subagent_dispatch` 时，主对话才展示子智能体注册区。按工具开关、启用状态、白名单和权限过滤后，内置与当前用户的子智能体统一通过 `public_agents(caller="main_agent")` 筛选，分区列出“注册信息”，不注入操作信息。内部代理、禁用项和不允许主对话调用的代理不展示；内部调度仍使用自己的注册表。摘要不能代替调用时的权限检查。
 
 #### executor.py 与 schema.json
 
@@ -486,7 +486,7 @@ def execute(context, input_data: dict):
 
 ### 调用规则
 
-主智能体通过 `subagent_dispatch` 的 `list/call/status/cancel` 调用公开代理。同步任务使用 `wait=true`；长任务可后台提交并查询状态。调用前读取目标 `trigger.md`，按照约定构造结构化输入。
+主智能体通过 `subagent_dispatch` 的 `list/call/status/cancel` 调用公开代理。调用和续跑只返回提交回执，`wait=true` 也不代表任务完成。等待框架交付结果，必要时用 `status` 查询终态。调用前读取目标 `trigger.md`，按照约定构造结构化输入。
 
 #### 外部智能体绑定
 

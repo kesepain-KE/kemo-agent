@@ -27,6 +27,30 @@
 
 ---
 
+## Quick start
+
+Run these commands **after the 3.1.0 Release is published**. Python 3.10+ is supported; saving market credentials on Windows requires Python 3.13+. The installer is pinned to a reviewed commit and verified before execution.
+
+```powershell
+# Windows (requires Python 3.10+)
+$file = New-TemporaryFile
+Invoke-WebRequest 'https://raw.githubusercontent.com/kesepain-KE/kemo-agent/19a24261f3faedeead1b4a39082c1244289b1c79/deploy/bootstrap.py' -OutFile $file.FullName
+if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne 'a31851ae3693dab3df99d234a247529e58012f5aa5e3a00ac53c3cde92631c2d') { throw 'Bootstrap SHA256 mismatch' }
+python $file.FullName --platform windows --version 3.1.0
+if ($LASTEXITCODE) { throw 'Install failed' }
+& "$env:USERPROFILE\.kemo-agent\deploy\deploy.cmd" start
+```
+
+Open http://127.0.0.1:1357. On first launch, you will be guided through model-service and user configuration.
+
+Other methods: [Linux](https://kesepain-ke.github.io/kemo-agent-doc/guide/installation#linux) ·
+[npm](https://kesepain-ke.github.io/kemo-agent-doc/guide/installation#npm) ·
+[Docker](https://kesepain-ke.github.io/kemo-agent-doc/guide/installation#docker) ·
+[Source](https://kesepain-ke.github.io/kemo-agent-doc/guide/installation#源码安装) ·
+[Full installation guide](https://kesepain-ke.github.io/kemo-agent-doc/guide/installation) (in Chinese).
+
+---
+
 ## What if every conversation did not have to start over?
 
 Many AI assistants exist only inside the current window.
@@ -139,24 +163,6 @@ The project does not claim that every model service is inherently private. What 
 
 ---
 
-## Quick start
-
-```powershell
-# Windows (requires Python 3.10+)
-irm https://raw.githubusercontent.com/kesepain-KE/kemo-agent/main/deploy/windows/install.ps1 | iex
-& "$env:USERPROFILE\.kemo-agent\deploy\deploy.cmd" start
-```
-
-Open http://127.0.0.1:1357. On first launch, you will be guided through model-service and user configuration.
-
-Other methods: [Linux](https://kesepain-ke.github.io/kemo-agent-doc/guide/installation#linux) ·
-[npm](https://kesepain-ke.github.io/kemo-agent-doc/guide/installation#npm) ·
-[Docker](https://kesepain-ke.github.io/kemo-agent-doc/guide/installation#docker) ·
-[Source](https://kesepain-ke.github.io/kemo-agent-doc/guide/installation#源码安装) ·
-[Full installation guide](https://kesepain-ke.github.io/kemo-agent-doc/guide/installation) (in Chinese).
-
----
-
 ## What we want it to become
 
 kemo-agent is not trying to become an omnipotent system that makes every decision for the user.
@@ -228,6 +234,8 @@ Start with something you've tried. You don't need to write code to contribute:
 - **Report a problem or suggest an improvement.** Tell us on [GitHub Issues](https://github.com/kesepain-KE/kemo-agent/issues) what you were trying to do, what happened, and what you wanted Kemo to do instead. For bugs, include your version, environment, and steps to reproduce if you can. Remove personal information and secrets from screenshots and logs before sharing them.
 - **Share a skill or capability package.** If you've turned a routine task into a skill or connected Kemo to a new tool or service, show us what it does, how to use it, and which permissions it needs.
 - **Improve the docs or code.** Pull requests are welcome, whether you're clarifying a confusing instruction or adding a new capability to the framework.
+
+[Contribution guide](CONTRIBUTING.md) · [Private security reporting](SECURITY.md)
 
 To submit a pull request, fork the repository, create a branch, and verify your changes. In the pull request, explain what changed, why, and how you tested it.
 

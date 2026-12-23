@@ -27,6 +27,35 @@
 
 ---
 
+## 快速开始
+
+以下命令在 **3.1.0 Release 发布后**使用。支持 Python 3.10+；Windows 保存市场密钥需 Python 3.13+。引导程序固定到已审核提交，校验通过后才执行。
+
+```powershell
+# Windows（需 Python 3.10+）
+$file = New-TemporaryFile
+Invoke-WebRequest 'https://raw.githubusercontent.com/kesepain-KE/kemo-agent/19a24261f3faedeead1b4a39082c1244289b1c79/deploy/bootstrap.py' -OutFile $file.FullName
+if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne 'a31851ae3693dab3df99d234a247529e58012f5aa5e3a00ac53c3cde92631c2d') { throw 'Bootstrap SHA256 mismatch' }
+python $file.FullName --platform windows --version 3.1.0
+if ($LASTEXITCODE) { throw 'Install failed' }
+& "$env:USERPROFILE\.kemo-agent\deploy\deploy.cmd" start
+```
+
+打开 http://127.0.0.1:1357 ，首次进入会引导配置模型服务与用户。
+
+其他方式：[Linux](https://kesepain-ke.github.io/kemo-agent-doc/guide/installation#linux) ·
+[npm](https://kesepain-ke.github.io/kemo-agent-doc/guide/installation#npm) ·
+[Docker](https://kesepain-ke.github.io/kemo-agent-doc/guide/installation#docker) ·
+[源码](https://kesepain-ke.github.io/kemo-agent-doc/guide/installation#源码安装) ·
+[完整安装文档](https://kesepain-ke.github.io/kemo-agent-doc/guide/installation)
+
+从 Git 源码安装的用户，停掉 Web 和独立任务后，在安装目录运行 `python update.py`。
+向导会先列出改动和备份范围；正常更新按回车即可，默认保留现有配置，只补新增项。
+也可用 `python update.py --dry-run` 先预览。能力市场库、用户安装数据和普通文本日志
+不进入更新快照，升级前请另行备份。Release、npm 和 Docker 安装沿用各自的更新入口。
+
+---
+
 ## 如果每次对话都不必重新认识
 
 很多智能助手只存在于当前窗口。
@@ -139,29 +168,6 @@ kemo-agent 坚持本地优先。
 
 ---
 
-## 快速开始
-
-```powershell
-# Windows（需 Python 3.10+）
-irm https://raw.githubusercontent.com/kesepain-KE/kemo-agent/main/deploy/windows/install.ps1 | iex
-& "$env:USERPROFILE\.kemo-agent\deploy\deploy.cmd" start
-```
-
-打开 http://127.0.0.1:1357 ，首次进入会引导配置模型服务与用户。
-
-其他方式：[Linux](https://kesepain-ke.github.io/kemo-agent-doc/guide/installation#linux) ·
-[npm](https://kesepain-ke.github.io/kemo-agent-doc/guide/installation#npm) ·
-[Docker](https://kesepain-ke.github.io/kemo-agent-doc/guide/installation#docker) ·
-[源码](https://kesepain-ke.github.io/kemo-agent-doc/guide/installation#源码安装) ·
-[完整安装文档](https://kesepain-ke.github.io/kemo-agent-doc/guide/installation)
-
-从 Git 源码安装的用户，停掉 Web 和独立任务后，在安装目录运行 `python update.py`。
-向导会先列出改动和备份范围；正常更新按回车即可，默认保留现有配置，只补新增项。
-也可用 `python update.py --dry-run` 先预览。能力市场库、用户安装数据和普通文本日志
-不进入更新快照，升级前请另行备份。Release、npm 和 Docker 安装沿用各自的更新入口。
-
----
-
 ## 我们希望它成为什么
 
 kemo-agent 并不试图成为一个无所不能、替用户做出所有决定的系统。
@@ -233,6 +239,8 @@ kemo-agent 不是一座孤岛。围绕它，还有几个独立维护、通过稳
 - **反馈问题或建议**：在 [GitHub Issues](https://github.com/kesepain-KE/kemo-agent/issues) 里说说你想做什么、实际发生了什么，以及你希望 Kemo 怎么做。如果遇到报错，请尽量附上版本、运行环境和复现步骤。分享截图或日志前，记得隐去个人信息和密钥。
 - **分享技能或能力包**：如果你把一件常做的事整理成了技能，或为 Kemo 接入了新的工具和服务，欢迎分享它的用途、使用示例和所需权限。
 - **改进文档或代码**：从修正一处容易误解的说明，到为框架增加新能力，都欢迎提交 Pull Request。
+
+[贡献指南](CONTRIBUTING.md) · [私密安全报告](SECURITY.md)
 
 提交 Pull Request 时，请先 Fork 本仓库并创建分支，完成修改和相应验证，再说明改了什么、为什么改，以及如何验证。
 

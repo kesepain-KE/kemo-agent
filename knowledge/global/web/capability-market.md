@@ -13,12 +13,15 @@
 
 ## 内置索引源
 
-源码默认内置以下两个 HTTPS 索引源：
+源码默认提供三个可独立刷新、启用或删除的索引入口：
 
-- `Kemo 社区索引`：`https://raw.githubusercontent.com/kesepain-KE/kemo-index-market/HEAD/kemo-index.json`
+- `Kemo 社区索引 · Raw`：`https://raw.githubusercontent.com/kesepain-KE/kemo-index-market/HEAD/kemo-index.json`
+- `Kemo 社区索引 · GitHub API`：`https://github.com/kesepain-KE/kemo-index-market`，通过 GitHub API 读取默认分支的索引。
 - `Kemo Market`：`https://kemo-market.kesepain.com/kemo-index.json`
 
-每个用户首次访问市场目录或索引源列表时，会一次性补齐缺失的内置源；读取目录不等待外网。已有自定义源不会被覆盖，源数量达到 16 个时跳过。用户主动删除内置源后不会自动重新添加，可在「高级 → 索引源」中手动恢复。
+前两个入口指向同一个社区仓库。发现页在分页前合并包标识、版本和摘要均相同的社区条目，依次优先保留已安装来源、可用来源、已收藏来源。两条通道分别保留快照和刷新错误，不改写收藏或安装绑定。独立市场和自定义索引不参与社区镜像合并。
+
+首次读取目录、列出来源或刷新时按用户初始化，不在读取目录时联网。旧版已初始化的账号只为已有的社区源补齐另一条通道，沿用其启用状态；社区入口已全部移除时不补，已删除的 Kemo Market 也不恢复。迁移不覆盖自定义源、已有名称和配置。达到 16 个来源上限时跳过，完成后不会因再次访问而补回已删除或跳过的源。需要时可在「高级 → 索引源」中手动添加。
 
 ## 刷新与下架
 

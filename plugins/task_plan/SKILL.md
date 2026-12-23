@@ -1,26 +1,26 @@
 # task_plan
 
-管理当前用户任务计划的运行时状态：查看、列出、修正计划、重试或重置失败步骤、标记步骤完成或失败，以及批准、暂停、恢复和中止计划。计划文件由 `PlanStore` 管理，位于 `users/<user>/task_plan/`。
+管理当前用户已保存的任务计划及其步骤。创建计划用同名子智能体，本轮工作清单用 todo。
 
 ## 创建计划
 
-创建使用 `task_plan` 子智能体，不是本工具的 action。最小调用是：
+计划由 `PlanStore` 管理，位于 `users/<user>/task_plan/`。创建使用 `task_plan` 子智能体，不是本工具的 action。最小调用是：
 
 ```json
 {"action":"call","agent":"task_plan","input":{"action":"create","goal":"用户想完成的目标","context":"相关背景与验收要求"}}
 ```
 
 上例是 `subagent_dispatch` 的参数：外层 `action=call` 表示分派，内层 `input.action=create`
-表示创建计划，不能省略。默认同步完成生成、校验与持久化，无需改成后台重试。
+表示创建计划，不能省略。收到 `queued` 或 `running` 只说明已提交，不重复派发。
+等待框架返回实际落库结果。计划为 `pending` 时停在审批点，获批后才按计划执行。
 工具权限、技能和是否自动批准由框架注入，不需要手填。
 
 ## 使用原则
 
 ### 硬性规则
 
-- 主智能体在“单轮连续执行”模式下执行完一个计划步骤后，必须立即调用 `step_done` 并写入结果摘要；根据返回的 `next_step` 继续执行，直到计划完成或暂停。
-- 步骤执行失败时必须调用 `step_fail`；失败步骤会被记录，计划自动暂停。
 - 当控制提示明确声明步骤状态由框架执行器维护（executor-managed）时，不得调用 `step_done` 或 `step_fail`，避免重复写入。
+- 仅当主智能体负责手动维护步骤时，成功后立即用 `step_done` 写入结果摘要并按 `next_step` 继续；失败则用 `step_fail` 记录并暂停。
 - `create` 不属于本工具；复杂的自然语言重编排仍优先走 `task_plan` 子代理。`edit` 只用于带 revision 的确定性字段修正。
 - `edit`、`revise_remaining`、`retry_step`、`reset_step`、`skip_step` 必须携带最近一次读取到的 `revision`，版本变化时重新 `view` 后再操作。
 - 已完成步骤不得编辑、重置或删除。`retry_step` 会把 failed/cancelled 步骤恢复为 pending；只有计划自身 `auto_accept=true` 或用户配置 `task_plan.auto_retry_on_fix=true` 时，paused/failed 计划才自动恢复为 approved。`reset_step` 只重置步骤，永远不改变计划状态。
@@ -39,8 +39,8 @@
 | 在计划运行中重排、插入或删除剩余步骤 | `revise_remaining` |
 | 修正失败原因后重试 failed/cancelled 步骤 | `retry_step` |
 | 只重置 failed/cancelled 步骤但不激活计划 | `reset_step` |
-| 刚执行完一个步骤 | `step_done` |
-| 步骤执行失败 | `step_fail` |
+| 手动维护的步骤完成 | `step_done` |
+| 手动维护的步骤失败 | `step_fail` |
 | 用户批准计划 | `approve` |
 | 用户暂停计划 | `pause` |
 | 用户继续计划 | `resume` |

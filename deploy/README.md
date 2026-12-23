@@ -75,7 +75,8 @@ npm ci
 npm run build
 Pop-Location
 python -m venv tmp/license-env
-./tmp/license-env/Scripts/python.exe -m pip install -r requirements.txt --report tmp/license-python.json
+./tmp/license-env/Scripts/python.exe -m pip install --require-hashes -c requirements.txt -r deploy/locks/windows-amd64-cp313.txt --report tmp/license-python.json
+python deploy/release_lock.py tmp/license-python.json --check
 ./tmp/license-env/Scripts/python.exe -m pip check
 ./tmp/license-env/Scripts/python.exe -B deploy/generate_license_assets.py --npm-root web/frontend --pip-report tmp/license-python.json --out tmp/license-new --npm-report tmp/license-npm.json
 python -B deploy/license_assets.py web/frontend/public/licenses --compare tmp/license-new
@@ -83,8 +84,12 @@ python -B deploy/license_assets.py web/frontend/public/licenses --compare tmp/li
 
 核对差异后更新源码快照，再重新构建前端。原始报告留在 `tmp/` 供审计，不随包分发。
 npm 按生产依赖和非可选 peer 的闭包收集；现有可选分支为 PDF.js 的 Node Canvas、
-平台二进制与类型声明，不进入浏览器产物。Python 无锁，清单只记录参考环境的解析
-版本；CI 会报告实际版本变化，需要复核后更新快照。补录的许可依据见
+平台二进制与类型声明，不进入浏览器产物。Windows AMD64 CPython 3.13 的正式安装和许可参考环境使用同一份带哈希的 wheel 锁。
+其他平台继续使用 requirements.txt 的条件范围，不能跨平台套用 Windows 哈希。
+升级依赖时先在新的参考环境按范围生成 pip --report，审核变动后执行
+`python deploy/release_lock.py <报告路径>`，再用上方命令独立复验并更新许可快照。
+发布包清单记录源码提交、Web 输入指纹、是否为开发打包；在对应 GitHub Actions 构建中还记录运行号与重跑序号。
+这些是来源记录，不是签名或全矩阵通过凭证。补录的许可依据见
 [`deploy/license_sources/README.md`](license_sources/README.md)。
 
 `python -B deploy/pack.py --check-release` 检查所选文件、正文哈希及 dist 副本，不生成包。
@@ -217,20 +222,26 @@ Windows 用 `deploy.cmd`，Unix 用 `sh deploy/deploy` 或为该文件添加执�
 ### Windows
 
 ```powershell
-irm https://raw.githubusercontent.com/kesepain-KE/kemo-agent/main/deploy/windows/install.ps1 | iex
+$file = New-TemporaryFile
+Invoke-WebRequest 'https://raw.githubusercontent.com/kesepain-KE/kemo-agent/19a24261f3faedeead1b4a39082c1244289b1c79/deploy/bootstrap.py' -OutFile $file.FullName
+if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne 'a31851ae3693dab3df99d234a247529e58012f5aa5e3a00ac53c3cde92631c2d') { throw 'Bootstrap SHA256 mismatch' }
+python $file.FullName --platform windows --version 3.1.0
+if ($LASTEXITCODE) { throw 'Install failed' }
 ```
 
-需要已安装 Python 3.10+。可先下载脚本审阅，再通过 `-Version`、`-InstallRoot`、
+需要已安装 Python 3.10+，Windows 保存市场密钥需 3.13+。以上命令在对应 Release 发布后使用。仓库中的 install.ps1 另支持 `-Version`、`-InstallRoot`、
 `-Yes` 参数执行。重跑会按安装记录检查升级。脚本不改 PATH、不提权、不安装系统
 级 Python；安装后按提示使用安装树入口启动。
 
 ### Linux / macOS Python 环境
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/kesepain-KE/kemo-agent/main/deploy/linux/install.sh | sh
+file=$(mktemp) && curl -fsSL 'https://raw.githubusercontent.com/kesepain-KE/kemo-agent/19a24261f3faedeead1b4a39082c1244289b1c79/deploy/bootstrap.py' -o "$file" &&
+python3 -c 'import hashlib, pathlib, sys; sys.exit(0 if hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest() == "a31851ae3693dab3df99d234a247529e58012f5aa5e3a00ac53c3cde92631c2d" else "Bootstrap SHA256 mismatch")' "$file" &&
+python3 "$file" --platform linux --version 3.1.0 --yes
 ```
 
-管道模式不依赖交互输入。安装完成后：
+引导脚本先核验固定 SHA-256，安装时明确传入 --yes。安装完成后：
 
 ```sh
 python3 "$HOME/.kemo-agent/deploy/deploy.py" start linux

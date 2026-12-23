@@ -1,5 +1,5 @@
 name: task_plan
-description: 管理任务计划运行状态：查看或列出计划、修正计划、重试或重置失败步骤、标记步骤完成或失败，以及批准、暂停、恢复和中止。主智能体执行计划步骤后必须调用 step_done 或 step_fail。
+description: 管理任务计划运行状态：查看或列出计划、修正计划、重试或重置失败步骤、标记步骤完成或失败，以及批准、暂停、恢复和中止。创建用同名子智能体，入队不等于落库或批准。仅主智能体手动维护步骤时调用 step_done 或 step_fail，框架维护时不得重复回填。
 input_schema:
   type: object
   properties:

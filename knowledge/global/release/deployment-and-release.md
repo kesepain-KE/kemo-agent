@@ -53,26 +53,32 @@ CardStream schema 7 → 8 为历史标签新增表和索引，旧版程序拒绝
 
 ## 四渠道首装命令
 
-以下远程命令仅在各自发布产物就绪后使用。管道脚本会执行远程代码，可先下载审查。
+以下远程命令仅在各自发布产物就绪后使用。引导脚本固定到提交并验证 SHA-256；校验失败不要继续。
 
 ### Windows / PowerShell
 
 ```powershell
-irm https://raw.githubusercontent.com/kesepain-KE/kemo-agent/main/deploy/windows/install.ps1 | iex
+$file = New-TemporaryFile
+Invoke-WebRequest 'https://raw.githubusercontent.com/kesepain-KE/kemo-agent/19a24261f3faedeead1b4a39082c1244289b1c79/deploy/bootstrap.py' -OutFile $file.FullName
+if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne 'a31851ae3693dab3df99d234a247529e58012f5aa5e3a00ac53c3cde92631c2d') { throw 'Bootstrap SHA256 mismatch' }
+python $file.FullName --platform windows --version 3.1.0
+if ($LASTEXITCODE) { throw 'Install failed' }
 python "$env:USERPROFILE\.kemo-agent\deploy\deploy.py" start
 ```
 
-仅有 `py` 启动器时，将第二行的 `python` 换成 `py -3`。安装脚本支持下载后使用
+仅有 `py` 启动器时，将命令中的 `python` 换成 `py -3`。安装脚本支持下载后使用
 `-Version`、`-InstallRoot`、`-Yes` 参数；不会自动安装系统 Python、修改 PATH、提权或创建系统服务。
 
 ### Linux
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/kesepain-KE/kemo-agent/main/deploy/linux/install.sh | sh
+file=$(mktemp) && curl -fsSL 'https://raw.githubusercontent.com/kesepain-KE/kemo-agent/19a24261f3faedeead1b4a39082c1244289b1c79/deploy/bootstrap.py' -o "$file" &&
+python3 -c 'import hashlib, pathlib, sys; sys.exit(0 if hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest() == "a31851ae3693dab3df99d234a247529e58012f5aa5e3a00ac53c3cde92631c2d" else "Bootstrap SHA256 mismatch")' "$file" &&
+python3 "$file" --platform linux --version 3.1.0 --yes
 python3 "$HOME/.kemo-agent/deploy/deploy.py" start
 ```
 
-管道安装使用非交互安装确认；`start` 默认仍走首次配置向导。Windows/Linux 安装脚本
+Linux 引导示例使用非交互安装确认；`start` 默认仍走首次配置向导。Windows/Linux 安装脚本
 只安装，不自动常驻启动。首次 `start` 调用 `setup.py --skip-deps --skip-web` 初始化配置与用户，
 之后启动 `start_web.py`；`init` 只初始化。首次 `start --yes` 仍需显式指定
 `--yes --profile companion` 或 `--yes --profile work`，不再存在隐式默认记忆模式。

@@ -5,6 +5,10 @@ description: 在复杂的当前对话 Run 内维护 Todo 工作清单，依据�
 
 # todo
 
+在本轮复杂委托中跟进进度，以当前 run_todo 为准。已有清单接着用，跨轮保存计划另用 task_plan。
+
+## 按本轮状态操作
+
 复杂任务看当前请求动态尾部的 `run_todo`。当 `can_create=true` 时直接 `todo create`，
 提交非空 `goal` 和至少一个 `add` 步骤。简单问答不用建清单。不要先用 `get` 确认是否存在。
 以前 Run 的清单只是历史，不占用本次名额；不要从历史回执抄版本号。所有操作都省略 `expected_revision`，

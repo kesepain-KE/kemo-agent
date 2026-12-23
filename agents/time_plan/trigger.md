@@ -1,7 +1,7 @@
 # 注册信息
 
 - **名称**: time_plan
-- **触发**: 主智能体判断用户请求涉及定时任务时调用（`allowed_callers: ["main_agent"]`）
+- **触发**: 用户明确要求用自然语言新建或修改定时任务时调用；仅讨论作息不调用。修改前先用 `task_time get` 读取原任务，核对草案后用 `task_time` 保存。
 - **职责**: 将自然语言定时要求解析为结构化定时任务草案（recurring / daily / weekly / monthly / once）
 - **模型**: default
 - **工具**: get_current_time（获取北京时间）
@@ -10,9 +10,14 @@
 
 ## 调用方式
 
-由主智能体通过 `AgentRunner.run("time_plan", input_data)` 调用。
+主对话通过 `subagent_dispatch` 调用，外层 `action=call, agent=time_plan`，只传必要的背景和约束。
 
-## 三种任务类型
+- 新建：传 `input.action=create` 和 `user_request`。核对返回的时间、时区和执行内容，再用 `task_time create` 保存。
+- 修改：先用 `task_time get` 确认唯一原任务，传 `input.action=edit`、`user_request`、`existing_task` 和 `edit_request`。核对草案，只更新获准的字段，再用 `task_time update` 保存。
+
+入队不是草案，草案不是保存结果；等真实返回并核对保存回执。调度不可用或条件不明确时不猜参数。
+
+## 五种任务类型
 
 ### recurring — 重复间隔
 
@@ -103,7 +108,7 @@
 - 仅在用户要求设置或修改单次执行总时限时输出相应字段：指定时长用 `timeout`（1–86400 秒整数），明确不限时用 `no_timeout=true`，明确恢复默认且为编辑时用 `clear_timeout=true`。三者互斥。省略时新任务继承默认，已有任务保留设置。不要把触发间隔当作执行时限。
 - 用户明确指定失败重试时，输出 `retry_max_retries`（额外次数，0–10）、`retry_initial_seconds`（首次等待，1–3600 秒）、`retry_max_seconds`（退避封顶，1–86400 秒且不小于首次等待）和 `retry_on_timeout`（超时也重试，仅明确要求时开启）中实际要变更的字段。新任务默认 0 次、60/900 秒、超时不重试；编辑省略时保留。不要把重试间隔当作任务排期。
 - 无法解析返回 `action=skip`
-- 继承主会话上下文
+- 解析草案时可继承主会话背景，未来定时执行是新会话，不能依赖本次历史。
 
 ## 主智能体硬性调用规则
 
