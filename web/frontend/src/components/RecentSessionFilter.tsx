@@ -1,12 +1,13 @@
 import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
-import { ListFilter, MessagesSquare, Pin, Search, Star, Tag } from 'lucide-react'
+import { Clock, ListFilter, MessagesSquare, Pin, Search, Star, Tag } from 'lucide-react'
 import { useHistoryTags } from '../hooks/useHistoryTags'
 import { ChoiceMark, Match, moveChoice, spring, useChoice } from './SpringMenu'
 import { t } from '../i18n'
 import styles from './RecentSessionFilter.module.css'
 
 export interface RecentFilter {
+  recentFirst?: boolean
   pinned: boolean
   favorite: boolean
   tagId?: number
@@ -23,7 +24,7 @@ export function RecentSessionFilter({ user, inactive, value, onChange }: Props) 
   const { attributes, id, open, panel, popup, position, toggle } = useChoice<HTMLButtonElement>(inactive,
     { minWidth: 212, maxHeight: 332, align: 'outside-right' })
   const { tags, rows: options, searchable, search, setSearch, pending } = useHistoryTags(user, open)
-  const count = [value.favorite, value.pinned, value.tagId].filter(Boolean).length
+  const count = [value.recentFirst, value.favorite, value.pinned, value.tagId].filter(Boolean).length
 
   useEffect(() => {
     if (!open) return
@@ -58,6 +59,10 @@ export function RecentSessionFilter({ user, inactive, value, onChange }: Props) 
       id={id} role="dialog" aria-modal="false" aria-label={t('筛选')}>
       <button type="button" data-choice-row aria-pressed={!count} onClick={() => onChange({ favorite: false, pinned: false })}>
         <MessagesSquare />{t('全部')}<ChoiceMark />
+      </button>
+      <button type="button" data-choice-row aria-pressed={!!value.recentFirst}
+        onClick={() => onChange({ ...value, recentFirst: !value.recentFirst })}>
+        <Clock />{t('最近')}<ChoiceMark />
       </button>
       <button type="button" data-choice-row aria-pressed={value.favorite} onClick={() => onChange({ ...value, favorite: !value.favorite })}>
         <Star />{t('已收藏')}<ChoiceMark />

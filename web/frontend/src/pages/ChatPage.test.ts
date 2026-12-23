@@ -704,9 +704,17 @@ describe('reduceRunEvent', () => {
       { ...base, task_id: 'cancelled-task', title: '已取消任务', status: 'cancelled' },
       { ...base, task_id: 'disabled-task', title: '已停用任务', status: 'disabled' },
       { ...base, task_id: 'system-task', title: '系统维护', user_defined: false },
-    ])
-    expect(items.map((item) => item.title)).toEqual(['用户任务'])
-    expect(items[0]).toMatchObject({ id: 'user-task', status: 'enabled' })
+      { ...base, task_id: 'paused', status: 'paused' },
+      { ...base, task_id: 'missing', next_run_at: '' },
+      { ...base, task_id: 'invalid', next_run_at: 'invalid' },
+      { ...base, task_id: 'past', next_run_at: '2026-07-20T11:59:59+08:00' },
+      { ...base, task_id: 'retry', status: 'retry_wait', retry_at: '2026-07-20T13:00:00+08:00' },
+      { ...base, task_id: 'later', type: 'once', next_run_at: '2026-07-20T11:00:00Z' },
+    ], Date.parse(base.created_at))
+    expect(items.map(item => item.id)).toEqual(['retry', 'user-task', 'later'])
+    expect(items[0].status).toBe('retry_wait')
+    expect(items[1]).toMatchObject({ title: '用户任务', status: 'enabled' })
+    expect(items[2].schedule).toBe('单次')
   })
 
   it('最近活动只保留本轮实际注入的感知来源', () => {
@@ -1667,6 +1675,20 @@ describe('reduceRunEvent', () => {
       { integrationId: 'integration_old', usage: { total_tokens: 12 } },
       { integrationId: 'integration_new', usage: { total_tokens: 12 } },
     ])
+  })
+
+  it('恢复时按执行身份原位合并，不吞掉同调用编号的其他轮次或同轮后台回执', () => {
+    const prior: ChatItem = { id: 'old', kind: 'tool', name: 'file', executionId: 'previous', callId: 'same', status: 'success' }
+    const pending: ChatItem = { ...prior, id: 'pending', executionId: 'current', status: 'running',
+      argumentsText: '{"path":"kept"}', resultText: '', historyDetail: { integrationId: 'new', seq: 7 } }
+    const sibling: ChatItem = { ...prior, id: 'sibling', executionId: 'background' }
+    const event: RunEvent = { type: 'tool_call_result', tool_name: 'file', tool_call_id: 'same',
+      metadata: { execution_id: 'current' }, result: { ok: true } }
+    const merged = mergeHistoryAndLiveItems([prior, pending, sibling], reduceRunEvent([], event))
+    expect(merged.map(item => item.id)).toEqual(['old', 'pending', 'sibling'])
+    expect(merged[1]).toMatchObject({ status: 'success', argumentsText: pending.argumentsText, result: event.result })
+    expect(merged[1]).not.toHaveProperty('historyDetail')
+    expect(merged[1]).not.toHaveProperty('resultText')
   })
 
   it('恢复态旧统计与历史交接时只保留持久统计，不误删下一轮的同值统计或工具', () => {

@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   CalendarDays,
   ChevronDown,
+  Clock,
   History,
   LoaderCircle,
   MessageSquareText,
@@ -30,6 +31,8 @@ import { HistoryTagPicker, type HistoryTagAnchor, type HistoryTagTarget } from '
 import styles from './HistorySearchDrawer.module.css'
 
 export interface HistorySearchDrawerProps {
+  recentFirst?: boolean
+  onRecentChange?: (value: boolean) => void
   favoritesOnly?: boolean
   favoritesCount?: number
   onFavoritesChange?: (value: boolean) => void
@@ -69,6 +72,7 @@ interface SummaryPreview {
 
 export function HistorySearchDrawer({
   user = '',
+  recentFirst = false, onRecentChange,
   favoritesOnly = false, favoritesCount, onFavoritesChange, tag = null, onTagChange,
   onSearchChange, onMarkSession, onRenameSession,
   open,
@@ -116,7 +120,7 @@ export function HistorySearchDrawer({
   const orderedSessions = useMemo(
     () => [...sessions].sort((left, right) => {
       const pinOrder = (right.pinned_at || '').localeCompare(left.pinned_at || '')
-      if (pinOrder) return pinOrder
+      if (!recentFirst && pinOrder) return pinOrder
       const leftTime = Date.parse(left.updated_at) || 0
       const rightTime = Date.parse(right.updated_at) || 0
       if (leftTime !== rightTime) return rightTime - leftTime
@@ -124,7 +128,7 @@ export function HistorySearchDrawer({
       if (sessionIdOrder) return sessionIdOrder
       return (right.source || 'web').localeCompare(left.source || 'web')
     }),
-    [sessions],
+    [sessions, recentFirst],
   )
   const filteredSessions = useMemo(
     () => normalizedQuery && !onSearchChange
@@ -392,7 +396,11 @@ export function HistorySearchDrawer({
         </section>
 
         <div className={styles.filterChips}>
-          <button type="button" aria-pressed={favoritesOnly} className={favoritesOnly ? styles.favoriteActive : ''}
+          {onRecentChange && <button type="button" aria-pressed={recentFirst}
+            onClick={() => onRecentChange(!recentFirst)}>
+            <Clock size={14} />{t('最近')}
+          </button>}
+          <button type="button" aria-pressed={favoritesOnly}
             onClick={() => onFavoritesChange?.(!favoritesOnly)}>
             <Star size={14} fill={favoritesOnly ? 'currentColor' : 'none'} />{t('收藏')}
             {favoritesCount !== undefined && <span>{favoritesCount}</span>}

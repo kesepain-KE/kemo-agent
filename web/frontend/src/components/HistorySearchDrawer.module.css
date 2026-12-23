@@ -296,7 +296,7 @@
 .filterChips button { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 4px 11px;
   border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--text-2);
   font: inherit; font-size: 12px; cursor: pointer; }
-.filterChips .favoriteActive { background: var(--brand-soft); border-color: var(--brand-line); color: var(--brand); }
+.filterChips > button[aria-pressed="true"] { background: var(--brand-soft); border-color: var(--brand-line); color: var(--brand); }
 .filterChips span { font-size: 11px; font-variant-numeric: tabular-nums; }
 .tagChip {
   display: inline-flex;

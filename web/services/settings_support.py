@@ -120,6 +120,13 @@ def _is_sensitive_key(key: str) -> bool:
     return lowered in _SENSITIVE_CONFIG_KEYS or lowered.endswith("_secret")
 
 
+USER_MEMORY_FIELDS = (
+    "tiered_prompt_injection", "temporary_prompt_injection", "permanent_prompt_injection",
+    "important_prompt_injection", "portrait_sources",
+)
+USER_MEMORY_PATHS = tuple(f"memory.{name}" for name in USER_MEMORY_FIELDS)
+
+
 def config_has_path(value: dict[str, Any], dotted: str) -> bool:
     current: Any = value
     for part in dotted.split("."):
@@ -127,6 +134,21 @@ def config_has_path(value: dict[str, Any], dotted: str) -> bool:
             return False
         current = current[part]
     return True
+
+
+def config_source(dotted: str, user_config: dict[str, Any], global_config: dict[str, Any]) -> str:
+    from run.config import USER_ONLY_SECTIONS
+
+    global_only = {"cron.history_retention_days", "cron.token_retention_days", "memory.prompt_injection"}
+    split = {"memory.temporary_prompt_injection", "memory.permanent_prompt_injection"}
+    if dotted not in global_only and config_has_path(user_config, dotted):
+        return "user"
+    if dotted in split and config_has_path(user_config, "memory.tiered_prompt_injection"):
+        return "user"
+    if dotted in USER_MEMORY_PATHS or dotted.split(".", 1)[0] in USER_ONLY_SECTIONS:
+        return "default"
+    return "global" if config_has_path(global_config, dotted) else "default"
+
 
 def _redact_config(value: Any, path: tuple[str, ...] = ()) -> tuple[Any, list[str]]:
     if isinstance(value, dict):

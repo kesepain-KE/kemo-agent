@@ -396,6 +396,7 @@ export interface HistoryResponse {
   engine: 'cardstream'
   state?: 'open' | 'closed'
   cards: HistoryCard[]
+  pending_tools?: HistoryCard[]
   integrations: HistoryIntegration[]
   integration_traces: Array<{
     integration_number: number
@@ -740,6 +741,8 @@ export interface SettingsResponse {
     history_read: boolean
     memory_injection: boolean
     tiered_memory_injection: boolean
+    temporary_memory_injection: boolean
+    permanent_memory_injection: boolean
     important_memory_injection: boolean
     task_plan_auto_accept: boolean
     cron: boolean

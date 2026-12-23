@@ -27,7 +27,6 @@ from provider.protocol.models import (
 from provider.schema import ProviderError
 from run.config import (
     ConfigError,
-    USER_ONLY_SECTIONS,
     load_config,
     provider_runtime_config,
     read_yaml_object,
@@ -67,7 +66,9 @@ from web.services.provider_models import discover_chat_models
 from web.services.prompt_diagnostics import prompt_sections
 from web.services.preferences import read_preferences, write_preferences
 from web.services.settings_support import (
-    config_has_path,
+    USER_MEMORY_FIELDS,
+    USER_MEMORY_PATHS,
+    config_source,
     _VersionCheckFailure,
     _contains_redacted_placeholder,
     _fetch_remote_version_manifest,  # noqa: F401 - compatibility facade for web.service
@@ -89,9 +90,7 @@ _CONFIG_SOURCE_PATHS = (
     "tools.invalid_tool_arguments_retries",
     "tools.timeout",
     "memory.prompt_injection",
-    "memory.tiered_prompt_injection",
-    "memory.important_prompt_injection",
-    "memory.portrait_sources",
+    *USER_MEMORY_PATHS,
     "memory.extraction_mode",
     "memory.history_read_enabled",
     "memory.temporary_injection_limits.half_year",
@@ -164,21 +163,7 @@ class SettingsServiceMixin:
     def _config_provenance(self, user: str) -> dict[str, str]:
         global_config = read_yaml_object(self.root / "config" / "global_config.yaml")
         user_config = read_yaml_object(self._config_path(user), allow_empty=True)
-        return {
-            dotted: (
-                "user"
-                if dotted not in {"cron.history_retention_days", "cron.token_retention_days", "memory.prompt_injection"}
-                and config_has_path(user_config, dotted)
-                else "global"
-                if (
-                    dotted not in {"memory.tiered_prompt_injection", "memory.important_prompt_injection", "memory.portrait_sources"}
-                    and dotted.split(".", 1)[0] not in USER_ONLY_SECTIONS
-                    and config_has_path(global_config, dotted)
-                )
-                else "default"
-            )
-            for dotted in _CONFIG_SOURCE_PATHS
-        }
+        return {key: config_source(key, user_config, global_config) for key in _CONFIG_SOURCE_PATHS}
 
     def user_config(self, user: Any) -> dict[str, Any]:
         name = self.require_user(user)
@@ -240,9 +225,8 @@ class SettingsServiceMixin:
             patch = changes.get(section)
             if isinstance(patch, dict) and keys.intersection(patch):
                 raise InvalidRequestError("CardStream 已移除旧轮级上下文配置；请使用卡片/Token 设置")
-        if user is None and isinstance(changes.get("memory"), dict) and {
-            "tiered_prompt_injection", "important_prompt_injection", "portrait_sources",
-        }.intersection(changes["memory"]):
+        if (user is None and isinstance(changes.get("memory"), dict)
+                and changes["memory"].keys() & USER_MEMORY_FIELDS):
             raise InvalidRequestError("记忆分类注入开关仅支持用户配置")
         if "provider_security" in changes:
             raise InvalidRequestError("Provider 主机白名单已移除；请直接设置 provider.base_url")
@@ -574,6 +558,8 @@ class SettingsServiceMixin:
                 "history_read": bool(memory.get("history_read_enabled", True)),
                 "memory_injection": memory["prompt_injection"],
                 "tiered_memory_injection": memory_prompt_injection(config, kind="tiered"),
+                "temporary_memory_injection": memory_prompt_injection(config, kind="temporary"),
+                "permanent_memory_injection": memory_prompt_injection(config, kind="permanent"),
                 "important_memory_injection": memory_prompt_injection(config, kind="important"),
                 "task_plan_auto_accept": bool(task_plan.get("auto_accept", False)),
                 "cron": bool(cron.get("enabled", False)),

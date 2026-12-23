@@ -1130,6 +1130,8 @@ export function AppShell() {
         selectedDate={historyArchiveDate}
         onClose={() => setHistoryDrawerOpen(false)}
         onDateChange={setHistoryArchiveDate}
+        recentFirst={historyBrowser.recentFirst}
+        onRecentChange={historyBrowser.setRecentFirst}
         favoritesOnly={historyBrowser.favoritesOnly}
         favoritesCount={historySessionsData?.favorites_count ?? sessionsQuery.data?.favorites_count}
         onFavoritesChange={historyBrowser.setFavoritesOnly}

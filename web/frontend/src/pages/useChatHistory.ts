@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
 import { getHistory } from '../api/client'
 import { HISTORY_PAGE_SIZE } from './chatRunSupport'
-import { chatHistoryKey } from './chatHistory'
+import { chatHistoryKey, historyHeadOptions } from './chatHistory'
 
 import type { HistoryResponse } from '../types/api'
 
@@ -29,7 +29,7 @@ export function useChatHistory(
   const pageOptions = useCallback((before: number, limit = 100) => ({
     queryKey: [...chatHistoryKey(user, sessionId, frozenBefore), 'page', before, ...(limit === 100 ? [] : [limit])],
     queryFn: ({ signal }: { signal: AbortSignal }) => getHistory(
-      user, sessionId, { limit, before, view }, signal,
+      user, sessionId, { limit, before, view: before === frozenBefore ? 'recovery' : view }, signal,
     ),
     staleTime: Infinity,
     gcTime: 120_000,
@@ -38,7 +38,7 @@ export function useChatHistory(
   const history = useInfiniteQuery({
     queryKey: chatHistoryKey(user, sessionId, frozenBefore),
     queryFn: ({ pageParam, signal }) => pageParam === undefined
-      ? getHistory(user, sessionId, { limit: HISTORY_PAGE_SIZE, before: frozenBefore, view }, signal)
+      ? getHistory(user, sessionId, historyHeadOptions(frozenBefore), signal)
       : client.fetchQuery(pageOptions(pageParam)),
     initialPageParam: undefined as number | undefined,
     getNextPageParam: (lastPage) => lastPage.pagination?.has_more_before

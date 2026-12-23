@@ -235,7 +235,9 @@ export const TaskPlanRecord = memo(function TaskPlanRecord({ plan, docked, onOpe
 
 function cronScheduleLabel(task: CronTaskSummary) {
   if (task.type === 'daily') return `每天 ${task.time || '—'}`
-  if (task.type === 'once') return `单次 · ${formatDateTime(task.next_run_at)}`
+  if (task.type === 'once') return tr('单次')
+  if (task.type === 'weekly') return tr('每周')
+  if (task.type === 'monthly') return tr('每月')
   if (task.type === 'recurring') {
     const seconds = Number(task.interval_seconds || 0)
     return seconds >= 3600 ? `每 ${Math.round(seconds / 3600)} 小时` : `每 ${Math.max(1, Math.round(seconds / 60))} 分钟`
@@ -347,18 +349,23 @@ export function ContextCompressionBubble({ item }: { item: Extract<ChatItem, { k
   )
 }
 
-export function buildScheduledTaskItems(tasks: CronTaskSummary[]): ScheduledTaskItem[] {
-  const supportedStatuses = new Set<ScheduledTaskItem['status']>(['enabled', 'running', 'paused', 'failed', 'timed_out', 'cancelled', 'disabled'])
-  const terminalStatuses = new Set(['completed', 'cancelled', 'disabled'])
-  return [...tasks]
-    .filter((task) => task.user_defined && !terminalStatuses.has(task.status))
-    .sort((left, right) => (left.next_run_at || left.created_at).localeCompare(right.next_run_at || right.created_at))
-    .map((task) => ({
+export function buildScheduledTaskItems(tasks: CronTaskSummary[], now = Date.now()): ScheduledTaskItem[] {
+  return tasks
+    .flatMap(task => {
+      const { status } = task
+      if (!task.user_defined || (status !== 'enabled' && status !== 'retry_wait')) return []
+      const nextRun = status === 'retry_wait' ? task.retry_at : task.next_run_at
+      if (!nextRun) return []
+      const time = Date.parse(nextRun)
+      return time >= now ? [{ task, status, nextRun, time } as const] : []
+    })
+    .sort((left, right) => left.time - right.time)
+    .map(({ task, status, nextRun }) => ({
       id: task.task_id,
       title: task.title,
       schedule: cronScheduleLabel(task),
-      nextRun: formatDateTime(task.next_run_at),
-      status: supportedStatuses.has(task.status as ScheduledTaskItem['status']) ? task.status as ScheduledTaskItem['status'] : 'disabled',
+      nextRun: formatDateTime(nextRun),
+      status,
       icon: task.type === 'daily' ? 'calendar' : task.type === 'recurring' ? 'alarm' : 'clipboard',
     }))
 }

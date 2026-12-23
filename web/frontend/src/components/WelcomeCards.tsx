@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { t } from '../i18n'
 import { useSpatialPanel } from '../hooks/useSpatialPanel'
@@ -11,28 +11,17 @@ import { UsageArc } from './UsageArc'
 import type { ScheduledTaskItem } from './RecentActivityCard'
 import { statusLabel } from './ModuleUi'
 
-export function RecentFan({ tasks, onHub, onSchedule }: {
+export function WelcomeTasks({ tasks, onHub, onSchedule }: {
   tasks: ScheduledTaskItem[]; onHub: () => void; onSchedule: () => void
 }) {
-  const [unfolded, setUnfolded] = useState(false)
-  const id = useId()
   const cards = tasks.slice(0, 3)
-  const folded = cards.length > 1 && !unfolded
   return <div className="welcome-section">
     <div className="welcome-section-head">
-      <div className="welcome-section-title"><ReferenceIcon name="clock" small />{t('近期活动')}
-        {cards.length > 1 && <button className="fan-toggle" aria-controls={id} aria-expanded={!folded}
-          aria-label={t(folded ? '展开近期活动' : '收起近期活动')} onClick={() => setUnfolded(folded)}>
-          {cards.length}<ReferenceIcon name="chevronDown" small />
-        </button>}
-      </div>
+      <div className="welcome-section-title"><ReferenceIcon name="clock" small />{t('近期活动')}</div>
       <button className="btn btn-ghost btn-sm" onClick={onHub}>{t('任务中枢')}</button>
     </div>
-    <div id={id} className="reference-recent-list" data-folded={folded}>
-      {cards.map((task, i) => <button className="recent-task" key={task.id}
-        inert={folded && i > 0} aria-hidden={folded && i > 0}
-        aria-expanded={i === 0 && folded ? false : undefined}
-        onClick={() => folded ? setUnfolded(true) : onSchedule()}>
+    <div className="reference-recent-list">
+      {cards.map(task => <button type="button" className="recent-task" key={task.id} onClick={onSchedule}>
         <div className="entry-icon"><ReferenceIcon name="clock" small /></div>
         <div className="reference-entry-copy"><div className="rt-title truncate">{task.title}</div>
           <div className="rt-sub">{task.schedule} · {task.nextRun}</div></div>

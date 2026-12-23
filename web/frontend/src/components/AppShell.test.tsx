@@ -613,6 +613,63 @@ function conversationCommand(name: RegExp) {
   return within(dialog).getByRole('button', { name })
 }
 
+it('执行中刷新保留跨页并行工具，回执原位更新且不折叠已展开的参数', async () => {
+  const tools = Array.from({ length: 31 }, (_, i) => ({
+    name: 'tool-' + i, call_id: 'call-' + i, status: 'running', arguments_text: JSON.stringify({ path: 'path-' + i }),
+  }))
+  const full = cardHistory({
+    user: 'kesepain', session_id: 's1', messages: [
+      { role: 'user', content: '并行任务' }, { role: 'assistant', level: 'interim', content: '' },
+    ], integrations: [{ integration_number: 1, response_closed: false }],
+    integration_traces: [{ integration_number: 1, tools }], pagination: {},
+  })
+  let release!: () => void
+  const result = new Promise<void>(resolve => { release = resolve })
+  let finish!: () => void
+  const wait = new Promise<void>(resolve => { finish = resolve })
+  server.use(
+    http.get('/api/users/kesepain/sessions/s1/run', () => HttpResponse.json({ run: {
+      run_id: 'run_refresh', user: 'kesepain', source: 'web', session_id: 's1',
+      cursor: 4, history_seq: 150, finished: false, stopping: false, snapshot_incomplete: false,
+      events: [{ type: 'text_delta', content: '已接续' }], terminal: null,
+    } })),
+    http.get('/api/users/kesepain/sessions/s1/history', ({ request }) => {
+      const q = new URL(request.url).searchParams
+      if (q.get('before') !== '151') return HttpResponse.json(cardHistory({ messages: [] }))
+      return HttpResponse.json({
+        ...full, cards: full.cards.slice(2).slice(-Number(q.get('limit'))),
+        pending_tools: q.get('view') === 'recovery' ? [full.cards[1]] : [],
+        integrations: [{ ...full.integrations[0], initial_card: full.cards[0] }],
+      })
+    }),
+    http.get('/api/runs/run_refresh/events', async ({ request }) => {
+      if (new URL(request.url).searchParams.get('after') !== '4') {
+        await wait
+        return HttpResponse.json({ reset: false, events: [], cursor: 5, finished: false })
+      }
+      await result
+      return HttpResponse.json({ reset: false, cursor: 5, finished: false, events: [{
+        type: 'tool_call_result', tool_call_id: 'call-0', tool_name: 'tool-0', result: { ok: true, data: '回执到达' },
+        metadata: { execution_id: 'exec_call-0', web_event_seq: 5 },
+      }] })
+    }),
+  )
+  const app = renderApp('/chat?user=kesepain&session=s1')
+  try {
+    await screen.findByText(assistantText('已接续'))
+    expect(screen.getAllByText(/^tool-[0-9]+$/)).toHaveLength(31)
+    const first = screen.getByText('tool-0').closest('button')!
+    fireEvent.click(first)
+    expect(first).toHaveAttribute('aria-expanded', 'true')
+    release()
+    await screen.findByText(/回执到达/)
+    expect(screen.getByText('tool-0').closest('button')).toBe(first)
+    expect(first).toHaveAttribute('aria-expanded', 'true')
+    expect(first.closest('article')).toHaveTextContent('path-0')
+    expect(screen.getAllByText(/^tool-[0-9]+$/)).toHaveLength(31)
+  } finally { app.unmount(); release(); finish() }
+})
+
 it('刷新页面发现同一个后台运行，恢复历史与实时进度后仍可明确停止，不重发任务', async () => {
   let completed = false
   let released!: () => void
@@ -1075,7 +1132,15 @@ describe('AppShell navigation', () => {
     fireEvent.click(trigger)
     const reopened = within(screen.getByRole('dialog', { name: '筛选' }))
     expect(reopened.getByRole('button', { name: '开发' })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(reopened.getByText('最近'))
+    await waitFor(() => expect(queries.at(-1)?.get('recent_first')).toBe('true'))
+    expect(queries.at(-1)?.get('tag_id')).toBe('2')
+    expect(queries.at(-1)?.get('favorites_only')).toBe('true')
+    fireEvent.click(reopened.getByText('已置顶'))
+    await waitFor(() => expect(queries.at(-1)?.get('pinned_only')).toBe('true'))
+    expect(queries.at(-1)?.get('recent_first')).toBe('true')
     fireEvent.click(reopened.getByText('全部'))
+    expect(reopened.getByRole('button', { name: '最近' })).toHaveAttribute('aria-pressed', 'false')
     expect(recent.getByText('普通会话')).toBeVisible()
     fireEvent.pointerDown(document.body)
     expect(screen.queryByRole('dialog', { name: '筛选' })).toBeNull()
@@ -4915,12 +4980,15 @@ describe('AppShell navigation', () => {
     )
     const app = renderApp('/settings?user=kesepain&tab=memory')
     const master = await screen.findByRole('switch', { name: '自动注入记忆' })
-    const tiered = screen.getByRole('switch', { name: '注入层级记忆' })
+    const temporary = screen.getByRole('switch', { name: '注入临时层级记忆' })
+    const permanent = screen.getByRole('switch', { name: '注入永久层级记忆' })
     const important = screen.getByRole('switch', { name: '注入临时重要记忆' })
     expect(master).not.toBeChecked()
-    expect(tiered).not.toBeChecked()
+    expect(temporary).not.toBeChecked()
+    expect(permanent).not.toBeChecked()
+    expect(permanent).toBeDisabled()
     expect(important).toBeChecked()
-    expect(tiered).toBeDisabled()
+    expect(temporary).toBeDisabled()
     expect(important).toBeDisabled()
     expect(screen.getByRole('spinbutton', { name: '周记忆上限' })).toBeDisabled()
     expect(screen.getByRole('group', { name: '热画像取材' }).querySelector('input')).toBeEnabled()
@@ -4928,32 +4996,36 @@ describe('AppShell navigation', () => {
     expect(screen.getByText(/普通变化按段标记失效；遗忘、暂停使用或来源异常时阻止注入。/)).toBeInTheDocument()
     expect(screen.getByRole('spinbutton', { name: '周记忆上限' })).toHaveValue(7)
     expect(screen.getByRole('spinbutton', { name: '月记忆上限' })).toHaveValue(200)
-    expect(within(tiered.closest('.setting-row') as HTMLElement).getByText('用户')).toBeInTheDocument()
+    expect(within(temporary.closest('.setting-row') as HTMLElement).getByText('用户')).toBeInTheDocument()
     expect(within(master.closest('.setting-row') as HTMLElement).getByText('全局')).toBeInTheDocument()
 
     fireEvent.click(master)
-    expect(tiered).toBeEnabled()
+    expect(temporary).toBeEnabled()
     expect(important).toBeEnabled()
     expect(screen.getByRole('spinbutton', { name: '周记忆上限' })).toBeDisabled()
-    fireEvent.click(tiered)
+    fireEvent.click(permanent)
+    expect(permanent).toBeChecked()
+    expect(screen.getByRole('spinbutton', { name: '周记忆上限' })).toBeDisabled()
+    fireEvent.click(temporary)
     expect(screen.getByRole('spinbutton', { name: '周记忆上限' })).toBeEnabled()
     fireEvent.click(important)
     for (const [name, value] of [['周记忆上限', '11'], ['月记忆上限', '22'], ['半年记忆上限', '33']]) {
       fireEvent.change(screen.getByRole('spinbutton', { name }), { target: { value } })
       expect(master).toBeChecked()
-      expect(tiered).toBeChecked()
+      expect(temporary).toBeChecked()
       expect(important).not.toBeChecked()
     }
     fireEvent.click(screen.getByRole('button', { name: '保存记忆与上下文' }))
     await waitFor(() => expect(globalSaves).toEqual([{ prompt_injection: true }]))
     await waitFor(() => expect(userSaves).toEqual([{
-      tiered_prompt_injection: true, important_prompt_injection: false,
-      portrait_sources: ['seven_days', 'one_month', 'half_year'],
+      temporary_prompt_injection: true, permanent_prompt_injection: true, important_prompt_injection: false,
+      portrait_sources: ['seven_days', 'one_month', 'half_year', 'permanent'],
       temporary_injection_limits: { seven_days: 11, one_month: 22, half_year: 33 },
     }]))
     await waitFor(() => expect(screen.getByRole('button', { name: '保存记忆与上下文' })).not.toBeDisabled())
 
     fireEvent.click(important)
+    fireEvent.click(permanent)
     fireEvent.click(master)
     expect(important).toBeDisabled()
     expect(important).toBeChecked()
@@ -4962,13 +5034,14 @@ describe('AppShell navigation', () => {
     await waitFor(() => expect(userSaves).toHaveLength(2))
     expect(globalSaves[1]).toEqual({ prompt_injection: false })
     expect(userSaves[1]).toEqual({
-      tiered_prompt_injection: true, important_prompt_injection: true,
-      portrait_sources: ['seven_days', 'one_month', 'half_year'],
+      temporary_prompt_injection: true, permanent_prompt_injection: false, important_prompt_injection: true,
+      portrait_sources: ['seven_days', 'one_month', 'half_year', 'permanent'],
       temporary_injection_limits: { seven_days: 11, one_month: 22, half_year: 33 },
     })
     await act(async () => { await app.client.resetQueries({ queryKey: ['global-config'] }); await app.client.resetQueries({ queryKey: ['user-config', 'kesepain'] }) })
     expect(await screen.findByRole('switch', { name: '自动注入记忆' })).not.toBeChecked()
-    expect(screen.getByRole('switch', { name: '注入层级记忆' })).toBeChecked()
+    expect(screen.getByRole('switch', { name: '注入临时层级记忆' })).toBeChecked()
+    expect(screen.getByRole('switch', { name: '注入永久层级记忆' })).not.toBeChecked()
     expect(screen.getByRole('switch', { name: '注入临时重要记忆' })).toBeChecked()
     expect(screen.getByRole('spinbutton', { name: '周记忆上限' })).toHaveValue(11)
   })

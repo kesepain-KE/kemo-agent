@@ -100,13 +100,16 @@ export async function getSessions(user: string,
   before = '',
   source = 'all',
   archiveDate = '',
-  favoritesOnly = false, signal?: AbortSignal, tagId?: number
+  favoritesOnly = false, signal?: AbortSignal, tagId?: number,
+  options: { recentFirst?: boolean; pinnedOnly?: boolean } = {}
 ): Promise<SessionsResponse> {
   const params = new URLSearchParams({ limit: String(limit), source })
   if (query.trim()) params.set('query', query.trim())
   if (before) params.set('before', before)
   if (archiveDate) params.set('date', archiveDate)
   if (favoritesOnly) params.set('favorites_only', 'true')
+  if (options.recentFirst) params.set('recent_first', 'true')
+  if (options.pinnedOnly) params.set('pinned_only', 'true')
   if (tagId !== undefined) params.set('tag_id', String(tagId))
   return requestJson(`/api/users/${encodeURIComponent(user)}/sessions?${params.toString()}`, { signal })
 }
@@ -201,7 +204,7 @@ export async function releaseSessionLease(
 
 export async function getHistory(user: string,
   sessionId: string,
-  options: { limit?: number; before?: number; source?: string; view?: 'turns' | 'process' | 'tool'
+  options: { limit?: number; before?: number; source?: string; view?: 'turns' | 'process' | 'tool' | 'recovery'
     integrationId?: string; after?: number; toolSeq?: number } = {}, signal?: AbortSignal
 ): Promise<HistoryResponse> {
   const query = new URLSearchParams()

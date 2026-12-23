@@ -34,30 +34,28 @@ const all: RecentFilter = { pinned: false, favorite: false }
 export function RecentSessionList({ user, inactive, sessions, activeSessionId, switching, onOpen, onHistory, ...actions }: Props) {
   useLanguage()
   const [filter, setFilter] = useState(all)
-  const { pinned, favorite, tagId } = filter
-  const filtered = Boolean(pinned || favorite || tagId)
+  const { pinned, favorite, tagId, recentFirst = false } = filter
+  const filtered = Boolean(recentFirst || pinned || favorite || tagId)
   const matches = useInfiniteQuery({
-    queryKey: ['history-sessions', user, { sidebar: true, favorite, tagId }],
+    queryKey: ['history-sessions', user, { sidebar: true, favorite, tagId, pinned, recentFirst }],
     enabled: Boolean(user && filtered && !inactive),
     initialPageParam: '',
-    queryFn: ({ pageParam, signal }) => getSessions(user, '', 50, pageParam, 'web', '', favorite, signal, tagId),
+    queryFn: ({ pageParam, signal }) => getSessions(user, '', 50, pageParam, 'web', '', favorite, signal, tagId, { recentFirst, pinnedOnly: pinned }),
     getNextPageParam: page => page.has_more ? page.next_cursor || undefined : undefined,
     retry: false,
   })
   useEffect(() => {
-    if (tagId && isHistoryTagNotFound(matches.error)) setFilter({ pinned, favorite })
-  }, [matches.error, tagId, pinned, favorite])
+    if (tagId && isHistoryTagNotFound(matches.error)) setFilter({ pinned, favorite, recentFirst })
+  }, [matches.error, tagId, pinned, favorite, recentFirst])
 
   const rows = filtered ? matches.data?.pages.flatMap(page => page.sessions) ?? [] : []
-  // CardStream 游标按置顶时间优先排序；首条普通对话之后不再有置顶项。
-  const more = matches.hasNextPage && (!pinned || rows.every(item => item.pinned))
   const visible = filtered
     ? rows.filter(item => (!pinned || item.pinned) && (item.source || 'web') === 'web')
     : sessionShortcuts(sessions, activeSessionId)
   const unique = filtered ? [...new Map(visible.map(item => [item.session_id, item])).values()] : visible
   return <section className="sidebar-recent-group" aria-label={t('最近对话')}>
     <RecentSessionFilter user={user} inactive={inactive} value={filter} onChange={setFilter} />
-    <div className="sidebar-session-list" key={JSON.stringify([pinned, favorite, tagId])}>
+    <div className="sidebar-session-list" key={JSON.stringify([recentFirst, pinned, favorite, tagId])}>
       {unique.map(session => {
         const displayName = sessionDisplayName(session)
         return <SessionActions key={session.session_id} session={session} {...actions}
@@ -81,7 +79,7 @@ export function RecentSessionList({ user, inactive, sessions, activeSessionId, s
           : matches.isError ? <button className="btn btn-ghost btn-sm" onClick={() => void (matches.isFetchNextPageError
             ? matches.fetchNextPage() : matches.refetch())}>{t('重试')}</button>
           : !unique.length ? <span role="status">{t('没有匹配的对话')}</span>
-          : more && <button className="btn btn-ghost btn-sm" disabled={matches.isFetching}
+          : matches.hasNextPage && <button className="btn btn-ghost btn-sm" disabled={matches.isFetching}
             onClick={() => void matches.fetchNextPage()}>{matches.isFetchingNextPage ? t('加载中…') : t('加载更多')}</button>}
       </>}
       <button className="btn btn-ghost btn-sm" onClick={onHistory}><ReferenceIcon name="history" small />{t('浏览全部历史')}</button>

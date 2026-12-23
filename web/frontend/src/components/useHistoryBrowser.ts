@@ -8,17 +8,18 @@ import type { SessionsResponse } from '../types/api'
 export function useHistoryBrowser(user: string, open: boolean, recent: UseQueryResult<SessionsResponse, Error>) {
   const client = useQueryClient()
   const [archiveDate, setArchiveDate] = useState('')
+  const [recentFirst, setRecentFirst] = useState(false)
   const [favoritesOnly, setFavoritesOnly] = useState(false)
   const [search, setSearch] = useState('')
   const [selection, setSelection] = useState<{ user: string; tag: ArchiveTag } | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
   const selected = open && selection?.user === user ? selection.tag : null
   const tagId = selected?.id
-  const filterKey = ['history-sessions', user, archiveDate, favoritesOnly, search, tagId]
-  const filtered = Boolean(archiveDate || favoritesOnly || search || tagId)
+  const filterKey = ['history-sessions', user, archiveDate, favoritesOnly, search, tagId, recentFirst]
+  const filtered = Boolean(recentFirst || archiveDate || favoritesOnly || search || tagId)
   const queryKey = filtered ? filterKey : ['sessions', user]
   const requestPage = (before = '', signal?: AbortSignal) =>
-    getSessions(user, search, 50, before, 'all', archiveDate, favoritesOnly, signal, tagId)
+    getSessions(user, search, 50, before, 'all', archiveDate, favoritesOnly, signal, tagId, { recentFirst })
   const identity = JSON.stringify([user, open, ...queryKey])
   const currentIdentity = useRef(identity)
   const generation = useRef(0)
@@ -39,7 +40,7 @@ export function useHistoryBrowser(user: string, open: boolean, recent: UseQueryR
     setLoadingMore(false)
   }, [identity])
   useEffect(() => {
-    if (!open) { setArchiveDate(''); setFavoritesOnly(false); setSearch(''); setSelection(null) }
+    if (!open) { setArchiveDate(''); setRecentFirst(false); setFavoritesOnly(false); setSearch(''); setSelection(null) }
   }, [open])
   useEffect(() => { setSelection(null) }, [user])
   useEffect(() => {
@@ -73,7 +74,7 @@ export function useHistoryBrowser(user: string, open: boolean, recent: UseQueryR
     ? { id: selected.id, name: data.tag_name }
     : selected
   return {
-    archiveDate, setArchiveDate, favoritesOnly, setFavoritesOnly, tag,
+    archiveDate, setArchiveDate, recentFirst, setRecentFirst, favoritesOnly, setFavoritesOnly, tag,
     setTag: (next: ArchiveTag | null) => setSelection(next ? { user, tag: next } : null),
     search, setSearch, query, loadingMore, loadMore,
   }

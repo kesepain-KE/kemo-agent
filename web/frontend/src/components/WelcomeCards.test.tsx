@@ -3,22 +3,30 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { http, HttpResponse } from 'msw'
 import { server, tokenReportFixture } from '../test/server'
 import { expect, it, vi } from 'vitest'
-import { RecentFan, WelcomeMetrics } from './WelcomeCards'
+import { WelcomeTasks, WelcomeMetrics } from './WelcomeCards'
 
-it('叠卡收起时禁用后排，展开后保留任务跳转，收回不丢顺序', () => {
-  const tasks = ['甲', '乙', '丙'].map(title => ({ title, id: title, schedule: '', nextRun: '', status: 'enabled' as const }))
-  const schedule = vi.fn()
-  const { container } = render(<RecentFan tasks={tasks} onHub={vi.fn()} onSchedule={schedule} />)
-  const cards = container.querySelectorAll('.recent-task')
-  expect(cards[1]).toHaveAttribute('inert')
-  fireEvent.click(cards[0])
-  expect(schedule).not.toHaveBeenCalled()
-  expect(cards[2]).not.toHaveAttribute('inert')
-  fireEvent.click(cards[1])
-  expect(schedule).toHaveBeenCalledOnce()
-  fireEvent.click(screen.getByRole('button', { name: '收起近期活动' }))
-  expect(cards[1]).toHaveAttribute('inert')
-  expect(cards[0]).toHaveTextContent('甲')
+it('近期活动常展开，最多显示前三项，每张卡片都能直接进入定时任务', () => {
+  const tasks = ['甲', '乙', '丙', '丁'].map(title => ({ title, id: title, schedule: '', nextRun: '', status: 'enabled' as const }))
+  const onSchedule = vi.fn()
+  const onHub = vi.fn()
+  const view = (count: number) => <WelcomeTasks tasks={tasks.slice(0, count)} onHub={onHub} onSchedule={onSchedule} />
+  const { rerender } = render(view(2))
+  expect(screen.getAllByRole('button')).toHaveLength(3)
+  fireEvent.click(screen.getByRole('button', { name: /甲/ }))
+  expect(onSchedule).toHaveBeenCalledOnce()
+  rerender(view(4))
+  expect(screen.getAllByRole('button')).toHaveLength(4)
+  expect(screen.queryByText('丁')).toBeNull()
+  for (const title of ['甲', '乙', '丙']) {
+    const card = screen.getByRole('button', { name: new RegExp(title) })
+    expect(card).not.toHaveAttribute('inert')
+    fireEvent.click(card)
+  }
+  expect(onSchedule).toHaveBeenCalledTimes(4)
+  fireEvent.click(screen.getByRole('button', { name: '任务中枢' }))
+  expect(onHub).toHaveBeenCalledOnce()
+  rerender(view(0))
+  expect(screen.getByText('暂无待执行的定时任务')).toBeVisible()
 })
 
 it('首页放大复用小时明细，点击输出卡聚焦接收，关后不残留面板', () => {

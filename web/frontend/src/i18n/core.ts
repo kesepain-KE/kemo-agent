@@ -27,6 +27,7 @@ export const coreMessages = `
 身份与人格|Identity & persona|Identidad y personalidad|Identité et personnalité|Identität und Persönlichkeit|Identidade e personalidade|Личность и профиль|アイデンティティと人格|정체성 및 페르소나
 配置|Settings|Configuración|Paramètres|Einstellungen|Configurações|Настройки|設定|설정
 主导航|Main navigation|Navegación principal|Navigation principale|Hauptnavigation|Navegação principal|Главная навигация|メインナビゲーション|기본 탐색
+最近|Recent|Recientes|Récentes|Zuletzt|Recentes|Недавние|最近|최근
 最近对话|Recent chats|Chats recientes|Discussions récentes|Letzte Chats|Conversas recentes|Недавние чаты|最近のチャット|최근 대화
 浏览全部历史|Browse all history|Ver todo el historial|Voir tout l’historique|Gesamten Verlauf öffnen|Ver todo o histórico|Вся история|すべての履歴|전체 기록 보기
 未命名对话|Untitled chat|Chat sin título|Discussion sans titre|Unbenannter Chat|Conversa sem título|Чат без названия|無題のチャット|제목 없는 대화

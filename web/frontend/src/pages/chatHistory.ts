@@ -1,8 +1,14 @@
 import type { ChatItem, HistoryResponse, MediaArtifact } from '../types/api'
 import { packageReferencesFromHistory } from '../components/capabilityReferences'
 import { extractPlanSummary } from './planSummary'
+import { HISTORY_PAGE_SIZE } from './chatRunSupport'
 
-const HISTORY_PAGE_SIZE = 20
+// The snapshot watermark counts RAW records, not replies. Keep refetches
+// on the same projection as the initial restore, including pending calls.
+export const historyHeadOptions = (before?: number) => before === undefined
+  ? { limit: HISTORY_PAGE_SIZE, view: 'turns' as const }
+  : { limit: 100, before, view: 'recovery' as const }
+
 const PLAN_EXECUTION_PROMPTS = new Set(['【任务计划连续执行】', '【任务计划自动执行】'])
 
 export const chatHistoryKey = (user: string, sessionId: string, before?: number) =>
@@ -39,6 +45,9 @@ export function buildHistoryItems(
   const byCard = new Map(integrations
     .flatMap((integration) => !integration.withdrawn && integration.initial_card ? [integration.initial_card] : [])
     .map((card) => [card.card_id, card]))
+  for (const card of history?.pending_tools || []) {
+    if (!withdrawn.has(card.integration_id)) byCard.set(card.card_id, card)
+  }
   for (const card of history?.cards || []) {
     if (!withdrawn.has(card.integration_id)) byCard.set(card.card_id, card)
   }
@@ -217,15 +226,37 @@ export function buildHistoryItems(
 }
 
 export function mergeHistoryAndLiveItems(historyItems: ChatItem[], liveItems: ChatItem[]): ChatItem[] {
-  const liveCalls = new Set(liveItems.flatMap(item => item.kind === 'tool' ? [item.callId] : []))
+  // A recovered call belongs to the durable prefix, but its receipt is in
+  // the live tail. Patch it in place so parallel calls keep their order and
+  // React preserves the open panel. Call IDs alone can repeat across turns.
+  if (!liveItems.length) return historyItems
+  const liveTools = new Map<string, Extract<ChatItem, { kind: 'tool' }>>()
+  for (const item of liveItems) {
+    if (item.kind === 'tool' && item.executionId) liveTools.set(item.executionId, item)
+  }
+  const matched = new Set<string>()
+  const merged = !liveTools.size ? historyItems : historyItems.map(item => {
+    if (item.kind !== 'tool' || !item.executionId) return item
+    const live = liveTools.get(item.executionId)
+    if (!live) return item
+    matched.add(item.executionId)
+    // Never let a snapshot's blank resultText or lazy lookup hide a new result.
+    return { ...live, id: item.id, name: item.name, callId: item.callId,
+      mediaInputs: live.mediaInputs ?? item.mediaInputs,
+      ...(!live.arguments || !Object.keys(live.arguments).length ? {
+        argumentsText: item.argumentsText, argumentsTruncated: item.argumentsTruncated,
+      } : {}) }
+  })
   const savedUsage = new Set(historyItems.flatMap(item =>
     item.kind === 'usage' && item.integrationId ? [item.integrationId] : []))
   return [
-    ...historyItems.filter(item => item.kind !== 'tool' || !liveCalls.has(item.callId)),
+    ...merged,
     // Completed history is authoritative even when a recovered live tail survives
     // into the next round. Equal numbers from different integrations stay separate.
-    ...liveItems.filter(item =>
-      item.kind !== 'usage' || !item.integrationId || !savedUsage.has(item.integrationId)),
+    ...liveItems.filter(item => {
+      if (item.kind === 'tool' && item.executionId) return !matched.has(item.executionId)
+      return item.kind !== 'usage' || !item.integrationId || !savedUsage.has(item.integrationId)
+    }),
   ]
 }
 

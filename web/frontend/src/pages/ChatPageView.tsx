@@ -1,4 +1,4 @@
-import { RecentFan, WelcomeMetrics } from '../components/WelcomeCards'
+import { WelcomeTasks, WelcomeMetrics } from '../components/WelcomeCards'
 import { t as tr, useLanguage } from '../i18n'
 import { RenderBoundary } from '../components/RenderBoundary'
 import { Suspense, lazy, memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -570,7 +570,7 @@ return (
             {activeTaskOpen && activePlan.steps.slice(0, 6).map((step: PlanSummary['steps'][number]) => <div className="list-row" key={step.step_id}>{step.title}<span className="badge">{statusLabel(step.status)}</span></div>)}
           </div>}
           <div className="welcome-cols">
-            <RecentFan tasks={recentTasks}
+            <WelcomeTasks tasks={recentTasks}
               onHub={() => navigate(`/tasks?user=${encodeURIComponent(user)}&session=${encodeURIComponent(sessionId)}`)}
               onSchedule={() => navigate(`/tasks?user=${encodeURIComponent(user)}&tab=cron`)} />
             <div className="welcome-section">

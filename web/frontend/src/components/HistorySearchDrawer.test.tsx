@@ -28,6 +28,21 @@ describe('HistorySearchDrawer', () => {
       .toEqual(['打开对话 较早置顶', '打开对话 最新收藏'])
   })
 
+  it('最近按更新时间排序，不移除旧会话的置顶标记，能切回默认顺序', () => {
+    const onRecentChange = vi.fn()
+    render(<HistorySearchDrawer open recentFirst onRecentChange={onRecentChange}
+      sessions={[{ ...sessions[1], pinned: true, pinned_at: '2026-10-25T08:00:00Z' }, sessions[0]]}
+      activeSessionId="" onClose={vi.fn()} onSelectSession={vi.fn()} onDeleteSession={vi.fn()}
+      onDeleteAllSessions={vi.fn()} onRetrySummary={vi.fn()} />)
+    const chip = screen.getByRole('button', { name: '最近' })
+    expect(chip).toHaveAttribute('aria-pressed', 'true')
+    const rows = screen.getAllByRole('button', { name: /^打开对话/ })
+    expect(rows.map(row => row.getAttribute('aria-label'))).toEqual(['打开对话 当前工作', '打开对话 项目复盘'])
+    expect(within(rows[1]).getByLabelText('已置顶')).toBeInTheDocument()
+    fireEvent.click(chip)
+    expect(onRecentChange).toHaveBeenCalledWith(false)
+  })
+
   it('服务端搜索模式只在点击放大镜或回车后执行，不丢草稿且不排除正文匹配记录', () => {
     const onSearchChange = vi.fn()
     render(<HistorySearchDrawer open sessions={sessions} activeSessionId=""

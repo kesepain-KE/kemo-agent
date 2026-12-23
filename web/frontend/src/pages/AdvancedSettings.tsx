@@ -36,7 +36,7 @@ export const advancedGroups: Array<{ title: string; description: string; fields:
   ).map(([key, label, fallback]): Field => ({ path: `prompt.char_limits.${key}`, title: `${label}字符上限`, description: '按字符数限制该片段；不影响工具结果的独立限制。', kind: 'number', fallback, min: 0 })) },
   { title: '记忆维护与标题摘要', description: '后台队列和定期整理的参数；调度参数保存后重启生效。', fields: [
     { path: 'agents.important_memory_review_hours', title: '临时重要记忆审查间隔（小时）', description: '支持小数，最短 1 分钟。', kind: 'number', fallback: 3, min: 1 / 60, step: 0.01 },
-    { path: 'memory.fragment_maintenance', title: '定时碎片整理模式', description: '自主整理会先在本地合并完全重复项，再按需调用模型整理临时碎片、标签和关联。原文留档，不自动遗忘。', kind: 'select', fallback: 'auto', options: [['auto', '自主整理'], ['exact', '仅本地合并重复项'], ['preview', '仅统计重复项']] },
+    { path: 'memory.fragment_maintenance', title: '定时碎片整理模式', description: '自主整理会先在本地合并完全重复项，再按需调用模型整理临时和永久记忆碎片、标签和关联。原文留档，不自动遗忘。', kind: 'select', fallback: 'auto', options: [['auto', '自主整理'], ['exact', '仅本地合并重复项'], ['preview', '仅统计重复项']] },
     { path: 'agents.daily_memory_review_time', title: '每日记忆整理时间', description: '北京时间，24 小时制。多个时点用逗号分隔，例如 02:00, 14:30。', kind: 'times', fallback: '02:00' },
     { path: 'history_summary.poll_interval', title: '标题摘要轮询间隔（秒）', description: '后台检查待处理标题和摘要的频率。', kind: 'number', fallback: 5, min: 1 },
     { path: 'history_summary.max_jobs_per_cycle', title: '每轮标题摘要任务数', description: '单轮最多处理的后台任务数。', kind: 'number', fallback: 3, min: 1 },

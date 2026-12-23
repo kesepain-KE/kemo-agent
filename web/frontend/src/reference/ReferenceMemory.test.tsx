@@ -5,6 +5,7 @@ import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
 import userEvent from '@testing-library/user-event'
 import { server } from '../test/server'
+import { searchSettings } from '../pages/settingsSearchIndex'
 import { buildUserDraft } from '../pages/settingsSupport'
 import { ReferencePage } from './ReferencePage'
 import type { ShellOutletContext } from '../components/appShellTypes'
@@ -44,11 +45,18 @@ function mockSearchableMemory() {
 
 describe('生产记忆页面与接口合同', () => {
   it('画像范围与分层注入分别保存，明确空集合不回填默认层级', () => {
-    expect(buildUserDraft({}).memory.portrait_sources).toEqual(['seven_days', 'one_month', 'half_year'])
+    expect(buildUserDraft({}).memory.portrait_sources).toEqual(['seven_days', 'one_month', 'half_year', 'permanent'])
     for (const portrait_sources of [[], ['permanent']]) {
       const draft = buildUserDraft({ memory: { portrait_sources, tiered_prompt_injection: false } })
       expect(draft.memory.portrait_sources).toEqual(portrait_sources)
-      expect(draft.memory.tiered_prompt_injection).toBe(false)
+      expect(draft.memory.temporary_prompt_injection).toBe(false)
+      expect(draft.memory.permanent_prompt_injection).toBe(false)
+    }
+    const mixed = buildUserDraft({ memory: { tiered_prompt_injection: false, permanent_prompt_injection: true } })
+    expect(mixed.memory.temporary_prompt_injection).toBe(false)
+    expect(mixed.memory.permanent_prompt_injection).toBe(true)
+    for (const [key, title] of [['temporary', '注入临时层级记忆'], ['permanent', '注入永久层级记忆']]) {
+      expect(searchSettings('memory.' + key + '_prompt_injection', { windows: true })[0]).toMatchObject({ tab: 'memory', title })
     }
   })
 

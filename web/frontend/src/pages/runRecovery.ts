@@ -4,7 +4,7 @@ import { refreshSessionSummary } from '../api/sessionSummary'
 import type { RunSnapshot } from '../api/streamClient'
 import type { ChatItem, OverviewResponse, RunEvent } from '../types/api'
 import type { ShellOutletContext } from '../components/appShellTypes'
-import { chatHistoryKey } from './chatHistory'
+import { chatHistoryKey, historyHeadOptions } from './chatHistory'
 import { isProvisionalRunError, reduceRunEvent, resetCurrentRoundItemsForRetry, resetProviderResponseForRetry } from './chatState'
 
 export function updateContextWindow(client: QueryClient, user: string, sessionId: string, event: RunEvent) {
@@ -52,7 +52,7 @@ export async function restoreRunSnapshot(
   signal?: AbortSignal,
 ) {
   const before = snapshot.finished ? undefined : snapshot.history_seq + 1
-  const history = await getHistory(snapshot.user, snapshot.session_id, { limit: 20, before, view: snapshot.finished ? 'turns' : undefined }, signal)
+  const history = await getHistory(snapshot.user, snapshot.session_id, historyHeadOptions(before), signal)
   signal?.throwIfAborted()
   client.setQueryData(chatHistoryKey(snapshot.user, snapshot.session_id, before), {
     pages: [history], pageParams: [undefined],

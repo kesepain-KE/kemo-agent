@@ -14,7 +14,7 @@ import {
 import styles from './RecentActivityCard.module.css'
 
 export type ScheduledTaskIcon = 'clipboard' | 'location' | 'calendar' | 'alarm'
-export type ScheduledTaskStatus = 'enabled' | 'running' | 'completed' | 'paused' | 'failed' | 'timed_out' | 'cancelled' | 'disabled'
+export type ScheduledTaskStatus = 'enabled' | 'retry_wait' | 'running' | 'completed' | 'paused' | 'failed' | 'timed_out' | 'cancelled' | 'disabled'
 export type SenseDataIcon = 'temperature' | 'humidity' | 'weather' | 'radio'
 
 export interface ScheduledTaskItem {
@@ -65,6 +65,7 @@ const senseIconMap: Record<SenseDataIcon, ReactNode> = {
 
 const taskStatusMeta: Record<ScheduledTaskStatus, { label: string; className: string }> = {
   enabled: { label: '已启用', className: styles.statusEnabled },
+  retry_wait: { label: '等待重试', className: styles.statusEnabled },
   running: { label: '运行中', className: styles.statusRunning },
   completed: { label: '已完成', className: styles.statusCompleted },
   paused: { label: '已暂停', className: styles.statusDisabled },
