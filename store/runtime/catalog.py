@@ -24,8 +24,12 @@ REFRESH_TTL = timedelta(minutes=30)
 REFRESH_COOLDOWN = timedelta(seconds=30)
 REFRESH_LEASE = timedelta(seconds=45)
 REFRESH_CONCURRENCY = 2
+_DEFAULTS_VERSION = 2
+_COMMUNITY_RAW = "https://raw.githubusercontent.com/kesepain-KE/kemo-index-market/HEAD/kemo-index.json"
+_COMMUNITY_REPO = "https://github.com/kesepain-KE/kemo-index-market"
 BUILTIN_SOURCES = (
-    {"name": "Kemo 社区索引", "url": "https://raw.githubusercontent.com/kesepain-KE/kemo-index-market/HEAD/kemo-index.json"},
+    {"name": "Kemo 社区索引 · Raw", "url": _COMMUNITY_RAW},
+    {"name": "Kemo 社区索引 · GitHub API", "url": _COMMUNITY_REPO},
     {"name": "Kemo Market", "url": "https://kemo-market.kesepain.com/kemo-index.json"},
 )
 _LINKS = ("source_url", "readme_url", "issues_url", "privacy_url")
@@ -60,6 +64,16 @@ def source_input(name, url, enabled):
 def source_key(url):
     address, kind = network.index_request(url)
     return "src-" + digest((address.casefold() if kind == "github" else address).encode())[:32]
+
+
+_COMMUNITY_IDS = frozenset(map(source_key, (_COMMUNITY_RAW, _COMMUNITY_REPO)))
+
+
+def _defaults_version(db, user):
+    row = db.execute("SELECT * FROM source_defaults WHERE user=?", (user,)).fetchone()
+    if row is None:
+        return 0
+    return row["version"] if "version" in row.keys() else 1
 
 
 def _read_snapshot(data: bytes, base: str) -> tuple[list[dict], list[dict], bool]:
@@ -122,29 +136,41 @@ class Catalog:
         return json.loads(row["value"])
 
     def ensure_builtin_sources(self, user):
-        """Seed missing built-ins once; reading the directory never contacts the network."""
+        """Seed or migrate once per user, without network requests or replacing existing rows."""
         with self.state.db() as db:
-            if db.execute("SELECT 1 FROM source_defaults WHERE user=?", (user,)).fetchone():
+            if _defaults_version(db, user) >= _DEFAULTS_VERSION:
                 return
         with self.state.db(write=True) as db:
-            if db.execute("SELECT 1 FROM source_defaults WHERE user=?", (user,)).fetchone():
+            version = _defaults_version(db, user)
+            if version >= _DEFAULTS_VERSION:
                 return
+            if not db.execute("SELECT 1 FROM pragma_table_info('source_defaults') WHERE name='version'").fetchone():
+                db.execute("ALTER TABLE source_defaults ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
             sources = self._sources(db, user)
             urls = {row["url"] for row in sources}
             ids = {row["id"] for row in sources}
+            community = [row for row in sources if row["id"] in _COMMUNITY_IDS]
             for builtin in BUILTIN_SOURCES:
                 if builtin["url"] in urls or len(sources) >= MAX_SOURCES:
                     continue
-                value = source_input(builtin["name"], builtin["url"], True)
-                key = source_key(value["url"])
+                key = source_key(builtin["url"])
                 if key in ids:
                     continue
+                # 旧版曾分别只提供 Raw 或仓库入口。仅补已有社区源的另一条通道，
+                # 不恢复已移除的市场或社区源，也不借新通道绕过禁用状态。
+                if version == 1 and (key not in _COMMUNITY_IDS or not community):
+                    continue
+                enabled = key not in _COMMUNITY_IDS or not community or any(row["enabled"] for row in community)
+                value = source_input(builtin["name"], builtin["url"], enabled)
                 row = {**value, "id": key, "revision": uuid4().hex, "entries": [], "status": "pending"}
                 db.execute("INSERT INTO sources VALUES (?,?,?)", (user, key, dumps(row)))
                 sources.append(row)
                 urls.add(value["url"])
                 ids.add(key)
-            db.execute("INSERT INTO source_defaults (user) VALUES (?)", (user,))
+            db.execute(
+                "INSERT INTO source_defaults (user,version) VALUES (?,?) "
+                "ON CONFLICT(user) DO UPDATE SET version=excluded.version", (user, _DEFAULTS_VERSION)
+            )
 
     def sources(self, user):
         self.ensure_builtin_sources(user)
@@ -329,6 +355,8 @@ class Catalog:
         results, errors, available_tags = [], [], set()
         with self.state.db() as db:
             installed = self._inventory(db, user)
+            favorites = {tuple(row) for row in db.execute("SELECT source,package FROM favorites WHERE user=?", (user,))}
+            mirrors = {}
             for origin in self._sources(db, user):
                 if not origin["enabled"]:
                     continue
@@ -343,6 +371,8 @@ class Catalog:
                     packages.setdefault(entry["id"], []).append(entry)
                 for key, versions in packages.items():
                     entry = self.best(sorted(versions, key=lambda e: Version(e["version"]), reverse=True), version)
+                    if entry is None:
+                        continue
                     row = self._public(origin, entry, installed.get((origin["id"], key)), version)
                     available_tags.update(row["tags"])
                     if ((only_compatible and not row["compatible"]) or not wanted <= {row["primary_kind"], *row["kinds"]}
@@ -350,8 +380,18 @@ class Catalog:
                         continue
                     haystack = " ".join((row["name"], row["summary"], row.get("developer", {}).get("name", ""),
                                          key, *row["tags"])).casefold()
-                    if all(word in haystack for word in words):
+                    if not all(word in haystack for word in words):
+                        continue
+                    if origin["id"] not in _COMMUNITY_IDS:
                         results.append(row)
+                        continue
+                    # 只合并两个社区镜像中的相同发布，不跨来源迁移安装或收藏。
+                    release = (key, Version(entry["version"]), entry.get("sha256"))
+                    identity = (origin["id"], key)
+                    rank = (identity in installed, row.get("status") != "unavailable", identity in favorites)
+                    if release not in mirrors or rank > mirrors[release][0]:
+                        mirrors[release] = (rank, row)
+        results.extend(row for _, row in mirrors.values())
         results.sort(key=lambda row: (row["name"].casefold(), row["source_id"], row["id"]))
         if sort == "downloads":
             results.sort(key=lambda row: row.get("downloads", 0), reverse=True)

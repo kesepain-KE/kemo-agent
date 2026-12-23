@@ -168,7 +168,7 @@ def runtime_status(
             service.root,
             name,
             config,
-            plugin_manifests=registry.plugin_manifests,
+            tool_registry=registry,
             source=normalized_source,
             # An empty session is intentionally passed as an explicit
             # scope.  Passing None would mean "all sessions" to

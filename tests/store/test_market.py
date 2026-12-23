@@ -188,6 +188,98 @@ BUILTINS = (
 )
 
 
+COMMUNITY_RAW = "https://raw.githubusercontent.com/kesepain-KE/kemo-index-market/HEAD/kemo-index.json"
+COMMUNITY_REPO = "https://github.com/kesepain-KE/kemo-index-market"
+COMMUNITY_API = "https://api.github.com/repos/kesepain-KE/kemo-index-market/contents/kemo-index.json"
+MARKET = "https://kemo-market.kesepain.com/kemo-index.json"
+
+
+def test_three_builtin_sources_refresh_independently_and_merge_only_identical_mirrors(tmp_path, monkeypatch):
+    from store.runtime.catalog import Catalog, source_key
+    from store.runtime.state import State
+
+    peers = Peers()
+    monkeypatch.setattr(network, "fetch", peers.fetch)
+    (tmp_path / "version.json").write_text('{"version":"2.1.0"}', "utf-8")
+    store = Catalog(State(tmp_path))
+    sources = store.sources("alice")["sources"]
+    assert {r["url"] for r in sources} == {COMMUNITY_RAW, COMMUNITY_REPO, MARKET}
+    assert len({r["id"] for r in sources}) == len({r["name"] for r in sources}) == 3
+    assert all(r["enabled"] and r["status"] == "pending" for r in sources)
+    assert peers.requests == []
+    package = skill("field-notes")
+    for address in (COMMUNITY_RAW, COMMUNITY_API, MARKET):
+        peers.publish(address, package)
+    refreshed = store.refresh_sources("alice", force=True)["results"]
+    assert len(refreshed) == 3 and all(r["outcome"] == "refreshed" for r in refreshed)
+    assert sorted(peers.requests) == sorted([COMMUNITY_RAW, COMMUNITY_API, MARKET])
+
+    def listings():
+        return store.catalog("alice", q="", kinds="", sort="name", source="", only_compatible=False,
+                             page=1, page_size=10)
+
+    raw, repo, market = map(source_key, (COMMUNITY_RAW, COMMUNITY_REPO, MARKET))
+    assert listings()["total"] == 2
+    store.favorite("alice", repo, "field-notes", True)
+    assert {p["source_id"] for p in listings()["packages"]} == {repo, market}
+    peers.documents.pop(COMMUNITY_API)
+    assert store.refresh("alice", repo)["outcome"] == "failed"
+    result = listings()
+    assert {p["source_id"] for p in result["packages"]} == {raw, market}
+    assert result["source_errors"][0]["source_id"] == repo
+    assert store.favorites("alice")["favorites"][0]["source_id"] == repo
+    peers.publish(COMMUNITY_API, skill("field-notes", summary="different archive"))
+    assert store.refresh("alice", repo)["outcome"] == "refreshed"
+    assert listings()["total"] == 3
+
+
+@pytest.mark.parametrize("original,other", [(COMMUNITY_RAW, COMMUNITY_REPO), (COMMUNITY_REPO, COMMUNITY_RAW)])
+def test_old_source_defaults_migrate_once_without_rewriting_bindings(tmp_path, original, other):
+    from contextlib import closing
+    from store.runtime.catalog import Catalog, source_input, source_key
+    from store.runtime.state import State
+
+    state = State(tmp_path)
+    state.directory.mkdir(parents=True)
+    with closing(sqlite3.connect(state.directory / "market.sqlite3")) as db:
+        db.execute("CREATE TABLE source_defaults (user TEXT PRIMARY KEY)")
+        db.executemany("INSERT INTO source_defaults VALUES (?)", [("alice",), ("bob",), ("removed",)])
+        db.commit()
+    store = Catalog(state)
+    with state.db(write=True) as db:
+        def prior(user, url, enabled=True):
+            key = source_key(url)
+            row = {**source_input("自定义", url, enabled), "id": key, "revision": "original",
+                   "entries": [], "status": "ready"}
+            db.execute("INSERT INTO sources VALUES (?,?,?)", (user, key, dumps(row)))
+
+        prior("alice", original)
+        prior("alice", MARKET)
+        prior("alice", SHOP, False)
+        prior("bob", original, False)
+        prior("removed", MARKET)
+        db.execute("INSERT INTO favorites VALUES (?,?,?)", ("alice", source_key(original), "field-notes"))
+        db.execute("INSERT INTO package_bindings VALUES (?,?,?,?,?,?,?,?,?)",
+                   ("binding", "alice", source_key(original), "field-notes", "user", "alice", 1, 1,
+                    dumps({"status": "installed", "version": "1.0.0"})))
+        before = dict(db.execute("SELECT id,value FROM sources WHERE user='alice'"))
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for response in pool.map(store.sources, ["alice"] * 4):
+            assert sorted(row["url"] for row in response["sources"]) == sorted([original, other, MARKET, SHOP])
+    with state.db() as db:
+        assert before.items() <= dict(db.execute("SELECT id,value FROM sources WHERE user='alice'")).items()
+        assert db.execute("SELECT source FROM package_bindings WHERE id='binding'").fetchone()[0] == source_key(original)
+        assert db.execute("SELECT source FROM favorites WHERE user='alice'").fetchone()[0] == source_key(original)
+        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    store.remove_source("alice", source_key(other))
+    assert {row["url"] for row in Catalog(state).sources("alice")["sources"]} == {original, MARKET, SHOP}
+    assert {row["url"] for row in store.sources("removed")["sources"]} == {MARKET}
+    rows = store.sources("bob")["sources"]
+    assert {row["url"] for row in rows} == {original, other}
+    assert not any(row["enabled"] for row in rows)
+
+
 def test_builtin_sources_are_seeded_once_and_removal_sticks(host, monkeypatch):
     http, market, _, peers = host
     from store.runtime import catalog

@@ -26,7 +26,7 @@ _UNSAFE_STORAGE = "市场凭据目录或文件的访问权限不安全，未继�
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (user TEXT, id TEXT, value TEXT NOT NULL, PRIMARY KEY(user,id));
-CREATE TABLE IF NOT EXISTS source_defaults (user TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS source_defaults (user TEXT PRIMARY KEY, version INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS favorites (user TEXT, source TEXT, package TEXT, PRIMARY KEY(user,source,package));
 CREATE TABLE IF NOT EXISTS settings (user TEXT PRIMARY KEY, agent TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS previews (id TEXT PRIMARY KEY, user TEXT NOT NULL, expires TEXT NOT NULL, value TEXT NOT NULL);

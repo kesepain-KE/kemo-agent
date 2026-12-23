@@ -8,6 +8,7 @@ from typing import Any
 
 import psutil
 
+from run.infra import storage_paths
 from run.config import _contains_reparse_point, user_dir
 
 
@@ -35,14 +36,7 @@ def _database(root: Path, key: str, path: Path) -> dict[str, Any]:
 
 def storage_status(root: Path, user: str) -> dict[str, Any]:
     directory = user_dir(user, root)
-    paths = {
-        "history": directory / "history/cards.sqlite3",
-        "memory": directory / "improve/memory.sqlite3",
-        "agents": directory / "runtime/agent_tasks.sqlite3",
-        "plans": directory / "task_plan/task_plans.sqlite3",
-        "usage": directory / "runtime/token_usage.sqlite3",
-        "logs": root / "runtime/logs.sqlite3",
-    }
+    paths = storage_paths.diagnostic_databases(root, directory)
     databases = [_database(root, key, path) for key, path in paths.items()]
     complete = all(item["state"] != "unavailable" for item in databases)
     total = sum((item["main_bytes"] or 0) + item["wal_bytes"] for item in databases) if complete else None
