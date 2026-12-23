@@ -7,6 +7,7 @@ BOOTSTRAP=$(mktemp "${TMPDIR:-/tmp}/kemo-bootstrap.XXXXXX")
 trap 'rm -f -- "$BOOTSTRAP"' 0
 trap 'exit 130' INT
 trap 'exit 143' HUP TERM
-"$PYTHON" -c 'import sys, urllib.request; urllib.request.urlretrieve("https://raw.githubusercontent.com/kesepain-KE/kemo-agent/main/deploy/bootstrap.py", sys.argv[1])' "$BOOTSTRAP"
+"$PYTHON" -c 'import sys, urllib.request; urllib.request.urlretrieve("https://raw.githubusercontent.com/kesepain-KE/kemo-agent/19a24261f3faedeead1b4a39082c1244289b1c79/deploy/bootstrap.py", sys.argv[1])' "$BOOTSTRAP"
+"$PYTHON" -c 'import hashlib, pathlib, sys; sys.exit(0 if hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest() == "a31851ae3693dab3df99d234a247529e58012f5aa5e3a00ac53c3cde92631c2d" else "Bootstrap SHA256 mismatch; refusing to run.")' "$BOOTSTRAP"
 # Piped one-liners have no interactive stdin; safe defaults are non-destructive.
 "$PYTHON" "$BOOTSTRAP" --platform linux --yes "$@"

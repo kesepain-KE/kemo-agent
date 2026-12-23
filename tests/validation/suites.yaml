@@ -38,7 +38,7 @@ areas:
   expansions:
     paths: [expand/global/, plugins/expand_call/, plugins/expand_creater/, plugins/sense_creater/, sense/]
     quick: [tests/plugins/test_expand_call_plugin.py, tests/plugins/test_sense_creater_plugin.py, tests/modules]
-    standard: [tests/expand, tests/plugins/test_expand_creater_plugin.py, tests/web/test_module_workspaces.py, tests/web/test_module_panels.py, tests/web/test_kemo_bridge_ui.py]
+    standard: [tests/expand, tests/update_restart/test_update_modules.py, tests/plugins/test_expand_creater_plugin.py, tests/web/test_module_workspaces.py, tests/web/test_module_panels.py, tests/web/test_kemo_bridge_ui.py]
     windows: true
   frontend:
     paths: [web/frontend/src/, web/frontend/index.html]

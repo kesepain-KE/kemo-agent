@@ -42,6 +42,10 @@ jobs:
         run: python -m pip install "PyYAML>=6.0.0,<7.0.0"
       - name: Check syntax before launching the matrix
         run: python -m tests.validation.syntax
+      - name: Check Python correctness
+        run: |
+          python -m pip install ruff==0.15.1
+          python -m ruff check --select E9,F63,F7,F82 run provider expand web update deploy tests agents message cron sense store/runtime
       - name: Select validation scope
         id: plan
         env:
@@ -75,7 +79,7 @@ jobs:
         run: python -m pip install -r requirements-dev.txt
       - name: Verify user stop and process-tree cleanup
         if: needs.repository-checks.outputs.mode != 'scoped'
-        run: python -m pytest -q tests/core/test_run_stop.py --junitxml=tmp/ci-stop.xml
+        run: python -m pytest -p tests.validation.pytest_gate -v tests/core/test_run_stop.py --junitxml=tmp/ci-stop.xml
       - name: Run selected backend tests
         env:
           KEMO_MODE: ${{ needs.repository-checks.outputs.mode }}
@@ -83,10 +87,10 @@ jobs:
         run: python -m tests.validation.ci backend
       - name: Validate the Kemo 2.0 shared wire contract
         if: needs.repository-checks.outputs.mode != 'scoped'
-        run: python -m pytest -q tests/contracts/kemo_v2 --junitxml=tmp/ci-protocol.xml
+        run: python -m pytest -p tests.validation.pytest_gate -v tests/contracts/kemo_v2 --junitxml=tmp/ci-protocol.xml
       - name: Run template contract tests
         if: needs.repository-checks.outputs.mode != 'scoped'
-        run: python -m pytest -q tests/template_tests --junitxml=tmp/ci-templates.xml
+        run: python -m pytest -p tests.validation.pytest_gate -v tests/template_tests --junitxml=tmp/ci-templates.xml
       - name: Require non-empty evidence for each backend gate
         env:
           KEMO_MODE: ${{ needs.repository-checks.outputs.mode }}
@@ -212,7 +216,10 @@ jobs:
       - name: Install runtime dependencies in an isolated environment
         run: |
           python -m venv tmp/license-ci-env
-          ./tmp/license-ci-env/Scripts/python.exe -m pip install -r requirements.txt --report tmp/license-ci-python.json
+          ./tmp/license-ci-env/Scripts/python.exe -m pip install --require-hashes -c requirements.txt -r deploy/locks/windows-amd64-cp313.txt --report tmp/license-ci-python.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python deploy/release_lock.py tmp/license-ci-python.json --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./tmp/license-ci-env/Scripts/python.exe -m pip check
       - name: Regenerate and compare the license inventory
         run: |

@@ -1,5 +1,6 @@
 {
   "typeCheckingMode": "standard",
+  "pythonVersion": "3.13",
   "pythonPlatform": "Windows",
   "include": [
     ".github/scripts/check_repository_hygiene.py",

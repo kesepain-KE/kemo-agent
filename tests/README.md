@@ -109,6 +109,13 @@ python -m tests.validation full
 | 前端页面或样式 | Web 接口合同、Vitest、生产构建与发布树。明确的叶组件执行指定测试，其他已映射组件用 Vitest related 加指定测试；共享样式、删除文件、未映射前端模块回到全前端测试。 |
 | 许可证静态快照 | 许可证与构建合同、许可证页面、生产构建与发布树；CI 另用 Windows 重建比对。依赖和锁文件改动仍为 Full。 |
 
+Full 及选中 `tests/expand` 的标准验收还运行 `expand/global/kemo_bridge/tests`，
+要求每个桥接测试模块至少有一项通过，且内置拓展更新清单合同通过。仅执行 `pytest tests` 不会覆盖独立桥接目录。
+默认 `python -m pytest` 收集两个测试根；调度器与 CI 另启用 `tests.validation.pytest_gate`。
+该插件为每项测试设置 300 秒诊断超时，长期运行和持久化用例为 600 秒；超时输出线程栈并终止该次测试进程。
+显式设置 pytest 自身的 faulthandler_timeout 时不争用全局计时器。CI 的作业总限时仍然有效。
+完整矩阵覆盖 Windows / Ubuntu 3.10、3.13 及 Ubuntu 3.12；静态分析以 3.13 为基准。
+
 所有默认计划先校验 Python 语法、版本、仓库卫生、手册与差异格式。核心冒烟包含真实摘要决策后在新解释器中读取
 同一空间的 512K、其他空间保持 384K、后续运行继承及换模型后的隔离。PTY 静默超时、真实进程退出和防重不以模拟时钟替代。
 

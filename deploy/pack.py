@@ -16,14 +16,14 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.append(str(ROOT))
 from core.common import DeployError, digest, json_bytes, no_links, read_json, relative, version
 from core.policy import preserved_seed, protected, user_plugin_directories
-from core.yamllite import loads, dumps
+from core.yamllite import dumps
 from core.source import parse_archive
 from license_assets import check_release_files
 from web.web_build import OUTPUTS, require_official, verify
 from vendor_fd import EXECUTABLES as FD_EXECUTABLES, REQUIRED as FD_FILES
 
 DIRECTORIES = {'run', 'provider', 'plugins', 'agents', 'config', 'cron', 'message', 'knowledge', 'expand', 'sense', 'skills', 'template', 'tests', 'update', 'web', 'deploy', 'store'}
-ROOT_FILES = {'version.json', 'cli.py', 'events.py', 'setup.py', 'update.py', 'requirements.txt', 'requirements-dev.txt', 'agents.md', 'kemo.yaml.example', 'LICENSE', 'kemo-agent.ico', 'kemo-agent.jpg', 'readme.md', 'README.md', 'README_EN.md', 'restart.py', 'start_web.py', 'user_create.py'}
+ROOT_FILES = {'version.json', 'cli.py', 'events.py', 'setup.py', 'update.py', 'requirements.txt', 'requirements-dev.txt', 'agents.md', 'kemo.yaml.example', 'LICENSE', 'CONTRIBUTING.md', 'SECURITY.md', 'kemo-agent.ico', 'kemo-agent.jpg', 'readme.md', 'README.md', 'README_EN.md', 'restart.py', 'start_web.py', 'user_create.py'}
 
 
 def publishable(name: str, *, user_plugins: tuple[str, ...] = ()) -> bool:
@@ -67,11 +67,17 @@ def clean_definition(name: str, data: bytes) -> bytes:
     return data
 
 
-def write_bundle(files: dict[str, bytes], release_version: str, path: Path) -> None:
+def write_bundle(files: dict[str, bytes], release_version: str, path: Path, *, provenance=None) -> None:
+    files = dict(sorted(files.items()))
     manifest = {'schema_version': 1, 'name': 'kemo-agent', 'version': version(release_version), 'files': {name: digest(content) for name, content in files.items()}}
+    if provenance is not None:
+        manifest['provenance'] = provenance
     path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr('release-manifest.json', json_bytes(manifest))
+        header = zipfile.ZipInfo('release-manifest.json', date_time=(2020, 1, 1, 0, 0, 0))
+        header.create_system = 3
+        header.external_attr = 0o100644 << 16
+        archive.writestr(header, json_bytes(manifest), compress_type=zipfile.ZIP_DEFLATED)
         for name, content in sorted(files.items()):
             info = zipfile.ZipInfo('tree/' + relative(name), date_time=(2020, 1, 1, 0, 0, 0))
             info.create_system = 3
@@ -161,7 +167,15 @@ def main(argv=None):
             raise DeployError(f'Output already exists; choose a new --out directory: {out}')
         out.mkdir(parents=True)
         archive = out / f'kemo-agent-release-{release_version}.zip'
-        write_bundle(files, release_version, archive)
+        commit = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
+        provenance = {
+            'source_commit': commit, 'web_source_hash': manifest.get('source_hash'),
+            'development': args.include_untracked,
+        }
+        if os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('GITHUB_SHA') == commit:
+            provenance.update(build_run_id=os.environ.get('GITHUB_RUN_ID'),
+                              build_run_attempt=os.environ.get('GITHUB_RUN_ATTEMPT'))
+        write_bundle(files, release_version, archive, provenance=provenance)
         npm = out / 'npm'
         stage_runtime(npm / 'runtime', files)
         (npm / 'bin').mkdir(parents=True)

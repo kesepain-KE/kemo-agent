@@ -38,7 +38,7 @@ def run_backend() -> int:
     if not selected:
         raise ValueError("Empty backend selection")
     return subprocess.call([
-        sys.executable, "-m", "pytest", "-q", "--durations=12", "--junitxml=tmp/ci-backend.xml",
+        sys.executable, "-m", "pytest", "-v", "--durations=12", "--junitxml=tmp/ci-backend.xml",
         *backend_args(selected),
     ], cwd=ROOT)
 

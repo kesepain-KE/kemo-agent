@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import platform
 import signal
 import subprocess
 import sys
@@ -32,6 +33,26 @@ def run_checked(command: list[str], root: Path) -> None:
     result = subprocess.run(command, cwd=root, env=child_env(root), **setup_subprocess_kwargs())
     if result.returncode:
         raise DeployError(f'Runtime preparation failed (exit {result.returncode})')
+
+
+LOCK_PATH = 'deploy/locks/windows-amd64-cp313.txt'
+
+
+def release_requirements(files: dict[str, bytes]) -> bytes:
+    """Only the matching CPython wheel target can use the Windows release lock."""
+    requirements = files['requirements.txt']
+    if (sys.platform != 'win32' or sys.implementation.name != 'cpython' or sys.version_info[:2] != (3, 13)
+            or platform.machine().lower() != 'amd64' or sys.maxsize <= 2**32
+            or getattr(sys, 'abiflags', '') or LOCK_PATH not in files):
+        return requirements
+    lock = files[LOCK_PATH]
+    expected = digest(requirements.replace(b'\r\n', b'\n'))
+    lines = lock.splitlines()
+    if (not lines or lines[0] != f'# requirements-sha256: {expected}'.encode()
+            or b'--require-hashes' not in lines or b'--only-binary=:all:' not in lines
+            or not any(b' --hash=sha256:' in line for line in lines)):
+        raise DeployError('Release wheel lock does not match requirements.txt')
+    return lock
 
 
 def prepare(root: Path, requirements: bytes, external_python: str | None, skip: bool) -> str | None:

@@ -24,7 +24,11 @@ HIGH_RISK = ("tests/validation/", "tests/support/", "tests/core/contracts/", "te
 
 
 def backend_args(paths: list[str]) -> list[str]:
-    return [*paths, *(f"--ignore={p}" for p in SEPARATE)]
+    # Only repository-owned constants may add a target outside tests/.
+    selected = list(paths)
+    if "tests" in paths or "tests/expand" in paths:
+        selected.extend(["expand/global/kemo_bridge/tests", "--require-bridge"])
+    return [*selected, "-p", "tests.validation.pytest_gate", *(f"--ignore={p}" for p in SEPARATE)]
 
 
 def changed_paths(root: Path = ROOT, base: str | None = None, *, merge_base: bool = False) -> set[str] | None:
@@ -163,6 +167,7 @@ def ci_plan(files: set[str] | None, event: str, ref: str) -> dict[str, Any]:
         matrix.append({"os": "ubuntu-latest", "python-version": "3.10"})
     if full:
         matrix.append({"os": "windows-latest", "python-version": "3.10"})
+        matrix.append({"os": "ubuntu-latest", "python-version": "3.12"})
     return {
         "targets": targets(plan),
         "mode": "scoped" if plan.light else plan.mode, "matrix": {"include": matrix},

@@ -151,7 +151,7 @@ def _run_one(args, doc, channel, bundle=None, web_args=None, available=None):
             return 0
         changes, files = sync.plan(root, bundle, doc, old, args.overwrite_modified)
         _show(changes)
-        python = runtime.prepare(root, bundle.files['requirements.txt'], args.runtime_python, args.files_only)
+        python = runtime.prepare(root, runtime.release_requirements(bundle.files), args.runtime_python, args.files_only)
         record = {
             'schema_version': 1, 'install_kind': channel, 'install_root': str(root),
             'version': bundle.version, 'archive_sha256': bundle.checksum,

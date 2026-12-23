@@ -49,7 +49,9 @@ def test_real_diff_includes_commit_index_worktree_untracked_and_both_rename_path
 def test_not_known_safe_means_full_matrix(paths):
     assert choose("quick", paths).mode == "full"
     plan = ci_plan(paths, "pull_request", "refs/pull/1/merge")
-    assert len(plan["matrix"]["include"]) == 4
+    assert {(row["os"], row["python-version"]) for row in plan["matrix"]["include"]} == {
+        (f"{os}-latest", version) for os in ("ubuntu", "windows") for version in ("3.10", "3.13")
+    } | {("ubuntu-latest", "3.12")}
     assert plan["frontend"] and plan["licenses"] and plan["stress"]
 
 
@@ -137,3 +139,13 @@ def test_heavy_boundaries_still_run_for_relevant_changes():
         assert heavy not in targets(choose("quick", {path}))
         assert heavy in targets(choose("standard", {path}))
     assert "tests/store" in targets(choose("standard", {"store/runtime/catalog.py"}))
+
+
+def test_bridge_changes_require_both_runtime_and_upgrade_contracts():
+    from tests.validation.selection import backend_args
+    for paths in (None, {"expand/global/kemo_bridge/mobile_api.py"}):
+        plan = ci_plan(paths, "push", "refs/heads/kemo-preview")
+        args = backend_args(plan["targets"])
+        assert "expand/global/kemo_bridge/tests" in args and "--require-bridge" in args
+        assert "tests" in args or "tests/update_restart/test_update_modules.py" in args
+    assert "--require-bridge" not in backend_args(["tests/cron"])

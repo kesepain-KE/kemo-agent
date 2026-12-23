@@ -65,6 +65,9 @@ def split_texts(paths) -> tuple[list, list]:
 def component(source, name, version, raw, texts=(), notices=(), *, license=None, choice=None,
               repository=None, homepage=None, authors=(), description=None, paths=(), reason=None,
               evidence_urls=(), modified=False):
+    # pip may read LF index metadata or CRLF wheel metadata for the same wheel.
+    if source == 'python' and isinstance(raw, str):
+        raw = raw.replace('\r\n', '\n')
     license = license or raw
     if not license or not texts:
         reason = reason or MISSING
@@ -193,7 +196,13 @@ def python_inventory(report: dict):
                               repository=repository, homepage=link(info.get('home_page')) or links.get('homepage'),
                               authors=[info['author']] if info.get('author') else [], description=info.get('summary'),
                               evidence_urls=urls, reason=MISSING if not display else None))
-    return rows, {'resolution': 'range-resolved', 'version': env['python_full_version'],
+    resolution = 'range-resolved'
+    if (env['python_version'], env['platform_system'], env['platform_machine']) == ('3.13', 'Windows', 'AMD64'):
+        from release_lock import LOCK_PATH, render
+        if render(report, (ROOT / 'requirements.txt').read_bytes()) != (ROOT / LOCK_PATH).read_text('utf-8'):
+            raise DeployError('Reviewed Windows wheel lock does not match the pip report')
+        resolution = 'windows-amd64-cp313-lock'
+    return rows, {'resolution': resolution, 'version': env['python_full_version'],
                   'platform': env['platform_system'] + ' ' + env['platform_machine']}
 
 

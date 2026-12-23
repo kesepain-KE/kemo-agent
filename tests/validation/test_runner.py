@@ -34,7 +34,8 @@ def test_ci_missing_base_selects_full_without_silently_skipping_jobs(monkeypatch
     plan_job()
     result = dict(line.split("=", 1) for line in out.read_text("utf-8").splitlines())
     assert result["mode"] == "full" and json.loads(result["targets"]) == ["tests"]
-    assert len(json.loads(result["matrix"])["include"]) == 4
+    matrix = json.loads(result["matrix"])["include"]
+    assert len(matrix) == 5 and {"os": "ubuntu-latest", "python-version": "3.12"} in matrix
     assert result["licenses"] == result["frontend"] == result["stress"] == "true"
 
 

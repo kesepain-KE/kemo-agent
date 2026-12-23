@@ -16,6 +16,7 @@ try:
         BUILT, DIST, INPUTS, NOTICES_PATH, SOURCE, check_release_files, checksum, compare_snapshots,
         lf, snapshot_directory, validate_snapshot,
     )
+    from generate_license_assets import component
     from pack import main as pack_main, publishable
     from vendor_fd import REQUIRED as FD_FILES
     from vendor_simple import ASSETS
@@ -175,5 +176,18 @@ def test_pack_writes_identical_release_bytes_for_all_channels_only_when_reviewed
     archive = released / f'kemo-agent-release-{VERSION}.zip'
     assert archive.read_bytes() == (released / 'npm/release.zip').read_bytes() == (released / 'docker/release.zip').read_bytes()
     with zipfile.ZipFile(archive) as bundle:
+        origin = json.loads(bundle.read('release-manifest.json'))['provenance']
+        assert origin['development'] and origin['source_commit'] == build_identity(root)['git_commit']
+        assert origin['web_source_hash'] == inputs(root)['source_hash']
         for name in ('LICENSE', NOTICES_PATH, *(f'{root}/{BODY}' for root in (SOURCE, BUILT))):
             assert bundle.read('tree/' + name) == files[name]
+
+
+def test_python_license_metadata_normalizes_only_line_endings():
+    def generated(raw):
+        return component('python', 'example', '1.0', raw, [('license', b'full body')], license='MIT')
+
+    canonical = generated('first\n\nsecond\n')
+    assert generated('first\r\n\r\nsecond\r\n') == canonical
+    assert generated('first\nsecond\n') != canonical
+    assert generated('first\n\nsecond modified\n') != canonical

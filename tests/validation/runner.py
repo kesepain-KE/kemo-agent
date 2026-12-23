@@ -33,7 +33,8 @@ def _node(name: str) -> str:
 
 
 def _pytest(name: str, *paths: str) -> Stage:
-    return Stage(name, (PY, "-m", "pytest", "-q", *paths), reporter="pytest")
+    watchdog = () if "tests.validation.pytest_gate" in paths else ("-p", "tests.validation.pytest_gate")
+    return Stage(name, (PY, "-m", "pytest", "-q", *watchdog, *paths), reporter="pytest")
 
 
 def frontend_command(related: tuple[str, ...]) -> tuple[str, ...]:
