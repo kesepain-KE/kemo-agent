@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from provider.protocol.models import KemoResponse, ToolCallItem
+from provider.protocol.models import KemoResponse
 
 from tests.type_assertions import require_type
 
@@ -345,6 +345,8 @@ class ConfigAndHistoryTests(unittest.TestCase):
         global_config["memory"] = {
             "prompt_injection": True,
             "tiered_prompt_injection": False,
+            "temporary_prompt_injection": False,
+            "permanent_prompt_injection": False,
             "important_prompt_injection": False,
         }
         global_path.write_text(json.dumps(global_config), "utf-8")
@@ -352,7 +354,8 @@ class ConfigAndHistoryTests(unittest.TestCase):
         self.assertTrue(load_config("bob", root)["memory"]["important_prompt_injection"])
         user_path = root / "users/alice/user_config.yaml"
         user_config = json.loads(user_path.read_text("utf-8"))
-        for field in ("tiered_prompt_injection", "important_prompt_injection"):
+        for field in ("tiered_prompt_injection", "temporary_prompt_injection", "permanent_prompt_injection",
+                      "important_prompt_injection"):
             for invalid in ("false", 0, [], {}):
                 with self.subTest(field=field, invalid=invalid):
                     user_config["memory"] = {field: invalid}

@@ -67,17 +67,33 @@ def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]
     return result
 
 
+def _memory_switch(memory: dict[str, Any], field: str, default: bool = True) -> bool:
+    value = memory.get(field, default)
+    if not isinstance(value, bool):
+        raise ConfigError(f"memory.{field} 必须是布尔值")
+    return value
+
+
+def _user_injection(memory: dict[str, Any]) -> dict[str, bool]:
+    legacy = _memory_switch(memory, "tiered_prompt_injection")
+    temporary = _memory_switch(memory, "temporary_prompt_injection", legacy)
+    permanent = _memory_switch(memory, "permanent_prompt_injection", legacy)
+    return {
+        "temporary_prompt_injection": temporary,
+        "permanent_prompt_injection": permanent,
+        "tiered_prompt_injection": temporary or permanent,
+        "important_prompt_injection": _memory_switch(memory, "important_prompt_injection"),
+    }
+
+
 def memory_prompt_injection(
-    config: dict[str, Any], *, kind: Literal["tiered", "important"] | None = None,
+    config: dict[str, Any], *, kind: Literal["temporary", "permanent", "tiered", "important"] | None = None,
 ) -> bool:
     memory = config.get("memory") or {}
     if not isinstance(memory, dict):
         raise ConfigError("memory 必须是对象")
-    field = "prompt_injection" if kind is None else f"{kind}_prompt_injection"
-    value = memory.get(field, True)
-    if not isinstance(value, bool):
-        raise ConfigError(f"memory.{field} 必须是布尔值")
-    return value if kind is None else memory_prompt_injection(config) and value
+    master = _memory_switch(memory, "prompt_injection")
+    return master if kind is None else _user_injection(memory)[f"{kind}_prompt_injection"] and master
 
 
 def merge_user_config(
@@ -110,15 +126,14 @@ def merge_user_config(
     if not isinstance(memory, dict):
         raise ConfigError("memory 必须是对象")
     memory["prompt_injection"] = memory_prompt_injection(global_config)
-    sources = (user_config.get("memory") or {}).get("portrait_sources", ["seven_days", "one_month", "half_year"])
-    if not isinstance(sources, list) or any(t not in ("seven_days","one_month","half_year","permanent") for t in sources):
+    from run.memory import TIERS
+    user_memory = user_config.get("memory") or {}
+    sources = user_memory.get("portrait_sources", list(TIERS))
+    if not isinstance(sources, list) or any(t not in TIERS for t in sources):
         raise ConfigError("memory.portrait_sources 必须是有效档位数组")
     memory["portrait_sources"] = list(dict.fromkeys(sources))
     # Category switches belong to the user; global copies never become defaults.
-    for kind in ("tiered", "important"):
-        field = f"{kind}_prompt_injection"
-        memory[field] = (user_config.get("memory") or {}).get(field, True)
-        memory_prompt_injection(merged, kind=kind)
+    memory.update(_user_injection(user_memory))
     retention_days = cron_history_retention_days(global_config)
     usage_days = token_retention_days(global_config)
     idle_close_seconds = cron_session_idle_close_seconds(global_config)

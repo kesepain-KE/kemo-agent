@@ -1198,6 +1198,7 @@ class PromptPipelineTests(unittest.TestCase):
                     )
                     self.assertEqual(bundle.diagnostics["memory_injection"], {
                         "global": master, "tiered": master and tiered,
+                        "temporary": master and tiered, "permanent": master and tiered,
                         "important": master and important,
                     })
                     self.assertEqual(
@@ -1208,6 +1209,37 @@ class PromptPipelineTests(unittest.TestCase):
                         "当前记忆没有开启注入" in bundle.text,
                         not (master and (tiered or important)),
                     )
+
+    def test_split_tier_switches_override_legacy_per_field_on_build_and_refresh(self) -> None:
+        from run.config import memory_prompt_injection, merge_user_config
+        _, root, config = self.make_root()
+        self.populate_all_sections(root)
+        original = build_prompt_bundle(root, "alice", config)
+        for master, temporary, permanent in product((False, True), repeat=3):
+            for legacy in (False, True):
+                switches = {"tiered_prompt_injection": legacy, "important_prompt_injection": False}
+                if temporary != legacy:
+                    switches["temporary_prompt_injection"] = temporary
+                if permanent != legacy:
+                    switches["permanent_prompt_injection"] = permanent
+                effective = merge_user_config({"memory": {"prompt_injection": master}}, {"memory": switches})
+                self.assertEqual(effective["memory"]["temporary_prompt_injection"], temporary)
+                self.assertEqual(effective["memory"]["permanent_prompt_injection"], permanent)
+                self.assertEqual(memory_prompt_injection(effective, kind="tiered"), master and (temporary or permanent))
+                store = MemoryStore(root, "alice", effective)
+                for bundle in (build_prompt_bundle(root, "alice", effective),
+                               refresh_memory_prompt_bundle(original, root, "alice", effective, memory_store=store)):
+                    self.assertEqual("PERMANENT" in bundle.text, master and permanent)
+                    for content in ("HALF", "MONTH", "SEVEN"):
+                        self.assertEqual(content in bundle.text, master and temporary)
+                    self.assertEqual(bool(bundle.memory_ids), master and temporary)
+                    self.assertEqual(bundle.diagnostics["memory_injection"]["permanent"], master and permanent)
+                    self.assertEqual(bundle.diagnostics["memory_injection"]["temporary"], master and temporary)
+                    for section in bundle.sections:
+                        if section.name.startswith("temporary_memory:") or section.name == "permanent_memory":
+                            enabled = permanent if section.name == "permanent_memory" else temporary
+                            self.assertEqual(section.mode == "disabled", not (master and enabled))
+                    self.assertEqual("当前记忆没有开启注入" in bundle.text, not (master and (temporary or permanent)))
 
     def test_default_important_memory_injection_budget_is_24000_chars(self) -> None:
         _, root, config = self.make_root()

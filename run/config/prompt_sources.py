@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 import logging
-import os
 import sys
 import uuid
 from datetime import datetime, timezone
@@ -19,10 +18,10 @@ from run.config.prompt_source_helpers import (
     _extract_expand_injection_layer,
     iter_files,
     parse_skill_descriptor,
-    read_optional_text,
+    read_optional_text as read_optional_text,
     read_required_text,
     relative_path,
-    truncate_chars,
+    truncate_chars as truncate_chars,
 )
 from run.infra import natural_path_key
 from run.modules import Collected, Located, ModuleError, ModuleSpec, ModuleSpecError, Piece, collect, locate_modules, read_manifest
@@ -37,7 +36,7 @@ def read_dynamic_tail(
     from run.config.prompt import parse_prompt_settings
     from run.config import memory_prompt_injection
     from run.config.source_policy import MainAgentSourcePolicy
-    from run.memory import recall_replacements
+    from run.memory import TEMPORARY_TIERS, recall_replacements
     from run.tasks import select_prompt_plans
 
     settings, policy = parse_prompt_settings(config), MainAgentSourcePolicy.from_config(config)
@@ -50,9 +49,11 @@ def read_dynamic_tail(
     if memory_prompt_injection(config, kind="important"):
         from run.memory import MemoryStore, memory_tail
         result.update(memory_tail(MemoryStore(root, user, config), settings.important_memory_max_chars))
-    if memory_prompt_injection(config, kind="tiered"):
-        if facts := recall_replacements(root, user):
-            result["memory_fact_replacements"] = facts
+    tiers: set[str] = set(TEMPORARY_TIERS) if memory_prompt_injection(config, kind="temporary") else set()
+    if memory_prompt_injection(config, kind="permanent"):
+        tiers.add("permanent")
+    if tiers and (facts := recall_replacements(root, user, tiers=tiers)):
+        result["memory_fact_replacements"] = facts
 
     def observation(text: str, sources: tuple[str, ...]) -> dict[str, Any]:
         times = {}

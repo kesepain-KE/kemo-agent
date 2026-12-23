@@ -437,7 +437,9 @@ def build_prompt_bundle(
 
     root = root.resolve()
     settings = parse_prompt_settings(config)
-    inject_tiered_memory = memory_prompt_injection(config, kind="tiered")
+    inject_temporary_memory = memory_prompt_injection(config, kind="temporary")
+    inject_permanent_memory = memory_prompt_injection(config, kind="permanent")
+    inject_tiered_memory = inject_temporary_memory or inject_permanent_memory
     inject_important_memory = memory_prompt_injection(config, kind="important")
     inject_memory = inject_tiered_memory or inject_important_memory
     source_policy = MainAgentSourcePolicy.from_config(config)
@@ -520,36 +522,36 @@ def build_prompt_bundle(
     memory_ids: list[str] = []
     memory_files: list[str] = []
     memory_integrity_warnings: list[str] = []
-    if inject_tiered_memory:
-        for (
+    disabled_names: set[str] = set()
+    for tier, section_name, max_files in tier_specs_all:
+        enabled = inject_permanent_memory if tier == "permanent" else inject_temporary_memory
+        if not enabled:
+            disabled_names.add(section_name)
+            continue
+        selection = store.select_tier_for_prompt(
             tier,
-            section_name,
-            max_files,
-        ) in tier_specs_all:
-            selection = store.select_tier_for_prompt(
-                tier,
-                max_files=max_files,
-                mode=INJECTION_MODE,
+            max_files=max_files,
+            mode=INJECTION_MODE,
+        )
+        memory_integrity_warnings.extend(selection.integrity_warnings)
+        memory_files.extend(f"{tier}/{filename}" for filename in selection.selected_ids)
+        if tier != "permanent":
+            memory_ids.extend(selection.selected_ids)
+        if selection.text:
+            tier_sections[section_name] = PromptSection(
+                section_name,
+                selection.text,
+                tuple(relative_path(path, root) for path in selection.source_files),
+                selection.selected_ids,
+                selection.original_chars,
+                len(selection.text),
+                selection.original_items,
+                selection.injected_items,
+                selection.truncated,
+                INJECTION_MODE,
             )
-            memory_integrity_warnings.extend(selection.integrity_warnings)
-            memory_files.extend(f"{tier}/{filename}" for filename in selection.selected_ids)
-            if tier != "permanent":
-                memory_ids.extend(selection.selected_ids)
-            if selection.text:
-                tier_sections[section_name] = PromptSection(
-                    section_name,
-                    selection.text,
-                    tuple(relative_path(path, root) for path in selection.source_files),
-                    selection.selected_ids,
-                    selection.original_chars,
-                    len(selection.text),
-                    selection.original_items,
-                    selection.injected_items,
-                    selection.truncated,
-                    INJECTION_MODE,
-                )
-        if "permanent_memory" in tier_sections:
-            sections.append(tier_sections["permanent_memory"])
+    if "permanent_memory" in tier_sections:
+        sections.append(tier_sections["permanent_memory"])
 
     if inject_important_memory and settings.important_memory_max_chars > 0:
         important_path = root / "users" / user / "memory_temporary_important.md"
@@ -588,7 +590,6 @@ def build_prompt_bundle(
             original_chars=len(notice), injected_chars=len(notice),
         ))
 
-    disabled_names = {name for _, name, _ in tier_specs_all} if not inject_tiered_memory else set()
     if inject_memory and not inject_important_memory:
         disabled_names.add("important_memory")
     padded = _ordered_prompt_sections(sections, disabled_names=frozenset(disabled_names))
@@ -605,6 +606,8 @@ def build_prompt_bundle(
         "memory_injection": {
             "global": memory_prompt_injection(config),
             "tiered": inject_tiered_memory,
+            "temporary": inject_temporary_memory,
+            "permanent": inject_permanent_memory,
             "important": inject_important_memory,
         },
         "task_plan_scope": {"source": source, "session_id": session_id},
