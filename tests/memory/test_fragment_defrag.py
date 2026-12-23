@@ -11,18 +11,20 @@ import pytest
 
 from cron.system_tasks import execute_memory_defrag
 from run.memory import DEFAULT_TIERS, MemoryStore, read_memory_sources, utc_now
-from run.memory.defrag import DefragBusyError, memory_writer_lease
+from run.memory.defrag import DefragBusyError, memory_writer_lease, merge_exact
 from run.memory.generated_skills import reconcile, record_sources
 from run.memory.replacements import pair_snapshot
 from run.memory.store import connection
 from run.memory.work import WorkLedger
 from run.scheduler.runtime_state import SystemCronLease
 from tests.type_assertions import require_present
-from tests.memory.test_fragment_replacements import root, seed
+from tests.cards import test_runtime
+from tests.memory.test_fragment_replacements import seed
 from web.app import create_app
 from web.service import WebRunService
 
 
+root = test_runtime.root
 BODY = "项目甲使用本地构建。然后运行回归测试。"
 KEEP = "seven_days:保留.md"
 DUP = "seven_days:重复.md"
@@ -39,6 +41,59 @@ def duplicates(root, monkeypatch):
     left = seed(root, monkeypatch, KEEP, BODY, "先跑本地构建。", now - timedelta(days=1))
     right = seed(root, monkeypatch, DUP, BODY, "本地构建后跑回归。", now)
     return left, right
+
+
+@pytest.mark.parametrize("incoming,existing", [(False, False), (True, False), (False, True)])
+def test_exact_merge_preserves_legacy_auto_supersedes(root, duplicates, incoming, existing):
+    from run.memory.catalog import connect
+
+    store = MemoryStore(root, USER, {})
+    store.create_fragment("seven_days", "相邻.md", "相邻记录", domain="fact")
+    with connection(root, USER, write=True) as db:
+        keep, duplicate, neighbor = (row[0] for row in db.execute("SELECT id FROM memory_fragments ORDER BY id"))
+        before = (neighbor, duplicate, "supersedes") if incoming else (duplicate, neighbor, "supersedes")
+        after = (neighbor, keep, "supersedes") if incoming else (keep, neighbor, "supersedes")
+        for automatic in (True, False):
+            with pytest.raises(ValueError):
+                connect(db, *before, automatic=automatic)
+        for edge in ([before, after] if existing else [before]):
+            db.execute("INSERT INTO memory_links VALUES(?,?,?)", edge)
+            db.execute("INSERT INTO memory_auto_links VALUES(?,?,?)", edge)
+        rev = db.execute("SELECT revision FROM memory_fragments WHERE id=?", (neighbor,)).fetchone()[0]
+
+    result = merge_exact(store, utc_now(), lambda: False)
+    assert result == {"requested": 1, "merged": 1, "deferred": 0, "more": False}
+    with connection(root, USER) as db:
+        for table in ("memory_links", "memory_auto_links"):
+            assert [tuple(row) for row in db.execute(f"SELECT * FROM {table}")] == [after]
+        assert not db.execute("SELECT * FROM memory_fact_replacements").fetchall()
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+        assert db.execute("SELECT revision FROM memory_fragments WHERE id=?", (neighbor,)).fetchone()[0] == rev + 1
+    archived, = WorkLedger(root, USER).pending("archive")
+    original, = archived["payload"]["memory_links"]
+    assert (original["origin"], original["target"], original["kind"]) == before
+    assert archived["payload"]["memory_auto_links"] == [original]
+    assert {c["card_id"] for a in read_memory_sources(root, USER, memory_ref=KEEP)["archives"]
+            for c in a["cards"]} == set(duplicates)
+
+
+@pytest.mark.parametrize("kind,automatic", [("supersedes", False), ("unknown", True)])
+def test_exact_merge_protects_manual_and_unknown_links(root, duplicates, kind, automatic):
+    store = MemoryStore(root, USER, {})
+    store.create_fragment("seven_days", "相邻.md", "相邻记录", domain="fact")
+    with connection(root, USER, write=True) as db:
+        _, duplicate, neighbor = (row[0] for row in db.execute("SELECT id FROM memory_fragments ORDER BY id"))
+        edge = (duplicate, neighbor, kind)
+        db.execute("INSERT INTO memory_links VALUES(?,?,?)", edge)
+        if automatic:
+            db.execute("INSERT INTO memory_auto_links VALUES(?,?,?)", edge)
+    result = merge_exact(store, utc_now(), lambda: False)
+    assert result["merged"] == 0 and result["requested"] == result["deferred"] == int(automatic)
+    with connection(root, USER) as db:
+        assert db.execute("SELECT COUNT(*) FROM memory_fragments").fetchone()[0] == 3
+        assert [tuple(row) for row in db.execute("SELECT * FROM memory_links")] == [edge]
+        assert [tuple(row) for row in db.execute("SELECT * FROM memory_auto_links")] == ([edge] if automatic else [])
+    assert not WorkLedger(root, USER).pending("archive")
 
 
 def test_duplicate_merge_snapshots_and_transfers_sources_before_retrying_export(root, duplicates, monkeypatch):

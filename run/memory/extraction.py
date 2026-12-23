@@ -103,6 +103,13 @@ def _run_pages(context, input_data, ledger, key, state, limit, token):
     from run.agents import AgentRunResult
     from run.infra import new_usage_total, record_provider_request, usage_from_dict
     usage = new_usage_total()
+    # Extraction already sends a bounded continuation. Do not resend older evidence
+    # or add AgentRunner's cumulative receipts to themselves after each page.
+    retry = getattr(context, "retry_state", None)
+    baseline = None
+    if retry is not None:
+        context.independent_inputs = True
+        baseline = retry.auxiliary.setdefault("extraction_baseline", deepcopy(state["usage"]))
     input_budget = state["input_budget"]
     base_input = {k: v for k, v in input_data.items() if k != "rounds"}
     if isinstance(base_input.get("source"), dict):
@@ -170,6 +177,9 @@ def _run_pages(context, input_data, ledger, key, state, limit, token):
             state["metadata"]["tool_calls"].extend(
                 call for call in result.metadata.get("tool_calls") or []
                 if not contains_sensitive_payload(call))
+            if baseline is not None:
+                state["usage"] = deepcopy(baseline)
+                usage = new_usage_total()
             record_provider_request(state["usage"], usage_from_dict(result.usage))
             record_provider_request(usage, usage_from_dict(result.usage))
             state["model"] = result.model

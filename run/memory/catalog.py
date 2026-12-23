@@ -69,9 +69,17 @@ def merge_index(db, retained, hashed, duplicate):
                (json.dumps(tags, ensure_ascii=False), priority, retained))
 
 
-def connect(db, a, b, kind, *, automatic=False):
+def validate_link(a, b, kind):
     if a == b or kind not in ("related", "supplements"):
         raise ValueError("只能在两条不同记忆间建立 related 或 supplements 关联，不能用关联登记事实替代")
+
+
+def connect(db, a, b, kind, *, automatic=False):
+    validate_link(a, b, kind)
+    return _store_link(db, a, b, kind, automatic=automatic)
+
+
+def _store_link(db, a, b, kind, *, automatic):
     if kind == "related":
         a, b = sorted((a, b))
     edge = (a, b, kind)
@@ -82,6 +90,25 @@ def connect(db, a, b, kind, *, automatic=False):
     elif not automatic:
         db.execute("DELETE FROM memory_auto_links WHERE origin=? AND target=? AND kind=?", edge)
     return bool(created)
+
+
+def transfer_links(db, old, retained, *, exact):
+    """Rebind existing edges only; the merge transaction owns both endpoints."""
+    edges = db.execute("""SELECT l.origin,l.target,l.kind,x.origin IS NOT NULL AS automatic
+        FROM memory_links l LEFT JOIN memory_auto_links x USING(origin,target,kind)
+        WHERE l.origin=? OR l.target=?""", (old, old)).fetchall()
+    for edge in edges:
+        a, b, kind = edge["origin"], edge["target"], edge["kind"]
+        other = b if a == old else a
+        if other == retained:
+            continue
+        a, b = (retained, b) if a == old else (a, retained)
+        # Only identical fragments can inherit a legacy automatic edge. This
+        # neither establishes a new fact replacement nor changes manual ownership.
+        if not (exact and edge["automatic"] and kind == "supersedes"):
+            validate_link(a, b, kind)
+        _store_link(db, a, b, kind, automatic=edge["automatic"])
+        db.execute("UPDATE memory_fragments SET revision=revision+1 WHERE id=?", (other,))
 
 
 def unlink_automatic(db, a, b, kind):

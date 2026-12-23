@@ -14,6 +14,15 @@ class PortraitConflict(rules.MemoryError):
         super().__init__("巡检期间记忆发生变化，请重新更新")
 
 
+class PortraitPageError(ValueError):
+    """A correctable defect in one response, never a storage or authorization error."""
+
+    def __init__(self, stage: str, code: str, message: str):
+        super().__init__(message)
+        self.stage = stage
+        self.code = code
+
+
 def permitted(config):
     tiers = (config.get("memory") or {}).get("portrait_sources", list(rules.TEMPORARY_TIERS))
     if not isinstance(tiers, list) or any(t not in rules.TIERS for t in tiers):
@@ -122,50 +131,68 @@ def review_page(data, page, *, classification_only=False):
     if (data.keys() - {"segments", "proposals", "deferred"} or not isinstance(proposals, list)
             or not isinstance(deferred, list) or not isinstance(data.get("segments", []), list)
             or (classification_only and data.get("segments"))):
-        raise ValueError("画像只接受分段和受控提案，补分类不得改写画像")
+        raise PortraitPageError("review_page", "invalid_page_shape", "画像只接受分段和受控提案，补分类不得改写画像")
     allowed = {r["id"]: r for r in page}
     seen = set()
-    for item in proposals:
-        if (not isinstance(item, dict) or type(item.get("id")) is not int or item["id"] not in allowed
-                or (item.get("action") == "link" and (type(item.get("target")) is not int
-                    or item["target"] not in allowed))):
-            raise ValueError("提案来源不属于本页")
+    for item, _ in _validated_proposals(proposals, allowed):
         if item.get("action") == "classify":
             seen.add(item["id"])
         elif classification_only:
-            raise ValueError("补分类只允许 classify")
+            raise PortraitPageError("review_page", "invalid_page_shape", "补分类只允许 classify")
     for item in deferred:
         if (not isinstance(item, dict) or item.keys() != {"id", "revision", "reason"}
                 or type(item["id"]) is not int or item["id"] not in allowed or item["id"] in seen
                 or not allowed[item["id"]]["classification_required"]
                 or type(item["revision"]) is not int or item["revision"] != allowed[item["id"]]["revision"]
                 or not isinstance(item["reason"], str) or not item["reason"].strip() or len(item["reason"]) > 160):
-            raise ValueError("暂缓分类必须提供本页待办、有效版本和简短原因，且不能重复")
+            raise PortraitPageError("review_page", "invalid_deferred",
+                                    "暂缓分类必须提供本页待办、有效版本和简短原因，且不能重复")
         seen.add(item["id"])
     return proposals, deferred
+
+
+def _validated_proposals(proposals, allowed):
+    """Use the same checks before saving a page and inside the write transaction."""
+    from run.memory.catalog import validate_link
+
+    seen = set()
+    for index, item in enumerate(proposals):
+        if not isinstance(item, dict):
+            raise PortraitPageError("review_page", "invalid_page_shape", "维护提案格式无效")
+        kind, ident, target = item.get("action"), item.get("id"), item.get("target")
+        if type(ident) is not int or ident not in allowed:
+            raise PortraitPageError("review_page", "invalid_source_id", "提案来源不属于本页")
+        if kind not in ("classify", "link"):
+            raise PortraitPageError("review_page", "invalid_action", "后台不得改写原文、撤回、计分或自行晋升")
+        fields = {"action", "id", "revision"}
+        fields |= {"tags", "importance"} if kind == "classify" else {"target", "target_revision", "kind"}
+        if item.keys() - fields:
+            raise PortraitPageError("review_page", "invalid_page_shape", "维护提案包含未授权字段")
+        valid_revision = type(item.get("revision")) is int and item["revision"] == allowed[ident]["revision"]
+        if kind == "link":
+            if type(target) is not int or target not in allowed:
+                raise PortraitPageError("review_page", "invalid_source_id", "关联目标不属于本页")
+            if (not valid_revision or type(item.get("target_revision")) is not int
+                    or item["target_revision"] != allowed[target]["revision"]):
+                raise PortraitPageError("review_page", "invalid_revision", "关联目标过期")
+            try:
+                validate_link(ident, target, item.get("kind"))
+            except ValueError as exc:
+                raise PortraitPageError("review_page", "invalid_link", f"proposals[{index}]：{exc}") from exc
+        key = (kind, ident, target)
+        if key in seen:
+            raise PortraitPageError("review_page", "duplicate_proposal", "重复提案")
+        seen.add(key)
+        # Stale classification remains a per-item rejection, not a failed publication.
+        yield item, valid_revision
 
 
 def maintain(db, proposals, rows):
     from run.memory.catalog import classify, connect
     allowed = {r["id"]: r for r in rows}
-    seen = set()
     results = []
-    for item in proposals:
-        if not isinstance(item, dict):
-            raise ValueError("维护提案格式无效")
-        kind = item.get("action")
-        ident = item.get("id")
-        if type(ident) is not int or ident not in allowed:
-            raise ValueError("提案引用过期或越界")
-        fields = {"action", "id", "revision"}
-        fields |= {"tags", "importance"} if kind == "classify" else {"target", "target_revision", "kind"}
-        if item.keys() - fields or not isinstance(kind, str) or type(item.get("target", 0)) is not int:
-            raise ValueError("维护提案包含未授权字段")
-        key = (kind, ident, item.get("target"))
-        if key in seen:
-            raise ValueError("重复提案")
-        seen.add(key)
-        valid_revision = type(item.get("revision")) is int and item["revision"] == allowed[ident]["revision"]
+    for item, valid_revision in _validated_proposals(proposals, allowed):
+        kind, ident = item["action"], item["id"]
         if kind == "classify":
             row = db.execute("SELECT * FROM memory_fragments WHERE id=?", (ident,)).fetchone()
             try:
@@ -177,17 +204,12 @@ def maintain(db, proposals, rows):
             except ValueError:
                 results.append({"id": ident, "action": kind, "status": "needs_review"})
                 continue
-        elif kind == "link":
-            target = item.get("target")
-            if (not valid_revision or type(target) is not int or target not in allowed or type(item.get("target_revision")) is not int
-                    or item.get("target_revision") != allowed[target]["revision"]):
-                raise ValueError("关联目标过期")
+        else:
+            target = item["target"]
             if not connect(db, ident, target, item.get("kind"), automatic=True):
                 results.append({"id": ident, "action": kind, "status": "unchanged"})
                 continue
             db.execute("UPDATE memory_fragments SET revision=revision+1 WHERE id=?", (target,))
-        else:
-            raise ValueError("后台不得改写原文、撤回、计分或自行晋升")
         db.execute("UPDATE memory_fragments SET revision=revision+1 WHERE id=?", (ident,))
         results.append({"id": ident, "action": kind, "status": "applied"})
     return results
@@ -198,12 +220,15 @@ def render_segments(segments, available):
     lookup = {r["id"]: r for r in available}
     for index, item in enumerate(segments, 1):
         if not isinstance(item, dict) or item.keys() != {"text", "sources"} or not isinstance(item.get("text"), str):
-            raise ValueError("画像段落无效")
+            raise PortraitPageError("render_segments", "invalid_segment", "画像段落无效")
         text = item["text"].replace("\r\n", "\n").replace("\r", "\n").strip()
         ids = item.get("sources")
-        if (not text or not isinstance(ids, list) or not ids
-                or any(type(n) is not int or n not in lookup for n in ids) or len(ids) != len(set(ids))):
-            raise ValueError("画像段落缺少授权来源")
+        if not text or not isinstance(ids, list) or not ids:
+            raise PortraitPageError("render_segments", "missing_segment_sources",
+                                    f"segments[{index - 1}] 需要非空 text 和非空 sources 数组")
+        if any(type(n) is not int or n not in lookup for n in ids) or len(ids) != len(set(ids)):
+            raise PortraitPageError("render_segments", "invalid_source_id",
+                                    f"segments[{index - 1}].sources 只能填写本页授权的整数 ID，不得重复")
         tag = f"M{index}"
         line = f"[{tag}] {text}"
         lines.append(line)

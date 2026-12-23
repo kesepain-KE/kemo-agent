@@ -52,13 +52,16 @@ from run.memory.clock import (
     parse_time as parse_time,
     local_day as local_day,
 )
+from run.memory.protection import check_anchor as _check_anchor
 from run.memory.sqlite_support import _store_lock as _store_lock
 from run.memory.store import MEMORY_DB_SCHEMA_VERSION as MEMORY_DB_SCHEMA_VERSION, memory_storage_status as memory_storage_status
-from run.memory.fulltext import search_batch as search_fulltext_batch
+from run.memory.fulltext import search_batch as _search_batch
 from run.memory.sqlite import SqliteMemoryStore as SqliteMemoryStore
 
 
 MemoryStore = SqliteMemoryStore
+check_control_anchor = _check_anchor
+search_fulltext_batch = _search_batch
 
 _DOMAIN_MODULES = (
     "analysis",

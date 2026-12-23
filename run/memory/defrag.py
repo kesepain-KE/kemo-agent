@@ -186,7 +186,7 @@ def rewrite(db, row, body, current, *, action):
 
 def merge_rows(db, keep, duplicate, current, *, key=None, body=None, action="duplicate"):
     """Both callers select and validate the pair inside this same write transaction."""
-    from run.memory.catalog import connect
+    from run.memory.catalog import merge_index, transfer_links
     from run.memory.generated_skills import transfer_sources
     from run.memory.sqlite_important import mark_important_source
 
@@ -198,14 +198,8 @@ def merge_rows(db, keep, duplicate, current, *, key=None, body=None, action="dup
     hashed = rewrite(db, keep, body or keep["content"], current, action=action)
     transfer_sources(db, ident, duplicate["content_hash"], [(retained, keep["filename"], hashed)])
     merge_history_sources(db, ident, retained)
-    for edge in payload["memory_links"]:
-        a, b, kind = edge["origin"], edge["target"], edge["kind"]
-        other = b if a == ident else a
-        if other != retained:
-            connect(db, retained if a == ident else a, retained if b == ident else b, kind,
-                    automatic=edge in payload["memory_auto_links"])
-            db.execute("UPDATE memory_fragments SET revision=revision+1 WHERE id=?", (other,))
-    from run.memory.catalog import merge_index
+    if payload["memory_links"]:
+        transfer_links(db, ident, retained, exact=exact)
     merge_index(db, retained, hashed, duplicate)
     db.execute("""INSERT OR IGNORE INTO memory_weight_events
                (fragment_id,evidence_date,reason,source,created_at)

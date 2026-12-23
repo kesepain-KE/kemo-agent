@@ -10,9 +10,19 @@ from run.memory.rules import FILENAME_MAX_CHARS, MEMORY_FRAGMENT_TYPE_LIMITS, Me
 _WORD_RE = re.compile(r"[A-Za-z0-9_\-]+")
 _NON_HAN_RE = re.compile(r"[^一-鿿]+")
 _INVALID_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f\r\n]')
-_SECRET_RE = re.compile(
+_CREDENTIAL_LITERAL = re.compile(
+    r"(?i)(?<![a-z0-9_])sk-[a-z0-9_-]{8,}|-----BEGIN [A-Z ]*PRIVATE KEY-----"
+)
+_CREDENTIAL_KEY = (
     r"(?i)(?:api[_ -]?key|token|password|passwd|secret|cookie|private[_ -]?key|验证码|密码|密钥|令牌)"
-    r"""["'”’]?\s*(?::|=|：|是|为|is)\s*[^\s,;，；]{4,}|\bsk-[A-Za-z0-9_-]{8,}\b|-----BEGIN [A-Z ]*PRIVATE KEY-----"""
+    r"""["'”’]?\s*"""
+)
+_EXPLICIT_ASSIGNMENT = re.compile(_CREDENTIAL_KEY + r"(?:[:=：]|is\b)\s*[^\s,;，；]{4,}")
+_NARRATIVE_ASSIGNMENT = re.compile(_CREDENTIAL_KEY + r"[是为]\s*([^\s,;，；。！？、]+)")
+# Exempt unquoted policy descriptions, never explicit assignments or arbitrary Han passphrases.
+_POLICY_DESCRIPTION = re.compile(
+    r"(?:边界|原则|底线|敏感(?:数据|信息)|隐私(?:信息)?|保密信息|机密信息|敏感凭据)"
+    r"""[”’"')）}\]]*"""
 )
 _WINDOWS_RESERVED = {
     "con",
@@ -51,7 +61,10 @@ def _key(value: Any) -> str:
 
 
 def contains_sensitive_credential(text: str) -> bool:
-    return bool(_SECRET_RE.search(text))
+    if _CREDENTIAL_LITERAL.search(text) or _EXPLICIT_ASSIGNMENT.search(text):
+        return True
+    return any(len(value) >= 4 and not _POLICY_DESCRIPTION.fullmatch(value)
+               for value in _NARRATIVE_ASSIGNMENT.findall(text))
 
 
 def normalize_memory_type(value: Any) -> str | None:
