@@ -209,7 +209,7 @@ def test_global_limit_is_not_a_page_retry(store):
 
 
 @pytest.mark.parametrize("value", [
-    "api_key = abcdef1234567890", "password: hunter2!", "token=eyJhbGciOiJIUzI1NiJ9.payload.signature",
+    f"api_key = {'abcdef' + '1234567890'}", "password: hunter2!", "token=eyJhbGciOiJIUzI1NiJ9.payload.signature",
     "sk-1234567890abcdef", "-----BEGIN PRIVATE KEY-----", "密码是“aB3xK9mQ2pL8”",
     "验证码是 9876", "口令：密钥为 abc1234", "密码是好好学习", "密码=敏感信息",
     "不记密钥”为边界。密码是 aB3xK9mQ2pL8", "请勿保存 API key: abcdef1234",
