@@ -3,14 +3,17 @@ from __future__ import annotations
 
 from datetime import date
 from typing import TYPE_CHECKING, Any, Literal
+import uuid
 from weakref import WeakValueDictionary
 
 import httpx
 
 from fastapi import Path as FastAPIPath
 from fastapi import Request, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from agent_routes import public_event
 from bridge_auth import device_lease_id
 from peer_store import BridgeError
 from upstream import UpstreamError
@@ -32,19 +35,16 @@ if TYPE_CHECKING:
         SERVICE_ID as SERVICE_ID,
         SERVICE_NAME as SERVICE_NAME,
         SESSION_ID_MAX_LENGTH as SESSION_ID_MAX_LENGTH,
-        StreamingResponse as StreamingResponse,
         UPSTREAM as UPSTREAM,
         WithdrawIntegrationRequest as WithdrawIntegrationRequest,
         VERSION as VERSION,
         _run_sse as _run_sse,
         asyncio as asyncio,
         os as os,
-        public_event as public_event,
         quote as quote,
         require_session as require_session,
         run_in_threadpool as run_in_threadpool,
         time as time,
-        uuid as uuid,
     )
 
 

@@ -58,7 +58,7 @@ def register_mobile_api(routes: BranchRoutes, upstream: UpstreamClient) -> None:
             "call": call, "model": model, "purpose": purpose,
         }.items() if value is not None})
         value = await upstream.request_json("GET", _user_path(peer) + "/runtime/tokens", params=params)
-        return _private(value, response)
+        return _private(report_projection(value), response)
 
     @routes.route("GET", "/memory/summary", "memory_read")
     async def memory_summary(
@@ -104,31 +104,71 @@ def register_mobile_api(routes: BranchRoutes, upstream: UpstreamClient) -> None:
             # With an archive selected, upstream offset pages cards in that archive.
             params["archive_id"] = archive_id
         value = await upstream.request_json("GET", _user_path(peer) + "/memory/sources", params=params)
-        return _private(value, response)
+        return _private(sources_projection(value), response)
+
+
+_COUNTS = ("sent_tokens", "received_tokens", "total_tokens", "cached_tokens", "cache_rate", "request_count",
+           "cache_base", "tool_count", "reasoning_tokens", "estimated_count", "unknown_count", "estimated")
+
+
+def _fields(value, keys):
+    return {k: value[k] for k in keys if k in value and not isinstance(value[k], (dict, list))}
+
+
+def token_projection(value):
+    result = _fields(value, _COUNTS + ("date", "timezone", "start", "unit"))
+    for key in ("labels", "trend"):
+        if key in value:
+            result[key] = [item for item in value[key] if type(item) in (str, int, float)]
+    if "hourly" in value:
+        result["hourly"] = [_fields(row, _COUNTS) for row in value["hourly"]]
+    return result
+
+
+def report_projection(value):
+    result = _fields(value, ("dimension", "period", "page", "page_size", "more", "retention_days"))
+    result["tokens"] = token_projection(value["tokens"])
+    keys = _COUNTS + ("id", "last_seen", "source", "session_id", "title", "integration_id", "task_id",
+                      "call_key", "agent", "tool", "model", "purpose", "state", "kind")
+    result["rows"] = [_fields(row, keys) for row in value["rows"]]
+    return result
+
+
+def sources_projection(value):
+    result = _fields(value, ("memory_ref", "tier", "filename", "status", "has_sources",
+                             "total_archives", "next_offset"))
+    result["archives"] = []
+    for archive in value["archives"]:
+        item = _fields(archive, ("archive_id", "source", "session_id", "archive_date",
+                                 "card_attribution_unresolved", "next_card_offset"))
+        item["cards"] = [_fields(card, ("card_id", "seq", "role", "raw_kind", "raw_level", "evidence_date"))
+                         for card in archive["cards"]]
+        result["archives"].append(item)
+    return result
 
 
 def context_projection(context: dict[str, Any]) -> dict[str, Any]:
     """Expose occupancy and limits, not the prompt or private runtime metadata."""
-    result = {key: context[key] for key in (
+    result = _fields(context, (
         "available", "used_tokens", "max_tokens", "percent", "compression_threshold", "cards_active",
         "last_seq", "integration_count", "active_integrations", "view_epoch",
-    ) if key in context}
+    ))
     snapshot = context.get("context_snapshot")
     if not isinstance(snapshot, dict):
         return result
-    metrics = {key: snapshot[key] for key in (
+    metrics = _fields(snapshot, (
         "available", "source", "measurement", "captured_at", "system_prompt_tokens", "tool_schema_tokens",
         "conversation_tokens", "summary_tokens", "other_tokens", "total_tokens", "capacity_tokens",
         "input_limit_source", "input_limit_tokens", "compression_threshold", "context_window_tokens",
         "context_window_source", "output_reserve_tokens", "request_output_limit_tokens", "capability_unknown",
         "compression_ratio", "compression_target_tokens", "percent", "cards_active", "last_seq", "view_epoch",
         "active_integrations", "wire_tokens",
-    ) if key in snapshot}
+    ))
     policy = snapshot.get("context_policy")
     if isinstance(policy, dict):
-        metrics["context_policy"] = {key: policy[key] for key in (
+        metrics["context_policy"] = _fields(policy, (
             "mode", "scope", "manual_limit", "decision_status",
-        ) if key in policy}
+        ))
     result["context_snapshot"] = metrics
     return result
 

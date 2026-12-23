@@ -195,3 +195,22 @@ def test_chat_protocol_models_use_saved_upstream_catalog(bridge, monkeypatch):
     monkeypatch.setattr(module.UPSTREAM, "request_json", upstream)
     assert client.get("/v1/models", headers=peer_headers(phone)).json() == {"protocol": "chat", "data": ["m"]}
     assert paths == ["/api/users/alice/config/full", "/api/users/alice/provider/chat-models"]
+
+
+def test_private_leaf_fields_do_not_cross_mobile_contract(bridge):
+    import mobile_api
+    assert mobile_api.context_projection({
+        "percent": {"private": True}, "context_snapshot": {
+            "total_tokens": 7, "measurement": ["omit"], "context_policy": {"mode": "auto", "scope": {"private": 1}},
+        },
+    }) == {"context_snapshot": {"total_tokens": 7, "context_policy": {"mode": "auto"}}}
+    sample = {"total_tokens": 7, "private": "omit"}
+    tokens = dict(sample, hourly=[sample], labels=["01"], trend=[7])
+    result = mobile_api.report_projection({"tokens": tokens, "rows": [dict(sample, id="a")],
+                                           "private": "omit", "page_size": 15})
+    assert result == {"tokens": {"total_tokens": 7, "hourly": [{"total_tokens": 7}],
+                                 "labels": ["01"], "trend": [7]},
+                      "rows": [{"total_tokens": 7, "id": "a"}], "page_size": 15}
+    archive = {"archive_id": "id", "cards": [{"seq": 1, "content": "omit"}], "private": "omit"}
+    assert mobile_api.sources_projection({"archives": [archive], "private": "omit"}) == {
+        "archives": [{"archive_id": "id", "cards": [{"seq": 1}]}]}

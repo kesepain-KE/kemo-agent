@@ -8,21 +8,19 @@ import logging
 import os
 import sqlite3
 import time
-import uuid
 from contextlib import asynccontextmanager
-from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 from urllib.parse import quote
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi import Path as PathParam
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
-from agent_routes import public_event, register_agent_routes
+from agent_routes import register_agent_routes
 from artifact_routes import register_artifact_routes
 from artifact_store import ArtifactStore
 from bridge_auth import BranchRoutes, BridgeAuthentication, device_lease_id, require_session
@@ -30,7 +28,7 @@ from bridge_config import BASE_DIR, SERVICE_ID, SERVICE_NAME, USERS_DIR, VERSION
 from bridge_events import EventHub
 from device_commands import DeviceCommandStore
 from mobile_files import register_mobile_files
-from mobile_api import context_projection, register_mobile_api
+from mobile_api import context_projection, register_mobile_api, token_projection
 from payload_tools import (
     search_json as _search_json,
     select as _select,
@@ -343,7 +341,7 @@ async def status(
         if "api" in selected:
             projected["api"] = {key: runtime["api"][key] for key in ("type", "model", "thinking_effort", "configured")}
         if "tokens" in selected:
-            projected["tokens"] = runtime["tokens"]
+            projected["tokens"] = token_projection(runtime["tokens"])
         if "storage" in selected:
             projected["storage"] = {"databases": [
                 {key: item[key] for key in ("key", "state", "main_bytes", "wal_bytes")}

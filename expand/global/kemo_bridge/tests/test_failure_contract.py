@@ -244,7 +244,8 @@ def test_unwritable_forensics_still_returns_terminal_without_stderr_leak(bridge,
     assert not _forensics_file(module).with_name("bridge.log").exists()
 
 
-def test_mobile_keeps_its_error_envelope_and_does_not_log_supplied_run_id(bridge, monkeypatch):
+@pytest.mark.parametrize("supply_id", [True, False])
+def test_mobile_keeps_its_error_envelope_and_does_not_log_supplied_run_id(bridge, monkeypatch, supply_id):
     module, client = bridge
 
     async def open_stream(*_args, **_kwargs):
@@ -253,13 +254,18 @@ def test_mobile_keeps_its_error_envelope_and_does_not_log_supplied_run_id(bridge
     monkeypatch.setattr(module.UPSTREAM, "open_stream", open_stream)
     with client:
         peer = module.PEERS.create("device", "alice")
-        reply = client.post("/v1/chat", headers=peer_headers(peer), json={
-            "session_id": "session", "run_id": SECRET, "prompt": PROMPT,
-        })
+        payload = {"session_id": "session", "prompt": PROMPT}
+        if supply_id:
+            payload["run_id"] = SECRET
+        reply = client.post("/v1/chat", headers=peer_headers(peer), json=payload)
         assert reply.status_code == 200
-        assert reply.headers["X-Kemo-Run-Id"] == SECRET
+        run_id = reply.headers["X-Kemo-Run-Id"]
+        if supply_id:
+            assert run_id == SECRET
+        else:
+            assert run_id.startswith("run_") and len(run_id) == 36
         assert _frames(reply)[-1]["type"] == "error"
         assert _frames(reply)[-1]["error"]["code"] == "upstream_unreachable"
     rendered = _forensics_file(module).read_text("utf-8")
-    assert SECRET not in rendered
-    assert json.loads(rendered)["run_id"] == "sha256:" + hashlib.sha256(SECRET.encode()).hexdigest()
+    assert run_id not in rendered and SECRET not in rendered
+    assert json.loads(rendered)["run_id"] == "sha256:" + hashlib.sha256(run_id.encode()).hexdigest()
