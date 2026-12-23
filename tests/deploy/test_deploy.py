@@ -439,6 +439,23 @@ def main(argv, *, on_ready):
         with self.assertRaises(DeployError):
             obtain(self.doc, 'https://example.invalid/release.zip', None)
 
+    def test_release_lock_is_platform_specific_and_bound_to_requirements(self):
+        req = b'example>=1\n'
+        lock = (f'# requirements-sha256: {digest(req)}\n--require-hashes\n--only-binary=:all:\n'
+                f'example==1 --hash=sha256:{digest(b"example")}\n').encode()
+        files = {'requirements.txt': req, runtime.LOCK_PATH: lock}
+        with (mock.patch.object(runtime.sys, 'platform', 'win32'),
+              mock.patch.object(runtime.sys, 'version_info', (3, 13)),
+              mock.patch.object(runtime.platform, 'machine', return_value='AMD64')):
+            self.assertEqual(runtime.release_requirements(files), lock)
+            with self.assertRaisesRegex(DeployError, 'does not match'):
+                runtime.release_requirements({**files, runtime.LOCK_PATH: lock.split(b'example==')[0]})
+            self.assertEqual(runtime.release_requirements({'requirements.txt': req}), req)
+            with self.assertRaisesRegex(DeployError, 'does not match'):
+                runtime.release_requirements({**files, 'requirements.txt': b'other'})
+        with mock.patch.object(runtime.sys, 'platform', 'linux'):
+            self.assertEqual(runtime.release_requirements(files), req)
+
     def test_download_mirror_must_match_official_digest(self):
         data = self.archive().read_bytes()
         meta = {'version': '1.3.0', 'url': 'https://example.invalid/release.zip', 'sha256': digest(data)}
@@ -474,7 +491,7 @@ def main(argv, *, on_ready):
         self.assertEqual(before, after)
 
     def test_private_data_and_config_survive_upgrade(self):
-        old = self.install()
+        self.install()
         secrets = {'kemo.yaml': b'LOCAL=1', 'users/u/memory.json': b'local memory', 'expand/global/kemo_bridge/credential_registry.json': b'local registry', 'expand/global/kemo_graph/module/panel.values.json': b'local panel', 'message/out/q.json': b'queue'}
         for name, data in secrets.items():
             p = target(self.root, name)

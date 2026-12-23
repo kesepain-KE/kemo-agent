@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from tests.type_assertions import require_present
 
+import hashlib
 import json
 import re
 import unittest
@@ -33,8 +34,8 @@ class DeploymentDocumentationTests(unittest.TestCase):
         package_name = json.loads(read("deploy/npm/package.json"))["name"]
         npm_asset = "kemo-agent-npm.tgz"
         commands = (
-            f"irm {base}/windows/install.ps1 | iex",
-            f"curl -fsSL {base}/linux/install.sh | sh",
+            "python $file.FullName --platform windows --version " + json.loads(read("version.json"))["version"],
+            'python3 "$file" --platform linux --version ' + json.loads(read("version.json"))["version"] + " --yes",
             f"npm install -g https://github.com/{repo}/releases/latest/download/{npm_asset}",
             f"curl -fsSL {base}/docker/docker-compose.yml -o docker-compose.yml && docker compose up -d",
         )
@@ -47,6 +48,19 @@ class DeploymentDocumentationTests(unittest.TestCase):
                     self.assertIn(command, text)
         for relative in ("windows/install.ps1", "linux/install.sh", "docker/docker-compose.yml"):
             self.assertTrue((ROOT / "deploy" / relative).is_file())
+
+    def test_bootstrap_is_pinned_and_verified_before_execution(self):
+        expected = hashlib.sha256(read("deploy/bootstrap.py").encode()).hexdigest()
+        for path in (*GUIDES, "deploy/windows/install.ps1", "deploy/linux/install.sh"):
+            text = read(path)
+            self.assertNotIn("/main/deploy/windows/install.ps1 | iex", text)
+            self.assertNotIn("/main/deploy/linux/install.sh | sh", text)
+            self.assertRegex(text, r"/[0-9a-f]{40}/deploy/bootstrap[.]py")
+            self.assertIn(expected, text)
+            self.assertIn("Bootstrap SHA256 mismatch", text)
+            if path in DEPLOYMENT_GUIDES:
+                self.assertIn(f'hexdigest() == "{expected}"', text)
+                self.assertIn(f".Hash -ne '{expected}'", text)
 
     def test_readme_quick_starts_match_and_link_to_full_installation(self) -> None:
         def code_blocks(document: str) -> list[str]:
@@ -66,9 +80,11 @@ class DeploymentDocumentationTests(unittest.TestCase):
 
         commands = code_blocks(read("readme.md"))
         self.assertEqual(commands, code_blocks(read("README_EN.md")))
-        self.assertEqual(len(commands), 2)
-        self.assertIn("/deploy/windows/install.ps1 | iex", commands[0])
-        self.assertEqual(commands[1], '& "$env:USERPROFILE\\.kemo-agent\\deploy\\deploy.cmd" start')
+        self.assertEqual(len(commands), 6)
+        self.assertIn("Get-FileHash", commands[2])
+        self.assertIn("--platform windows --version " + json.loads(read("version.json"))["version"], commands[3])
+        self.assertIn("$LASTEXITCODE", commands[4])
+        self.assertEqual(commands[5], '& "$env:USERPROFILE\\.kemo-agent\\deploy\\deploy.cmd" start')
         for guide in READMES:
             with self.subTest(guide=guide):
                 text = read(guide)
