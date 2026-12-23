@@ -367,7 +367,7 @@ Web 和本机 CLI 主会话的 `attach_media.paths` 与 `multimodal.paths` 可�
 | `extraction_input_tokens` | int | `12000` | 后台/手动共用的正文提取预算，512..64000；按同一整合组织用户、引导、最终正文，工具卡片不计入正文；超大正文再分页 |
 | `extraction_max_candidates_per_batch` | int | `60` | 每批实际处理的主题记忆候选，硬上限 80；其余持久待办续处理，满页继续提取未返回主题；不按每句话创建候选 |
 | `important_memory_max_chars` | int | `24000` | 临时重要热画像的 Prompt 注入字符预算。分段画像按完整段选入，0 表示不注入 |
-| `fragment_maintenance` | str | `auto` | 定时碎片整理。`preview` 仅统计本批重复候选，不改写碎片；`exact` 仅本地合并完全重复的临时碎片；`auto` 另按需调用模型整理同主题碎片、拆分、精简、归档冗余、维护标签与关联。非遗忘，不改变永久授权和晋升规则 |
+| `fragment_maintenance` | str | `auto` | 定时碎片整理。`preview` 仅统计本批重复候选，不改写碎片；`exact` 仅本地合并同层同域完全重复的碎片；`auto` 另按需调用模型整理同主题碎片、拆分、精简、归档冗余、维护标签与关联。非遗忘，不改变永久授权和晋升规则 |
 | `important_memory_output_max_chars` | int | `24000` | 临时重要热画像模型输出的防失控硬上限；与注入预算语义独立，超过后拒绝本次更新且不覆盖旧热画像 |
 | `history_read_enabled` | bool | `true` | 是否允许智能体使用 `history_search` 工具读取历史对话 |
 
@@ -378,7 +378,7 @@ memory:
   prompt_injection: false
 ```
 
-总开关与对应的用户分类开关同时开启才注入；都关时只提示仍可按授权检索。画像正文与动态失效集合绑定，过期、纠正标出对应段号；暂停、撤权和不明缺失禁止使用旧版。用户 memory.portrait_sources 独立于分层全文注入，缺省为三个临时层，[] 明确不取材；可另选永久层的关系偏好。
+总开关与对应的用户分类开关同时开启才注入；都关时只提示仍可按授权检索。画像正文与动态失效集合绑定，过期、纠正标出对应段号；暂停、撤权和不明缺失禁止使用旧版。用户 memory.portrait_sources 独立于分层全文注入，缺省为临时三层和永久层；显式列表不自动扩充，[] 明确不取材。关闭某层原文注入不会撤销其取材授权。
 
 #### temporary_injection_limits — 临时记忆注入上限
 
@@ -866,23 +866,26 @@ Chat 兼容传输的重试与降级行为是内置的保守策略，不提供配
 
 ### memory — 记忆系统
 
-覆盖全局 `global_config.yaml → memory`，按对象深合并；`prompt_injection` 仅由全局控制，用户配置不能覆盖，用户配置 API 拒绝写入该字段。两个分类注入开关仅属于用户配置，省略时均为 true，忽略全局文件中的同名值，全局配置 API 拒绝写入。Web 设置页将分类开关与周、月、半年注入数量上限保存到当前用户，不影响其他用户；未设置的数量上限仍沿用现有全局默认值。
+覆盖全局 `global_config.yaml → memory`，按对象深合并；`prompt_injection` 仅由全局控制，用户配置不能覆盖，用户配置 API 拒绝写入该字段。三个分类注入开关仅属于用户配置，默认开启，忽略全局文件中的同名值，全局配置 API 拒绝写入。Web 设置页将分类开关与周、月、半年注入数量上限保存到当前用户，不影响其他用户；未设置的数量上限仍沿用现有全局默认值。
 
 例如仅自动注入有效的临时重要记忆，在 `users/<name>/user_config.yaml` 中设置：
 
 ```yaml
 memory:
-  tiered_prompt_injection: false
+  temporary_prompt_injection: false
+  permanent_prompt_injection: false
   important_prompt_injection: true
 ```
 
-仍需全局 `memory.prompt_injection: true`。两个用户开关都关闭时不自动注入任何记忆；全局总开关关闭时，即使两个用户开关均开启，也不自动注入。带时效提醒的画像仍受这两级开关和字符预算约束。
+仍需全局 `memory.prompt_injection: true`。三个用户开关都关闭时不自动注入任何记忆；全局总开关关闭时，即使三个用户开关均开启，也不自动注入。带时效提醒的画像仍受这两级开关和字符预算约束。
 
 | 字段 | 类型 | 全局默认值 | 说明 |
 |------|------|-----------|------|
-| `tiered_prompt_injection` | bool | `true`（用户默认值） | 控制永久记忆及周、月、半年记忆注入，还需全局总开关开启 |
+| `temporary_prompt_injection` | bool | `true`（用户默认值） | 周、月、半年原文注入及其数量上限 |
+| `permanent_prompt_injection` | bool | `true`（用户默认值） | 永久记忆原文注入 |
+| `tiered_prompt_injection` | bool | 兼容旧配置 | 仅为缺省的临时或永久开关提供回退；显式新值优先。诊断中的 tiered 表示任一原文层启用 |
 | `important_prompt_injection` | bool | `true`（用户默认值） | 独立控制临时重要热画像注入，还需全局总开关开启且有可用画像 |
-| `portrait_sources` | string[] | 三个临时层 | 用户取材范围，永久层仅关系偏好，不控制全文注入 |
+| `portrait_sources` | string[] | 临时三层和永久层 | 受档案模式约束的画像来源与定时语义整理范围，不控制原文注入 |
 | `profile` | string | `companion` | 默认个人模式开放 fact/relation/state；选择 work 时仅保留 fact |
 | `domain_rules` | object | relation 阈值1；state 不晋升、正文更新续期 | 字段校验和生命周期边界见全局 memory 节 |
 | `extraction_mode` | string | `compression_only` | `disabled` 关闭自动提取；`compression_only` 在会话关闭或 CardStream 压缩成功后登记 RAW seq；`background` 允许 Maintenance 领取 pending RAW |

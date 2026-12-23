@@ -11,7 +11,7 @@
 | `expand_update.json` | 按适用配置刷新拓展 | 未授权、未激活或关闭采集的连接不因定时器获得访问权 |
 | `perception_update.json` | 刷新感知出口 | 文件重读不等于重新采集；失败不能伪造更新时间 |
 | `memory_periodic_scan.json` | 重建临时重要记忆视图 | 基于当前获准来源重建热画像，可补标签与关联，不改分层正文 |
-| `memory_daily_consolidate.json` | 按 `memory.fragment_maintenance` 执行本地查重、增量智能整理与归档补导 | 保留原任务 ID；只重组临时碎片，不确认替代、不执行遗忘 |
+| `memory_daily_consolidate.json` | 按 `memory.fragment_maintenance` 执行本地查重、增量智能整理与归档补导 | 保留原任务 ID；四层均可同层同域重组，不确认替代、不执行遗忘 |
 | `memory_promotion.json` | 审阅到期/达到条件的临时记忆并推进晋升、归档 | 阈值来自有效 memory.tiers；按实际存储与审阅规则，不由主智能体手动搬库 |
 | `session_lifecycle_sweep.json` | 空闲会话、空会话、租约与遗留状态巡检 | 活跃执行与租约受保护，不能只按时间删状态 |
 
