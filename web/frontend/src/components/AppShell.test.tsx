@@ -1365,7 +1365,7 @@ describe('AppShell navigation', () => {
         },
       })
     }))
-    const app = renderApp('/chat?user=kesepain&session=s1')
+    const app = renderApp('/chat?user=kesepain&session=s1', <ChatPage />, <div>其他页面</div>)
     const key = ['history', 'kesepain', 's1']
     await screen.findByText('导航问题330')
     await waitFor(() => expect(app.client.getQueryState([...key, 'page', 641, 40])?.status).toBe('success'))
@@ -1418,9 +1418,29 @@ describe('AppShell navigation', () => {
     expect(screen.queryByText('导航问题98')).toBeNull()
     await act(async () => { app.navigate('/chat?user=kesepain&session=s1') })
     expect(await screen.findByText('导航问题98')).toBeInTheDocument()
+    Object.defineProperties(scroll, { scrollHeight: { value: 4000 } })
+    scroll.scrollTop = 735
+    fireEvent.scroll(scroll)
+    await act(async () => { app.navigate('/settings?user=kesepain') })
+    await screen.findByText('其他页面')
+    await act(async () => { app.navigate('/chat?user=kesepain&session=s1') })
+    await screen.findByText('导航问题98')
+    const restored = document.querySelector<HTMLDivElement>('.chat-scroll')!
+    expect(restored.scrollTop).toBe(735)
+
+    // Evict the old window: return via the user index, not by applying 735px to the newest page.
+    const row = within(restored).getByText('导航问题80').closest<HTMLElement>('[data-user-message-id]')!
+    Object.defineProperty(row, 'getBoundingClientRect', { value: () => ({ top: -40, bottom: 20, height: 60 }) })
+    await act(async () => { app.navigate('/settings?user=kesepain') })
+    await screen.findByText('其他页面')
+    app.client.removeQueries({ queryKey: key })
+    await act(async () => { app.navigate('/chat?user=kesepain&session=s1') })
+    await screen.findByText('导航问题80')
+    const reloaded = document.querySelector<HTMLDivElement>('.chat-scroll')!
+    expect(reloaded.scrollTop).toBe(40)
     fireEvent.click(screen.getByRole('button', { name: '继续跟随最新回复' }))
-    expect(await within(scroll).findByText('导航回答330')).toBeInTheDocument()
-    expect(within(scroll).queryByText('导航问题24')).toBeNull()
+    expect(await within(reloaded).findByText('导航回答330')).toBeInTheDocument()
+    expect(within(reloaded).queryByText('导航问题24')).toBeNull()
     expect(screen.getByRole('status')).not.toHaveTextContent('正在定位消息')
   })
 
@@ -4475,6 +4495,42 @@ describe('AppShell navigation', () => {
       expect(paused()).toBeNull()
       expect(JSON.parse(localStorage.getItem('kemo-layout:kesepain')!).followLatest).toBe(true)
     } finally { vi.useRealTimers() }
+  })
+
+  it('完成 20 轮后跨页面回来，按消息恢复手动阅读位置，不被重新排版推回开头', async () => {
+    const history = cardHistory({
+      user: 'kesepain', session_id: 's1',
+      messages: Array.from({ length: 20 }, (_, i) => [
+        { role: 'user', content: `阅读问题${i + 1}` },
+        { role: 'assistant', content: `阅读回答${i + 1}` },
+      ]).flat(),
+    })
+    server.use(http.get('/api/users/kesepain/sessions/s1/history', () => HttpResponse.json(history)))
+    const path = '/chat?user=kesepain&session=s1'
+    const app = renderApp(path, <ChatPage />, <div>其他页面</div>)
+    await screen.findByText('阅读问题20')
+    const box = () => document.querySelector<HTMLElement>('.chat-scroll')!
+    const original = HTMLElement.prototype.getBoundingClientRect
+    let shift = 0
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains('chat-scroll')) return { top: 100, bottom: 700, height: 600 } as DOMRect
+      if (!this.dataset.integrationNumber) return original.call(this)
+      const top = 100 + (Number(this.dataset.integrationNumber) - 1) * 500 + shift - box().scrollTop
+      return { top, bottom: top + 80, height: 80 } as DOMRect
+    })
+    const first = box()
+    fireEvent.wheel(first, { deltaY: -500 })
+    first.scrollTop = 8040
+    fireEvent.scroll(first)
+    await act(async () => { app.navigate('/settings?user=kesepain') })
+    await screen.findByText('其他页面')
+    expect(first.isConnected).toBe(false)
+    shift = 180
+    app.client.removeQueries({ queryKey: ['history', 'kesepain', 's1'] })
+    await act(async () => { app.navigate(path) })
+    await screen.findByText('阅读问题20')
+    expect(box().scrollTop).toBe(8220)
+    expect(screen.getByText('继续跟随最新回复')).toBeVisible()
   })
 
   it('跟随输出只响应纵向滚轮，刚抵达底部和切换页面都不擅自改动选择', async () => {
