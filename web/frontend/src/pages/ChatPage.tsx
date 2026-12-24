@@ -1,3 +1,4 @@
+import { useChatReadingPosition } from './useChatReadingPosition'
 import { innerScrollConsumesWheel, useBottomFollow } from './useBottomFollow'
 import { Fragment, Suspense, lazy, type MouseEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useIsMutating, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -208,13 +209,11 @@ export function ChatPage() {
     setFollowLatest?.(false)
   }, [setFollowLatest])
   const lastScrollTopRef = useRef(0)
-  const readingPositionsRef = useRef(new Map<string, { top: number }>())
-  const restorePositionRef = useRef<{ top: number } | undefined>(undefined)
   const historyLoadRef = useRef<{
     pageCount: number; snapshot: ReturnType<typeof captureHistoryScroll>
     pages?: HistoryResponse[]; direction: HistoryDirection
   } | null>(null)
-  const [navigationTarget, setNavigationTarget] = useState<{ id: string } | null>(null)
+  const [navigationTarget, setNavigationTarget] = useState<{ id: string; offset?: number } | null>(null)
   const navigationTargetRef = useRef(navigationTarget)
   const followReveal = useCallback(() => {
     const element = scrollRef.current
@@ -397,28 +396,13 @@ export function ChatPage() {
   const { cancel: cancelResume, gesture, check: checkBottom } = useBottomFollow(
     historyScope, !hasNewer && !navigationTarget && items.length > 0, followLatest, setFollowLatest,
   )
-  const pauseFollowing = useCallback(() => {
-    cancelResume()
-    stopFollowing()
-  }, [cancelResume, stopFollowing])
-  const handleScrollIntent = (delta?: number) => {
-    stopFollowing()
-    if ((delta ?? 0) < 0) cancelResume()
-    else if (!historyLoadRef.current && !navigationTargetRef.current) gesture()
-  }
-
   useLayoutEffect(() => {
     const conversationKey = `${user}\u0000${sessionId}`
     if (conversationKeyRef.current === conversationKey) return
-    const positions = readingPositionsRef.current
-    positions.delete(conversationKeyRef.current)
-    positions.set(conversationKeyRef.current, { top: lastScrollTopRef.current })
-    if (positions.size > 6) positions.delete(positions.keys().next().value!)
-    restorePositionRef.current = positions.get(conversationKey)
     conversationKeyRef.current = conversationKey
     if (!running) lastAttemptSessionRef.current = sessionId
     followOutputRef.current = followLatest
-    lastScrollTopRef.current = restorePositionRef.current?.top ?? 0
+    lastScrollTopRef.current = 0
     undoneRoundBaselineRef.current = null
     setEditedSources(new Set())
     setCopiedItem('')
@@ -448,20 +432,36 @@ export function ChatPage() {
   }, [finishMessageNavigation, historyScope])
 
   useLayoutEffect(() => {
-    if (!running || !followOutputRef.current || !windowed) return
+    if (!followOutputRef.current || !windowed || (!running && !hasNewer)) return
     historyLoadRef.current = null
     finishMessageNavigation()
     if (hasNewer) resetRange()
   }, [running, windowed, hasNewer, resetRange, finishMessageNavigation])
 
-  useLayoutEffect(() => {
-    const position = restorePositionRef.current
-    const element = scrollRef.current
-    if (!position || !element || !historyQuery.data) return
-    element.scrollTop = followOutputRef.current ? element.scrollHeight : position.top
-    lastScrollTopRef.current = element.scrollTop
-    restorePositionRef.current = undefined
-  }, [sessionId, historyQuery.data])
+  const { releasePosition, alignPosition } = useChatReadingPosition(
+    sessionId ? JSON.stringify([user, sessionId]) : '', items.length > 0,
+    scrollRef, lastScrollTopRef, followOutputRef, anchor => {
+      if (!windowed || !userIndex?.some(message => `history_${message.card_id}_user` === anchor.id)) return false
+      navigationTargetRef.current = anchor
+      setNavigationTarget(anchor)
+      return true
+    },
+  )
+  const pauseFollowing = useCallback(() => {
+    releasePosition()
+    cancelResume()
+    stopFollowing()
+  }, [cancelResume, stopFollowing, releasePosition])
+  const handleScrollIntent = (delta?: number) => {
+    releasePosition()
+    if (navigationTargetRef.current?.offset !== undefined) {
+      historyLoadRef.current = null
+      finishMessageNavigation()
+    }
+    stopFollowing()
+    if ((delta ?? 0) < 0) cancelResume()
+    else if (!historyLoadRef.current && !navigationTargetRef.current) gesture()
+  }
 
   useEffect(() => {
     if (liveRun?.phase !== 'awaiting_history' || !liveRun.recovered) return
@@ -488,12 +488,7 @@ export function ChatPage() {
     setSearchParams(next, { replace: true })
   }, [searchParams, setSearchParams, setDraft])
 
-  useEffect(() => {
-    const element = scrollRef.current
-    if (!element || !followOutputRef.current || historyLoadRef.current) return
-    if (typeof element.scrollTo === 'function') element.scrollTo({ top: element.scrollHeight, behavior: 'instant' })
-    else element.scrollTop = element.scrollHeight
-  }, [items.length, liveItems, running, hasNewer])
+  useLayoutEffect(followReveal, [followReveal, items.length, liveItems, running, hasNewer])
 
   useLayoutEffect(() => {
     const load = historyLoadRef.current
@@ -1115,6 +1110,7 @@ export function ChatPage() {
     if (!element) return
     const movingUp = element.scrollTop < lastScrollTopRef.current
     const movingDown = element.scrollTop > lastScrollTopRef.current
+    if (movingUp || movingDown) releasePosition()
     lastScrollTopRef.current = element.scrollTop
     if (navigationTargetRef.current) return
     if (historyLoadRef.current) {
@@ -1177,6 +1173,11 @@ export function ChatPage() {
       else finishMessageNavigation(USER_MESSAGE_NOT_FOUND)
       return
     }
+    if (navigationTarget.offset !== undefined) {
+      alignPosition(element, target, navigationTarget.offset)
+      finishMessageNavigation()
+      return
+    }
     const containerRect = element.getBoundingClientRect()
     const targetRect = target.getBoundingClientRect()
     const top = targetRect.top - containerRect.top + element.scrollTop
@@ -1187,10 +1188,11 @@ export function ChatPage() {
     lastScrollTopRef.current = element.scrollTop
     if (historyLoadRef.current) historyLoadRef.current.snapshot = captureHistoryScroll(element)
     finishMessageNavigation()
-  }, [finishMessageNavigation, hasNextPage, isFetching, items, loadHistory, navigationTarget, userIndex, windowed, hasNewer, historyData, resetRange])
+  }, [alignPosition, finishMessageNavigation, hasNextPage, isFetching, items, loadHistory, navigationTarget, userIndex, windowed, hasNewer, historyData, resetRange])
   const resumeFollowingOutput = () => setFollowLatest?.(true)
   useLayoutEffect(() => {
     if (followLatest === followOutputRef.current) return
+    releasePosition()
     followOutputRef.current = followLatest
     const element = scrollRef.current
     if (!element || !followLatest) return
@@ -1207,7 +1209,7 @@ export function ChatPage() {
       behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
     })
     else element.scrollTop = element.scrollHeight
-  }, [followLatest, finishMessageNavigation, windowed, hasNewer, resetRange])
+  }, [followLatest, finishMessageNavigation, windowed, hasNewer, resetRange, releasePosition])
   const referenceKnowledge = (document: KnowledgeDocumentSummary) => {
     const referenceId = `${document.scope}:${document.relative_path}`
     const root = knowledgeQuery.data!.roots.find((entry) => entry.scope === document.scope)!

@@ -537,7 +537,7 @@ return (
           <UserDecisionCards key={dockScope} {...decisionProps} />
         </div>
       </div>}
-      <div className="chat-scroll" ref={scrollRef} onScroll={handleChatScroll}
+      <div className="chat-scroll" data-reading-scope={dockScope} ref={scrollRef} onScroll={handleChatScroll}
         onPointerDown={event => {
           const el = event.currentTarget
           if (event.target === el && event.nativeEvent.offsetX >= el.clientWidth) handleScrollIntent()

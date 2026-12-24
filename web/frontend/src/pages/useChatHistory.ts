@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import { useInfiniteQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { getHistory } from '../api/client'
 import { HISTORY_PAGE_SIZE } from './chatRunSupport'
 import { chatHistoryKey, historyHeadOptions } from './chatHistory'
@@ -9,6 +9,8 @@ import type { HistoryResponse } from '../types/api'
 const WINDOW_SIZE = 40
 const MAX_PAGES = 3
 export type HistoryDirection = 'older' | 'newer' | { seq: number; id: string }
+type ReadingRange = { head: WeakRef<HistoryResponse>; pages: WeakRef<HistoryResponse>[] }
+const readingRanges = new WeakMap<QueryClient, ReadingRange[]>()
 const cachedBytes = new WeakMap<object, number>()
 
 function historyBytes(data: unknown) {
@@ -58,9 +60,8 @@ export function useChatHistory(
   const windowed = turns || head?.pagination?.cursor_unit === 'raw_seq' && tail > span * MAX_PAGES
   // Match the six reading positions kept by ChatPage, without retaining evicted
   // queries. A changed head (edit, withdrawal or new turn) invalidates its range.
-  const [ranges, setRanges] = useState<Array<{
-    head: WeakRef<HistoryResponse>; pages: WeakRef<HistoryResponse>[]
-  }>>([])
+  const [ranges, setRanges] = useState<ReadingRange[]>(() => readingRanges.get(client) ?? [])
+  useLayoutEffect(() => { readingRanges.set(client, ranges) }, [client, ranges])
   const pages = useMemo(() => {
     const saved = head && ranges.find(entry => entry.head.deref() === head)?.pages.map(page => page.deref())
     return saved && saved.every((page): page is HistoryResponse => !!page) ? saved : history.data?.pages
