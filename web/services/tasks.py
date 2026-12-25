@@ -636,7 +636,11 @@ class TaskServiceMixin(TaskCleanupServiceMixin):
             raise NotFoundError(str(exc)) from None
         if str(current.get("status") or "") == "running":
             raise ConflictError("运行中的任务计划不能删除，请先暂停或取消")
-        if not store.delete(str(plan_id)):
+        try:
+            deleted = store.delete(str(plan_id))
+        except PlanError as exc:
+            raise ConflictError(str(exc)) from None
+        if not deleted:
             raise NotFoundError(f"计划不存在：{plan_id}")
         return {"user": name, "plan_id": str(plan_id), "deleted": True}
 

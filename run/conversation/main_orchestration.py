@@ -233,7 +233,8 @@ class _Conversation:
         self.user, self.source, self.session_id = (self.request[key].strip() for key in ("user", "source", "session_id"))
         self.run_id = str(self.request.get("run_id") or "run_" + uuid4().hex)
         self.resume_id = str(self.request.get("_resume_decision_integration") or "")
-        self.integration_id = self.resume_id or self.request.get("_reference_integration_id") or "integration_" + uuid4().hex
+        self.integration_id = (self.resume_id or self.request.get("_reference_integration_id")
+                               or self.request.get("_plan_integration_id") or "integration_" + uuid4().hex)
         self.channel = self.request.get("_guidance_queue")
         self.integration: IntegrationStore
         self.tool_runtime: ToolRuntime

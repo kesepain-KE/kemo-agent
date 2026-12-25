@@ -6,6 +6,7 @@ import math
 import logging
 import copy
 from collections import OrderedDict
+from uuid import uuid4
 import re
 from pathlib import Path
 import threading
@@ -48,6 +49,9 @@ from run.tasks import (
     PlanError,
     PlanNotFoundError,
     PlanStore,
+    new_owner,
+    next_plan_step,
+    reset_step,
 )
 from run.memory import extract_card_memory
 from run.config import list_users
@@ -592,6 +596,7 @@ class WebRunService(
         source: Any = "web",
         client_id: Any = "",
         on_finish: Callable[[], None] | None = None,
+        plan_start: Callable[[], str] | None = None,
     ) -> QueueEventStream:
         """Compatibility entry point delegated to the chat stream service."""
 
@@ -611,6 +616,7 @@ class WebRunService(
             source=source,
             client_id=client_id,
             on_finish=on_finish,
+            plan_start=plan_start,
         )
     def stream_plan(
         self,
@@ -629,7 +635,12 @@ class WebRunService(
         normalized_plan_id = str(plan_id or "").strip()
         store = PlanStore(self.root, name)
 
-        def claim(current: dict[str, Any]) -> dict[str, Any]:
+        run_id = self.require_run_id(run_id) if run_id else f"run_{uuid4().hex}"
+        owner = new_owner("agent_managed", run_id)
+        owner.update(integration_id="integration_" + uuid4().hex, phase="reserved")
+        token = owner["executor_id"]
+
+        def claim(current, slot):
             if (
                 str(current.get("source") or "") != normalized_source
                 or str(current.get("session_id") or "") != normalized_session
@@ -637,15 +648,18 @@ class WebRunService(
                 raise ConflictError(
                     f"计划 {normalized_plan_id} 不属于当前对话空间"
                 )
+            slot.require_idle()
             status = str(current.get("status") or "")
             if status not in {"pending", "approved", "paused"}:
                 raise ConflictError(
                     f"计划 {normalized_plan_id} 当前状态为 {status!r}，无法开始执行"
                 )
-            return {**current, "status": "running"}
+            slot.claim(current, owner)
+            current["status"] = "running"
 
         try:
-            plan = store.update(normalized_plan_id, claim)
+            store.retire_drained(normalized_plan_id, scope=(normalized_source, normalized_session))
+            plan = store.update(normalized_plan_id, transition=claim)
         except PlanNotFoundError as exc:
             raise NotFoundError(str(exc)) from None
         except ConflictError:
@@ -653,20 +667,12 @@ class WebRunService(
         except (PlanError, RuntimeError, ValueError) as exc:
             raise ConflictError(str(exc)) from None
 
-        steps = [step for step in (plan.get("steps") or []) if isinstance(step, dict)]
-        by_id = {str(step.get("step_id") or ""): step for step in steps}
-        next_step = next(
-            (
-                step
-                for step in steps
-                if step.get("status") == "pending"
-                and all(
-                    by_id.get(str(dependency), {}).get("status") == "completed"
-                    for dependency in (step.get("depends_on") or [])
-                )
-            ),
-            None,
-        )
+        # Preview the same legacy in-flight reset as activation, without changing
+        # the persisted steps if the worker never starts.
+        for step in plan["steps"]:
+            if step["status"] == "running":
+                reset_step(step)
+        next_step = next_plan_step(plan)
         next_description = (
             f"{next_step.get('step_id')} - {next_step.get('title', '')}："
             f"{next_step.get('description', '')}"
@@ -685,19 +691,29 @@ class WebRunService(
             "当返回 completed、paused、failed 或 cancelled，或 next_step 为空时停止执行并给出最终总结。"
             "不得创建或编辑新的任务计划。"
         )
+
+        started = False
+
+        def start_plan() -> str:
+            nonlocal started
+
+            def activate(current, slot):
+                if current["status"] != "running" or current["revision"] != plan["revision"]:
+                    raise ConflictError("计划在等待会话期间已改变，未启动执行")
+                for step in current["steps"]:
+                    if step["status"] == "running":
+                        reset_step(step)
+                slot.change(phase="executing", step_id=(next_step or {}).get("step_id", ""))
+
+            store.update(normalized_plan_id, transition=activate, executor_id=token, skip_unchanged=True)
+            started = True
+            return owner["integration_id"]
+
         def finish_plan() -> None:
             try:
-                current = store.read(normalized_plan_id)
-                if current.get("status") == "running":
-                    store.update(
-                        normalized_plan_id,
-                        lambda value: (
-                            {**value, "status": "paused"}
-                            if value.get("status") == "running" else value
-                        ),
-                    )
-            except PlanError as error:
-                logging.getLogger(__name__).warning("Plan pause after Web run failed (%s)", type(error).__name__)
+                store.finish_execution(normalized_plan_id, token, startup_failed=not started)
+            except PlanError:
+                logging.getLogger(__name__).exception("Web 计划收束失败：%s", normalized_plan_id)
 
         try:
             source_events = self.stream_chat(
@@ -711,11 +727,11 @@ class WebRunService(
                 source=normalized_source,
                 client_id=client_id,
                 on_finish=finish_plan,
+                plan_start=start_plan,
             )
         except BaseException:
-            current = store.read(normalized_plan_id)
-            if current.get("status") == "running":
-                store.update(normalized_plan_id, lambda value: {**value, "status": "paused"})
+            if not started:
+                store.finish_execution(normalized_plan_id, token, startup_failed=True)
             raise
 
         return source_events

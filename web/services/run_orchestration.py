@@ -16,6 +16,7 @@ def run_source(
     normalized_run_id: str, normalized_source: str, normalized_session: str,
     name: str, cancel_event: Any, put: Callable[[Any], bool],
     release_slot: Callable[[], None],
+    plan_start: Callable[[], str] | None = None,
 ) -> None:
     request.setdefault("_agent_root_task_id", f"main-task-{uuid4().hex}")
     iterator = None
@@ -28,6 +29,8 @@ def run_source(
                 }))
                 return
             source_request = dict(request)
+            if plan_start is not None:
+                source_request["_plan_integration_id"] = plan_start()
             source_request.update(user=name, source=normalized_source,
                                   session_id=normalized_session, run_id=normalized_run_id)
             iterator = iter(service.event_source(

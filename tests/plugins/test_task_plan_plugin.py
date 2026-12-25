@@ -346,10 +346,17 @@ class TaskPlanPluginTests(unittest.TestCase):
         )
 
     def test_agent_managed_inflight_step_can_finish_after_pause_without_resuming(self) -> None:
-        plan = self.create_plan(status="running")
-        PlanStore(self.root, "alice").update(
-            plan["plan_id"], lambda current: {**current, "status": "paused"}
-        )
+        from run.tasks.execution_lease import new_owner
+        plan = self.create_plan(status="approved")
+        store = PlanStore(self.root, "alice")
+        owner = new_owner("agent_managed", "run_owner")
+
+        def claim(p, slot):
+            slot.claim(p, owner)
+            p["status"] = "running"
+
+        store.update(plan["plan_id"], transition=claim)
+        store.update(plan["plan_id"], lambda current: {**current, "status": "paused"})
 
         rejected = run(
             action="step_done",
@@ -368,6 +375,7 @@ class TaskPlanPluginTests(unittest.TestCase):
             context={
                 **self.context,
                 "task_plan_mode": "agent_managed",
+                "run_id": "run_owner",
                 "task_plan_id": plan["plan_id"],
             },
         )

@@ -56,6 +56,7 @@ def stream_chat(
     source: Any = "web",
     client_id: Any = "",
     on_finish: Callable[[], None] | None = None,
+    plan_start: Callable[[], str] | None = None,
 ) -> QueueEventStream:
     name = service.require_user(user)
     normalized_source = service.require_source(source)
@@ -235,6 +236,7 @@ def stream_chat(
             "cancel_event": cancel_event,
             "put": put,
             "release_slot": gate.release,
+            "plan_start": plan_start,
         },
         name=f"web-run-{name}-{normalized_session}",
         daemon=True,

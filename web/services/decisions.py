@@ -9,12 +9,35 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator
 
 from run.cards import CardConflictError, CardStore, IntegrationStore
 from run.config import interactive_decisions_enabled, list_users, load_config
+from run.tasks import PlanStore, StaleExecution, new_owner, owner_dead
 from run.tools import DecisionClosedError, DecisionError, DecisionNotFoundError, DecisionStore
 from web.errors import ConflictError, InvalidRequestError, NotFoundError
 from events import RunEvent
 
 if TYPE_CHECKING:
     from web.service import WebRunService
+
+
+def _resume_plan_owner(root, request):
+    """Only the exact lost Run may resume a plan's native decision checkpoint."""
+    plan_id = request["_task_plan_id"]
+    store = PlanStore(root, request["user"])
+    prior = store.execution_owner(plan_id)
+    if (not prior or prior.get("integration_id") != request["_resume_decision_integration"]
+            or prior["mode"] != request.get("_task_plan_mode")
+            or prior["run_id"] != request["run_id"] or not owner_dead(prior)):
+        raise StaleExecution("计划执行器仍存活或等待归属已变化")
+    owner = new_owner(prior["mode"], prior["run_id"])
+
+    def transfer(plan, slot):
+        if (slot.owner != prior or plan["status"] != "running"
+                or plan["source"] != request["source"] or plan["session_id"] != request["session_id"]):
+            raise StaleExecution("计划已停止或执行归属已变化")
+        slot.change(executor_id=owner["executor_id"], pid=owner["pid"],
+                    process_started_at=owner["process_started_at"])
+
+    store.update(plan_id, transition=transfer, executor_id=prior["executor_id"], skip_unchanged=True)
+    return lambda: store.finish_execution(plan_id, owner["executor_id"])
 
 
 class DecisionServiceMixin:
@@ -94,7 +117,13 @@ class DecisionServiceMixin:
                 }
 
                 def resume(active=active, request=request):
+                    finish = None
                     try:
+                        if request.get("_task_plan_id"):
+                            try:
+                                finish = _resume_plan_owner(self.root, request)
+                            except StaleExecution:
+                                return
                         for event in self.event_source(
                             request, root=self.root, cancel_event=active.cancel_event,
                         ):
@@ -108,7 +137,11 @@ class DecisionServiceMixin:
                         logging.getLogger(__name__).exception("决策等待恢复失败")
                     finally:
                         from web.services.run_events import retire_run
-                        retire_run(self, active)
+                        try:
+                            if finish:
+                                finish()
+                        finally:
+                            retire_run(self, active)
 
                 try:
                     threading.Thread(target=resume, name="decision-resume", daemon=True).start()

@@ -4463,6 +4463,8 @@ class WebBackendTests(unittest.TestCase):
                 "session_id": "s1",
                 "task_plan_id": plan["plan_id"],
                 "task_plan_mode": request["_task_plan_mode"],
+                "run_id": request["run_id"],
+                "integration_id": request["_plan_integration_id"],
             }
             from plugins.task_plan.tool import run as run_task_plan_tool
 
