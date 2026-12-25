@@ -6,7 +6,6 @@ if TYPE_CHECKING:
         diagnostic_identifier as diagnostic_identifier,
         diagnostic_text as diagnostic_text,
     )
-    from run.infra.process_identity import process_snapshot as process_snapshot
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -29,6 +28,8 @@ from run.infra.file_search import FileSearchError, enumerate_search_paths, natur
 from run.infra.lease import SystemCronLease
 from run.infra.fulltext import compile_fulltext, load_simple, match_positions
 from run.infra.log_retention import log_retention_from_config
+from run.infra.process_identity import process_identity_matches, process_snapshot
+from run.infra.session_writer import session_writer_lock
 from run.infra.text_search import compile_query, match_span
 from run.infra.usage import (
     merge_usage,
@@ -68,6 +69,9 @@ __all__ = [
     "merge_usage_dict",
     "natural_path_key",
     "new_usage_total",
+    "process_identity_matches",
+    "process_snapshot",
+    "session_writer_lock",
     "record_provider_request",
     "usage_from_dict",
     "cancellable_subprocess_kwargs",
@@ -95,7 +99,6 @@ _LAZY_MODULES = (
     "log_store",
     "process_execution",
     "cli",
-    "process_identity",
     "usage",
 )
 

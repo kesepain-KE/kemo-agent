@@ -148,29 +148,35 @@ def ensure_session_execution_available(root, user, source, session_id):
                AND json_extract(record, '$.execution_live')=1""", (source, session_id),
         ).fetchall()
     for row in rows:
-        parent = ledger.decode(row)
-        with ledger.db() as db:
-            children = db.execute("SELECT * FROM agent_tasks WHERE parent=?", (parent["id"],)).fetchall()
-        for child in children:
-            current = ledger.reconcile_execution(ledger.decode(child))
-            if (current and current.get("cardstream_integration_id")
-                    and current["status"] in FINAL_TASK_STATUSES and not current.get("execution_live")
-                    and not current.get("card_result_seq")):
-                ledger._append_card_result(current["id"], source, session_id)
-        from run.tools import ShellInbox
-        from run.tools import publish_background_result, required_shell_state
-        inbox = ShellInbox(root, user, source, session_id, root_task_id=parent["id"])
-        for job in inbox.required_records(owned_task_ids={child["id"] for child in children}):
-            if required_shell_state(job) == "result_pending":
-                publish_background_result(root, user, job)
-        with ledger.db(write=True) as db:
-            ledger._refresh_closed_parent(db, parent["id"])
-        parent = ledger.get(parent["id"], source, session_id)
+        parent = refresh_closed_execution(ledger, ledger.decode(row))
         if parent and parent.get("execution_live"):
             raise SessionExecutionBusyError(
                 "本会话仍有尚未退出的子任务或 required Shell 作业，执行保护仍在；"
                 "请待实际退出后再发送新请求。"
             )
+
+
+def refresh_closed_execution(ledger, parent):
+    """Reconcile only one closed root and publish its outstanding receipts."""
+    root, user = ledger.root, ledger.user
+    source, session_id = parent["source"], parent["session_id"]
+    with ledger.db() as db:
+        children = db.execute("SELECT * FROM agent_tasks WHERE parent=?", (parent["id"],)).fetchall()
+    for child in children:
+        current = ledger.reconcile_execution(ledger.decode(child))
+        if (current and current.get("cardstream_integration_id")
+                and current["status"] in FINAL_TASK_STATUSES and not current.get("execution_live")
+                and not current.get("card_result_seq")):
+            ledger._append_card_result(current["id"], source, session_id)
+    from run.tools import ShellInbox
+    from run.tools import publish_background_result, required_shell_state
+    inbox = ShellInbox(root, user, source, session_id, root_task_id=parent["id"])
+    for job in inbox.required_records(owned_task_ids={child["id"] for child in children}):
+        if required_shell_state(job) == "result_pending":
+            publish_background_result(root, user, job)
+    with ledger.db(write=True) as db:
+        ledger._refresh_closed_parent(db, parent["id"])
+    return ledger.get(parent["id"], source, session_id)
 
 
 class TaskLedger:
