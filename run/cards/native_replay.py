@@ -149,14 +149,17 @@ def load_agent_replay(store, key: str, integration_id: str, generation: str, seq
         return data["agent_replay"]
 
 
-def switch_unstarted_native(integration: IntegrationStore) -> bool:
-    """An unacknowledged first response has no tool history to summarize."""
+def switch_unstarted_native(integration: IntegrationStore, *, allow_text_history: bool = False) -> bool:
+    """Only plain, completed replies without native state are safe to reuse for media."""
     with integration.store.db(write=True) as db:
         row = integration._row(db)
         if row["acknowledged_seq"] or db.execute(
             "SELECT 1 FROM card_native_checkpoints WHERE integration_id=? UNION ALL "
-            "SELECT 1 FROM context_cards WHERE session_key=? AND raw_kind!='user_text' LIMIT 1",
-            (integration.id, integration.key),
+            "SELECT 1 FROM context_cards c LEFT JOIN card_native_checkpoints n USING(integration_id) "
+            "WHERE c.session_key=? AND c.raw_kind!='user_text' AND NOT ("
+            "? AND c.integration_id!=? AND c.raw_kind='agent_text' AND c.raw_level IS 'final' "
+            "AND c.view_revision=1 AND n.integration_id IS NULL) LIMIT 1",
+            (integration.id, integration.key, allow_text_history, integration.id),
         ).fetchone():
             return False
         retire_native_checkpoint(db, integration.key, row["generation"], integration.id, "")

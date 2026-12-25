@@ -1,10 +1,13 @@
+import base64
 import json
 import sqlite3
+import threading
 
 import pytest
 from unittest.mock import patch
 
 from run.engine import iter_request_events
+from run.extensions import describe_local_asset
 from tests.core.test_automatic_chat_runtime import workspace
 from tests.provider.test_chat_profiles import response
 
@@ -56,6 +59,141 @@ def test_direct_provider_roundtrip_demands_native_reasoning_and_ids(tmp_path, st
     with sqlite3.connect(path) as db:
         rows = db.execute("SELECT raw_payload FROM context_cards").fetchall()
     assert all("kemo_context_fidelity" not in raw and "call_NATIVE_" not in raw for raw, in rows)
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_argument_repair_preserves_native_prefix_and_ordinary_prompt(tmp_path, native):
+    cfg = workspace(tmp_path, "deepseek-flash")
+    cfg["provider"]["kemo_context_fidelity"] = native
+    cfg.setdefault("todo", {})["enabled"] = False
+    for path in (tmp_path / "config/global_config.yaml", tmp_path / "users/alice/user_config.yaml"):
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+    observed = []
+
+    def endpoint(req, **_):
+        observed.append(json.loads(req.data))
+        turn = len(observed)
+        if turn <= 2:
+            return response({"reasoning_content": f"REASON_{turn}", "tool_calls": [{
+                "index": 0, "id": f"call_repair_{turn}", "type": "function",
+                "function": {"name": "echo", "arguments": '{}' if turn == 1 else '{"value":"fixed"}'},
+            }]}, stream=False, tool=True)
+        return response({"content": "Finished"}, stream=False)
+
+    with patch("urllib.request.urlopen", side_effect=endpoint):
+        events = list(iter_request_events({"user": "alice", "source": "web", "session_id": "repair",
+                                           "prompt": "Echo fixed"}, root=tmp_path))
+    assert events[-1].type == "done", events[-1].error
+    assert events[-1].metadata["tool_argument_retries"] == 1
+    assert events[-1].metadata["tool_calls"] == 1
+    assert [d["native_replay_used"] for d in events[-1].metadata["provider_request_diagnostics"]] == [native] * 3
+    first, retry, final = [body["messages"] for body in observed]
+    marker = "[provider_tool_argument_repair]"
+    if native:
+        for previous, current in zip(observed, observed[1:]):
+            assert current["messages"][:len(previous["messages"])] == previous["messages"]
+            assert current["tools"] == previous["tools"]
+        assert any(m.get("reasoning_content") == "REASON_1" and m["tool_calls"][0]["id"] == "call_repair_1"
+                   for m in retry)
+        assert any(m.get("tool_call_id") == "call_repair_1" and "invalid_tool_batch" in m["content"] for m in retry)
+        assert marker in retry[-1]["content"] and "value" in retry[-1]["content"]
+        assert marker not in json.dumps(final[len(retry):])
+    else:
+        assert marker in retry[0]["content"] and retry[0]["role"] == "system"
+        assert first[0] == final[0] and marker not in json.dumps(final)
+
+
+@pytest.mark.parametrize("native,prior_history", [
+    (True, None), (False, None), (True, "ordinary"), (True, "native"),
+])
+def test_direct_image_uses_ordinary_request_without_losing_media(tmp_path, native, prior_history):
+    cfg = workspace(tmp_path, "deepseek-flash")
+    cfg["provider"]["input_modalities"] = ["text", "image"]
+    cfg.setdefault("todo", {})["enabled"] = False
+
+    def configure(enabled):
+        cfg["provider"]["kemo_context_fidelity"] = enabled
+        for path in (tmp_path / "config/global_config.yaml", tmp_path / "users/alice/user_config.yaml"):
+            path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    image = tmp_path / "users/alice/download/screen.png"
+    descriptor = describe_local_asset(tmp_path, "alice", {"path": str(image)})
+    instruction = "只读取图片左上角的编号 IMG-TASK-7319，不要描述其他内容。"
+    observed = []
+
+    def endpoint(req, **_):
+        observed.append(json.loads(req.data))
+        if b"CardStream context compaction" in req.data:
+            return response({"content": "## Completed & Key Decisions\nPrior result: REF-204."}, stream=False)
+        if b"data:image" not in req.data:
+            return response({"content": "Prior result: REF-204."}, stream=False)
+        return response({"content": "Seen"}, stream=False)
+
+    request = {"user": "alice", "source": "web", "session_id": "direct"}
+    with patch("urllib.request.urlopen", side_effect=endpoint):
+        if prior_history:
+            configure(prior_history == "native")
+            previous = list(iter_request_events({**request, "prompt": "Hello"}, root=tmp_path))
+            assert previous[-1].type == "done", previous[-1].error
+            observed.clear()
+        configure(native)
+        events = list(iter_request_events({**request, "prompt": instruction, "uploaded_files": [descriptor]},
+                                          root=tmp_path))
+    assert events[-1].type == "done", events[-1].error
+    messages = observed[-1]["messages"]
+    user_content = [msg["content"] for msg in messages if msg["role"] == "user"]
+    assert json.dumps(user_content, ensure_ascii=False).count(instruction) == 1
+    if prior_history:
+        assert "REF-204" in json.dumps(messages)
+    if prior_history != "native":
+        assert not any(e.type == "context_compression" for e in events)
+    assert not events[-1].metadata["provider_request_diagnostics"][-1]["native_replay_used"]
+    assert "data:image" not in json.dumps(observed[:-1])
+    images = [block["image_url"]["url"] for content in user_content if isinstance(content, list)
+              for block in content if block["type"] == "image_url"]
+    assert len(images) == 1 and base64.b64decode(images[0].split(",", 1)[1]) == image.read_bytes()
+    transitions = [e for e in events if "native_transition" in e.metadata]
+    if native:
+        notice, = transitions
+        assert "媒体" in notice.content
+        transition = notice.metadata["native_transition"]
+        assert transition["from"] == "native" and transition["reason"] == "native_virtual_input_unsupported"
+        assert transition["to"] == ("summary" if prior_history == "native" else "ordinary")
+    else:
+        assert not transitions
+
+
+def test_cancellation_during_media_switch_does_not_start_compaction(tmp_path, monkeypatch):
+    from run.cards import switch_unstarted_native
+
+    cfg = workspace(tmp_path, "deepseek-flash")
+    cfg["provider"].update(kemo_context_fidelity=True, input_modalities=["text", "image"])
+    cfg.setdefault("todo", {})["enabled"] = False
+    for path in (tmp_path / "config/global_config.yaml", tmp_path / "users/alice/user_config.yaml"):
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+    request = {"user": "alice", "source": "web", "session_id": "cancel-switch"}
+    with patch("urllib.request.urlopen", return_value=response({"content": "Prior answer"}, stream=False)):
+        previous = list(iter_request_events({**request, "prompt": "Hello"}, root=tmp_path))
+    assert previous[-1].type == "done", previous[-1].error
+    stop = threading.Event()
+
+    def cancel_on_switch(*args, **kwargs):
+        result = switch_unstarted_native(*args, **kwargs)
+        stop.set()
+        return result
+
+    monkeypatch.setattr("run.cards.switch_unstarted_native", cancel_on_switch)
+    image = tmp_path / "users/alice/download/screen.png"
+    descriptor = describe_local_asset(tmp_path, "alice", {"path": str(image)})
+    with patch("urllib.request.urlopen") as transport:
+        events = list(iter_request_events({**request, "prompt": "Inspect", "uploaded_files": [descriptor]},
+                                          root=tmp_path, cancel_event=stop))
+    assert stop.is_set() and events[-1].type == "done" and events[-1].metadata["status"] == "cancelled"
+    transport.assert_not_called()
+    assert not any(e.type in {"context_window", "context_compression"} for e in events)
+    with sqlite3.connect(tmp_path / "users/alice/history/cards.sqlite3") as db:
+        assert db.execute("SELECT count(*) FROM card_native_checkpoints").fetchone()[0] == 1
+        assert not db.execute("SELECT 1 FROM context_cards WHERE view_kind='summary'").fetchone()
 
 
 def test_preview_transport_without_handshake_does_not_run_tools(tmp_path):

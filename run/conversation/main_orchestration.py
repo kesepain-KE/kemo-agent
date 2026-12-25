@@ -18,6 +18,7 @@ from uuid import uuid4
 
 from events import RunEvent
 from provider.adapters.context_fidelity import FEATURE, invalid as invalid_native_replay
+from provider.protocol.enums import ResponseStatus
 from provider.protocol.models import (
     MessageItem, ToolCallItem,
 )
@@ -53,13 +54,13 @@ from run.tools import (
     STOP_CLEANUP_SECONDS,
     ShellInbox,
     ToolRuntime,
+    partition_tool_call_batch,
     response_invalid_tool_arguments_error,
     system_prompt_with_tool_argument_repair,
     tool_argument_repair_hint,
     tool_call_signature,
-    validate_tool_call_batch,
 )
-from run.conversation.batch_policy import batch_admission
+from run.conversation.batch_policy import batch_admission, batch_can_admit_independently
 from run.conversation.guidance import GuidanceInput, GuidanceMailbox, QueuedGuidance, next_order, normalize_guidance
 from run.conversation.guidance_runtime import (
     InterruptGuidance, advance_queued_guidance, guidance_failure_details, prepare_guidance,
@@ -352,6 +353,7 @@ class _Conversation:
             ),
         )
         self.virtual_media = []
+        self.direct_input = None
         if self.prepared.provider_media:
             self.virtual_media.append(MessageItem.text("user",
                 "[本次模型请求已携带用户输入的原生媒体，请现在直接读取；"
@@ -360,7 +362,7 @@ class _Conversation:
                 "content": [*self.virtual_media[-1].content, *self.prepared.provider_media],
             })
         if not self.compress_only and not self.resume_id:
-            self.store.append(self.source, self.session_id, self.integration_id, "user_text", {
+            initial = self.store.append(self.source, self.session_id, self.integration_id, "user_text", {
                 "text": self.prompt, "content": [block.model_dump(mode="json", exclude_none=True)
                                               for block in self.prepared.durable_user_content_blocks],
                 "attachments": self.prepared.history_attachments,
@@ -369,6 +371,8 @@ class _Conversation:
                              **({"task_plan_id": self.request["_task_plan_id"]} if self.request.get("_task_plan_id") else {})},
             }, level="initial", event_key=f"{self.integration_id}:initial",
                 expected_generation=self.integration.generation)
+            if self.fidelity is not None and self.prepared.provider_media:
+                self.direct_input = initial
         self.initialized = True
         self.iteration = self.dispatched = self.invalid_batches = 0
         self.status_wait = False
@@ -522,7 +526,8 @@ class _Conversation:
         return outcome
 
     def dispatch_tool_batch(self, calls: list[ToolCallItem], *, iteration: int, retry_recovery: bool,
-                            todo_request: TodoRequest | None) -> bool:
+                            todo_request: TodoRequest | None,
+                            invalid_receipts: dict[str, dict[str, Any]] | None = None) -> bool:
         started_executions: dict[str, int] = {}
         batch_signatures: set[str] = set()
         continuation = False
@@ -531,6 +536,9 @@ class _Conversation:
         for call, plan_generation in task_plan_creation_batch(calls, record=self.tool_runtime.record):
             if self.cancel_event.is_set():
                 raise RetryCancelled("用户停止了当前整合")
+            if invalid_receipts and call.call_id in invalid_receipts:
+                self.tool_runtime.record(call, invalid_receipts[call.call_id], status="invalid_arguments")
+                continue
             todo_changed, rejection = batch_admission(
                 call.name, call.arguments.get("action"), batch_size=len(calls),
                 todo_changed=todo_changed, batch_time_writes=batch_time_writes,
@@ -868,6 +876,21 @@ class _Conversation:
                 memory_changed = self.bundle.text != previous_prompt
                 self.memory_revision = revision
 
+        request_system_prompt = self.bundle.text
+        repair_tail = None
+        if self.repair_error is not None:
+            repaired = system_prompt_with_tool_argument_repair(
+                self.bundle.text if self.fidelity is None else "",
+                error=self.repair_error,
+                retry_number=self.invalid_batches,
+                schemas={tool.name: tool.parameters for tool in request_tools},
+            )
+            if self.fidelity is None:
+                request_system_prompt = repaired
+            else:
+                # Native replay freezes the system prompt and tool schemas at the first ACK.
+                repair_tail = repaired.lstrip()
+
         def dynamic_tail():
             tail = runtime_dynamic_tail(
                 read_dynamic_tail(self.root, self.user, self.config, source=self.source, session_id=self.session_id),
@@ -877,17 +900,10 @@ class _Conversation:
             )
             if notice := self.failures.notice():
                 tail["tool_availability"] = notice
+            if repair_tail:
+                tail["tool_argument_repair"] = repair_tail
             return tail
 
-        request_system_prompt = (
-            system_prompt_with_tool_argument_repair(
-                self.bundle.text,
-                error=self.repair_error,
-                retry_number=self.invalid_batches,
-                schemas={tool.name: tool.parameters for tool in request_tools},
-            )
-            if self.repair_error is not None else self.bundle.text
-        )
         self.media.refresh_items(self.virtual_media)
         if self.media.audit:
             yield RunEvent(type="media_input_update", metadata={"media_inputs": copy.deepcopy(self.media.audit)})
@@ -903,7 +919,7 @@ class _Conversation:
         prepare_args = dict(
             store=self.store, source=self.source, session_id=self.session_id, provider=self.provider, config=self.config,
             runtime=self.runtime, request_system_prompt=request_system_prompt, dynamic_tail=dynamic_tail,
-            native_tools=native_tools, tool_wire=tool_wire, virtual_media=self.virtual_media,
+            native_tools=native_tools, tool_wire=tool_wire, virtual_media=self.virtual_media, direct_input=self.direct_input,
             input_limit=self.input_limit, ratio=self.ratio, retry=self.retry, cancel_event=self.cancel_event,
             settings=self.settings, capabilities=self.reasoning.capabilities,
             force_compact=force_compact,
@@ -915,6 +931,8 @@ class _Conversation:
         )
         barrier = None
         transition = None
+        if self.fidelity is not None and self.virtual_media and not self.native_capacity:
+            self.native_capacity = "native_virtual_input_unsupported"
         if not self.native_capacity:
             try:
                 barrier = yield from prepare_runtime_request(**prepare_args, fidelity=self.fidelity)
@@ -928,9 +946,14 @@ class _Conversation:
                 if self.fidelity is None or str(error) != "native_compaction_required":
                     raise
                 self.native_capacity = "native_" + compression_trigger
-        if self.native_capacity and not self.cancel_event.is_set():
+        if self.native_capacity:
             from run.cards import switch_unstarted_native
-            if switch_unstarted_native(self.integration):
+            if self.cancel_event.is_set():
+                raise RetryCancelled("用户停止了当前整合")
+            ordinary = switch_unstarted_native(self.integration, allow_text_history=self.direct_input is not None)
+            if self.cancel_event.is_set():
+                raise RetryCancelled("用户停止了当前整合")
+            if ordinary:
                 transition = {"from": "native", "to": "ordinary", "reason": self.native_capacity}
                 self.context_stats["native_transition"] = transition
                 self.native_capacity = ""
@@ -1012,8 +1035,13 @@ class _Conversation:
         context_window["runtime_model"] = self.context_model
         self.integration.request_started(context_window=context_window, context_recheck=self.context_policy.recheck)
         self.request_inflight = True
-        yield RunEvent(type="context_window", content=("记忆前缀已变化，已重建普通请求。" if transition and transition["reason"] == "memory_prefix_changed"
-                else "首次原生响应超限，保留原始输入并改用普通模式。" if transition else ""),
+        transition_notice = ""
+        if transition:
+            transition_notice = {
+                "memory_prefix_changed": "记忆前缀已变化，已重建普通请求。",
+                "native_virtual_input_unsupported": "原生续接不支持直接媒体输入，已保留附件并改用普通模式。",
+            }.get(transition["reason"], "首次原生响应超限，保留原始输入并改用普通模式。")
+        yield RunEvent(type="context_window", content=transition_notice,
                        metadata={"context_snapshot": context_window, **({"native_transition": transition} if transition else {})})
         if self.cancel_event.is_set():
             raise RetryCancelled("用户停止了当前整合")
@@ -1101,11 +1129,24 @@ class _Conversation:
         calls = [] if plan_waiting else [item for item in response.output if isinstance(item, ToolCallItem)]
         provider_argument_error = None if plan_waiting else response_invalid_tool_arguments_error(response)
         schemas = {tool.name: tool.parameters for tool in request_tools}
-        invalid = validate_tool_call_batch(calls, schemas, native_replay=self.fidelity is not None)
-        invalid_batch = bool(
-            invalid or any(call.name not in self.registry.tools for call in calls)
-            or provider_argument_error
+        valid_calls, invalid_calls, invalid = partition_tool_call_batch(
+            calls, schemas, registry_tools=self.registry.tools,
+            native_replay=self.fidelity is not None,
         )
+        response_level_argument_error = (
+            provider_argument_error is not None
+            and response.status in {ResponseStatus.INCOMPLETE, ResponseStatus.FAILED}
+        )
+        has_invalid_calls = bool(invalid_calls or provider_argument_error)
+        partial_admission = (
+            bool(valid_calls)
+            and bool(invalid_calls)
+            and not response_level_argument_error
+            and not accepted.media_emitted
+            and self.invalid_batches < self.argument_repairs
+            and batch_can_admit_independently(calls, self.registry.tools)
+        )
+        invalid_batch = has_invalid_calls and not partial_admission
         try:
             _acknowledge_model_response(
                 self.integration, self.fidelity, response, barrier.snapshot,
@@ -1133,6 +1174,7 @@ class _Conversation:
         if not invalid_batch:
             self.media.acknowledge()
             self.virtual_media.clear()
+            self.direct_input = None
             if followup_id is not None and self.todo is not None:
                 self.todo.acknowledge(followup_id)
         if self.media.audit:
@@ -1194,6 +1236,38 @@ class _Conversation:
                 }, failed_request_id=accepted.request.request_id)
             self.argument_corrections += 1
             self.repair_error = detail
+            self.continuation = True
+            self.observed_text.clear()
+            self.observed_reasoning.clear()
+            return
+        if partial_admission:
+            if self.cancel_event.is_set():
+                raise RetryCancelled("用户停止了当前整合")
+            invalid_diagnostics = (invalid or {}).get("invalid_tool_calls") or []
+            invalid_receipts: dict[str, dict[str, Any]] = {}
+            for index, call in enumerate(invalid_calls):
+                diag = invalid_diagnostics[index] if index < len(invalid_diagnostics) else None
+                call_hint = tool_argument_repair_hint(
+                    {"incomplete_details": {"invalid_tool_calls": [diag]}} if diag else (invalid or {}),
+                    schemas,
+                )
+                message = "该调用参数未通过校验，未执行；同批其他独立合法调用已照常执行。请按当前工具 Schema 修正该调用参数后重新提出。"
+                if call_hint:
+                    message = f"{message} {call_hint}"
+                invalid_receipts[call.call_id] = {
+                    "ok": False, "execution": {"executed": False},
+                    "error": {"code": "invalid_tool_arguments", "message": message},
+                }
+            self.dispatch_tool_batch(
+                calls, iteration=self.iteration, retry_recovery=provider_retry_recovery,
+                todo_request=todo_request, invalid_receipts=invalid_receipts,
+            )
+            self.invalid_batches += 1
+            self.argument_corrections += 1
+            # Native replay freezes the system-prompt digest; keep it unchanged
+            # and rely on the per-call repair hint embedded in each tool_result.
+            if self.fidelity is None:
+                self.repair_error = {**(invalid or provider_argument_error or {}), "partial_batch": True}
             self.continuation = True
             self.observed_text.clear()
             self.observed_reasoning.clear()

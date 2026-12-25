@@ -7,15 +7,13 @@ import hashlib
 import logging
 import queue
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, cast
 from contextlib import closing
 
-from events import RunEvent
-
-from events import error_event
+from events import RunEvent, error_event
 from provider.protocol.diagnostics import sanitize_provider_diagnostic
 from provider.protocol.models import MessageItem, ReasoningItem, RefusalContent, TextContent, ToolCallItem
 from run.config import DEFAULT_COMPRESSION_TIMEOUT_SECONDS
@@ -549,6 +547,13 @@ def settle_tool_without_execution(
     return False
 
 
+def request_allowed_tools(request: Mapping[str, Any]) -> frozenset[str] | None:
+    """Return the un-relaxable upstream tool ceiling carried by a request."""
+    policy = request.get("_transport_policy")
+    allowed = getattr(policy, "allowed_tools", None) if policy is not None else None
+    return None if allowed is None else frozenset(allowed)
+
+
 def configure_tool_call(
     call: ToolCallItem, definition: ToolDefinition, context: dict[str, Any], *,
     request: dict[str, Any], integration: IntegrationStore, coordinator: TaskCoordinator,
@@ -567,6 +572,9 @@ def configure_tool_call(
             allow_unlisted_media_paths=media.allow_unlisted_paths,
         )
     if call.name == "subagent_dispatch":
+        entry_allowed_tools = request_allowed_tools(request)
+        if entry_allowed_tools is not None:
+            context["allowed_tools"] = entry_allowed_tools
         callback = request.get("_subagent_event_callback")
         if callable(callback):
             context["event_callback"] = lambda event: callback(replace(
@@ -691,7 +699,7 @@ def prepare_runtime_request(*, store, source, session_id, provider, config, runt
                             capabilities, force_compact, skip_preventative, run_id, trigger,
                             compression_started, usage_total, context_stats, overflow_error,
                             context_policy, extract_memory=True, fidelity=None, replay_scope="",
-                            retire_native="", reasoning_effort=None):
+                            retire_native="", reasoning_effort=None, direct_input=None):
     from run.cards import CardCapacityError, ProviderSummarizer, prepare_request
     from run.infra import merge_usage_dict
     from provider.retry import RetryCancelled
@@ -711,10 +719,18 @@ def prepare_runtime_request(*, store, source, session_id, provider, config, runt
                    if reasoning_effort and replay_scope else None),
     )
     def project_history(snapshot):
-        from run.cards import estimate_items_tokens
-        items = snapshot.items(reasoning_scope=replay_scope)
+        from run.cards import estimate_items_tokens, protocol_items
+        cards = snapshot.history.cards
+        restored = []
+        if direct_input is not None and cards and not any(
+            card.seq == direct_input.seq and card.view_kind == "user_text" for card in cards
+        ):
+            # A full-history checkpoint can replace the pending prompt, but not its transient media.
+            restored = protocol_items((direct_input,))
+        items = snapshot.items(reasoning_scope=replay_scope,
+                               transient_after={cards[-1].seq: restored} if restored else None)
         extra = [item for item in items if isinstance(item, ReasoningItem) and item.content]
-        return items, snapshot.history.history_tokens + estimate_items_tokens(extra)
+        return items, snapshot.history.history_tokens + estimate_items_tokens(extra + restored)
 
     def prepare_barrier(on_compaction_start):
         return prepare_request(
@@ -726,7 +742,7 @@ def prepare_runtime_request(*, store, source, session_id, provider, config, runt
             virtual_items=virtual_media, transport=str(runtime.get("type") or ""), model=runtime["model"],
             on_compaction_start=on_compaction_start,
             check_cancel=check_cancel,
-            project=fidelity.project if fidelity else (project_history if replay_scope else None),
+            project=fidelity.project if fidelity else (project_history if replay_scope or direct_input else None),
             allow_compaction=fidelity is None, retire_native=retire_native,
         )
     def mark_compression_started(details):
@@ -764,6 +780,8 @@ def prepare_runtime_request(*, store, source, session_id, provider, config, runt
         if transition:
             context_stats["native_transition"] = transition
         yield RunEvent(type="context_compression", content=(
+            "原生续接不支持直接媒体输入，已切换到决策摘要，原始历史和附件保留。"
+            if transition and trigger == "native_virtual_input_unsupported" else
             "原生续接达到容量限制，已切换到决策摘要，原始历史保留。" if transition else ""), metadata={
             "status": "ready", "trigger": trigger,
             **({"native_transition": transition} if transition else {}),
