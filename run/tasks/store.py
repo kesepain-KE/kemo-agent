@@ -13,6 +13,10 @@ from pathlib import Path
 from typing import Any, Callable
 
 from run.infra import add_missing_columns, enable_wal, execute_schema, schema_migration
+from run.tasks.execution_lease import (
+    ExecutionSlot, StaleExecution, ExecutionBusy, dependencies_live, owner_dead, reset_step, settle,
+    finish_execution as _finish_execution, retire_drained as _retire_drained,
+)
 from run.tasks.errors import (
     PlanConflictError,
     PlanError,
@@ -458,24 +462,22 @@ class PlanStore:
             except sqlite3.Error as exc:
                 raise PlanError(f"任务计划数据库不可用：{exc}") from exc
 
-    def first_approved_plan_id(self, *, include_expired: bool = False) -> str | None:
+    def first_approved_plan_id(self, *, include_expired: bool = False,
+                               exclude: tuple[str, ...] = ()) -> str | None:
         """Return only the next runnable id for the scheduler hot path."""
 
+        skip = (" AND plan_id NOT IN (" + ",".join("?" for _ in exclude) + ")") if exclude else ""
         with self._lock:
             try:
                 with self._connection() as database:
                     row = database.execute(
-                        """
-                        SELECT plan_id FROM task_plans
-                        WHERE status='approved'
-                        ORDER BY created_at, plan_id
-                        LIMIT 1
-                        """
+                        "SELECT plan_id FROM task_plans WHERE status='approved'" + skip
+                        + " ORDER BY created_at, plan_id LIMIT 1", exclude,
                     ).fetchone()
                     if row is None and include_expired:
                         row = database.execute(
-                            "SELECT plan_id FROM task_plans WHERE status='pending' AND approval_deadline<=? "
-                            "ORDER BY approval_deadline, plan_id LIMIT 1", (time.time(),),
+                            "SELECT plan_id FROM task_plans WHERE status='pending' AND approval_deadline<=?"
+                            + skip + " ORDER BY approval_deadline, plan_id LIMIT 1", (time.time(), *exclude),
                         ).fetchone()
             except sqlite3.Error as exc:
                 raise PlanError(f"任务计划数据库不可用：{exc}") from exc
@@ -507,12 +509,18 @@ class PlanStore:
     def update(
         self,
         plan_id: str,
-        mutator: Callable[[dict[str, Any]], dict[str, Any]],
+        mutator: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         *,
         note: str = "",
         approval_deadline: int | None = None,
+        skip_unchanged: bool = False,
+        executor_id: str | None = None,
+        transition: Callable[[dict[str, Any], ExecutionSlot], None] | None = None,
+        require_idle: bool = False,
     ) -> dict[str, Any]:
-        """Atomically read, mutate, validate and persist a plan."""
+        """Apply a normal mutator or one in-place plan/lease transition atomically."""
+        if (mutator is None) == (transition is None):
+            raise PlanError("需要且只允许一个计划更新操作")
         with self._lock:
             try:
                 with self._connection(write=True) as database:
@@ -527,7 +535,17 @@ class PlanStore:
                     expected_revision = int(original.get("revision", 1))
                     original_source = original.get("source")
                     original_session_id = original.get("session_id")
-                    updated = mutator(current)
+                    slot = ExecutionSlot(database, plan_id)
+                    if executor_id is not None:
+                        slot.require_owner(executor_id)
+                    if require_idle:
+                        slot.require_idle()
+                    if transition is not None:
+                        transition(current, slot)
+                        updated = current
+                    else:
+                        assert mutator is not None
+                        updated = mutator(current)
                     if not isinstance(updated, dict):
                         raise PlanError("mutator 必须返回 dict")
                     if updated.get("plan_id") != plan_id:
@@ -541,6 +559,15 @@ class PlanStore:
                         raise PlanValidationError(
                             "更新不能修改计划所属对话空间"
                         )
+                    if (slot.owner and executor_id is None and updated["status"] == "approved"
+                            and original["status"] != "approved"):
+                        raise ExecutionBusy()
+                    if executor_id is not None and updated["status"] != "pending":
+                        # Web startup rollback must not re-arm a concurrently cancelled approval.
+                        approval_deadline = None
+                    if (skip_unchanged and updated == original
+                            and (approval_deadline is None or approval_deadline == original.get("approval_deadline"))):
+                        return original
                     updated["revision"] = expected_revision + 1
                     updated["updated_at"] = _now()
                     updated.pop("approval_deadline", None)
@@ -571,6 +598,7 @@ class PlanStore:
         with self._lock:
             try:
                 with self._connection(write=True) as database:
+                    ExecutionSlot(database, plan_id).require_idle()
                     if completed_revision is not None:
                         current = self._load(database, plan_id)
                         if (current is None or current["status"] != "completed"
@@ -715,40 +743,54 @@ class PlanStore:
         return self.update(
             plan_id,
             restore,
-            note=f"回滚到 revision {plan_revision}",
+            note=f"回滚到 revision {plan_revision}", require_idle=True,
         )
+
+    def execution_owner(self, plan_id: str) -> dict[str, Any] | None:
+        try:
+            with self._lock, self._connection() as db:
+                return ExecutionSlot(db, plan_id).owner
+        except sqlite3.Error as exc:
+            raise PlanError(f"任务计划数据库不可用：{exc}") from exc
+
+    def finish_execution(self, plan_id: str, executor_id: str, *, deferred=False,
+                         startup_failed=False, waiting: str = "") -> None:
+        _finish_execution(self, plan_id, executor_id, deferred=deferred,
+                          startup_failed=startup_failed, waiting=waiting)
+
+    def retire_drained(self, plan_id: str, *, scope: tuple[str, str] | None = None) -> None:
+        _retire_drained(self, plan_id, scope=scope)
+
     def recover_interrupted(self) -> list[str]:
-        """On startup, find plans with running steps and pause them."""
-        with self._lock:
-            recovered: list[str] = []
+        """Inspect process and dependency liveness outside the plan write lock."""
+        with self._lock, self._connection() as db:
+            ids = [row[0] for row in db.execute(
+                "SELECT plan_id FROM task_plan_steps WHERE status='running' UNION "
+                "SELECT substr(key,11) FROM task_plan_meta WHERE key GLOB 'execution:plan_*' ORDER BY 1"
+            )]
+        recovered = []
+        for plan_id in ids:
+            owner = self.execution_owner(plan_id)
+            if owner and (not owner_dead(owner) or owner["phase"] == "unconfirmed_tool"
+                          or dependencies_live(self, self.read(plan_id), owner)):
+                continue
+
+            def recover(plan, slot):
+                if slot.owner != owner:
+                    raise StaleExecution("恢复期间执行归属已变化")
+                if owner:
+                    settle(plan, owner)
+                    slot.release()
+                if plan["status"] not in {"completed", "cancelled", "failed"}:
+                    for step in plan["steps"]:
+                        if step["status"] == "running":
+                            reset_step(step)
+                            plan["status"] = "paused"
+
             try:
-                with self._connection(write=True) as database:
-                    ids = [str(row["plan_id"]) for row in database.execute(
-                        "SELECT DISTINCT plan_id FROM task_plan_steps WHERE status='running' ORDER BY plan_id"
-                    ).fetchall()]
-                    for plan_id in ids:
-                        data = self._load(database, plan_id)
-                        if data is None:
-                            continue
-                        changed = False
-                        for step in data["steps"]:
-                            if step.get("status") == "running":
-                                step["status"] = "pending"
-                                changed = True
-                        if changed:
-                            # Also persist stale running steps inside paused plans.
-                            if data.get("status") in {"running", "approved"}:
-                                data["status"] = "paused"
-                            data["revision"] = int(data.get("revision", 1)) + 1
-                            data["updated_at"] = _now()
-                            _validate_plan(data)
-                            self._save(database, data)
-                            self._save_revision(
-                                database,
-                                data,
-                                note="启动恢复中断计划",
-                            )
-                            recovered.append(plan_id)
-                return recovered
-            except sqlite3.Error as exc:
-                raise PlanError(f"任务计划数据库不可用：{exc}") from exc
+                self.update(plan_id, transition=recover, skip_unchanged=True,
+                            note="启动恢复中断计划")
+                recovered.append(plan_id)
+            except (StaleExecution, PlanNotFoundError):
+                continue
+        return recovered

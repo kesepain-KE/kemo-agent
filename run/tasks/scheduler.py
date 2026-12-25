@@ -91,13 +91,20 @@ class TaskPlanScheduler:
             }
 
     def scan_once(self) -> dict[str, Any] | None:
+        deferred = None
         for user in list_users(self.root):
-            if self._stop_event.is_set():
-                return None
-            plan_id = PlanStore(self.root, user).first_approved_plan_id(include_expired=True)
-            if plan_id:
-                return self._execute(user, plan_id)
-        return None
+            store = PlanStore(self.root, user)
+            skipped: list[str] = []
+            while not self._stop_event.is_set():
+                plan_id = store.first_approved_plan_id(include_expired=True, exclude=tuple(skipped))
+                if not plan_id:
+                    break
+                result = self._execute(user, plan_id)
+                if (result.get("terminal") or {}).get("status") != "deferred":
+                    return result
+                deferred = result
+                skipped.append(plan_id)
+        return deferred
 
     def _execute(self, user: str, plan_id: str) -> dict[str, Any]:
         current_scope: dict[str, str] = {"user": user, "plan_id": plan_id}
@@ -187,7 +194,8 @@ class TaskPlanScheduler:
             except Exception as exc:
                 self._report_error("task_plan_scheduler", exc)
                 executed = None
-            if executed is not None:
+            if (executed is not None and not executed.get("errors")
+                    and (executed.get("terminal") or {}).get("status") != "deferred"):
                 continue
             self._wake_event.wait(self.poll_interval)
             self._wake_event.clear()

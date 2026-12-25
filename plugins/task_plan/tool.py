@@ -29,6 +29,7 @@ from run.tasks import (
     PlanStore,
 )
 from run.config import validate_user_name
+from run.tasks import EvidenceRequired, ExecutionBusy, completion_receipt, current_step, next_plan_step
 
 
 _ACTIVE_STATUSES = frozenset({"pending", "approved", "running", "paused"})
@@ -85,28 +86,13 @@ def _step_by_id(plan: dict[str, Any], step_id: str) -> dict[str, Any] | None:
     )
 
 
-def _next_runnable_step(plan: dict[str, Any]) -> dict[str, Any] | None:
-    steps = [step for step in (plan.get("steps") or []) if isinstance(step, dict)]
-    by_id = {str(step.get("step_id") or ""): step for step in steps}
-    for step in steps:
-        if step.get("status") != "pending":
-            continue
-        dependencies = [str(value) for value in (step.get("depends_on") or [])]
-        if all(
-            by_id.get(dependency, {}).get("status") in {"completed", "skipped"}
-            for dependency in dependencies
-        ):
-            return step
-    return None
-
-
 def _progress_payload(plan: dict[str, Any], *, completed_step_id: str = "") -> dict[str, Any]:
     steps = [step for step in (plan.get("steps") or []) if isinstance(step, dict)]
     completed = sum(step.get("status") == "completed" for step in steps)
     remaining_steps = [
         step for step in steps if step.get("status") not in _STEP_TERMINAL_STATUSES
     ]
-    next_step = _next_runnable_step(plan) if plan.get("status") == "running" else None
+    next_step = next_plan_step(plan) if plan.get("status") == "running" else None
     completed_step = _step_by_id(plan, completed_step_id) if completed_step_id else None
     return {
         "completed_step": completed_step,
@@ -159,69 +145,65 @@ def _auto_complete_check(store: PlanStore, plan_id: str) -> dict[str, Any]:
 
             return store.update(
                 plan_id,
-                mark_completed,
+                mark_completed, skip_unchanged=True,
             )
     return plan
 
 
-def _step_done(
-    store: PlanStore,
-    plan_id: str,
-    step_id: str,
-    result_text: str,
-    *,
-    allow_paused: bool = False,
-) -> dict[str, Any]:
+def _require_agent_owner(plan, slot, step_id, context):
+    owner = slot.owner
+    if (not owner or owner["mode"] != "agent_managed" or owner["phase"] != "executing"
+            or context.get("task_plan_id") != plan["plan_id"]
+            or not context.get("run_id") or context["run_id"] != owner["run_id"]
+            or (owner.get("integration_id") and owner["integration_id"] != context.get("integration_id"))
+            or owner["step_id"] != step_id):
+        raise ExecutionBusy()
+
+
+def _step_done(store, plan_id, step_id, result_text, *, context):
     current = store.read(plan_id)
     step = _step_by_id(current, step_id)
     if step is None:
         raise ValueError(f"步骤不存在: {step_id}")
-    if step.get("status") == "completed":
+    if step["status"] == "completed":
         return current
-    if step.get("status") in {"failed", "skipped", "cancelled"}:
-        raise ValueError(f"步骤 {step_id} 当前状态为 {step.get('status')!r}，无法完成")
-    allowed_statuses = {"approved", "running"}
-    if allow_paused:
-        allowed_statuses.add("paused")
-    if current.get("status") not in allowed_statuses:
-        raise ValueError(
-            f"计划 {plan_id} 当前状态为 {current.get('status')!r}，无法更新步骤"
-        )
+    managed = context.get("task_plan_mode") == "agent_managed"
+    receipt = None
+    if current["status"] == "paused" and not managed:
+        receipt = completion_receipt(store, current, step, context)
 
-    def mark(plan: dict[str, Any]) -> dict[str, Any]:
-        if plan.get("status") not in allowed_statuses:
-            raise ValueError(
-                f"计划 {plan_id} 当前状态为 {plan.get('status')!r}，无法更新步骤"
-            )
+    def mark(plan, slot):
+        if not _belongs_to_conversation(plan, context):
+            raise ValueError("当前对话空间不能访问其他对话空间的任务计划")
         target = _step_by_id(plan, step_id)
         if target is None:
             raise ValueError(f"步骤不存在: {step_id}")
-        if target.get("status") == "completed":
-            # A concurrent executor may have completed this step after the
-            # optimistic read.  Keep that result and remain idempotent rather
-            # than overwriting it with a stale response.
-            return plan
-        if target.get("status") in {"failed", "skipped", "cancelled"}:
-            raise ValueError(
-                f"步骤 {step_id} 当前状态为 {target.get('status')!r}，无法完成"
-            )
-        target["status"] = "completed"
-        target["error"] = None
+        if target["status"] == "completed":
+            return
+        if target["status"] not in {"pending", "running"}:
+            raise ValueError(f"步骤 {step_id} 当前状态为 {target['status']!r}，无法完成")
+        if plan["status"] not in {"approved", "running", "paused"}:
+            raise ValueError(f"计划 {plan_id} 当前状态为 {plan['status']!r}，无法更新步骤")
+        if managed:
+            _require_agent_owner(plan, slot, step_id, context)
+        elif plan["status"] == "paused" or receipt:
+            slot.require_idle()
+            if (not receipt or current["revision"] != plan["revision"] or target != current_step(plan)
+                    or not slot.consume(receipt)):
+                raise EvidenceRequired()
+        target.update(status="completed", error=None, finished_at=_now())
         if result_text:
             target["result"] = result_text
-        target["finished_at"] = _now()
         plan["current_step"] = step_id
-        if plan.get("status") == "approved":
+        if plan["status"] == "approved":
             plan["status"] = "running"
-        if plan.get("steps") and all(
-            isinstance(step, dict) and step.get("status") == "completed"
-            for step in plan["steps"]
-        ):
+        if all(s["status"] in {"completed", "skipped"} for s in plan["steps"]):
             plan["status"] = "completed"
-        return plan
+        if managed:
+            following = next_plan_step(plan) if plan["status"] == "running" else None
+            slot.change(step_id=(following or {}).get("step_id", ""))
 
-    store.update(plan_id, mark, note=f"完成步骤 {step_id}")
-    return _auto_complete_check(store, plan_id)
+    return store.update(plan_id, transition=mark, skip_unchanged=True, note=f"完成步骤 {step_id}")
 
 
 def _step_fail(
@@ -229,6 +211,7 @@ def _step_fail(
     plan_id: str,
     step_id: str,
     error_text: str,
+    context: dict[str, Any],
 ) -> dict[str, Any]:
     current = store.read(plan_id)
     step = _step_by_id(current, step_id)
@@ -264,7 +247,14 @@ def _step_fail(
         plan["current_step"] = step_id
         return plan
 
-    return store.update(plan_id, mark, note=f"步骤失败 {step_id}")
+    def transition(plan, slot):
+        if context.get("task_plan_mode") == "agent_managed":
+            _require_agent_owner(plan, slot, step_id, context)
+        elif plan["status"] == "paused":
+            slot.require_idle()
+        mark(plan)
+
+    return store.update(plan_id, transition=transition, note=f"步骤失败 {step_id}")
 
 
 def run(
@@ -477,16 +467,15 @@ def run(
                 selected_plan_id,
                 selected_step_id,
                 str(result or ""),
-                allow_paused=(
-                    str(context.get("task_plan_mode") or "") == "agent_managed"
-                    and str(context.get("task_plan_id") or "") == selected_plan_id
-                ),
+                context=context,
             )
             return _result(
                 True,
                 plan=plan,
                 **_progress_payload(plan, completed_step_id=selected_step_id),
             )
+        except (EvidenceRequired, ExecutionBusy) as exc:
+            return _result(False, error=str(exc), error_code=exc.code)
         except (PlanError, ValueError) as exc:
             return _result(False, error=str(exc))
 
@@ -498,7 +487,7 @@ def run(
         if STEP_ID_RE.fullmatch(selected_step_id) is None:
             return _result(False, error=f"step_id 无效: {selected_step_id}")
         try:
-            plan = _step_fail(store, selected_plan_id, selected_step_id, error_text)
+            plan = _step_fail(store, selected_plan_id, selected_step_id, error_text, context)
             return _result(
                 True,
                 plan=plan,
@@ -518,5 +507,7 @@ def run(
         if operation is None:
             raise ValueError(f"Unsupported plan action: {action}")
         return _result(True, plan=operation(root, user, selected_plan_id))
+    except ExecutionBusy as exc:
+        return _result(False, error=str(exc), error_code=exc.code, plan=store.read(selected_plan_id))
     except Exception as exc:
         return _result(False, error=str(exc))

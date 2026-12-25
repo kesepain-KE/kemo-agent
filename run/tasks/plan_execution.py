@@ -12,13 +12,15 @@ from typing import Any, Callable, Iterator
 
 from events import RunEvent, error_event
 from run.config import DEFAULT_AGENT_TIMEOUT_SECONDS, load_config
-from run.tasks.errors import PlanError, PlanNotFoundError, PlanValidationError
+from run.infra import session_writer_lock
+from run.tasks.errors import PlanError, PlanNotFoundError
 from run.tasks.execution_support import (
     PlanExecutionError,
     _failed_steps_needing_fix,
     _next_step,
     _now,
 )
+from run.tasks.execution_lease import StaleExecution, new_owner
 from run.tasks.store import PlanStore
 from run.tools import (
     ToolRegistry,
@@ -104,184 +106,98 @@ def execute_plan(
         )
         return
 
-    # Recheck under the write transaction: a manual claim, rejection or edit
-    # may have reached the store since the scheduler selected this plan.
-    try:
-        def _claim(p: dict[str, Any]) -> dict[str, Any]:
-            if not dispatchable(p):
-                raise PlanExecutionError(
-                    f"计划 {plan_id} 已被其他执行器领取或状态已变化"
-                )
-            return {**p, "status": "running"}
+    from run.agents import SessionExecutionBusyError, ensure_session_execution_available
 
-        plan = store.update(plan_id, _claim)
-    except (PlanError, PlanValidationError, PlanExecutionError) as exc:
-        yield scope_event(error_event(exc, phase="plan_status"))
-        return
+    writer = session_writer_lock(
+        root, user, plan_source, plan_session_id,
+        check_available=ensure_session_execution_available,
+        busy_error=SessionExecutionBusyError,
+    )
+    owner = new_owner("executor_managed")
+    token = owner["executor_id"]
+    claimed = acquired = False
+    waiting = ""
+    completion = None
 
-    active_step_id: str | None = None
-
-    def _settle_execution_exit() -> None:
-        """Close a claimed step when cancellation or generator close unwinds."""
+    def finish(*, deferred=False):
+        nonlocal claimed, acquired
         try:
-            current = store.read(plan_id)
-            plan_status = str(current.get("status") or "")
-            if plan_status in {"completed", "failed", "cancelled"} and not active_step_id:
-                return
-            # An interrupted run pauses the plan, but does not introduce a
-            # new persisted step-level pause state.  Return the in-flight
-            # step to pending so an explicit resume can retry it.  Keep
-            # cancelled as the only terminal step outcome; resume_plan still
-            # understands legacy persisted ``paused`` steps.
-            target_plan_status = "cancelled" if plan_status == "cancelled" else "paused"
-            target_step_status = "cancelled" if plan_status == "cancelled" else "pending"
+            if claimed:
+                store.finish_execution(plan_id, token, deferred=deferred, waiting=waiting)
+                claimed = False
+                if waiting and completion is not None:
+                    completion.add_done_callback(lambda _: store.finish_execution(plan_id, token))
+        finally:
+            if acquired:
+                writer.release()
+                acquired = False
 
-            def settle(plan_value: dict[str, Any]) -> dict[str, Any]:
-                if plan_value.get("status") == "running":
-                    plan_value["status"] = target_plan_status
-                for candidate in plan_value.get("steps") or []:
-                    if (candidate.get("step_id") == active_step_id
-                            and candidate.get("status") == "running"):
-                        candidate["status"] = target_step_status
-                        candidate["started_at"] = ""
-                        candidate["finished_at"] = ""
-                return plan_value
-
-            if plan_status == "running" or active_step_id:
-                store.update(plan_id, settle, note="取消/关闭时收束当前步骤")
-        except (PlanError, PlanValidationError, PlanNotFoundError):
-            # The original cancellation/close is authoritative; a concurrent
-            # deletion or terminal update must not resurrect the plan.
-            return
+    def defer():
+        finish(deferred=True)
+        return scope_event(RunEvent(type="done", metadata={"status": "deferred", "reason": "session_busy"}))
 
     try:
         while True:
             if cancel_event is not None and cancel_event.is_set():
                 return
-
-                    # 每次迭代从磁盘重新读取以获取外部编辑
             try:
-                plan = store.read(plan_id)
-            except (PlanNotFoundError, PlanError) as exc:
-                yield scope_event(error_event(exc, phase="plan_read"))
+                acquired = writer.acquire(timeout=0)
+            except SessionExecutionBusyError:
+                acquired = False
+            if not acquired:
+                yield defer()
                 return
 
-            if plan["status"] != "running":
-                            # 计划被外部暂停或取消
-                yield scope_event(
-                    RunEvent(
-                        type="done",
-                        metadata={
-                            "status": plan["status"],
-                            "reason": "plan_no_longer_running",
-                        },
-                    )
-                )
+            run_id = f"plan_run_{uuid.uuid4().hex}"
+            integration_id = f"integration_{uuid.uuid4().hex}"
+            terminal: dict[str, Any] = {}
+
+            def begin(current, slot):
+                if not claimed:
+                    if (not dispatchable(current) or current["source"] != plan_source
+                            or current["session_id"] != plan_session_id):
+                        raise PlanExecutionError(f"计划 {plan_id} 已被其他执行器领取或状态已变化")
+                    slot.claim(current, owner)
+                    current["status"] = "running"
+                elif current["status"] != "running":
+                    terminal.update(status=current["status"], reason="plan_no_longer_running")
+                    return
+
+                candidate = _next_step(current)
+                if candidate is None:
+                    failed = _failed_steps_needing_fix(current)
+                    if failed:
+                        terminal.update(status="paused", reason="failed_step_needs_fix",
+                                        failed_step_ids=failed, message="请先修正失败步骤后重试")
+                    elif all(s["status"] in {"completed", "skipped"} for s in current["steps"]):
+                        terminal.update(status="completed", steps_total=len(current["steps"]),
+                                        steps_completed=sum(s["status"] == "completed" for s in current["steps"]))
+                    else:
+                        terminal.update(status="failed", reason="no_runnable_step")
+                    current["status"] = terminal["status"]
+                    return
+                candidate.update(status="running", started_at=_now())
+                current["current_step"] = candidate["step_id"]
+                slot.change(step_id=candidate["step_id"], run_id=run_id, integration_id=integration_id)
+
+            try:
+                plan = store.update(plan_id, transition=begin, skip_unchanged=True,
+                                    executor_id=token if claimed else None, note="领取任务计划步骤")
+                claimed = True
+            except (PlanError, PlanExecutionError) as exc:
+                phase = "step_start" if claimed else "plan_status"
+                finish()
+                yield scope_event(error_event(exc, phase=phase))
+                return
+            if terminal:
+                finish()
+                yield scope_event(RunEvent(type="done", metadata=terminal))
                 return
 
-            step = _next_step(plan)
-            if step is None:
-                failed_step_ids = _failed_steps_needing_fix(plan)
-                if failed_step_ids:
-                    try:
-                        plan = store.update(
-                            plan_id,
-                            lambda p: {**p, "status": "paused"},
-                            note="等待修正失败步骤",
-                        )
-                    except (PlanError, PlanValidationError) as exc:
-                        yield scope_event(error_event(exc, phase="plan_pause"))
-                        return
-                    yield scope_event(
-                        RunEvent(
-                            type="done",
-                            metadata={
-                                "status": "paused",
-                                "reason": "failed_step_needs_fix",
-                                "failed_step_ids": failed_step_ids,
-                                "message": "请先修正失败步骤后重试",
-                            },
-                        )
-                    )
-                    return
-
-                all_succeeded = all(
-                    s.get("status") in {"completed", "skipped"}
-                    for s in plan["steps"]
-                )
-                if all_succeeded:
-                    try:
-                        plan = store.update(
-                            plan_id,
-                            lambda p: {**p, "status": "completed"},
-                            note="计划执行完成",
-                        )
-                    except (PlanError, PlanValidationError) as exc:
-                        yield scope_event(error_event(exc, phase="plan_complete"))
-                        return
-                    yield scope_event(
-                        RunEvent(
-                            type="done",
-                            metadata={
-                                "status": "completed",
-                                "steps_total": len(plan["steps"]),
-                                "steps_completed": sum(
-                                    1 for s in plan["steps"] if s["status"] == "completed"
-                                ),
-                            },
-                        )
-                    )
-                    return
-                try:
-                    plan = store.update(
-                        plan_id,
-                        lambda p: {**p, "status": "failed"},
-                        note="无可运行步骤",
-                    )
-                except (PlanError, PlanValidationError) as exc:
-                    yield scope_event(error_event(exc, phase="plan_fail"))
-                    return
-                yield scope_event(
-                    RunEvent(
-                        type="done",
-                        metadata={
-                            "status": "failed",
-                            "reason": "no_runnable_step",
-                        },
-                    )
-                )
-                return
-
-            step_id = step["step_id"]
+            step_id = plan["current_step"]
+            step = next(s for s in plan["steps"] if s["step_id"] == step_id)
             tool_name = step.get("tool_name")
             tool_arguments = step.get("tool_arguments") or {}
-
-            # 保持运行状态
-            def _mark_running(p: dict) -> dict:
-                if p.get("status") != "running":
-                    raise PlanExecutionError(
-                        f"计划 {plan_id} 已停止，不能开始步骤 {step_id}"
-                    )
-                for s in p["steps"]:
-                    if s["step_id"] == step_id:
-                        if s.get("status") != "pending":
-                            raise PlanExecutionError(
-                                f"步骤 {step_id} 已被其他执行器领取或状态已变化"
-                            )
-                        s["status"] = "running"
-                        s["started_at"] = _now()
-                        break
-                else:
-                    raise PlanExecutionError(f"步骤不存在: {step_id}")
-                p["current_step"] = step_id
-                return p
-
-            try:
-                plan = store.update(plan_id, _mark_running)
-                active_step_id = step_id
-            except (PlanError, PlanValidationError, PlanExecutionError) as exc:
-                yield scope_event(error_event(exc, phase="step_start"))
-                return
 
             yield scope_event(
                 RunEvent(
@@ -296,7 +212,17 @@ def execute_plan(
             if cancel_event is not None and cancel_event.is_set():
                 return
 
-                    # 执行工具
+            # The consumer can pause, cancel or complete the step at the start yield.
+            current = store.read(plan_id)
+            if (current["status"] != "running"
+                    or not any(s["step_id"] == step_id and s["status"] == "running" for s in current["steps"])
+                    or (store.execution_owner(plan_id) or {}).get("executor_id") != token):
+                finish()
+                yield scope_event(RunEvent(type="done", metadata={
+                    "status": store.read(plan_id)["status"], "reason": "step_changed",
+                }))
+                return
+
             status: str
             result_payload: Any
             error_payload: dict[str, Any] | None = None
@@ -320,7 +246,8 @@ def execute_plan(
                     "session_id": str(plan.get("session_id") or plan_session_id),
                     "prompt": control_prompt,
                     "stream": True,
-                    "run_id": f"plan_run_{uuid.uuid4().hex}",
+                    "run_id": run_id,
+                    "_plan_integration_id": integration_id,
                     "_task_plan_id": plan_id,
                     "_task_plan_step_id": step_id,
                     "_task_plan_mode": "executor_managed",
@@ -330,30 +257,51 @@ def execute_plan(
                 agent_error: dict[str, Any] | None = None
                 terminal_done = False
                 terminal_metadata: dict[str, Any] = {}
-                for raw_agent_event in agent_event_source(agent_request):
-                    agent_event = scope_event(raw_agent_event)
-                    agent_event.metadata.setdefault("step_id", step_id)
-                    agent_event.metadata.setdefault("background_plan_run", True)
-                    if agent_event.type == "text_delta":
-                        assistant_text.append(agent_event.content)
-                    elif agent_event.type == "tool_call_result":
-                        succeeded = bool(
-                            (isinstance(agent_event.result, dict) and agent_event.result.get("ok"))
-                            or agent_event.metadata.get("status") in {"completed", "success"}
-                        )
-                        agent_tools.append(
-                            {
-                                "name": agent_event.tool_name,
-                                "status": "completed" if succeeded else "failed",
-                            }
-                        )
-                    elif agent_event.type == "error":
-                        agent_error = dict(agent_event.error or {})
-                    elif agent_event.type == "done":
-                        terminal_done = True
-                        terminal_metadata = dict(agent_event.metadata)
-                    if agent_event.type not in {"done", "error"}:
-                        yield agent_event
+                busy = observed_tool = False
+                iterator = iter(agent_event_source(agent_request))
+                try:
+                    for raw_agent_event in iterator:
+                        agent_event = scope_event(raw_agent_event)
+                        if agent_event.type in {"tool_call_start", "tool_call_result"}:
+                            observed_tool = True
+                        if agent_event.type == "error":
+                            detail = agent_event.error or {}
+                            busy = (agent_error is None and detail.get("exception_type") == "SessionExecutionBusyError"
+                                    and detail.get("phase") == "request"
+                                    and agent_event.metadata.get("status") == "busy"
+                                    and agent_event.metadata.get("committed") is False)
+                        agent_event.metadata.setdefault("step_id", step_id)
+                        agent_event.metadata.setdefault("background_plan_run", True)
+                        if agent_event.type == "text_delta":
+                            assistant_text.append(agent_event.content)
+                        elif agent_event.type == "tool_call_result":
+                            succeeded = bool(
+                                (isinstance(agent_event.result, dict) and agent_event.result.get("ok"))
+                                or agent_event.metadata.get("status") in {"completed", "success"}
+                            )
+                            agent_tools.append(
+                                {
+                                    "name": agent_event.tool_name,
+                                    "status": "completed" if succeeded else "failed",
+                                }
+                            )
+                        elif agent_event.type == "error":
+                            agent_error = dict(agent_event.error or {})
+                        elif agent_event.type == "done":
+                            terminal_done = True
+                            terminal_metadata = dict(agent_event.metadata)
+                        if agent_event.type not in {"done", "error"}:
+                            yield agent_event
+                finally:
+                    close = getattr(iterator, "close", None)
+                    if callable(close):
+                        close()
+                if busy and not observed_tool and not terminal_done:
+                    yield defer()
+                    return
+                if (terminal_metadata.get("status") == "cancelled"
+                        or (cancel_event is not None and cancel_event.is_set() and not terminal_done)):
+                    return
                 if agent_error is not None:
                     status = "failed"
                     error_payload = agent_error
@@ -443,6 +391,11 @@ def execute_plan(
                 except BaseException as exc:
                     if isinstance(exc, (KeyboardInterrupt, GeneratorExit)):
                         raise
+                    completion = getattr(exc, "completion_future", None)
+                    if getattr(exc, "still_running", False):
+                        waiting = "waiting_tool" if completion is not None else "unconfirmed_tool"
+                    if cancel_event is not None and cancel_event.is_set():
+                        return
                     oversized_result = isinstance(exc, ToolResultTooLargeError)
                     status = "failed"
                     result_payload = {
@@ -458,6 +411,42 @@ def execute_plan(
                     }
                     error_payload = result_payload["error"]
 
+            def persist(current, slot):
+                if current["status"] not in {"running", "paused"} or slot.owner["step_id"] != step_id:
+                    raise StaleExecution("计划已停止或步骤归属已变化")
+                target = next((s for s in current["steps"] if s["step_id"] == step_id), None)
+                if not target or target["status"] != "running":
+                    raise StaleExecution("步骤已被外部修改")
+                target.update(status=status, result=result_payload if status == "completed" else None,
+                              error=error_payload, finished_at=_now())
+                slot.change(step_id="")
+                if status == "failed" and (step.get("critical", True) or waiting):
+                    current["status"] = "paused"
+                    terminal.update(status="paused", reason="critical_step_failed", step_id=step_id)
+                    if error_payload and error_payload.get("stop_reason"):
+                        terminal.update(stop_reason=error_payload["stop_reason"], failure=dict(error_payload))
+                elif current["status"] != "running":
+                    terminal.update(status=current["status"], reason="plan_no_longer_running")
+                elif all(s["status"] in {"completed", "skipped"} for s in current["steps"]):
+                    current["status"] = "completed"
+                    terminal.update(status="completed", steps_total=len(current["steps"]),
+                                    steps_completed=sum(s["status"] == "completed" for s in current["steps"]))
+
+            try:
+                store.update(plan_id, executor_id=token, transition=persist, note="保存步骤结果")
+            except StaleExecution:
+                finish()
+                yield scope_event(RunEvent(type="done", metadata={
+                    "status": store.read(plan_id)["status"], "reason": "step_changed",
+                }))
+                return
+            except PlanError as exc:
+                finish()
+                yield scope_event(error_event(exc, phase="step_persist"))
+                return
+
+            writer.release()
+            acquired = False
             yield scope_event(
                 RunEvent(
                     type="tool_call_result",
@@ -472,74 +461,9 @@ def execute_plan(
                 )
             )
 
-            # 保留步骤结果
-            def _mark_step_result(p: dict) -> dict:
-                if p.get("status") not in {"running", "paused"}:
-                    raise PlanExecutionError(
-                        f"计划 {plan_id} 已停止，拒绝覆盖步骤 {step_id} 的最新状态"
-                    )
-                for s in p["steps"]:
-                    if s["step_id"] == step_id:
-                        if s.get("status") != "running":
-                            raise PlanExecutionError(
-                                f"步骤 {step_id} 已被外部修改，拒绝写入陈旧执行结果"
-                            )
-                        s["status"] = status
-                        s["result"] = result_payload if status == "completed" else None
-                        s["error"] = error_payload
-                        s["finished_at"] = _now()
-                        break
-                else:
-                    raise PlanExecutionError(f"步骤不存在: {step_id}")
-                return p
-
-            try:
-                plan = store.update(plan_id, _mark_step_result)
-                active_step_id = None
-            except (PlanError, PlanValidationError, PlanExecutionError) as exc:
-                yield scope_event(error_event(exc, phase="step_persist"))
-                return
-
-            if status == "failed":
-                critical = step.get("critical", True)
-                if critical:
-                    # 暂停计划
-                    try:
-                        def _pause_failed(p: dict[str, Any]) -> dict[str, Any]:
-                            if p.get("status") == "paused":
-                                return p
-                            if p.get("status") != "running":
-                                raise PlanExecutionError(
-                                    f"计划 {plan_id} 已停止，不能由失败步骤改为暂停"
-                                )
-                            return {**p, "status": "paused"}
-
-                        plan = store.update(plan_id, _pause_failed)
-                    except (PlanError, PlanValidationError, PlanExecutionError) as exc:
-                        yield scope_event(error_event(exc, phase="plan_pause"))
-                        return
-                    yield scope_event(
-                        RunEvent(
-                            type="done",
-                            metadata={
-                                "status": "paused",
-                                "reason": "critical_step_failed",
-                                "step_id": step_id,
-                                **(
-                                    {
-                                        "stop_reason": error_payload.get("stop_reason"),
-                                        "failure": dict(error_payload),
-                                    }
-                                    if isinstance(error_payload, dict)
-                                    and error_payload.get("stop_reason")
-                                    else {}
-                                ),
-                            },
-                        )
-                    )
-                    return
-                            # 非关键：继续下一步
-            if cancel_event is not None and cancel_event.is_set():
+            if terminal:
+                finish()
+                yield scope_event(RunEvent(type="done", metadata=terminal))
                 return
     finally:
-        _settle_execution_exit()
+        finish()

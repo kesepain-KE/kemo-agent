@@ -25,6 +25,7 @@ from run.tools import (
 from run.tasks.execution_support import (
     PlanExecutionError,
 )
+from run.tasks.execution_lease import ExecutionBusy, reset_step
 from run.tasks.mutations import skip_plan_step
 from run.tasks.plan_execution import execute_plan as _execute_plan_impl
 
@@ -62,13 +63,15 @@ def approve_plan(root: Path, user: str, plan_id: str) -> dict[str, Any]:
     store = PlanStore(root, user)
 
     def _approve(plan: dict[str, Any]) -> dict[str, Any]:
+        if plan.get("status") == "approved":
+            return plan
         if plan.get("status") != "pending":
             raise PlanExecutionError(
                 f"计划 {plan_id} 当前状态为 {plan.get('status')!r}，无法批准"
             )
         return {**plan, "status": "approved"}
 
-    return store.update(plan_id, _approve)
+    return store.update(plan_id, _approve, skip_unchanged=True)
 
 
 def pause_plan(root: Path, user: str, plan_id: str) -> dict[str, Any]:
@@ -76,34 +79,44 @@ def pause_plan(root: Path, user: str, plan_id: str) -> dict[str, Any]:
     store = PlanStore(root, user)
 
     def _pause(plan: dict[str, Any]) -> dict[str, Any]:
+        if plan.get("status") == "paused":
+            return plan
         if plan.get("status") not in ("running", "approved"):
             raise PlanExecutionError(
                 f"计划 {plan_id} 当前状态为 {plan.get('status')!r}，无法暂停"
             )
         return {**plan, "status": "paused"}
 
-    return store.update(plan_id, _pause)
+    return store.update(plan_id, _pause, skip_unchanged=True)
 
 
 def resume_plan(root: Path, user: str, plan_id: str) -> dict[str, Any]:
     """Make a paused plan eligible for one executor to claim."""
     store = PlanStore(root, user)
 
-    def _resume(plan: dict[str, Any]) -> dict[str, Any]:
-        if plan.get("status") != "paused":
-            raise PlanExecutionError(
-                f"计划 {plan_id} 当前状态为 {plan.get('status')!r}，无法恢复"
-            )
-        for step in plan.get("steps") or []:
-            if step.get("status") == "running":
-                step["status"] = "pending"
-                step["result"] = None
-                step["error"] = None
-                step["started_at"] = ""
-                step["finished_at"] = ""
-        return {**plan, "status": "approved"}
+    store.retire_drained(plan_id)
 
-    return store.update(plan_id, _resume)
+    def resume(plan, slot):
+        status = plan["status"]
+        if status == "approved":
+            return
+        if status == "running":
+            if slot.owner:
+                if slot.owner["phase"] == "executing":
+                    return
+                raise ExecutionBusy()
+            if any(step["status"] == "running" for step in plan["steps"]):
+                raise ExecutionBusy()
+        elif status == "paused":
+            slot.require_idle()
+            for step in plan["steps"]:
+                if step["status"] == "running":
+                    reset_step(step)
+        else:
+            raise PlanExecutionError(f"计划 {plan_id} 当前状态为 {status!r}，无法恢复")
+        plan["status"] = "approved"
+
+    return store.update(plan_id, transition=resume, skip_unchanged=True)
 
 
 def cancel_plan(root: Path, user: str, plan_id: str) -> dict[str, Any]:
@@ -119,7 +132,7 @@ def cancel_plan(root: Path, user: str, plan_id: str) -> dict[str, Any]:
                 s["status"] = "cancelled"
         return p
 
-    return store.update(plan_id, _cancel)
+    return store.update(plan_id, _cancel, skip_unchanged=True)
 
 
 def get_plan(root: Path, user: str, plan_id: str) -> dict[str, Any]:

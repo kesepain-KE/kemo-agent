@@ -55,7 +55,7 @@ def select_prompt_plans(
         "pending": "pending",
         "approved": "active",
         "running": "active",
-        "paused": "active",
+        "paused": "paused",
         "completed": "completed",
         "failed": "aborted",
         "cancelled": "aborted",
