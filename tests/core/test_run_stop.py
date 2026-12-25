@@ -416,7 +416,10 @@ def test_stop_escalates_if_a_managed_shell_worker_cannot_respond(workspace):
                 worker.suspend()
             assert service.cancel_run(USER, "run_stop_test", session_id=SESSION)["status"] == "stopping"
             eventually(lambda: all(gone(process) for process in processes), seconds=7)
-            assert background_jobs.read_background_job(root, USER, job["job_id"])["status"] == "cancelling"
+            current = background_jobs.read_background_job(root, USER, job["job_id"])
+            assert current["status"] in {"cancelling", "cancelled"}
+            assert current["cancel_requested"] is True
+            assert current["run_stop_requested"] is True
             worker.resume()
             worker = None
             assert result.result(15)[-1].metadata["status"] == "cancelled"

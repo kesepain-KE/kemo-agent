@@ -225,23 +225,34 @@ def test_actual_collector_survives_parent_exit_and_restarts_after_worker_exit(tm
     source = Path(__file__).resolve().parents[2]
     launcher = subprocess.Popen([
         sys.executable, "-c",
-        "import sys,time; from pathlib import Path; from cron.collector import CollectorSupervisor; "
-        "worker=CollectorSupervisor(Path(sys.argv[1])); worker.start(); time.sleep(60)",
+        "import os,sys; from pathlib import Path; from cron.collector import CollectorSupervisor; "
+        "worker=CollectorSupervisor(Path(sys.argv[1])); worker.start(); sys.stdin.read(1); os._exit(0)",
         str(tmp_path),
-    ], cwd=source, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    ], cwd=source, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         **__import__("run.infra", fromlist=["hidden_subprocess_kwargs"]).hidden_subprocess_kwargs())
     supervisor = CollectorSupervisor(tmp_path)
-    worker_pid = 0
+
+    def running_worker(previous_token=None):
+        # On Windows, the starting PID can belong to the venv redirector.
+        status = collector_status(tmp_path)
+        if status.get("state") == "running" and status["token"] != previous_token:
+            return status
+
     try:
-        first = eventually(lambda: collector_status(tmp_path))
-        worker_pid = first["pid"]
-        assert worker_pid not in {os.getpid(), launcher.pid}
-        eventually(lambda: ticks.exists() and len(ticks.read_text().splitlines()) >= 2)
-        launcher.terminate()  # This test owns the launcher; its worker is detached.
-        launcher.wait(timeout=5)
+        # EOF makes the actual supervisor exit without cleanup, even behind a redirector.
+        assert launcher.stdin is not None
+        with launcher.stdin:
+            first = eventually(running_worker)
+            worker_pid = first["pid"]
+            assert worker_pid not in {os.getpid(), launcher.pid}
+            eventually(lambda: ticks.exists() and len(ticks.read_text().splitlines()) >= 2)
+            assert launcher.poll() is None
+        assert launcher.wait(timeout=5) == 0
         previous = len(ticks.read_text().splitlines())
         eventually(lambda: len(ticks.read_text().splitlines()) > previous)
-        assert collector_status(tmp_path)["pid"] == worker_pid
+        survivor = collector_status(tmp_path)
+        assert survivor.get("pid") == worker_pid
+        assert survivor["token"] == first["token"]
         supervisor.start()
         # Terminate only this test's independently identified worker process.
         if os.name == "nt":
@@ -261,9 +272,7 @@ def test_actual_collector_survives_parent_exit_and_restarts_after_worker_exit(tm
         else:
             import signal
             os.kill(worker_pid, signal.SIGKILL)
-        second = eventually(lambda: (
-            status if (status := collector_status(tmp_path)) and status["pid"] != worker_pid else None
-        ))
+        second = eventually(lambda: running_worker(first["token"]))
         assert second["pid"] != worker_pid
         previous = len(ticks.read_text().splitlines())
         eventually(lambda: len(ticks.read_text().splitlines()) > previous)
