@@ -324,6 +324,7 @@ _LAZY_EXPORTS = {
     "invalid_tool_name": "provider_tool_recovery",
     "is_invalid_tool_arguments_error": "provider_tool_recovery",
     "messages_with_tool_argument_repair": "provider_tool_recovery",
+    "partition_tool_call_batch": "provider_tool_recovery",
     "response_invalid_tool_arguments_error": "provider_tool_recovery",
     "system_prompt_with_tool_argument_repair": "provider_tool_recovery",
     "tool_argument_repair_hint": "provider_tool_recovery",

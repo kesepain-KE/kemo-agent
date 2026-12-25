@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import copy
 import re
 from typing import Any
@@ -27,112 +28,109 @@ def _safe_identifier(value: Any) -> str:
     return text if text and _SAFE_IDENTIFIER_RE.fullmatch(text) else ""
 
 
-def validate_tool_call_batch(
-    calls: list[Any],
+def _validate_one_tool_call(
+    call: Any,
     tool_schemas: dict[str, dict[str, Any]],
-    *, native_replay: bool = False,
+    *,
+    registry_tools: Mapping[str, Any] | None = None,
+    native_replay: bool = False,
 ) -> dict[str, Any] | None:
-    """Validate a complete Provider tool-call batch before any execution.
-
-    The returned payload contains only names, field names, and argument lengths;
-    it never includes raw argument values.  A single invalid call invalidates the
-    whole batch so parallel calls cannot partially create side effects.
-    """
-
     from run.tools import ToolValidationError, validate_arguments
 
-    invalid_calls: list[dict[str, Any]] = []
-    for call in calls:
-        name = str(getattr(call, "name", "") or "").strip()
-        call_id = str(getattr(call, "id", "") or getattr(call, "call_id", ""))
-        arguments = getattr(call, "arguments", None)
-        raw_arguments = getattr(call, "arguments_raw", None)
-        parse_error = getattr(call, "parse_error", None)
-        parse_kind = (
-            str(parse_error.get("kind") or "").strip().casefold()
-            if isinstance(parse_error, dict)
-            else ""
-        )
-        arguments_available = (
-            raw_arguments is not None
-            if parse_error is not None
-            else raw_arguments is not None or isinstance(arguments, dict)
-        )
-        diagnostic: dict[str, Any] = {
-            **(
-                {"call_id": _safe_identifier(call_id)}
-                if _safe_identifier(call_id)
-                else {}
+    name = str(getattr(call, "name", "") or "").strip()
+    call_id = str(getattr(call, "id", "") or getattr(call, "call_id", ""))
+    arguments = getattr(call, "arguments", None)
+    raw_arguments = getattr(call, "arguments_raw", None)
+    parse_error = getattr(call, "parse_error", None)
+    parse_kind = (
+        str(parse_error.get("kind") or "").strip().casefold()
+        if isinstance(parse_error, dict)
+        else ""
+    )
+    arguments_available = (
+        raw_arguments is not None
+        if parse_error is not None
+        else raw_arguments is not None or isinstance(arguments, dict)
+    )
+    diagnostic: dict[str, Any] = {
+        **(
+            {"call_id": _safe_identifier(call_id)}
+            if _safe_identifier(call_id)
+            else {}
+        ),
+        **(
+            {"name": _safe_identifier(name)}
+            if _safe_identifier(name)
+            else {}
+        ),
+        "arguments_diagnostic": {
+            "available": arguments_available,
+            "length": (
+                len(raw_arguments)
+                if isinstance(raw_arguments, str)
+                else (
+                    bounded_json_length(arguments)
+                    if isinstance(arguments, dict) and not parse_kind
+                    else 0
+                )
             ),
-            **(
-                {"name": _safe_identifier(name)}
-                if _safe_identifier(name)
-                else {}
-            ),
-            "arguments_diagnostic": {
-                "available": arguments_available,
-                "length": (
-                    len(raw_arguments)
-                    if isinstance(raw_arguments, str)
-                    else (
-                        bounded_json_length(arguments)
-                        if isinstance(arguments, dict) and not parse_kind
-                        else 0
-                    )
-                ),
-                "content_omitted": True,
-                "json_root_expected": "object",
-            },
-        }
-        if isinstance(parse_error, dict):
-            diagnostic["parse_error"] = safe_parse_error(parse_error, raw_arguments=raw_arguments)
-        schema = tool_schemas.get(name)
-        if "parse_error" in diagnostic:
-            pass
-        elif schema is None and tool_schemas:
-            diagnostic["validation_error"] = {"kind": "unknown_tool"}
-        elif schema is None:
-            # An empty advertised schema means this runtime has no executable
-            # tools. Keep the legacy pending-call path so cancellation can still
-            # pair the call with a terminal result; execution will reject it.
-            continue
-        elif not isinstance(arguments, dict):
-            diagnostic["validation_error"] = {"kind": "arguments_not_object"}
-        else:
-            if not native_replay:
-                normalize_tool_arguments(call, schema)
-            arguments = call.arguments
-            try:
-                validate_arguments(schema, arguments)
-            except ToolValidationError as exc:
-                properties = schema.get("properties") or {}
-                required = schema.get("required") or []
-                details: dict[str, Any] = {"kind": "schema"}
-                if exc.field and exc.kind:
-                    details["errors"] = [{"kind": exc.kind, "path": f"arguments.{exc.field}"}]
-                if isinstance(required, list):
-                    missing = [
-                        str(field)
-                        for field in required
-                        if isinstance(field, str) and field not in arguments
-                    ]
-                    if missing:
-                        details["kind"] = "missing_required"
-                        details["missing"] = missing[:64]
-                if schema.get("additionalProperties") is False and isinstance(
-                    properties, dict
-                ):
-                    extras = [
-                        str(field) for field in arguments if field not in properties
-                    ]
-                    if extras:
-                        details["kind"] = "additional_properties"
-                        details["extra"] = extras[:64]
-                diagnostic["validation_error"] = details
-        if "parse_error" in diagnostic or "validation_error" in diagnostic:
-            invalid_calls.append(diagnostic)
-    if not invalid_calls:
+            "content_omitted": True,
+            "json_root_expected": "object",
+        },
+    }
+    if isinstance(parse_error, dict):
+        diagnostic["parse_error"] = safe_parse_error(parse_error, raw_arguments=raw_arguments)
+    schema = tool_schemas.get(name)
+    if "parse_error" in diagnostic:
+        pass
+    elif registry_tools is not None and name not in registry_tools:
+        diagnostic["validation_error"] = {"kind": "unknown_tool"}
+    elif schema is None and tool_schemas:
+        diagnostic["validation_error"] = {"kind": "unknown_tool"}
+    elif schema is None:
+        # An empty advertised schema means this runtime has no executable
+        # tools. Keep the legacy pending-call path so cancellation can still
+        # pair the call with a terminal result; execution will reject it.
         return None
+    elif not isinstance(arguments, dict):
+        diagnostic["validation_error"] = {"kind": "arguments_not_object"}
+    else:
+        if not native_replay:
+            normalize_tool_arguments(call, schema)
+        arguments = call.arguments
+        try:
+            validate_arguments(schema, arguments)
+        except ToolValidationError as exc:
+            properties = schema.get("properties") or {}
+            required = schema.get("required") or []
+            details: dict[str, Any] = {"kind": "schema"}
+            if exc.field and exc.kind:
+                details["errors"] = [{"kind": exc.kind, "path": f"arguments.{exc.field}"}]
+            if isinstance(required, list):
+                missing = [
+                    str(field)
+                    for field in required
+                    if isinstance(field, str) and field not in arguments
+                ]
+                if missing:
+                    details["kind"] = "missing_required"
+                    details["missing"] = missing[:64]
+            if schema.get("additionalProperties") is False and isinstance(
+                properties, dict
+            ):
+                extras = [
+                    str(field) for field in arguments if field not in properties
+                ]
+                if extras:
+                    details["kind"] = "additional_properties"
+                    details["extra"] = extras[:64]
+            diagnostic["validation_error"] = details
+    if "parse_error" in diagnostic or "validation_error" in diagnostic:
+        return diagnostic
+    return None
+
+
+def _invalid_batch_error(invalid_calls: list[dict[str, Any]]) -> dict[str, Any]:
     first = invalid_calls[0]
     result: dict[str, Any] = {
         "message": "Provider 返回的工具参数未通过 Schema 校验",
@@ -154,6 +152,50 @@ def validate_tool_call_batch(
                     + ", ".join(str(field) for field in missing[:64])
                 )
     return result
+
+
+def partition_tool_call_batch(
+    calls: list[Any],
+    tool_schemas: dict[str, dict[str, Any]],
+    *,
+    registry_tools: Mapping[str, Any] | None = None,
+    native_replay: bool = False,
+) -> tuple[list[Any], list[Any], dict[str, Any] | None]:
+    """Split a tool-call batch into valid calls, invalid calls, and sanitized error detail."""
+    valid_calls: list[Any] = []
+    invalid_calls: list[Any] = []
+    invalid_diagnostics: list[dict[str, Any]] = []
+    for call in calls:
+        diagnostic = _validate_one_tool_call(
+            call,
+            tool_schemas,
+            registry_tools=registry_tools,
+            native_replay=native_replay,
+        )
+        if diagnostic is not None:
+            invalid_calls.append(call)
+            invalid_diagnostics.append(diagnostic)
+        else:
+            valid_calls.append(call)
+    if not invalid_diagnostics:
+        return valid_calls, invalid_calls, None
+    return valid_calls, invalid_calls, _invalid_batch_error(invalid_diagnostics)
+
+
+def validate_tool_call_batch(
+    calls: list[Any],
+    tool_schemas: dict[str, dict[str, Any]],
+    *, native_replay: bool = False,
+) -> dict[str, Any] | None:
+    """Validate a complete Provider tool-call batch before any execution.
+
+    The returned payload contains only names, field names, and argument lengths;
+    it never includes raw argument values.  A single invalid call invalidates the
+    whole batch so parallel calls cannot partially create side effects.
+    """
+    return partition_tool_call_batch(
+        calls, tool_schemas, native_replay=native_replay,
+    )[2]
 
 
 def invalid_tool_call_error(item: ToolCallItem) -> dict[str, Any]:
@@ -346,12 +388,17 @@ def tool_argument_repair_hint(error: dict[str, Any], schemas: dict[str, dict[str
     return ""
 
 
-def tool_argument_repair_instruction(*, tool_name: str, retry_number: int, field_hint: str = "") -> str:
+def tool_argument_repair_instruction(
+    *, tool_name: str, retry_number: int, field_hint: str = "", partial: bool = False,
+) -> str:
     target = f"工具 {tool_name!r}" if tool_name else "刚才的工具"
     schema_hint = f"\n{field_hint}\n" if field_hint else ""
+    scope_note = (
+        "该调用未执行（同批其他合法独立调用已执行）" if partial else "该批次未执行"
+    )
     return (
         "[provider_tool_argument_repair]\n"
-        f"上一次生成{target}的参数未通过校验，该批次未执行。这是第 {retry_number} 次纠错。\n"
+        f"上一次生成{target}的参数未通过校验，{scope_note}。这是第 {retry_number} 次纠错。\n"
         f"{schema_hint}"
         "继续完成同一任务，可以换用等价的、更简单的调用，或把并行调用拆成逐个执行。"
         "依据已有的成功结果继续，不要重做已成功的操作。"
@@ -393,5 +440,6 @@ def system_prompt_with_tool_argument_repair(
         tool_name=invalid_tool_name(error),
         retry_number=retry_number,
         field_hint=tool_argument_repair_hint(error, schemas),
+        partial=bool(error.get("partial_batch")),
     )
     return f"{system_prompt.rstrip()}\n\n{correction}"
