@@ -9,6 +9,7 @@ import threading
 import time
 import uuid
 from collections import Counter
+from collections.abc import Collection
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -216,6 +217,7 @@ class AgentScheduler:
         max_tool_calls: int | None = None,
         origin_task_id: str = "",
         store_submission: tuple[str, str] | None = None,
+        allowed_tools: Collection[str] | None = None,
     ) -> str:
         registry = (
             self.runner.refresh_registry()
@@ -264,6 +266,7 @@ class AgentScheduler:
             if config is not None:
                 self._concurrency_config = copy.deepcopy(config)
             self._ensure_worker_locked()
+            effective_allowed_tools = None if allowed_tools is None else frozenset(allowed_tools)
             task = AgentTask(
                 id=f"agent-task-{uuid.uuid4().hex}",
                 agent=agent,
@@ -281,6 +284,7 @@ class AgentScheduler:
                 max_tool_calls=max_tool_calls,
                 origin_task_id=origin_task_id,
                 store_definition_digest=store_submission[1] if store_submission else "",
+                allowed_tools=effective_allowed_tools,
             )
             if isinstance(self.runner, AgentRunner):
                 task.progress = {"status": "queued", "budget": SegmentBudget(
@@ -448,11 +452,13 @@ class AgentScheduler:
 
     def resume(self, task_id: str, *, source: str, session_id: str,
                guidance: str = "", timeout: float | None = None, ownership=None,
-               config=None, event_callback=None, max_tool_calls=None) -> str:
+               config=None, event_callback=None, max_tool_calls=None,
+               allowed_tools: Collection[str] | None = None) -> str:
         from run.agents.resume import resume_task
         return resume_task(self, task_id, source=source, session_id=session_id,
                            guidance=guidance, timeout=timeout, ownership=ownership,
-                           config=config, event_callback=event_callback, max_tool_calls=max_tool_calls)
+                           config=config, event_callback=event_callback, max_tool_calls=max_tool_calls,
+                           allowed_tools=allowed_tools)
 
     def wait(
         self,
@@ -671,6 +677,7 @@ class AgentScheduler:
                         **({"managed": True} if task.ledger is not None and isinstance(runner, AgentRunner) else {}),
                         **({"store_definition_digest": task.store_definition_digest} if task.store_definition_digest else {}),
                         **({"max_tool_calls": task.max_tool_calls} if task.max_tool_calls is not None else {}),
+                        **({"allowed_tools": task.allowed_tools} if task.allowed_tools is not None else {}),
                         **({"resume_state": task.resume_state, "run_count": task.run_count}
                            if task.resume_state is not None else {}),
                     )

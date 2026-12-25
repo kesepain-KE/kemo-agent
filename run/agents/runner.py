@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Collection
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -443,6 +444,7 @@ class AgentRunner:
         compression_budget: Any = None,
         managed: bool = False,
         store_definition_digest: str = "",
+        allowed_tools: Collection[str] | None = None,
     ) -> AgentRunResult:
         definition = self.refresh_registry().get(name)
         expected = None
@@ -504,6 +506,7 @@ class AgentRunner:
             self.user,
             definition,
             self.config,
+            allowed_tools=allowed_tools,
         )
         if expected is not None and set(tool_registry.tools) != expected:
             raise AgentRunError("市场安装代理工具权限已变化")

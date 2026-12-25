@@ -333,6 +333,7 @@ class MessageRouter:
                 "stream": True,
                 "_history_active_key": active_key,
                 "_transport_registry": self.transports,
+                "_transport_policy": policy,
             }
             request_payload = getattr(registered.transport, "request_payload", None)
             if callable(request_payload):

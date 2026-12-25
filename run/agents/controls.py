@@ -1,19 +1,25 @@
 """Explicit main-agent controls and small read projections, never tool traces."""
 from __future__ import annotations
 
-from agents._runtime.resources import build_agent_tool_registry, effective_knowledge_scopes
+from agents._runtime.resources import (
+    build_agent_tool_registry,
+    effective_knowledge_scopes,
+    intersect_allowed_tools,
+)
 from run.agents.budgets import effective_limit, overridable, requested_timeout, BUDGET_STOPS
 from run.agents.contracts import AgentRunError
 from run.agents.task_ledger import TaskLedger, _OPEN_PARENT, now
 
 
-def describe_agent(root, user, definition, config):
+def describe_agent(root, user, definition, config, *, allowed_tools=None):
     return {
         "default_timeout": None if definition.executor == "builtin:llm" else definition.timeout,
         "max_iterations": effective_limit(definition),
         "supports_budget_override": overridable(definition),
         "supports_resume": overridable(definition),
-        "authorized_plugins": sorted(build_agent_tool_registry(root, user, definition, config).tools),
+        "authorized_plugins": sorted(
+            build_agent_tool_registry(root, user, definition, config, allowed_tools=allowed_tools).tools
+        ),
         "knowledge_scopes": list(effective_knowledge_scopes(definition, config)),
     }
 
@@ -126,7 +132,8 @@ def take_guidance(context, stream):
 
 
 def split_task(scheduler, task_id, *, source, session_id, ownership=None, tasks,
-               timeout=None, max_tool_calls=None, config=None, event_callback=None):
+               timeout=None, max_tool_calls=None, config=None, event_callback=None,
+               allowed_tools=None):
     from run.agents.contracts import validate_json_schema
     timeout = requested_timeout(timeout, field="split timeout")
     if not isinstance(tasks, list) or not 1 <= len(tasks) <= 8:
@@ -144,6 +151,11 @@ def split_task(scheduler, task_id, *, source, session_id, ownership=None, tasks,
         if not isinstance(payload, dict):
             raise AgentRunError("split 每项必须是完整的子代理 input 对象")
         validate_json_schema(payload, definition.input_schema)
+    stored_allowed = record.get("_allowed_tools")
+    effective_allowed_tools = intersect_allowed_tools(
+        None if stored_allowed is None else frozenset(stored_allowed),
+        allowed_tools,
+    )
     accepted = []
     for payload in tasks:
         try:
@@ -151,7 +163,9 @@ def split_task(scheduler, task_id, *, source, session_id, ownership=None, tasks,
                 record["agent"], payload, source=source, session_id=session_id,
                 ownership=ownership, allow_sync=True, timeout=timeout,
                 max_tool_calls=max_tool_calls, config=config,
-                event_callback=event_callback, origin_task_id=task_id))
+                event_callback=event_callback, origin_task_id=task_id,
+                **({"allowed_tools": effective_allowed_tools}
+                   if effective_allowed_tools is not None else {})))
         except Exception as exc:
             from provider.protocol.diagnostics import safe_provider_message
             return {"status": "partially_queued" if accepted else "rejected", "origin_task_id": task_id,

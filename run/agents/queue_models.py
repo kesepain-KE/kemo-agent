@@ -103,6 +103,7 @@ class AgentTask:
     progress: dict[str, Any] = field(default_factory=dict)
     origin_task_id: str = ""
     store_definition_digest: str = ""
+    allowed_tools: frozenset[str] | None = None
 
     @property
     def scope(self) -> tuple[str, str]:

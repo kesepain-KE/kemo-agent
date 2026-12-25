@@ -24,7 +24,9 @@ def _output_truncation_stop(record):
 
 
 def resume_task(scheduler, task_id, *, source, session_id, guidance="", timeout=None,
-                ownership=None, config=None, event_callback=None, max_tool_calls=None) -> str:
+                ownership=None, config=None, event_callback=None, max_tool_calls=None,
+                allowed_tools=None) -> str:
+    from agents._runtime.resources import intersect_allowed_tools
     from run.agents.queue import AgentQueueError, AgentTaskNotFoundError, AgentQueueClosedError
     from run.agents.runner import AgentRunner
     if not isinstance(scheduler.runner, AgentRunner) or not source or not session_id:
@@ -101,6 +103,11 @@ def resume_task(scheduler, task_id, *, source, session_id, guidance="", timeout=
                 requested = max_tool_calls if max_tool_calls is not None else previous_budget.get("max_tool_calls")
                 if requested is not None:
                     effective_limit(definition, requested)
+                stored_allowed = record.get("_allowed_tools")
+                effective_allowed_tools = intersect_allowed_tools(
+                    None if stored_allowed is None else frozenset(stored_allowed),
+                    allowed_tools,
+                )
                 task = AgentTask(
                     id=task_id, agent=record["agent"], input_data=restored["input_data"],
                     source=source, session_id=session_id,
@@ -110,6 +117,7 @@ def resume_task(scheduler, task_id, *, source, session_id, guidance="", timeout=
                     ledger=ledger, run_count=round_number + 1, resume_state=restored,
                     previous_elapsed_ms=record.get("active_elapsed_ms", 0),
                     max_tool_calls=requested,
+                    allowed_tools=effective_allowed_tools,
                 )
                 task.progress = {"status": "queued", "budget": SegmentBudget(
                     definition, requested, task.timeout, restored).snapshot()}
@@ -137,6 +145,8 @@ def resume_task(scheduler, task_id, *, source, session_id, guidance="", timeout=
                     cardstream_generation=parent.get("cardstream_generation", ""),
                     cardstream_meter_key=parent.get("cardstream_meter_key", ""),
                     card_result_seq=None, card_result_error_type="",
+                    **({"_allowed_tools": sorted(effective_allowed_tools)}
+                       if effective_allowed_tools is not None else {}),
                 )
                 ledger.put(db, record)
                 scheduler._ensure_worker_locked()

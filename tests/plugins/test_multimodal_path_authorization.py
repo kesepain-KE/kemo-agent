@@ -208,7 +208,10 @@ def test_real_tool_context_checks_local_path_scope(tmp_path, monkeypatch, caller
         value = json.loads(agent_config.read_text(encoding="utf-8"))
         value["tools"]["plugins"]["allow"] = ["multimodal", "capture"]
         agent_config.write_text(json.dumps(value), encoding="utf-8")
-        monkeypatch.setattr("run.agents.runner.build_agent_tool_registry", lambda *_: registry)
+        monkeypatch.setattr(
+            "run.agents.runner.build_agent_tool_registry",
+            lambda *_args, allowed_tools=None, **_kwargs: registry,
+        )
         runner = AgentRunner(root, "alice", config=config, provider_factory=lambda _: main)
         runner.run(
             "general_worker",

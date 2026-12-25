@@ -501,6 +501,8 @@ class TaskLedger:
                 "cardstream_meter_key": parent.get("cardstream_meter_key", ""),
                 "owner": parent["owner"], "pid": parent["pid"],
                 "process_started": parent["process_started"],
+                **({"_allowed_tools": sorted(task.allowed_tools)}
+                   if getattr(task, "allowed_tools", None) is not None else {}),
             })
 
     def update(self, task_id, **changes):

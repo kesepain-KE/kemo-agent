@@ -125,5 +125,5 @@ input_schema:
 version: 1.7.0
 enabled: true
 entrypoint: tool.py:run
-permission: write
+permission: delete
 origin: builtin

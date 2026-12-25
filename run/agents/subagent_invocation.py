@@ -7,6 +7,7 @@ private trigger modes) are adapted here before AgentRunner sees the payload.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -121,6 +122,7 @@ def prepare_main_agent_invocation(
     agent: str,
     input_data: dict[str, Any] | None,
     config: dict[str, Any] | None = None,
+    allowed_tools: Collection[str] | None = None,
 ) -> PreparedSubagentInvocation:
     """Prepare one public subagent call without widening its capabilities."""
 
@@ -129,6 +131,26 @@ def prepare_main_agent_invocation(
     if preparer is None:
         return PreparedSubagentInvocation(payload)
     cfg = config if config is not None else load_config(user, root)
+    if agent == "task_plan" and allowed_tools is not None:
+        from run.tools import ToolRegistry, apply_runtime_tool_policy, discover_tools
+
+        tool_config = cfg.get("tools") or {}
+        if bool(tool_config.get("enabled", True)):
+            narrowed = apply_runtime_tool_policy(
+                discover_tools(root, user).selected(set(allowed_tools)),
+                cfg,
+            )
+        else:
+            narrowed = ToolRegistry({})
+        return PreparedSubagentInvocation(
+            prepare_task_plan_input(
+                root=root,
+                user=user,
+                input_data=payload,
+                config=cfg,
+                tool_registry=narrowed,
+            ),
+        )
     return preparer(root, user, payload, cfg)
 
 

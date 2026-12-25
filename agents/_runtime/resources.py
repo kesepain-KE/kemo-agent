@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -96,11 +97,25 @@ def build_agent_prompt_bundle(
     return AgentPromptBundle(text, tuple(name for name, _ in sections), diagnostics)
 
 
+def intersect_allowed_tools(
+    left: Collection[str] | None,
+    right: Collection[str] | None,
+) -> frozenset[str] | None:
+    """Return the strictest tool allowlist intersection (None means unrestricted)."""
+    if left is None:
+        return None if right is None else frozenset(right)
+    if right is None:
+        return frozenset(left)
+    return frozenset(left) & frozenset(right)
+
+
 def build_agent_tool_registry(
     root: Path,
     user: str,
     definition: AgentDefinition,
     config: dict[str, Any] | None = None,
+    *,
+    allowed_tools: Collection[str] | None = None,
 ) -> ToolRegistry:
     discovered = discover_tools(root, user)
     allowed = set(definition.capabilities.plugin_tools)
@@ -122,4 +137,11 @@ def build_agent_tool_registry(
         for name, tool in runtime_registry.tools.items()
         if ("*" in allowed or name in allowed) and name not in forbidden
     }
+    if allowed_tools is not None:
+        upper_bound = frozenset(allowed_tools)
+        selected = {
+            name: tool
+            for name, tool in selected.items()
+            if name in upper_bound
+        }
     return runtime_registry.selected(set(selected))

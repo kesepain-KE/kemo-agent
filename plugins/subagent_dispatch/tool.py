@@ -22,6 +22,10 @@ from run.tools import DEFAULT_QUERY_WAIT_SECONDS, ToolCancelledError, query_wait
 
 _MAX_EXTERNAL_REQUEST_TIMEOUT_SECONDS = 3600.0
 _STATUS_TERMINAL = SCHEDULER_TERMINAL_STATUSES | FINAL_TASK_STATUSES
+_DIRECT_WRITE_AGENT_TOOLS = {
+    "memory_temporary_important": "memory_manage",
+    "task_plan": "task_plan",
+}
 
 
 def _scope(context: dict[str, Any]) -> tuple[str, str]:
@@ -141,6 +145,8 @@ def run(
         return {"ok": True, "task_id": task_id, "agent": record["agent"],
                 "task_status": record["status"], "run_count": record["run_count"],
                 **conclusion_page(data, result_pointer, offset)}
+    raw_allowed = context.get("allowed_tools")
+    entry_allowed_tools = None if raw_allowed is None else frozenset(raw_allowed)
     config = load_config(user, root)
     if action == "list":
         agents = [
@@ -152,26 +158,32 @@ def run(
                 "execution": definition.execution,
                 "input_schema": definition.input_schema,
                 "default_wait": False,
-                **describe_agent(root, user, definition, config),
+                **describe_agent(root, user, definition, config, allowed_tools=entry_allowed_tools),
             }
             for definition in public.values()
+            if entry_allowed_tools is None
+            or (required_tool := _DIRECT_WRITE_AGENT_TOOLS.get(definition.name)) is None
+            or required_tool in entry_allowed_tools
         ]
-        for binding in discover_external_agents(root, user):
-            agents.append(
-                {
-                    "name": binding.handle,
-                    "description": binding.description,
-                    "version": "external",
-                    "source": "external",
-                    "execution": "sync",
-                    "default_wait": False,
-                    "default_timeout": binding.timeout,
-                    "input_schema": binding.input_schema,
-                    "output_schema": binding.output_schema,
-                }
-            )
+        if entry_allowed_tools is None or "expand_call" in entry_allowed_tools:
+            for binding in discover_external_agents(root, user):
+                agents.append(
+                    {
+                        "name": binding.handle,
+                        "description": binding.description,
+                        "version": "external",
+                        "source": "external",
+                        "execution": "sync",
+                        "default_wait": False,
+                        "default_timeout": binding.timeout,
+                        "input_schema": binding.input_schema,
+                        "output_schema": binding.output_schema,
+                    }
+                )
         return {"ok": True, "agents": agents}
     if action == "create":
+        if entry_allowed_tools is not None and "file" not in entry_allowed_tools:
+            raise AgentError("当前入口未授权创建子代理（缺少 file 工具权限）")
         return {
             "ok": True,
             "status": "created",
@@ -184,13 +196,17 @@ def run(
         source, session_id = _require_control_scope(context)
         return split_task(get_agent_scheduler(root, user, config=config), task_id,
             source=source, session_id=session_id, tasks=tasks, timeout=timeout,
-            max_tool_calls=max_tool_calls, config=config, **event_options)
+            max_tool_calls=max_tool_calls, config=config,
+            **({"allowed_tools": entry_allowed_tools} if entry_allowed_tools is not None else {}),
+            **event_options)
     if action == "call":
         # Every queued child agent must have a complete conversation scope so
         # status/wait/cancel cannot later fall back to a user-wide wildcard.
         _require_control_scope(context)
         timeout = _timeout(timeout)
         if str(agent or "").startswith("external:"):
+            if entry_allowed_tools is not None and "expand_call" not in entry_allowed_tools:
+                raise AgentError("当前入口未授权调用外部拓展子代理")
             if max_tool_calls is not None:
                 raise AgentError("外部代理不支持覆盖本地工具预算")
             try:
@@ -219,12 +235,20 @@ def run(
         agent_definition = public.get(agent)
         if agent_definition is None:
             raise AgentError(f"子代理未公开或不存在：{agent}")
+        required_tool = _DIRECT_WRITE_AGENT_TOOLS.get(agent)
+        if (
+            entry_allowed_tools is not None
+            and required_tool is not None
+            and required_tool not in entry_allowed_tools
+        ):
+            raise AgentError(f"当前入口未授权调用 {agent}（缺少 {required_tool} 工具权限）")
         invocation = prepare_main_agent_invocation(
             root=root,
             user=user,
             agent=agent,
             input_data=input,
             config=config,
+            allowed_tools=entry_allowed_tools,
         )
         payload = invocation.payload
         try:
@@ -267,6 +291,7 @@ def run(
                 session_id=scope_session, config=config,
             ),
             source=scope_source, session_id=scope_session,
+            **({"allowed_tools": entry_allowed_tools} if entry_allowed_tools is not None else {}),
         )
         return _submission(scheduler, task_id, scope_source, scope_session, wait=wait)
     scheduler = get_agent_scheduler(root, user, config=config)
@@ -281,6 +306,7 @@ def run(
             task_id, source=source, session_id=session_id, guidance=guidance,
             timeout=_timeout(timeout, field="续跑 timeout"), config=config,
             **event_options, max_tool_calls=max_tool_calls,
+            **({"allowed_tools": entry_allowed_tools} if entry_allowed_tools is not None else {}),
         )
         return _submission(scheduler, task_id, source, session_id, wait=wait)
     if action == "status":
