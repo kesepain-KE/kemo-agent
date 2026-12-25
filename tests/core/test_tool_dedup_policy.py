@@ -492,8 +492,10 @@ def test_plan_resume_refreshes_state_in_the_same_main_run(workspace, monkeypatch
         [("task_plan", {"action": action, "plan_id": pid}) for action in actions],
         execute_function=execute,
     )
+    terminal_records = [r for r in records if r.get("execution_live") is False]
     assert len(executions) == len(actions)
-    assert [r["status"] for r in records] == ["completed"] * len(actions)
-    snapshots = [r["result"]["result"]["plan"] for r in records]
+    assert len(terminal_records) == len(executions)
+    assert [r["status"] for r in terminal_records] == ["completed"] * len(actions)
+    snapshots = [r["result"]["result"]["plan"] for r in terminal_records]
     assert [p["status"] for p in snapshots] == ["approved", "approved", "paused", "paused", "approved"]
     assert [p["revision"] for p in snapshots] == [2, 2, 3, 3, 4]
