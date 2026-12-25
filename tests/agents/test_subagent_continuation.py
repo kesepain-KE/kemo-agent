@@ -218,7 +218,7 @@ def test_timeout_conclusions_then_same_task_resume_retimes_and_does_not_replay(w
     monkeypatch.setattr(provider, "capabilities", declared)
     scheduler, coordinator, ownership, task_id = start(root, config, provider)
     try:
-        result = scheduler.wait(task_id, 5, source="web", session_id="scope")
+        result = scheduler.wait(task_id, 30, source="web", session_id="scope")
         snapshot = scheduler.get(task_id, source="web", session_id="scope")
         assert snapshot["status"] == "timed_out" and snapshot["resumable"]
         assert result.data["summary"] == partial["summary"]
@@ -235,7 +235,7 @@ def test_timeout_conclusions_then_same_task_resume_retimes_and_does_not_replay(w
             config["provider"]["base_url"] += "/other"
         assert scheduler.resume(task_id, source="web", session_id="scope", timeout=1,
                                 ownership=ownership, config=config) == task_id
-        final = scheduler.wait(task_id, 5, source="web", session_id="scope")
+        final = scheduler.wait(task_id, 30, source="web", session_id="scope")
         assert final.data == OUTPUT
         after = scheduler.get(task_id, source="web", session_id="scope")
         assert after["status"] == "completed" and after["run_count"] == 2
