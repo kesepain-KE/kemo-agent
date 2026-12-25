@@ -956,3 +956,86 @@ def test_close_after_compression_started_releases_session_without_gc(root, monke
             return response(request)
 
     assert list(run(root, Provider()))[-1].type == "done"
+
+
+@pytest.mark.parametrize("managed", [False, True], ids=["conversation", "executor_managed"])
+def test_content_filtered_closes_run_and_releases_writer(root, managed):
+    from run.conversation import session_lock
+    from run.tasks import PlanStore, execute_plan, normalize_plan
+
+    (root / "config/global_config.yaml").write_text(
+        json.dumps({"provider_runtime": {"max_retries": 3}}), encoding="utf-8")
+    requests, executions = [], []
+
+    class Provider:
+        def stream(self, request):
+            requests.append(request)
+            result = KemoResponse(
+                request_id=request.request_id, model=request.model, status=ResponseStatus.INCOMPLETE,
+                incomplete_details=IncompleteDetails(reason=IncompleteReason.CONTENT_FILTERED,
+                                                     details={"finish_reason": "content_filter"}),
+            )
+            yield ProviderStreamEvent(
+                type=StreamEventType.RESPONSE_INCOMPLETE, sequence=0, request_id=request.request_id,
+                response_id=result.id, response=result,
+            )
+
+        def create(self, request):
+            return response(request, text="下一轮正常")
+
+    provider = Provider()
+    tool = definition(root, lambda **kw: executions.append(kw))
+    if managed:
+        store = PlanStore(root, "alice")
+        pid = store.create(normalize_plan(
+            user="alice", source="web", session_id="s1", status="approved", title="计划", description="测试",
+            steps=[{"step_id": "step_1", "title": "第一步", "description": "执行", "critical": True}],
+        ))["plan_id"]
+
+        def source(request):
+            return iter_request_events(request, root=root, provider_factory=lambda _: provider,
+                                       tool_registry_factory=lambda *_: ToolRegistry({"work": tool}))
+
+        events = list(execute_plan(root=root, user="alice", plan_id=pid, agent_event_source=source))
+        plan = store.read(pid)
+        assert plan["status"] == "paused" and plan["steps"][0]["status"] == "failed"
+        assert store.execution_owner(pid) is None
+        assert events[-1].metadata["reason"] == "critical_step_failed"
+        assert events[-1].metadata["stop_reason"] == "content_filtered"
+        detail = plan["steps"][0]["error"]
+        assert detail == events[-1].metadata["failure"]
+    else:
+        plan = None
+        events = list(run(root, provider, stream=True, tools=[tool]))
+        assert events[-1].type == "error" and events[-1].metadata["terminal_committed"]
+        assert events[-1].internal["failed_request_id"] == requests[0].request_id
+        detail = require_present(events[-1].error)
+
+    assert len(requests) == 1 and not executions
+    assert not any(event.type == "retrying" or event.metadata.get("reason") == "session_busy" for event in events)
+    with CardStore(root, "alice").db() as db:
+        row, = db.execute("SELECT status,response_closed,record_json FROM card_integrations")
+        assert (row["status"], row["response_closed"]) == ("failed", 1)
+        assert db.execute("SELECT count(*) FROM card_tool_executions").fetchone()[0] == 0
+    record = json.loads(row["record_json"])
+    assert record["failed_request_id"] == requests[0].request_id
+    assert detail["failed_request_id"] == requests[0].request_id
+    for error in (record["error"], detail):
+        assert error["exception_type"] == "ProviderResponseIncomplete"
+        assert error["category"] == "provider_incomplete" and error["retryable"] is False
+        assert error["stop_reason"] == error["incomplete_details"]["reason"] == "content_filtered"
+        assert error["incomplete_details"]["details"]["finish_reason"] == "content_filter"
+        assert error["message"] == "Provider 输出被内容过滤中断（content_filtered）"
+
+    def acquire_writer():
+        writer = session_lock(root, "alice", "web", "s1")
+        assert writer.acquire(timeout=0)
+        writer.release()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(acquire_writer).result(timeout=5)
+    following = list(run(root, provider, text="下一轮"))
+    assert following[-1].type == "done" and following[-1].metadata["text"] == "下一轮正常"
+    if managed:
+        assert plan is not None
+        assert PlanStore(root, "alice").read(plan["plan_id"]) == plan

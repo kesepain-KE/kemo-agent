@@ -14,7 +14,7 @@ from provider.protocol.diagnostics import (
     incomplete_retry_metadata,
     sanitize_provider_diagnostic,
 )
-from provider.protocol.enums import ResponseStatus, StreamEventType
+from provider.protocol.enums import IncompleteReason, ResponseStatus, StreamEventType
 from provider.protocol.models import (
     KemoRequest,
     KemoResponse,
@@ -33,6 +33,9 @@ from run.extensions import persist_response_media
 from run.tools import invalid_tool_call_error
 from run.retry import view_from_error
 from run.conversation.provider_projection import durable_provider_response_payload
+
+
+CONTENT_FILTERED_MESSAGE = "Provider 输出被内容过滤中断（content_filtered）"
 
 
 def protocol_usage_dict(usage: ProtocolUsage) -> dict[str, Any]:
@@ -156,6 +159,8 @@ def response_terminal_error(
             "incomplete_details": details,
             "retryable": retry["retryable"],
         }
+        if reason == IncompleteReason.CONTENT_FILTERED:
+            error.update(message=CONTENT_FILTERED_MESSAGE, exception_type="ProviderResponseIncomplete")
         for field in ("category", "status_code", "retry_after_ms"):
             if field in retry:
                 error[field] = retry[field]
