@@ -11,6 +11,8 @@ from codecs import BOM_UTF8
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from jsonschema import Draft202012Validator
+
 from events import RunEvent
 from run.agents import AgentDefinition
 from run.config import provider_runtime_config, resolve_agent_model
@@ -399,129 +401,121 @@ def _event(
     callback(RunEvent(type="reasoning_delta", metadata=metadata))
 
 
-def _type_matches(value: Any, expected: Any) -> bool:
-    if isinstance(expected, list):
-        return any(_type_matches(value, item) for item in expected)
-    return {
-        "object": isinstance(value, dict),
-        "array": isinstance(value, list),
-        "string": isinstance(value, str),
-        "integer": isinstance(value, int) and not isinstance(value, bool),
-        "number": isinstance(value, (int, float)) and not isinstance(value, bool),
-        "boolean": isinstance(value, bool),
-        "null": value is None,
-    }.get(expected, True)
+_SCHEMA_ERROR_PRIORITY = {
+    "oneOf": 0,
+    "const": 1,
+    "enum": 2,
+    "type": 3,
+    "minLength": 4,
+    "maxLength": 5,
+    "pattern": 6,
+    "required": 7,
+    "additionalProperties": 8,
+    "minItems": 9,
+    "maxItems": 10,
+}
+
+_SCHEMA_ERRORS: dict[str, tuple[str, str]] = {
+    "const": ("enum", "{location} 必须等于 {value!r}"),
+    "enum": ("enum", "{location} 不在允许值中"),
+    "minLength": ("length", "{location} 长度不能小于 {value}"),
+    "maxLength": ("length", "{location} 长度不能大于 {value}"),
+    "pattern": ("pattern", "{location} 不符合 pattern"),
+    "minimum": ("enum", "{location} 不能小于 {value}"),
+    "maximum": ("enum", "{location} 不能大于 {value}"),
+    "exclusiveMinimum": ("enum", "{location} 必须大于 {value}"),
+    "exclusiveMaximum": ("enum", "{location} 必须小于 {value}"),
+    "minItems": ("items", "{location} 元素数量不能小于 {value}"),
+    "maxItems": ("items", "{location} 元素数量不能大于 {value}"),
+    "uniqueItems": ("items", "{location} 元素不得重复"),
+    "oneOf": ("one_of", "{location} 必须且只能匹配 oneOf 中的一个结构"),
+}
+
+_SCHEMA_ERROR_REASONS = {
+    "format": "pattern",
+    "multipleOf": "enum",
+    "anyOf": "one_of",
+    "allOf": "one_of",
+    "not": "one_of",
+    "if": "one_of",
+    "then": "one_of",
+    "else": "one_of",
+    "dependentSchemas": "one_of",
+    "minProperties": "length",
+    "maxProperties": "length",
+    "dependentRequired": "missing",
+    "contains": "items",
+    "prefixItems": "items",
+}
 
 
-def validate_json_schema(
-    value: Any, schema: dict[str, Any], *, location: str = "$"
-) -> None:
-    one_of = schema.get("oneOf")
-    if isinstance(one_of, list):
-        matches = 0
-        for candidate in one_of:
-            if not isinstance(candidate, dict):
-                continue
-            try:
-                validate_json_schema(value, candidate, location=location)
-            except AgentInputError:
-                continue
-            matches += 1
-        if matches != 1:
-            raise AgentInputError(
-                f"{location} 必须且只能匹配 oneOf 中的一个结构",
-                field_path=location,
-                reason="one_of",
-            )
-        return
-    if "const" in schema and value != schema["const"]:
-        raise AgentInputError(
-            f"{location} 必须等于 {schema['const']!r}",
+def _schema_error_key(error: Any) -> tuple[int, int, tuple[str, ...]]:
+    priority = _SCHEMA_ERROR_PRIORITY.get(error.validator, 11)
+    parts = tuple(str(part) for part in error.absolute_path)
+    return len(parts), priority, parts
+
+
+def _agent_input_error(error: Any) -> AgentInputError:
+    location = error.json_path
+    validator = str(error.validator or "")
+    if validator == "required":
+        required = error.validator_value if isinstance(error.validator_value, list) else []
+        instance = error.instance if isinstance(error.instance, dict) else {}
+        missing = [str(name) for name in required if name not in instance]
+        return AgentInputError(
+            f"{location} 缺少字段：{', '.join(missing)}",
             field_path=location,
-            reason="enum",
+            reason="missing",
         )
-    enum = schema.get("enum")
-    if isinstance(enum, list) and value not in enum:
-        raise AgentInputError(
-            f"{location} 不在允许值中",
+    if validator == "additionalProperties":
+        properties = error.schema.get("properties") if isinstance(error.schema, dict) else {}
+        properties = properties if isinstance(properties, dict) else {}
+        instance = error.instance if isinstance(error.instance, dict) else {}
+        extras = [str(name) for name in instance if name not in properties]
+        return AgentInputError(
+            f"{location} 包含未知字段：{', '.join(extras)}",
             field_path=location,
-            reason="enum",
+            reason="unknown",
         )
-    expected = schema.get("type")
-    if expected is not None and not _type_matches(value, expected):
-        raise AgentInputError(
+    if validator == "type":
+        expected = error.validator_value
+        return AgentInputError(
             f"{location} 类型不符合 {expected}",
             field_path=location,
             expected_type=_schema_type_label(expected),
             reason="type",
         )
-    if isinstance(value, str):
-        minimum = schema.get("minLength")
-        maximum = schema.get("maxLength")
-        if isinstance(minimum, int) and len(value) < minimum:
-            raise AgentInputError(
-                f"{location} 长度不能小于 {minimum}",
-                field_path=location,
-                reason="length",
-            )
-        if isinstance(maximum, int) and len(value) > maximum:
-            raise AgentInputError(
-                f"{location} 长度不能大于 {maximum}",
-                field_path=location,
-                reason="length",
-            )
-        pattern = schema.get("pattern")
-        if isinstance(pattern, str):
-            try:
-                matches = re.search(pattern, value)
-            except re.error as exc:
-                raise AgentInputError(
-                    f"{location} Schema pattern 无效",
-                    field_path=location,
-                    reason="pattern",
-                ) from exc
-            if matches is None:
-                raise AgentInputError(
-                    f"{location} 不符合 pattern",
-                    field_path=location,
-                    reason="pattern",
-                )
-    elif isinstance(value, dict):
-        properties = schema.get("properties") or {}
-        required = schema.get("required") or []
-        missing = [name for name in required if name not in value]
-        if missing:
-            raise AgentInputError(
-                f"{location} 缺少字段：{', '.join(missing)}",
-                field_path=location,
-                reason="missing",
-            )
-        if schema.get("additionalProperties") is False:
-            extras = [name for name in value if name not in properties]
-            if extras:
-                raise AgentInputError(
-                    f"{location} 包含未知字段：{', '.join(extras)}",
-                    field_path=location,
-                    reason="unknown",
-                )
-        for name, item in value.items():
-            child = properties.get(name)
-            if isinstance(child, dict):
-                validate_json_schema(item, child, location=f"{location}.{name}")
-    elif isinstance(value, list):
-        minimum = schema.get("minItems")
-        maximum = schema.get("maxItems")
-        if isinstance(minimum, int) and len(value) < minimum:
-            raise AgentInputError(f"{location} 元素数量不能小于 {minimum}", field_path=location, reason="items")
-        if isinstance(maximum, int) and len(value) > maximum:
-            raise AgentInputError(f"{location} 元素数量不能大于 {maximum}", field_path=location, reason="items")
-        if isinstance(schema.get("items"), dict):
-            for index, item in enumerate(value):
-                validate_json_schema(
-                    item,
-                    schema["items"],
-                    location=f"{location}[{index}]",
-                )
+    simple = _SCHEMA_ERRORS.get(validator)
+    if simple is not None:
+        reason, template = simple
+        return AgentInputError(
+            template.format(location=location, value=error.validator_value),
+            field_path=location,
+            reason=reason,
+        )
+    return AgentInputError(
+        f"{location} 不符合 {validator or 'schema'} 约束",
+        field_path=location,
+        reason=_SCHEMA_ERROR_REASONS.get(validator, "one_of"),
+    )
+
+
+def validate_json_schema(
+    value: Any, schema: dict[str, Any], *, location: str = "$"
+) -> None:
+    try:
+        errors = sorted(
+            Draft202012Validator(schema).iter_errors(value),
+            key=_schema_error_key,
+        )
+    except re.error as exc:
+        raise AgentInputError(
+            f"{location} Schema pattern 无效",
+            field_path=location,
+            reason="pattern",
+        ) from exc
+    if errors:
+        raise _agent_input_error(errors[0])
 
 
 def _finite_json_float(text: str) -> float:

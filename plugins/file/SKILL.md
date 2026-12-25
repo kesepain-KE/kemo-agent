@@ -48,6 +48,8 @@
 | `newline_style` | edit | 编辑后换行风格：LF、CRLF、CR、mixed 或 none |
 | `results` | search | 匹配结果数组 |
 | `skipped_large` | search | 因超过单文件大小限制而跳过的文件数组 |
+| `skipped_errors` | search | 跳过的失败文件或目录数组，含 `path`、`stage`（stat/read/decode/walk）和 `error_type` |
+| `complete` | search | 搜索是否完整覆盖：未截断、无大文件跳过且无失败项 |
 | `entries` | list_dir/tree_dir | 单层目录当前页条目数组，或目录树当前页条目数 |
 | `items` | tree_dir | 当前页结构化目录树条目，包含相对路径、类型、深度和显示文本 |
 | `total`/`returned` | list_dir/tree_dir | 符合条件的总条目数 / 当前页返回数 |

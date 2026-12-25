@@ -8,7 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from provider.factory import ProviderCongestionError
-from run.agents import AgentOutputError
+from run.agents import AgentInputError, AgentOutputError
 from run.agents.contracts import validate_json_schema
 from run.cards import CardStore
 from run.history import (close_session, find_record, mutate_registry_record,
@@ -76,6 +76,21 @@ def test_closed_session_summary_is_background_metadata_and_preserves_raw(root):
     assert [card.raw_payload_json for card in history.cards] == before
     assert runner.return_value.run.call_args.kwargs["max_tokens"] == HISTORY_SUMMARY_MAX_OUTPUT_TOKENS
     assert runner.return_value.run.call_args.kwargs["structured_output_tool"]
+
+
+def test_history_summary_schema_enforces_positive_seq(root):
+    input_schema = json.loads(
+        (Path(__file__).resolve().parents[2] / "agents/history_summary/schema.json").read_text()
+    )["input_schema"]
+    payload = {
+        "trigger": "session_closed",
+        "session_id": "s1",
+        "target_seq": 0,
+        "records": [{"seq": 1, "role": "user", "text": "x"}],
+    }
+    with pytest.raises(AgentInputError, match="不能小于 1") as caught:
+        validate_json_schema(payload, input_schema)
+    assert caught.value.field_path == "$.target_seq"
 
 
 def test_summary_combines_all_short_user_and_final_text_in_one_model_call(root):

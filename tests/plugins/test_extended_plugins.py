@@ -915,11 +915,128 @@ class FilePluginTests(unittest.TestCase):
             )
             self.assertEqual(len(by_name["results"]), 1)
             self.assertEqual(len(by_content["results"]), 1)
+            self.assertTrue(by_name["complete"])
+            self.assertTrue(by_content["complete"])
+            self.assertEqual(by_name["skipped_errors"], [])
+            self.assertEqual(by_content["skipped_errors"], [])
             rejected = run_file(
                 "search", ".", query="needle", mode="file", context=context
             )
             self.assertFalse(rejected["ok"])
             self.assertIn("旧值 file、name 对应 name", rejected["error"])
+
+    def test_search_reports_failed_files_without_leaking_content(self) -> None:
+        from plugins.file import browse_operations
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            context = {"root": str(root)}
+            (root / "good.txt").write_text("needle\n", "utf-8")
+            (root / "stat_fail.txt").write_text("needle secret-body\n", "utf-8")
+            (root / "read_fail.txt").write_text("needle secret-body\n", "utf-8")
+            (root / "decode_fail.txt").write_text(
+                "needle decode_fail secret-body\n", "utf-8"
+            )
+            real_stat = Path.stat
+            real_read_bytes = Path.read_bytes
+            real_decode = browse_operations._read_with_encoding_bytes
+
+            def fake_stat(self, *args, **kwargs):
+                if self.name == "stat_fail.txt":
+                    raise PermissionError("sensitive-stat-secret")
+                return real_stat(self, *args, **kwargs)
+
+            def fake_read_bytes(self, *args, **kwargs):
+                if self.name == "read_fail.txt":
+                    raise OSError("sensitive-read-secret")
+                return real_read_bytes(self, *args, **kwargs)
+
+            def fake_decode(raw, encoding, *, replace=True):
+                if b"decode_fail" in raw:
+                    raise ValueError("sensitive-decode-secret")
+                return real_decode(raw, encoding, replace=replace)
+
+            with (
+                patch.object(Path, "stat", fake_stat),
+                patch.object(Path, "read_bytes", fake_read_bytes),
+                patch.object(
+                    browse_operations,
+                    "_read_with_encoding_bytes",
+                    fake_decode,
+                ),
+            ):
+                result = run_file("search", ".", query="needle", context=context)
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["complete"])
+        self.assertFalse(result["truncated"])
+        self.assertEqual(
+            [entry["path"] for entry in result["results"]], ["good.txt"]
+        )
+        failures = {entry["path"]: entry for entry in result["skipped_errors"]}
+        self.assertEqual(
+            set(failures), {"stat_fail.txt", "read_fail.txt", "decode_fail.txt"}
+        )
+        self.assertEqual(
+            failures["stat_fail.txt"],
+            {"path": "stat_fail.txt", "stage": "stat", "error_type": "PermissionError"},
+        )
+        self.assertEqual(
+            failures["read_fail.txt"],
+            {"path": "read_fail.txt", "stage": "read", "error_type": "OSError"},
+        )
+        self.assertEqual(
+            failures["decode_fail.txt"],
+            {"path": "decode_fail.txt", "stage": "decode", "error_type": "ValueError"},
+        )
+        serialized = json.dumps(result, ensure_ascii=False)
+        for secret in (
+            "sensitive-stat-secret",
+            "sensitive-read-secret",
+            "sensitive-decode-secret",
+            "secret-body",
+        ):
+            self.assertNotIn(secret, serialized)
+
+    def test_search_reports_directory_walk_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            context = {"root": str(root)}
+            (root / "good.txt").write_text("needle\n", "utf-8")
+            blocked = root / "blocked"
+            blocked.mkdir()
+            (blocked / "hidden.txt").write_text("needle\n", "utf-8")
+            real_scandir = os.scandir
+
+            def fake_scandir(path=".", *args, **kwargs):
+                if Path(path).name == "blocked":
+                    error = PermissionError("sensitive-walk-secret")
+                    error.filename = str(path)
+                    raise error
+                return real_scandir(path, *args, **kwargs)
+
+            for mode in ("name", "content"):
+                with self.subTest(mode=mode), patch.object(
+                    os, "scandir", fake_scandir
+                ):
+                    result = run_file(
+                        "search", ".", query="needle", mode=mode, context=context
+                    )
+                self.assertTrue(result["ok"])
+                self.assertFalse(result["complete"])
+                self.assertEqual(
+                    result["skipped_errors"],
+                    [
+                        {
+                            "path": "blocked",
+                            "stage": "walk",
+                            "error_type": "PermissionError",
+                        }
+                    ],
+                )
+                self.assertNotIn(
+                    "sensitive-walk-secret",
+                    json.dumps(result, ensure_ascii=False),
+                )
 
     def test_hash_copy_and_move_directories(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

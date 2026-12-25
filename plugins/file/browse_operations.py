@@ -257,6 +257,7 @@ def _search_result(
     query: str,
     results: list[dict[str, Any]],
     skipped_large: list[str],
+    skipped_errors: list[dict[str, str]],
     truncated: bool,
 ) -> dict[str, Any]:
     return _result(
@@ -266,8 +267,18 @@ def _search_result(
         results=results,
         count=len(results),
         skipped_large=skipped_large,
+        skipped_errors=skipped_errors,
         truncated=truncated,
+        complete=not truncated and not skipped_large and not skipped_errors,
     )
+
+
+def _search_error(path: str, stage: str, error: BaseException) -> dict[str, str]:
+    return {
+        "path": path,
+        "stage": stage,
+        "error_type": type(error).__name__,
+    }
 
 
 def _run_search(
@@ -292,7 +303,9 @@ def _run_search(
             results=[],
             count=0,
             skipped_large=[],
+            skipped_errors=[],
             truncated=False,
+            complete=False,
             error=(
                 f"mode 只接受 name / content；旧值 file、name 对应 name，"
                 f"旧值 text、content、code 对应 content。收到：{mode}"
@@ -305,8 +318,18 @@ def _run_search(
     max_results = min(max(1, max_results), 5000)
     context_lines = min(max(0, context_lines), 100)
     skipped_large: list[str] = []
+    skipped_errors: list[dict[str, str]] = []
     results: list[dict[str, Any]] = []
     walk_root = p if p.is_dir() else p.parent
+
+    def walk_error(error: OSError) -> None:
+        filename = getattr(error, "filename", None)
+        raw_path = str(filename) if filename else str(walk_root)
+        try:
+            relative = str(Path(raw_path).relative_to(base))
+        except ValueError:
+            relative = raw_path
+        skipped_errors.append(_search_error(relative, "walk", error))
 
     if mode == "name":
         pattern = query.replace("*", ".*").replace("?", ".") if not regex else query
@@ -314,7 +337,7 @@ def _run_search(
             compiled = re.compile(pattern, re.IGNORECASE)
         except re.error:
             compiled = re.compile(re.escape(query), re.IGNORECASE)
-        for root, dirs, files in os.walk(str(walk_root)):
+        for root, dirs, files in os.walk(str(walk_root), onerror=walk_error):
             if not include_hidden:
                 dirs[:] = [
                     directory
@@ -336,8 +359,12 @@ def _run_search(
                         }
                     )
                     if len(results) >= max_results:
-                        return _search_result(path, query, results, skipped_large, True)
-        return _search_result(path, query, results, skipped_large, False)
+                        return _search_result(
+                            path, query, results, skipped_large, skipped_errors, True
+                        )
+        return _search_result(
+            path, query, results, skipped_large, skipped_errors, False
+        )
 
     try:
         pattern = re.compile(query if regex else re.escape(query), re.IGNORECASE)
@@ -345,7 +372,7 @@ def _run_search(
         raise ValueError(f"搜索正则无效: {error}") from error
     search_limit = _byte_limit(max_file_bytes, _DEFAULT_SEARCH_FILE_MAX_BYTES)
 
-    for root, dirs, files in os.walk(str(walk_root)):
+    for root, dirs, files in os.walk(str(walk_root), onerror=walk_error):
         if not include_hidden:
             dirs[:] = [
                 directory
@@ -363,14 +390,24 @@ def _run_search(
                 continue
             relative = str(candidate.relative_to(base))
             try:
-                if candidate.stat().st_size > search_limit:
-                    skipped_large.append(relative)
-                    continue
+                size = candidate.stat().st_size
+            except OSError as error:
+                skipped_errors.append(_search_error(relative, "stat", error))
+                continue
+            if size > search_limit:
+                skipped_large.append(relative)
+                continue
+            try:
                 raw = candidate.read_bytes()
+            except OSError as error:
+                skipped_errors.append(_search_error(relative, "read", error))
+                continue
+            try:
                 text, _ = _read_with_encoding_bytes(
                     raw, encoding, replace=False
                 )
-            except (OSError, ValueError):
+            except (OSError, ValueError) as error:
+                skipped_errors.append(_search_error(relative, "decode", error))
                 continue
             lines = text.splitlines()
             for line_number, line_text in enumerate(lines, 1):
@@ -387,8 +424,12 @@ def _run_search(
                     entry["context"] = lines[context_start:context_end]
                 results.append(entry)
                 if len(results) >= max_results:
-                    return _search_result(path, query, results, skipped_large, True)
-    return _search_result(path, query, results, skipped_large, False)
+                    return _search_result(
+                        path, query, results, skipped_large, skipped_errors, True
+                    )
+    return _search_result(
+        path, query, results, skipped_large, skipped_errors, False
+    )
 
 
 def _run_hash(path: str, algorithm: str = "sha256", **_kw: Any) -> dict[str, Any]:

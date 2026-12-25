@@ -4,8 +4,9 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING, Any
 
+from jsonschema import Draft202012Validator
+
 from plugins.manifest import TOOL_TIMEOUT_POLICIES
-from provider.tool_arguments import matches_tool_type
 from run.tools.errors import ToolValidationError
 
 if TYPE_CHECKING:
@@ -15,30 +16,107 @@ if TYPE_CHECKING:
 _AGENT_TOOL_WATCHDOG_GRACE = 5.0
 
 
+def _child_field(path: str, name: str) -> str:
+    if not path:
+        return name
+    if name.isidentifier():
+        return f"{path}.{name}"
+    escaped = name.replace("\\", "\\\\").replace('"', '\\"')
+    return f'{path}["{escaped}"]'
+
+
+def _field_path(error: Any) -> str:
+    path = error.json_path
+    if path == "$":
+        return ""
+    if path.startswith("$."):
+        return path[2:]
+    if path.startswith("$["):
+        return path[1:]
+    return path
+
+
+def _error_sort_key(error: Any) -> tuple[int, int, tuple[str, ...]]:
+    priority = {"required": 0, "additionalProperties": 1, "type": 2}.get(error.validator, 3)
+    parts = tuple(str(part) for part in error.absolute_path)
+    return priority, len(parts), parts
+
+
+_SIMPLE_ERRORS: dict[str, tuple[str, str]] = {
+    "type": ("type", "参数 {path} 类型应为 {value}"),
+    "minimum": ("minimum", "参数 {path} 小于最小值 {value}"),
+    "maximum": ("maximum", "参数 {path} 大于最大值 {value}"),
+    "exclusiveMinimum": ("minimum", "参数 {path} 必须大于 {value}"),
+    "exclusiveMaximum": ("maximum", "参数 {path} 必须小于 {value}"),
+    "enum": ("enum", "参数 {path} 不在允许值中"),
+    "const": ("const", "参数 {path} 必须等于 {value!r}"),
+    "pattern": ("pattern", "参数 {path} 不符合 pattern"),
+    "minLength": ("length", "参数 {path} 长度不能小于 {value}"),
+    "maxLength": ("length", "参数 {path} 长度不能大于 {value}"),
+    "minItems": ("items", "参数 {path} 元素数量不能小于 {value}"),
+    "maxItems": ("items", "参数 {path} 元素数量不能大于 {value}"),
+    "uniqueItems": ("items", "参数 {path} 元素不得重复"),
+}
+
+
+def _validation_error(error: Any) -> ToolValidationError:
+    path = _field_path(error)
+    validator = str(error.validator or "")
+    if validator == "required":
+        required = error.validator_value if isinstance(error.validator_value, list) else []
+        missing = [
+            str(name)
+            for name in required
+            if isinstance(error.instance, dict) and name not in error.instance
+        ]
+        if not missing:
+            missing = [str(error.message)]
+        field = _child_field(path, missing[0])
+        message = (
+            f"参数 {field} 缺少必填字段：{', '.join(missing)}"
+            if path
+            else f"缺少必填参数：{', '.join(missing)}"
+        )
+        return ToolValidationError(message, field=field, kind="required")
+    if validator == "additionalProperties":
+        properties = error.schema.get("properties") if isinstance(error.schema, dict) else {}
+        properties = properties if isinstance(properties, dict) else {}
+        extras = [
+            str(name)
+            for name in error.instance
+            if isinstance(error.instance, dict) and name not in properties
+        ] if isinstance(error.instance, dict) else []
+        field = _child_field(path, extras[0]) if extras else path
+        message = (
+            f"参数 {field} 包含未知参数：{', '.join(extras)}"
+            if path
+            else f"未知参数：{', '.join(extras)}"
+        )
+        return ToolValidationError(message, field=field, kind="additional_properties")
+    simple = _SIMPLE_ERRORS.get(validator)
+    if simple is not None:
+        kind, template = simple
+        return ToolValidationError(
+            template.format(path=path or "$", value=error.validator_value),
+            field=path,
+            kind=kind,
+        )
+    return ToolValidationError(
+        f"参数 {path or '$'} 不符合 Schema 约束（{validator or 'schema'}）",
+        field=path,
+        kind=validator or "schema",
+    )
+
+
 def validate_arguments(schema: dict[str, Any], arguments: dict[str, Any]) -> None:
     if not isinstance(arguments, dict):
         raise ToolValidationError("工具参数必须是 JSON 对象")
-    properties = schema.get("properties") or {}
-    required = schema.get("required") or []
-    missing = [name for name in required if name not in arguments]
-    if missing:
-        raise ToolValidationError(f"缺少必填参数：{', '.join(missing)}")
-    if schema.get("additionalProperties") is False:
-        extras = [name for name in arguments if name not in properties]
-        if extras:
-            raise ToolValidationError(f"未知参数：{', '.join(extras)}")
-    for name, value in arguments.items():
-        rule = properties.get(name)
-        if not isinstance(rule, dict):
-            continue
-        expected = rule.get("type")
-        if not matches_tool_type(value, expected):
-            raise ToolValidationError(f"参数 {name} 类型应为 {expected}", field=name, kind="type")
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            if "minimum" in rule and value < rule["minimum"]:
-                raise ToolValidationError(f"参数 {name} 小于最小值 {rule['minimum']}", field=name, kind="minimum")
-            if "maximum" in rule and value > rule["maximum"]:
-                raise ToolValidationError(f"参数 {name} 大于最大值 {rule['maximum']}", field=name, kind="maximum")
+    errors = sorted(
+        Draft202012Validator(schema).iter_errors(arguments),
+        key=_error_sort_key,
+    )
+    if errors:
+        raise _validation_error(errors[0])
 
 
 def _positive_timeout(value: Any, *, field: str) -> float:

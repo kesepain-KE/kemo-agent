@@ -43,3 +43,54 @@ def test_registry_arguments_and_watchdog_keep_public_identity():
         )
     with pytest.raises(tools.ToolValidationError, match="缺少必填参数"):
         tools.validate_arguments({"required": ["query"]}, {})
+
+
+def test_validate_arguments_enforces_full_json_schema_recursively():
+    schema = {
+        "type": "object",
+        "properties": {
+            "mode": {"type": "string", "enum": ["name", "content"]},
+            "name": {
+                "type": "string",
+                "pattern": "^[a-z]+$",
+                "minLength": 2,
+                "maxLength": 5,
+            },
+            "items": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "count": {"type": "integer", "minimum": 1},
+                    },
+                    "required": ["count"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["mode"],
+        "additionalProperties": False,
+    }
+    tools.validate_arguments(
+        schema,
+        {"mode": "name", "name": "abc", "items": [{"count": 2}]},
+    )
+    cases = (
+        ({"mode": "other"}, "mode", "enum"),
+        ({"mode": "name", "name": "Ab"}, "name", "pattern"),
+        ({"mode": "name", "name": "a"}, "name", "length"),
+        ({"mode": "name", "name": "abcdef"}, "name", "length"),
+        ({"mode": "name", "items": [{}]}, "items[0].count", "required"),
+        ({"mode": "name", "items": [{"count": 0}]}, "items[0].count", "minimum"),
+        (
+            {"mode": "name", "items": [{"count": 1, "extra": True}]},
+            "items[0].extra",
+            "additional_properties",
+        ),
+    )
+    for arguments, field, kind in cases:
+        with pytest.raises(tools.ToolValidationError) as raised:
+            tools.validate_arguments(schema, arguments)
+        assert raised.value.field == field
+        assert raised.value.kind == kind
+        assert field in str(raised.value)

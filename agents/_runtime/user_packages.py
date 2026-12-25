@@ -10,6 +10,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from jsonschema import Draft202012Validator, SchemaError
+
 from agents._runtime.schema import AgentManifestError, discover_agents
 from run.config import validate_user_name
 
@@ -24,6 +26,12 @@ class UserAgentPackageError(RuntimeError):
 def _object_schema(value: Any, field: str) -> dict[str, Any]:
     if not isinstance(value, dict) or value.get("type") != "object":
         raise UserAgentPackageError(f"{field} 必须是 object JSON Schema")
+    try:
+        Draft202012Validator.check_schema(value)
+    except SchemaError as exc:
+        raise UserAgentPackageError(
+            f"{field} 不是有效的 JSON Schema：{exc.message}"
+        ) from exc
     return value
 
 
@@ -142,6 +150,18 @@ def create_user_agent_package(
             "utf-8",
         )
         (temporary / "trigger.md").write_text(trigger_content, "utf-8")
+        (temporary / "schema.json").write_text(
+            json.dumps(
+                {
+                    "input_schema": input_schema,
+                    "output_schema": output_schema,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            "utf-8",
+        )
         os.replace(temporary, target)
         try:
             loaded = discover_agents(base, user_name).get(name)

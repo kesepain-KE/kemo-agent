@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
+from jsonschema import Draft202012Validator, SchemaError
 import yaml
 
 from run.config import DEFAULT_AGENT_TIMEOUT_SECONDS, natural_path_key
@@ -139,6 +140,12 @@ class AgentRegistry:
 def _object_schema(value: Any, *, field: str, path: Path) -> dict[str, Any]:
     if not isinstance(value, dict) or value.get("type") != "object":
         raise AgentManifestError(f"{field} 必须是 object JSON Schema：{path}")
+    try:
+        Draft202012Validator.check_schema(value)
+    except SchemaError as exc:
+        raise AgentManifestError(
+            f"{field} 不是有效的 JSON Schema：{path}（{exc.message}）"
+        ) from exc
     return value
 
 

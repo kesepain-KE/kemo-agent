@@ -15,7 +15,9 @@ from run.agents import AgentRunError, AgentRunner
 from run.agents import (
     AgentDisabledError,
     AgentError,
+    AgentInputError,
     AgentManifestError,
+    AgentOutputError,
     discover_agents,
 )
 
@@ -386,6 +388,82 @@ class SubAgentHotPlugTests(unittest.TestCase):
             dispatch("list", context={"root": str(root), "user": "bob"})["agents"],
             [],
         )
+
+    def test_dispatch_create_persists_and_enforces_declared_schemas(self) -> None:
+        _, root, config = self.make_root()
+        input_schema = {
+            "type": "object",
+            "properties": {"value": {"type": "string", "minLength": 1}},
+            "required": ["value"],
+            "additionalProperties": False,
+        }
+        output_schema = {
+            "type": "object",
+            "properties": {"answer": {"type": "string"}},
+            "required": ["answer"],
+            "additionalProperties": False,
+        }
+        created = dispatch(
+            "create",
+            definition={
+                "name": "schema_agent",
+                "description": "created with declared schemas",
+                "instruction": "Return a structured answer.",
+                "input_schema": input_schema,
+                "output_schema": output_schema,
+            },
+            context={"root": str(root), "user": "alice"},
+        )
+        self.assertEqual(created["status"], "created")
+        package = root / "users" / "alice" / "agents" / "schema_agent"
+        self.assertEqual(
+            json.loads((package / "schema.json").read_text("utf-8")),
+            {"input_schema": input_schema, "output_schema": output_schema},
+        )
+        definition = discover_agents(root, "alice").get("schema_agent")
+        self.assertEqual(definition.input_schema, input_schema)
+        self.assertEqual(definition.output_schema, output_schema)
+
+        runner = AgentRunner(
+            root,
+            "alice",
+            config=config,
+            provider_factory=lambda _: ScriptedProvider(
+                [ChatResponse(text='{"answer":"ok"}', model="mock", usage=Usage())]
+            ),
+        )
+        with self.assertRaises(AgentInputError):
+            runner.run("schema_agent", {})
+
+        invalid_output = AgentRunner(
+            root,
+            "alice",
+            config=config,
+            provider_factory=lambda _: ScriptedProvider(
+                [ChatResponse(text='{"wrong":"x"}', model="mock", usage=Usage())] * 2
+            ),
+        )
+        with self.assertRaises(AgentOutputError):
+            invalid_output.run("schema_agent", {"value": "x"})
+
+    def test_dispatch_create_rejects_invalid_json_schema(self) -> None:
+        _, root, _ = self.make_root()
+        with self.assertRaisesRegex(UserAgentPackageError, "JSON Schema"):
+            dispatch(
+                "create",
+                definition={
+                    "name": "bad_schema_agent",
+                    "description": "invalid schema",
+                    "instruction": "Return a structured answer.",
+                    "output_schema": {
+                        "type": "object",
+                        "properties": {"answer": {"type": None}},
+                    },
+                },
+                context={"root": str(root), "user": "alice"},
+            )
+        agents_dir = root / "users" / "alice" / "agents"
+        self.assertFalse((agents_dir / "bad_schema_agent").exists())
 
     def test_dispatch_create_rolls_back_invalid_package_atomically(self) -> None:
         _, root, _ = self.make_root()
