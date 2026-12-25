@@ -980,11 +980,11 @@ class SubAgentRuntimeTests(unittest.TestCase):
         )
         self.assertEqual(len(provider.requests), 1)
 
-    def test_schema_worker_rejects_truncated_json_without_reexecution(self) -> None:
+    def test_schema_worker_bounds_truncated_json_repair(self) -> None:
         provider = MockProvider(
             texts=[
                 '{"facts":["unfinished response"]',
-                json.dumps(SUMMARY, ensure_ascii=False),
+                '{"facts":["unfinished response"]',
             ]
         )
         with patch.dict(os.environ, {"KEMO_API_KEY": "secret"}, clear=False):
@@ -994,15 +994,29 @@ class SubAgentRuntimeTests(unittest.TestCase):
                 )
         self.assertIn("疑似被截断", str(caught.exception))
         self.assertEqual(caught.exception.raw_text, '{"facts":["unfinished response"]')
-        self.assertEqual(len(provider.requests), 1)
+        self.assertEqual(len(provider.requests), 2)
         self.assertEqual(provider.requests[0].generation.max_output_tokens, 1024)
+        self.assertFalse(provider.requests[1].tools)
+        self.assertIn("框架最终输出纠错", "".join(text_from_content(item.content) for item in provider.requests[1].input))
 
-    def test_schema_worker_rejects_schema_overflow_without_reexecution(self) -> None:
+    def test_schema_worker_repairs_truncated_json_without_outer_retry(self) -> None:
+        provider = MockProvider(
+            texts=['{"facts":["unfinished response"]', json.dumps(SUMMARY, ensure_ascii=False)]
+        )
+        with patch.dict(os.environ, {"KEMO_API_KEY": "secret"}, clear=False):
+            result = self.runner(provider).run(
+                "schema_worker", {"rounds": [], "trigger": "manual"}, max_tokens=1024,
+            )
+        self.assertEqual(result.data, SUMMARY)
+        self.assertEqual(len(provider.requests), 2)
+        self.assertFalse(provider.requests[1].tools)
+
+    def test_schema_worker_bounds_schema_overflow_repair(self) -> None:
         overflow = {**SUMMARY, "facts": [f"fact-{index}" for index in range(13)]}
         provider = MockProvider(
             texts=[
                 json.dumps(overflow, ensure_ascii=False),
-                json.dumps(SUMMARY, ensure_ascii=False),
+                json.dumps(overflow, ensure_ascii=False),
             ]
         )
         with patch.dict(os.environ, {"KEMO_API_KEY": "secret"}, clear=False):
@@ -1010,7 +1024,7 @@ class SubAgentRuntimeTests(unittest.TestCase):
                 self.runner(provider).run("schema_worker", {"rounds": []})
         self.assertIn("元素数量不能大于 12", str(caught.exception))
         self.assertEqual(json.loads(caught.exception.raw_text), overflow)
-        self.assertEqual(len(provider.requests), 1)
+        self.assertEqual(len(provider.requests), 2)
 
     def test_schema_worker_preserves_invalid_output_without_outer_retries(self) -> None:
         provider = MockProvider(texts=["first invalid", "second invalid"])
@@ -1020,8 +1034,8 @@ class SubAgentRuntimeTests(unittest.TestCase):
                     "schema_worker",
                     {"previous_summary": None, "rounds": [], "trigger": "manual"},
                 )
-        self.assertEqual(caught.exception.raw_text, "first invalid")
-        self.assertEqual(len(provider.requests), 1)
+        self.assertEqual(caught.exception.raw_text, "second invalid")
+        self.assertEqual(len(provider.requests), 2)
         self.assertFalse(getattr(caught.exception, "retry_budget_exhausted", False))
 
     def test_schema_worker_extracts_json_object_from_surrounding_text(self) -> None:

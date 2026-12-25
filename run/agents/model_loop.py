@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from events import RunEvent
 from provider.factory import ProviderCongestionError, provider_request_slot
-from provider.protocol.diagnostics import safe_provider_message
+from provider.protocol.diagnostics import redact_diagnostic_text, safe_provider_message
 from provider.protocol.enums import MessageRole, ResponseStatus
 from provider.protocol.models import (
     KemoRequest, KemoResponse, MessageItem, ReasoningConfig,
@@ -75,9 +75,7 @@ def _request_reasoning(reasoning_selection) -> ReasoningConfig | None:
 def _committed_tools(retry_state: _AgentRetryState, recovery_signatures_at_start: set[str],
                      tool_records: list[dict]) -> list[dict]:
     current_tool_ids = {
-        str(record.get("id") or "")
-        for record in tool_records
-        if isinstance(record, dict)
+        str(record.get("id") or "") for record in tool_records if isinstance(record, dict)
     }
     return [
         *_agent_recovery_records(
@@ -107,9 +105,14 @@ def run_model(
         while True:
             iteration += 1
             response = run.exchange(iteration)
-            calls = run.accept(response, iteration)
-            if calls is None:
-                return run.finalize(iteration)
+            try:
+                calls = run.accept(response, iteration)
+                if calls is None:
+                    return run.finalize(iteration)
+            except AgentOutputError as exc:
+                if not run.repair_final_output(exc):
+                    raise
+                continue
             if calls:
                 run.dispatch(calls, iteration)
 
@@ -178,6 +181,7 @@ class _ModelAttempt:
         self.final_text = ""
         self.final_data: dict | None = None
         self.submitted_by_tool = False
+        self.final_output_repairs = 0
         self.final_model = self.runtime["model"]
         self.parent_request_id: str | None = None
         tool_config = self.agent_runner.config.get("tools") or {}
@@ -261,7 +265,7 @@ class _ModelAttempt:
         if notice := self.failures.notice():
             tail.append(MessageItem.text(MessageRole.USER, f"[tool_availability]\n{notice}\n[/tool_availability]"))
         self.media_inputs.refresh_items(tail)
-        tool_schemas = ([] if self.context.json_output_guard is not None else
+        tool_schemas = ([] if self.context.json_output_guard is not None or self.final_output_repairs else
                         self.context.tool_registry.schemas(exclude=self.failures.unavailable))
         tool_definitions = self.agent_runner._tool_definitions(tool_schemas)
         if self.context.structured_output_tool:
@@ -458,17 +462,17 @@ class _ModelAttempt:
         returned = {item.call_id for item in normalized_output if isinstance(item, ToolResultItem)}
         calls = [item for item in normalized_output
                  if isinstance(item, ToolCallItem) and item.call_id not in returned]
-        messages = [
-            item for item in normalized_output if isinstance(item, MessageItem)
-        ]
+        if self.final_output_repairs and any(
+            call.name != STRUCTURED_OUTPUT_TOOL_NAME for call in calls
+        ):
+            raise AgentOutputError("最终输出纠错不接受业务工具调用", stage="schema")
+        messages = [item for item in normalized_output if isinstance(item, MessageItem)]
         public_text = "".join(text_from_content(item.content) for item in messages)
         fragment = ({"status": "partial", "summary": public_text[:6000],
                      "verification": ["阶段性公开正文，尚未通过最终输出校验。"]}
                     if public_text and calls else None)
         self.continuation.capture(self.total_usage, self.response_ids, conclusion=fragment)
-        structured_calls = [
-            call for call in calls if call.name == STRUCTURED_OUTPUT_TOOL_NAME
-        ]
+        structured_calls = [call for call in calls if call.name == STRUCTURED_OUTPUT_TOOL_NAME]
         if (not calls or (len(calls) == 1 and len(structured_calls) == 1)) and not self.continuation.wrap_up.is_set():
             if not self.shell_inbox.wait(self.context.cancel_event,
                                     wrap_up=self.continuation.wrap_up):
@@ -520,6 +524,23 @@ class _ModelAttempt:
             self.final_text = public_text
             return None
         return calls
+
+    def repair_final_output(self, error: AgentOutputError) -> bool:
+        """Give one final-only correction turn for a parseable response boundary."""
+        if (self.final_output_repairs or self.definition.name == "history_summary"
+                or self.context.cancel_event.is_set()
+                or self.continuation.wrap_injected or self.context.json_output_guard is not None
+                or error.stage not in {"json_parse", "schema"}):
+            return False
+        self.final_output_repairs = 1
+        self.stream.message(MessageItem.text(
+            MessageRole.USER,
+            "[框架最终输出纠错] 上一轮最终输出未通过 JSON 或 Schema 校验。"
+            "请仅使用已有信息重新提交最终结果，不要调用业务工具或重复执行操作。"
+            f"校验错误：{redact_diagnostic_text(str(error))[:1000]}",
+        ), "guidance")
+        self.progress("repairing_final_output", iteration=self.final_output_repairs)
+        return True
 
     def dispatch(self, calls: list[ToolCallItem], iteration: int) -> None:
         self.retry_state.progress = True

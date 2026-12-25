@@ -560,7 +560,8 @@ def test_large_worker_receipt_is_typed_and_full_result_can_be_read_after_exit(wo
 ])
 def test_truncated_worker_object_stays_failed_with_private_raw_output(workspace, text, message):
     root, config = workspace
-    provider = Provider([[MessageItem.text(MessageRole.ASSISTANT, text, phase="final_answer")]])
+    step = [MessageItem.text(MessageRole.ASSISTANT, text, phase="final_answer")]
+    provider = Provider([step, step])
     scheduler, coordinator, _, task_id = start(root, config, provider, timeout=5, legacy=False)
     try:
         with pytest.raises(AgentQueueError, match=message):
@@ -577,7 +578,7 @@ def test_truncated_worker_object_stays_failed_with_private_raw_output(workspace,
             dispatch("read_result", task_id=task_id, context={
                 "root": str(root), "user": "alice", "source": "web", "session_id": "scope",
             })
-        assert len(provider.requests) == 1
+        assert len(provider.requests) == 2
     finally:
         scheduler.close(wait=True, cancel_pending=True)
 

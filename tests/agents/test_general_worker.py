@@ -171,16 +171,18 @@ def test_open_task_plan_uses_nonstrict_transport_but_validates_business_output(w
     ('{"direction":"agents"} "未闭合', "包含额外结构"),
     ('```json\n{"direction":"agents"}', "代码围栏未配对"),
 ])
-def test_general_worker_rejects_invalid_text_output(workspace, text, message):
+def test_general_worker_bounds_invalid_text_output_repair(workspace, text, message):
     root, config = workspace
-    provider = ScriptedProvider([ChatResponse(text=text)])
+    provider = ScriptedProvider([ChatResponse(text=text), ChatResponse(text=text)])
     runner = AgentRunner(root, "alice", config=config, provider_factory=lambda _: provider)
 
     with pytest.raises(AgentOutputError, match=message) as caught:
         runner.run("general_worker", {"task": "返回候选"})
 
     assert caught.value.raw_text == text
-    assert len(provider.requests) == 1
+    assert len(provider.requests) == 2
+    assert "框架最终输出纠错" in provider.requests[1].messages[-1]["content"]
+    assert not provider.requests[1].tools
 
 
 def test_wildcard_plugins_follow_user_policy_disable_and_hotplug(workspace):
@@ -255,6 +257,85 @@ def test_string_pattern_validation_reports_bad_input_and_bad_schema():
         validate_json_schema(" ", {"type": "string", "pattern": "\\S"})
     with pytest.raises(AgentInputError, match="Schema pattern 无效"):
         validate_json_schema("a", {"type": "string", "pattern": "["})
+
+
+def test_json_schema_validation_enforces_numeric_and_composition_keywords():
+    schema = {
+        "type": "object",
+        "properties": {
+            "count": {"type": "integer", "minimum": 1},
+            "choice": {
+                "anyOf": [
+                    {"type": "string", "const": "a"},
+                    {"type": "integer", "minimum": 2},
+                ]
+            },
+            "items": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "allOf": [
+                        {
+                            "required": ["name"],
+                            "properties": {"name": {"type": "string"}},
+                        },
+                        {
+                            "required": ["value"],
+                            "properties": {
+                                "value": {"type": "integer", "maximum": 5}
+                            },
+                        },
+                    ],
+                },
+            },
+        },
+        "required": ["count", "choice", "items"],
+    }
+    validate_json_schema(
+        {"count": 1, "choice": "a", "items": [{"name": "x", "value": 5}]},
+        schema,
+    )
+    cases = (
+        (
+            {"count": 0, "choice": "a", "items": []},
+            "$.count",
+            "enum",
+            "不能小于 1",
+        ),
+        (
+            {"count": 1, "choice": "c", "items": []},
+            "$.choice",
+            "one_of",
+            "不符合 anyOf 约束",
+        ),
+        (
+            {"count": 1, "choice": "a", "items": [{"name": "x"}]},
+            "$.items[0]",
+            "missing",
+            "缺少字段：value",
+        ),
+        (
+            {"count": 1, "choice": "a", "items": [{"name": "x", "value": 6}]},
+            "$.items[0].value",
+            "enum",
+            "不能大于 5",
+        ),
+    )
+    for value, field_path, reason, message in cases:
+        with pytest.raises(AgentInputError, match=message) as caught:
+            validate_json_schema(value, schema)
+        assert caught.value.field_path == field_path
+        assert caught.value.reason == reason
+
+
+def test_json_schema_validation_preserves_legacy_one_of_contract():
+    schema = {"type": "object", "oneOf": [{"required": ["a"]}, {"required": ["b"]}]}
+    with pytest.raises(
+        AgentInputError, match="必须且只能匹配 oneOf 中的一个结构"
+    ) as caught:
+        validate_json_schema({}, schema)
+    assert caught.value.field_path == "$"
+    assert caught.value.reason == "one_of"
 
 
 @pytest.mark.parametrize("action", ["list", "call", "create", "status", "read_result", "cancel"])
