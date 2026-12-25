@@ -12,7 +12,7 @@ REEXECUTE_ACTIONS = {
     "memory_manage": frozenset({"query", "neighbors", "list", "get", "search_by_title", "search_by_content", "search_many", "sources"}),
     "store_manage": frozenset({"inspect"}),
     "task_time": frozenset({"list", "get", "history"}),
-    "task_plan": frozenset({"view", "list"}),
+    "task_plan": frozenset({"view", "list", "pause", "resume"}),
     "subagent_dispatch": frozenset({"list", "status", "read_result"}),
     "user_decision": frozenset({"get"}),
     "todo": frozenset({"get"}),
@@ -35,7 +35,7 @@ BLOCK_ACTIONS = {
     "task_time": frozenset({"create", "update", "delete"}),
     "task_plan": frozenset({
         "edit", "revise_remaining", "retry_step", "reset_step", "skip_step",
-        "step_done", "step_fail", "abort", "approve", "pause", "resume",
+        "step_done", "step_fail", "abort", "approve",
     }),
     "user_decision": frozenset({"ask", "close"}),
     "todo": frozenset({"create", "apply", "end"}),

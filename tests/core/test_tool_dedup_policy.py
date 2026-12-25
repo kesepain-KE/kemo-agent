@@ -469,3 +469,31 @@ def test_terminal_refreshes_reads_without_replaying_input_or_resize(workspace, m
     assert executed == [read, read, write, resize]
     assert records[1]["result"]["result"]["sequence"] == 2
     assert [r["status"] for r in records[2:]] == ["completed", "duplicate_blocked"] * 2
+
+
+def test_plan_resume_refreshes_state_in_the_same_main_run(workspace, monkeypatch):
+    from plugins.task_plan.tool import run as manage
+    from run.tasks import PlanStore, normalize_plan
+
+    root, _ = workspace
+    store = PlanStore(root, "alice")
+    pid = store.create(normalize_plan(
+        title="状态重算", description="同一主 Run", user="alice", source="web",
+        session_id="dedup", status="paused",
+        steps=[{"step_id": "step_1", "title": "执行", "description": "执行"}],
+    ))["plan_id"]
+
+    def execute(definition, arguments, **kwargs):
+        return manage(**arguments, context=kwargs["context"])
+
+    actions = ("resume", "resume", "pause", "pause", "resume")
+    records, executions, _ = run_loop(
+        workspace, monkeypatch, "main",
+        [("task_plan", {"action": action, "plan_id": pid}) for action in actions],
+        execute_function=execute,
+    )
+    assert len(executions) == len(actions)
+    assert [r["status"] for r in records] == ["completed"] * len(actions)
+    snapshots = [r["result"]["result"]["plan"] for r in records]
+    assert [p["status"] for p in snapshots] == ["approved", "approved", "paused", "paused", "approved"]
+    assert [p["revision"] for p in snapshots] == [2, 2, 3, 3, 4]

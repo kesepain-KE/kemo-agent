@@ -298,6 +298,7 @@ Cron 遗留 running 在重启后进入 paused 待确认，不默认立刻重跑�
 
 <!-- rule:tool-dedup -->
 [机制] 查询工具对相同参数也重新执行，不复用旧结果；查询失败后的 Provider 恢复也重新查询。已知副作用成功后，或副作用失败后遇到 Provider 恢复，均按工具名和完整参数防重，重复调用返回 `duplicate_blocked` 且不带旧结果；同一推理轮次收到工具失败时允许模型按失败回执重试。未知工具默认按副作用保护。Shell 的 `read` 和 `status` 读取实时状态，`write` 和 `resize` 属于副作用。仅真实查询执行累计连续相同调用次数，默认上限 3；拦截不计执行。不能为绕过去重随意更改副作用参数。来源：`run/retry/tool_dedup.py` 与 `run/tools/runtime.py`。
+`task_plan.resume` 和 `task_plan.pause` 是可重新执行的状态操作，每次重新读取当前计划状态；其他 `task_plan` 写入动作仍按副作用去重。
 `user_decision.get` 属于实时查询，`ask` 与 `close` 按副作用去重，恢复时不重复创建问题或覆盖终态。
 `memory_manage` 的 `add`、`edit`、`delete`、`forget`、`maintain` 按副作用去重；`memory_manage.sources`、`store_manage.inspect` 和 `todo.get` 属于实时查询；`store_manage.apply`、`todo.apply` 和 `todo.end` 按副作用去重。`todo` 严格模式只在需要新回执且当前验收项允许时重跑已完成的可信 Shell 检查，不在 Provider 恢复时重放。
 <!-- /rule -->
