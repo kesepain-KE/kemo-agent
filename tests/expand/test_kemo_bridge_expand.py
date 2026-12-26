@@ -20,6 +20,7 @@ import unittest
 from unittest import mock
 from contextlib import ExitStack, contextmanager
 
+import httpx
 from fastapi.testclient import TestClient
 
 
@@ -729,6 +730,55 @@ class KemoBridgeExpandTests(unittest.TestCase):
                 with self.assertRaises(KeyError):
                     store.get("alice", "done")
                 self.assertEqual(store.get("alice", "running")["session_id"], "live-session")
+
+    def test_conversation_reopen_uses_device_lease_and_preserves_web_errors(self) -> None:
+        from run.history import active_session_lease_clients, close_session, delete_session, find_record, reserve_session
+        from web.app import create_app
+        from web.service import ActiveRun, WebRunService
+
+        with self.phone_bridge() as (module, client, lease_id):
+            root = module.USERS_DIR.parent
+            backend = WebRunService(root)
+            for source in ("app", "web"):
+                reserve_session(root, "alice", source, "archive")
+                close_session(root, "alice", source, "archive")
+            reserve_session(root, "alice", "app", "deleted")
+            self.assertEqual(delete_session(root, "alice", "app", "deleted"), 1)
+            transport = httpx.ASGITransport(app=create_app(root=root, service=backend))
+            upstream = httpx.AsyncClient(transport=transport, base_url="http://localhost")
+            self.addCleanup(lambda: asyncio.run(upstream.aclose()))
+            with mock.patch.object(module.UPSTREAM, "client", upstream):
+                for sid in ("missing", "deleted"):
+                    response = client.post(f"/v1/conversations/{sid}/reopen")
+                    self.assertEqual(response.status_code, 404)
+                    self.assertIsNone(find_record(root, "alice", "app", sid))
+                self.assertEqual(client.post("/v1/conversations/bad%01id/reopen").status_code, 400)
+                url = "/v1/conversations/archive/reopen?source=web&client_id=forged_id"
+                with mock.patch.dict(backend._active_runs, {"busy": ActiveRun("busy", "alice", "archive", source="app")}):
+                    self.assertEqual(client.post(url).status_code, 409)
+                self.assertEqual(client.get("/v1/conversations/archive/messages").json()["state"], "closed")
+                response = client.post(url, json={"source": "web", "client_id": "forged_id"})
+                self.assertEqual(response.status_code, 200)
+                result = response.json()
+                self.assertEqual(result["session"]["state"], "open")
+                self.assertEqual(result, {
+                    "user": "alice", "source": "app", "session_id": "archive", "client_id": lease_id,
+                    "reopened": True, "active_clients": 1, "session": result["session"],
+                })
+                self.assertEqual(active_session_lease_clients(root, "alice", "app", "archive"), [lease_id])
+                self.assertEqual(backend.history("alice", "archive", source="web")["state"], "closed")
+
+    def test_conversation_reopen_rejects_invalid_or_busy_device_requests_locally(self) -> None:
+        with self.phone_bridge() as (module, client, lease_id):
+            module.RUNS.store.create("alice", {"run_id": "running", "session_id": "busy", "client_id": lease_id})
+            with mock.patch.object(module.UPSTREAM, "request_json") as request:
+                self.assertEqual(client.post("/v1/conversations/busy/reopen").status_code, 409)
+                self.assertEqual(client.post("/v1/conversations/kb_private/reopen").status_code, 404)
+                self.assertEqual(client.post("/v1/conversations/%20kb_private/reopen").status_code, 404)
+                self.assertEqual(client.post(f"/v1/conversations/{'a' * 129}/reopen").status_code, 422)
+                self.assertEqual(client.post("/v1/conversations/archive/reopen",
+                                             headers={"Authorization": ""}).status_code, 401)
+                request.assert_not_awaited()
 
     def test_bridge_exposes_user_scoped_model_capabilities(self) -> None:
         source = "\n".join((MODULE_ROOT / name).read_text(encoding="utf-8") for name in ("app.py", "conversation_routes.py"))

@@ -496,6 +496,22 @@ def register_conversation_routes(routes: BranchRoutes, context: dict[str, Any]) 
         )
 
 
+    @routes.route("POST", "/conversations/{session_id}/reopen", "chat")
+    async def conversation_reopen(
+        session_id: str = FastAPIPath(..., min_length=1, max_length=SESSION_ID_MAX_LENGTH),
+        session: PeerIdentity = Depends(require_session),
+    ) -> Any:
+        session_id = session_id.strip()
+        path = conversation_path(session, session_id) + "/reopen"
+        async with session_lock(session, session_id):
+            if RUNS.store.active(session.username, session_id=session_id):
+                raise HTTPException(409, "conversation_in_use")
+            return await UPSTREAM.request_json(
+                "POST", path, params={"source": APP_SOURCE},
+                json_body={"client_id": device_lease_id(session)},
+            )
+
+
     @routes.route("POST", "/conversations/{session_id}/compress", "chat")
     async def conversation_compress(session_id: str = FastAPIPath(..., min_length=1, max_length=SESSION_ID_MAX_LENGTH), session: PeerIdentity = Depends(require_session)) -> Any:
         if not is_phone_session(session_id):
