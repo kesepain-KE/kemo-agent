@@ -23,6 +23,7 @@ from provider.protocol.models import (
     VideoContent,
 )
 from run.agents import AgentRunner
+from run.cards import CardConflictError
 from run.extensions import history_attachment_descriptors
 from run.config import (
     ConfigError,
@@ -382,17 +383,25 @@ class WebRunService(
     ) -> dict[str, Any]:
         name = self.require_user(user)
         normalized_source = self.require_source(source)
-        if normalized_source != "web":
-            raise InvalidRequestError("只有 Web 归档会话支持显式重开")
         normalized_session = self.require_session_id(session_id)
         normalized_client = self.require_client_id(client_id)
         with self._active_runs_lock:
-            record = reopen_index_session(
-                self.root,
-                name,
-                normalized_source,
-                normalized_session,
-            )
+            if any(
+                active.user == name
+                and active.source == normalized_source
+                and active.session_id == normalized_session
+                for active in self._active_runs.values()
+            ):
+                raise ConflictError("会话正在运行，结束当前响应后再重开")
+            try:
+                record = reopen_index_session(
+                    self.root,
+                    name,
+                    normalized_source,
+                    normalized_session,
+                )
+            except CardConflictError as exc:
+                raise ConflictError(str(exc)) from exc
             if record is None:
                 raise NotFoundError(
                     f"会话不存在、已经删除或无法重开：{normalized_session}"

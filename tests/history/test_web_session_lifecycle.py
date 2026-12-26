@@ -15,7 +15,7 @@ import pytest
 
 from run.cards import CardConflictError, CardStore, IntegrationStore, session_key
 from run.conversation import session_lock
-from run.history import (cleanup_empty_web_sessions, close_session, delete_session, find_record,
+from run.history import (active_session_lease_clients, cleanup_empty_web_sessions, close_session, delete_session, find_record,
                          inspect_stale_web_sessions, mutate_registry_record, reopen_session,
                          reserve_session, touch_web_session_lease)
 from run.history import web_lifecycle
@@ -24,8 +24,8 @@ from run.scheduler import MaintenanceScheduler, sweep_idle_sessions
 from tests.card_history_support import seed_history
 from tests.type_assertions import require_present
 from web.app import create_app
-from web.errors import NotFoundError
-from web.service import WebRunService
+from web.errors import ConflictError, InvalidRequestError, NotFoundError
+from web.service import ActiveRun, WebRunService
 
 
 @pytest.fixture
@@ -113,6 +113,49 @@ def test_closed_identity_requires_explicit_reopen_and_deleted_identity_stays_fen
     assert history.cards == before
     delete_session(root, "alice", "web", "ended")
     assert reopen_session(root, "alice", "web", "ended") is None
+
+
+@pytest.mark.parametrize("source", ["app", "web"])
+def test_explicit_reopen_keeps_generation_raw_and_execution_history(root, source):
+    history = require_present(seed(root, "ended", data=True, source=source))
+    before = require_present(close_session(root, "alice", source, "ended"))
+    cards, integrations = history.cards, history.integrations
+    service = WebRunService(root)
+    assert service.history("alice", "ended", source=source)["state"] == "closed"
+    assert require_present(find_record(root, "alice", source, "ended"))["lifecycle"] == "closed"
+    other_source = "web" if source == "app" else "app"
+    service._active_runs["other"] = ActiveRun("other", "alice", "ended", source=other_source)
+
+    result = service.reopen_session("alice", "ended", "client_one", source=source)
+
+    assert result["session"]["state"] == "open"
+    assert result["reopened"] is True and result["active_clients"] == 1
+    assert active_session_lease_clients(root, "alice", source, "ended") == ["client_one"]
+    after = require_present(find_record(root, "alice", source, "ended"))
+    assert after["lifecycle"] == "open" and after["session_generation"] == before["session_generation"]
+    assert cards and history.cards == cards
+    assert integrations and history.integrations == integrations
+
+
+def test_reopen_rejects_read_only_sources(root):
+    seed(root, "ended", source="cli")
+    close_session(root, "alice", "cli", "ended")
+    with pytest.raises(InvalidRequestError):
+        WebRunService(root).reopen_session("alice", "ended", source="cli")
+    assert require_present(find_record(root, "alice", "cli", "ended"))["lifecycle"] == "closed"
+
+
+@pytest.mark.parametrize("source", ["app", "web"])
+def test_reopen_conflict_leaves_archive_closed_without_lease(root, source):
+    seed(root, "busy", source=source)
+    close_session(root, "alice", source, "busy")
+    service = WebRunService(root)
+    service._active_runs["live"] = ActiveRun("live", "alice", "busy", source=source)
+    with pytest.raises(ConflictError) as error:
+        service.reopen_session("alice", "busy", "client_one", source=source)
+    assert error.value.status == 409
+    assert require_present(find_record(root, "alice", source, "busy"))["lifecycle"] == "closed"
+    assert not active_session_lease_clients(root, "alice", source, "busy")
 
 
 def test_empty_grace_is_independent_of_data_idle_threshold(root):
