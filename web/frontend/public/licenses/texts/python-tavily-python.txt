@@ -1,5 +1,5 @@
 Component: tavily-python
-Version: 0.7.27
+Version: 0.8.5
 License: MIT
 Source: https://github.com/tavily-ai/tavily-python
 

@@ -1,5 +1,5 @@
 Component: react-router
-Version: 7.18.5
+Version: 7.18.8
 License: MIT
 Source: https://github.com/remix-run/react-router
 

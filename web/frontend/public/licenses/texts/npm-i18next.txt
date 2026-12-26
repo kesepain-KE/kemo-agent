@@ -1,5 +1,5 @@
 Component: i18next
-Version: 26.7.2
+Version: 27.2.16
 License: MIT
 Source: https://github.com/i18next/i18next
 

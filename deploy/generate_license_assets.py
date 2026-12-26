@@ -161,7 +161,7 @@ NPM_EVIDENCE = (
      'https://github.com/mathiasbynens/unicode-emoji-modifier-base/blob/16333bdecc0e399f18bedd00b36995f3399ac5ec/LICENSE-MIT.txt'),
 )
 PYTHON_REVIEWED = {('colorama', '0.4.6'): 'BSD-3-Clause', ('itsdangerous', '2.2.0'): 'BSD-3-Clause',
-                   ('tavily-python', '0.7.27'): 'MIT', ('tiktoken', '0.14.0'): 'MIT',
+                   ('tavily-python', '0.8.5'): 'MIT', ('tiktoken', '0.14.0'): 'MIT',
                    ('tokenizers', '0.23.3'): 'Apache-2.0'}
 
 

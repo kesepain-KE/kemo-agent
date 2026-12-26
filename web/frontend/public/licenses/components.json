@@ -1999,7 +1999,7 @@
     },
     {
       "name": "i18next",
-      "version": "26.7.2",
+      "version": "27.2.16",
       "license": "MIT",
       "license_expression_raw": "MIT",
       "license_choice": null,
@@ -2009,7 +2009,7 @@
       "authors": [
         "Jan Mühlemann <jan.muehlemann@gmail.com> (https://github.com/jamuhl)"
       ],
-      "description": "i18next internationalization framework",
+      "description": "Your site or app in more languages. Every text in a plain file in your repo.",
       "modified": false,
       "bundled_paths": [],
       "evidence_urls": [],
@@ -2017,7 +2017,7 @@
       "review_reason": null,
       "id": "npm-i18next",
       "license_text_file": "texts/npm-i18next.txt",
-      "license_text_sha256": "sha256:e9bf9412a5e007205a7d3456c7bdc01d1eef8231b2d2260fb7374c1a2dfe15cd",
+      "license_text_sha256": "sha256:fe70c3ba83e743bb9e6fd5a716eeba5b45f0c95660ce779a1da1e6dfa169f5b9",
       "notice_text_file": null,
       "notice_text_sha256": null
     },
@@ -4019,7 +4019,7 @@
     },
     {
       "name": "react-router",
-      "version": "7.18.5",
+      "version": "7.18.8",
       "license": "MIT",
       "license_expression_raw": "MIT",
       "license_choice": null,
@@ -4037,13 +4037,13 @@
       "review_reason": null,
       "id": "npm-react-router",
       "license_text_file": "texts/npm-react-router.txt",
-      "license_text_sha256": "sha256:2be03ec4023f7a299e469888443a8732f9b4fa6176074d1a9297d28d444169ab",
+      "license_text_sha256": "sha256:47f419ec6049d5517fd2d5a112291d886d7b1875c6625d16af2caf8a8fe866eb",
       "notice_text_file": null,
       "notice_text_sha256": null
     },
     {
       "name": "react-router-dom",
-      "version": "7.18.5",
+      "version": "7.18.8",
       "license": "MIT",
       "license_expression_raw": "MIT",
       "license_choice": null,
@@ -4061,7 +4061,7 @@
       "review_reason": null,
       "id": "npm-react-router-dom",
       "license_text_file": "texts/npm-react-router-dom.txt",
-      "license_text_sha256": "sha256:0dfadaeece49847e2fbd230eecaea0171648e42842080b5c9275432edff17bb3",
+      "license_text_sha256": "sha256:c80f24d9107ad7f5696a610656ad2051247816e8f49e02f75c0bfd66c0a0e65e",
       "notice_text_file": null,
       "notice_text_sha256": null
     },
@@ -6781,7 +6781,7 @@
     },
     {
       "name": "tavily-python",
-      "version": "0.7.27",
+      "version": "0.8.5",
       "license": "MIT",
       "license_expression_raw": null,
       "license_choice": null,
@@ -6799,7 +6799,7 @@
       "review_reason": null,
       "id": "python-tavily-python",
       "license_text_file": "texts/python-tavily-python.txt",
-      "license_text_sha256": "sha256:787d20be487d6591dcf427e264fac4fd01eeaefe6966ac1c417659cf8b7957eb",
+      "license_text_sha256": "sha256:97c0fae751adc75e8be438c9fe76683f458f7af48048f512703de8b7a645b9fd",
       "notice_text_file": null,
       "notice_text_sha256": null
     },
