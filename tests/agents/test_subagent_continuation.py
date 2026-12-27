@@ -864,6 +864,10 @@ def test_main_model_receives_timeout_conclusion_resumes_same_task_and_finishes(w
 
 def test_retry_during_resume_keeps_latest_safe_point_and_does_not_repeat_writes(workspace, monkeypatch):
     from run.agents.contracts import AgentProviderError
+    from run.agents import model_loop
+
+    # 让 0.5s 预算从工具执行起算，而不是从 Provider.create 起算；慢机上的卡片提交不计入。
+    timeout_from_entry(monkeypatch, model_loop, "execute_tool")
     root, config, provider, scheduler, coordinator, ownership, task_id = timed_out_task(workspace)
     requests_before_resume = len(provider.requests)
     # Old wrap-up may be cancelled before requesting its scripted partial reply.
