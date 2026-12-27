@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from cron.attempt import AttemptOutcome
 from cron.executor import cancel_user_task, execute_cron_task
 from cron.history import retry_statistics
 from cron.scheduler import CronScheduler, recover_all
@@ -527,3 +528,29 @@ def test_startup_recovers_other_users_after_write_failure(root, caplog):
     assert f"alice/{blocked['task_id']}" in caplog.text
     saved = CronStore(root, "bob").read(healthy["task_id"])
     assert saved["status"] == "paused" and saved["last_stop_reason"] == "interrupted_pending_confirmation"
+
+
+@pytest.mark.parametrize(("outcome", "task", "expected"), [
+    (AttemptOutcome("failed", FailureView(category="transport_error")),
+     {"retry_on_timeout": False}, True),
+    (AttemptOutcome("failed", FailureView(status_code=401, category="auth_error")),
+     {"retry_on_timeout": False}, False),
+    (AttemptOutcome("failed", FailureView(category="transport_error"), unconfirmed=True),
+     {"retry_on_timeout": False}, False),
+    (AttemptOutcome("cancelled", FailureView(category="cancelled", cancelled=True)),
+     {"retry_on_timeout": False}, False),
+    (AttemptOutcome("failed", FailureView(category="delivery", code="send_unconfirmed")),
+     {"retry_on_timeout": False}, False),
+    (AttemptOutcome("failed", FailureView(code="stop_exit_unconfirmed")),
+     {"retry_on_timeout": False}, False),
+    (AttemptOutcome("timed_out", FailureView(category="timeout"), reason="timeout"),
+     {"retry_on_timeout": True}, True),
+    (AttemptOutcome("timed_out", FailureView(category="timeout"), reason="timeout"),
+     {"retry_on_timeout": False}, False),
+    (AttemptOutcome("partial", FailureView(category="transport_error")),
+     {"retry_on_timeout": True}, False),
+    (AttemptOutcome("failed", FailureView(category="provider_incomplete", code="missing_final_answer")),
+     {"retry_on_timeout": True}, False),
+])
+def test_attempt_outcome_can_retry_boundaries(outcome, task, expected):
+    assert outcome.can_retry(task) is expected

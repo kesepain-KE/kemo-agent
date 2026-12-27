@@ -33,6 +33,21 @@ def test_unknown_side_effect_execution_is_not_blindly_retried():
     assert len(attempts) == 1
 
 
+def test_replay_safety_must_be_declared_explicitly():
+    attempts = []
+
+    def transient_failure():
+        attempts.append(True)
+        raise ProviderError("temporary", category="connection_error", retryable=True)
+
+    with pytest.raises(TypeError):
+        RetryManager(base_delay=0).call(transient_failure)
+    assert attempts == []
+    with pytest.raises(ProviderError):
+        RetryManager(base_delay=0).call(transient_failure, replay_safe=False)
+    assert len(attempts) == 1
+
+
 @pytest.mark.parametrize("status,expected", [(400, False), (401, False), (403, False),
                                           (408, True), (429, True), (500, True)])
 def test_retry_classification_cannot_be_expanded_by_provider_claims(status, expected):
