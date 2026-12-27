@@ -632,9 +632,10 @@ class _ModelAttempt:
     def execute(self, call: ToolCallItem, iteration: int, tool_started: float, identical_call_count: int):
         capacity_limited = False
         execution_attempted = False
+        exec_id = self.stream.execution_id(call.call_id)
         self.stream.start_tool(call)
         try:
-            self.provider.tool_started(call)
+            self.provider.tool_started(call, execution_id=exec_id)
             if self.context.source == "store" and call.name != "store_manage":
                 from store.runtime.deployment import check_turn
                 check_turn(self.agent_runner.root, self.agent_runner.user, self.context.source,
@@ -655,6 +656,9 @@ class _ModelAttempt:
                     "caller": "subagent",
                     "agent": self.definition.name,
                     "task_id": self.context.task_id,
+                    "root_execution_id": self.stream.usage_scope.root,
+                    "parent_task_id": self.stream.usage_scope.parent,
+                    "integration_id": self.stream.usage_scope.turn,
                     "shell_ownership": {
                         **self.shell_inbox.ownership(), "tool_call_id": call.call_id,
                         "original_call": {"name": call.name,
@@ -669,7 +673,9 @@ class _ModelAttempt:
                     "knowledge_scopes": list(effective_knowledge_scopes(self.definition, self.agent_runner.config)),
                     "uploaded_files": list(self.media_inputs.known),
                     **({
-                        "usage_scope": self.stream.usage_scope.for_tool(call.name, call.call_id),
+                        "usage_scope": self.stream.usage_scope.for_tool(
+                            call.name, call.call_id, execution_id=exec_id,
+                        ),
                         "user_text": self.media_inputs.user_text,
                         "tool_records": copy.deepcopy(self.tool_records),
                     } if call.name == "multimodal" else {}),

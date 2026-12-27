@@ -55,6 +55,9 @@ def _feed_table(db, table, feed):
         record = dict(row)
         if table == "context_cards" and record.pop("view_uses_raw", 0):
             record["view_payload"] = record["raw_payload"]
+        if table == "usage_events":
+            for column in usage.ATTRIBUTION_FIELDS:
+                record.setdefault(column, "")
         if table == "card_integrations":
             head = json.loads(record.pop("record_json"))
             if REFERENCE in head or FIELD in head:
@@ -121,16 +124,17 @@ def _build(staged: Path) -> tuple[Path, dict]:
         load_simple(db)
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version not in READABLE_SCHEMA_VERSIONS:
-            raise SchemaMigrationError("副本工具只接受 CardStream v9、v10 或 v11 数据库")
+            raise SchemaMigrationError("副本工具只接受 CardStream v9、v10、v11 或 v12 数据库")
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA synchronous=FULL")
         # This file is an unpublished, exclusive copy. Never alter the source journal.
         db.execute("PRAGMA journal_mode=DELETE")
         with db:
             db.execute("BEGIN IMMEDIATE")
-            if version < 11:
+            if version < SCHEMA_VERSION:
                 add_storage_schema(db)
-                usage.backfill(db, db)
+                if version < 11:
+                    usage.backfill(db, db)
                 db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             if storage_incomplete(db):
                 raise SchemaMigrationError("历史副本缺少必要结构")

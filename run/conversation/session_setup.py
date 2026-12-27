@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from uuid import uuid4
 
 from run.conversation.runtime_helpers import positive
 
@@ -48,7 +49,13 @@ def prepare_session_runtime(request, *, root, user, source, session_id, integrat
         str(configured_provider.get("type") or ""), str(configured_provider.get("model") or "")))
     if store.ensure_session(source, session_id)["meter_key"] != store.meter.key:
         store.remeter(source, session_id)
-    integration = IntegrationStore(store, source, session_id, integration_id)
+    root_execution_id = str(request.get("_agent_root_task_id") or "")
+    if not root_execution_id and not resume_id:
+        root_execution_id = f"main-task-{uuid4().hex}"
+        request["_agent_root_task_id"] = root_execution_id
+    integration = IntegrationStore(
+        store, source, session_id, integration_id, root_execution_id=root_execution_id,
+    )
     integration.metered = True
     runtime_state["integration"] = integration
     resumed_record = integration.resume_decisions() if resume_id else None
@@ -60,6 +67,9 @@ def prepare_session_runtime(request, *, root, user, source, session_id, integrat
             engine_started(root, user, run_id, integration_id)
     else:
         request.update(resumed_record["decision_checkpoint"])
+        if not request.get("_agent_root_task_id"):
+            request["_agent_root_task_id"] = integration.root_execution_id or f"main-task-{uuid4().hex}"
+        integration.root_execution_id = str(request["_agent_root_task_id"])
         run_id = str(request.get("run_id") or (resumed_record.get("todo_board") or {}).get("run_id") or run_id)
         usage_total.update(resumed_record.get("usage") or {})
         if source == "web" and request.get("_has_package_references"):

@@ -93,10 +93,10 @@ class MeteredProvider:
         details = getattr(response, "incomplete_details", None)
         self.write(request, response.usage, "partial" if getattr(details, "reason", None) == "running" else "final")
 
-    def tool_started(self, call):
+    def tool_started(self, call, *, execution_id: str = ""):
         try:
             with usage_writer(self.root, self.user, background=not self.scope.key) as db:
-                record_tool(db, self.scope, call.name, call.call_id)
+                record_tool(db, self.scope, call.name, call.call_id, execution_id=execution_id)
         except (sqlite3.Error, OSError, OverflowError, SchemaMigrationError, ValueError, TypeError):
             log.exception("工具计量写入失败，仍按原流程执行工具")
 

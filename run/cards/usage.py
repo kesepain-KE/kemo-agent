@@ -13,11 +13,14 @@ from run.config import user_dir
 from run.infra import SchemaMigrationError, enable_wal, execute_schema, schema_migration, schema_needs_repair
 
 BEIJING = timezone(timedelta(hours=8))
+BACKGROUND_SCHEMA_VERSION = 2
 COUNTERS = ("sent_tokens", "received_tokens", "total_tokens", "cached_tokens", "cache_base",
             "request_count", "tool_count", "estimated_count", "unknown_count", "reasoning_tokens")
 FIELDS = ("event_id", "occurred_at", "kind", "session_key", "generation", "integration_id",
           "task_id", "parent_id", "agent", "purpose", "model", "tool", "call_key", "state")
-REQUIRED = {"usage_events": FIELDS + COUNTERS, "usage_totals": ("axis", "bucket") + COUNTERS}
+ATTRIBUTION_FIELDS = ("root_execution_id", "execution_id")
+EVENT_COLUMNS = FIELDS + COUNTERS + ATTRIBUTION_FIELDS
+REQUIRED = {"usage_events": EVENT_COLUMNS, "usage_totals": ("axis", "bucket") + COUNTERS}
 _NUMBERS = ",".join(f"{k} INTEGER NOT NULL CHECK(typeof({k})='integer' AND {k}>=0)" for k in COUNTERS)
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS usage_events(
@@ -25,10 +28,14 @@ CREATE TABLE IF NOT EXISTS usage_events(
     session_key TEXT NOT NULL, generation TEXT NOT NULL, integration_id TEXT NOT NULL,
     task_id TEXT NOT NULL, parent_id TEXT NOT NULL, agent TEXT NOT NULL,
     purpose TEXT NOT NULL, model TEXT NOT NULL, tool TEXT NOT NULL, call_key TEXT NOT NULL,
-    state TEXT NOT NULL, {_NUMBERS}
+    state TEXT NOT NULL, {_NUMBERS},
+    root_execution_id TEXT NOT NULL DEFAULT '',
+    execution_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_usage_time ON usage_events(occurred_at);
 CREATE INDEX IF NOT EXISTS idx_usage_session ON usage_events(session_key,integration_id,occurred_at);
+CREATE INDEX IF NOT EXISTS idx_usage_root ON usage_events(root_execution_id,occurred_at);
+CREATE INDEX IF NOT EXISTS idx_usage_execution ON usage_events(execution_id);
 CREATE TABLE IF NOT EXISTS usage_totals(
     axis TEXT NOT NULL, bucket TEXT NOT NULL, {_NUMBERS}, PRIMARY KEY(axis,bucket)
 );
@@ -40,7 +47,7 @@ CREATE TRIGGER IF NOT EXISTS usage_detach AFTER UPDATE OF lifecycle,generation O
 WHEN NEW.lifecycle='deleted' OR OLD.generation!=NEW.generation
 BEGIN
     UPDATE usage_events SET session_key='',generation='',integration_id='',task_id='',parent_id='',
-        call_key='' WHERE session_key=OLD.session_key;
+        call_key='',root_execution_id='',execution_id='' WHERE session_key=OLD.session_key;
     DELETE FROM usage_totals WHERE axis='session' AND bucket=OLD.session_key;
 END;
 """
@@ -53,7 +60,10 @@ BEGIN
     DELETE FROM usage_totals WHERE axis IN ('direct:'||OLD.session_key,'extra:'||OLD.session_key);
 END
 """
-_INSERT = ("INSERT INTO usage_events VALUES(" + ",".join("?" for _ in FIELDS + COUNTERS) + ")")
+_INSERT = (
+    "INSERT INTO usage_events(" + ",".join(EVENT_COLUMNS) + ") VALUES("
+    + ",".join("?" for _ in EVENT_COLUMNS) + ")"
+)
 _SET = ",".join(f"{k}=?" for k in COUNTERS)
 _ADD = ",".join(f"{k}={k}+?" for k in COUNTERS)
 _TOTAL = "INSERT INTO usage_totals VALUES(" + ",".join("?" for _ in REQUIRED["usage_totals"]) + ")"
@@ -119,6 +129,27 @@ def counts(data, *, legacy=False):
             int(bool(estimated)), int(not known and not legacy), number(data.get("reasoning_tokens")))
 
 
+def upgrade_usage_schema(db: sqlite3.Connection) -> None:
+    """Additive upgrade for usage_events columns and indexes."""
+    columns = {row[1] for row in db.execute("PRAGMA table_info(usage_events)")}
+    if columns:
+        for column in ATTRIBUTION_FIELDS:
+            if column not in columns:
+                db.execute(f"ALTER TABLE usage_events ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+    execute_schema(db, SCHEMA)
+
+
+def events_select_sql(db: sqlite3.Connection, alias: str = "main") -> tuple[str, bool]:
+    """Return an explicit SELECT over usage_events compatible with pre-v12/v1 read-only DBs."""
+    columns = {row[1] for row in db.execute(f"PRAGMA {alias}.table_info(usage_events)")}
+    complete = all(column in columns for column in EVENT_COLUMNS)
+    projection = ",".join(
+        column if column in columns else f"'' AS {column}"
+        for column in EVENT_COLUMNS
+    )
+    return f"SELECT {projection} FROM {alias}.usage_events", complete
+
+
 @dataclass(frozen=True)
 class Scope:
     key: str = ""
@@ -131,10 +162,17 @@ class Scope:
     tool: str = ""
     call: str = ""
     run_count: int = 0
+    root: str = ""
+    execution_id: str = ""
 
-    def for_tool(self, name, call_id):
-        return replace(self, tool=name, purpose="tool",
-                       call=identity("call", self.key, self.generation, self.turn, self.task, self.run_count, call_id))
+    def for_tool(self, name, call_id, *, execution_id: str | None = None):
+        return replace(
+            self,
+            tool=name,
+            purpose="tool",
+            call=identity("call", self.key, self.generation, self.turn, self.task, self.run_count, call_id),
+            execution_id=self.execution_id if execution_id is None else execution_id,
+        )
 
 
 @dataclass(frozen=True)
@@ -185,7 +223,7 @@ def record(db, scope, event_id, kind, values, *, model="", state="final", at=Non
         key, when, delta = scope.key, stamp(at), values
         db.execute(_INSERT, (event_id, when, kind, key, scope.generation, scope.turn, scope.task,
                              scope.parent, scope.agent, scope.purpose, model, scope.tool, scope.call,
-                             state, *values))
+                             state, *values, scope.root, scope.execution_id))
     if any(delta):
         _delta(db, "hour", when[:13], delta)
         if key:
@@ -193,8 +231,8 @@ def record(db, scope, event_id, kind, values, *, model="", state="final", at=Non
     return key
 
 
-def record_tool(db, scope, name, call_id, *, at=None, verified=False):
-    tool = scope.for_tool(name, call_id)
+def record_tool(db, scope, name, call_id, *, at=None, verified=False, execution_id: str | None = None):
+    tool = scope.for_tool(name, call_id, execution_id=execution_id)
     record(db, tool, tool.call, "tool", (0, 0, 0, 0, 0, 0, 1, 0, 0, 0), at=at, verified=verified)
 
 
@@ -226,11 +264,12 @@ def backfill(source, dest):
                     row[3], closed=bool(row[4]))
     for row in source.execute(
         "SELECT i.session_key,i.generation,i.integration_id,json_extract(t.original_call,'$.name'),"
-        "t.tool_call_id,t.started_at FROM card_tool_executions t JOIN card_integrations i USING(integration_id) "
+        "t.tool_call_id,t.started_at,t.execution_id FROM card_tool_executions t JOIN card_integrations i USING(integration_id) "
         "JOIN card_sessions s USING(session_key) WHERE s.lifecycle!='deleted' AND i.generation=s.generation "
         f"AND {TOOL_STARTED} ORDER BY t.rowid", SYNTHETIC_STATUSES
     ):
-        record_tool(dest, Scope(*row[:3]), row[3] or "unknown", row[4], at=row[5], verified=True)
+        record_tool(dest, Scope(*row[:3]), row[3] or "unknown", row[4], at=row[5], verified=True,
+                    execution_id=row[6])
 
 
 @contextmanager
@@ -366,9 +405,9 @@ def usage_writer(root, user, *, background):
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path, timeout=5)) as db:
         db.row_factory = sqlite3.Row
-        if db.execute("PRAGMA user_version").fetchone()[0] != 1:
-            with schema_migration(db, target=1, meta_table=None, required=REQUIRED):
-                execute_schema(db, SCHEMA)
+        if db.execute("PRAGMA user_version").fetchone()[0] != BACKGROUND_SCHEMA_VERSION:
+            with schema_migration(db, target=BACKGROUND_SCHEMA_VERSION, meta_table=None, required=REQUIRED):
+                upgrade_usage_schema(db)
         elif schema_needs_repair(db, REQUIRED):
             raise SchemaMigrationError("独立 Token 日志结构不完整")
         if db.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
@@ -387,7 +426,7 @@ def attach_background(db, root, user):
     version = db.execute("PRAGMA jobs.user_version").fetchone()[0]
     if version == 0 and not db.execute("SELECT 1 FROM jobs.sqlite_schema LIMIT 1").fetchone():
         return False  # Another connection is creating the first receipt.
-    if version != 1:
+    if version not in (1, BACKGROUND_SCHEMA_VERSION):
         raise SchemaMigrationError("独立 Token 日志版本不受支持")
     return True
 

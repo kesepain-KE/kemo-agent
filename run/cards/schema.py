@@ -16,8 +16,8 @@ from run.infra import (
 )
 
 
-SCHEMA_VERSION = 11
-READABLE_SCHEMA_VERSIONS = (9, 10, SCHEMA_VERSION)
+SCHEMA_VERSION = 12
+READABLE_SCHEMA_VERSIONS = (9, 10, 11, SCHEMA_VERSION)
 # v9 enforces non-NULL active views. Only an explicit, constrained flag
 # makes JSON null a reference. A missing VIEW is still SQL NULL.
 _VIEW_REFERENCE = """INTEGER NOT NULL DEFAULT 0 CHECK(
@@ -274,23 +274,42 @@ REQUIRED = {
 
 
 def storage_incomplete(db: sqlite3.Connection) -> bool:
-    return schema_needs_repair(db, REQUIRED) or not db.execute(
-        "SELECT 1 FROM sqlite_schema WHERE type='trigger' AND tbl_name='card_sessions' AND name='usage_detach'"
+    if schema_needs_repair(db, REQUIRED):
+        return True
+    trigger = db.execute(
+        "SELECT sql FROM sqlite_schema WHERE type='trigger' AND tbl_name='card_sessions' AND name='usage_detach'"
     ).fetchone()
+    return not trigger or "root_execution_id" not in trigger[0] or "execution_id" not in trigger[0]
 
 
 def add_storage_schema(db: sqlite3.Connection) -> None:
     """Additive only: no rewrite of pre-v10 cards or integration records."""
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version in (9, 10):
-        required = {name: tuple(c for c in cols if version != 9 or c != "view_uses_raw")
-                    for name, cols in REQUIRED.items() if name not in usage.REQUIRED
-                    and not (version == 9 and name == "card_request_diagnostics")}
+    if version in (9, 10, 11):
+        required = {}
+        for name, cols in REQUIRED.items():
+            if version in (9, 10) and name in usage.REQUIRED:
+                continue
+            if version == 9 and name == "card_request_diagnostics":
+                continue
+            filtered = tuple(
+                c for c in cols
+                if not (version == 9 and c == "view_uses_raw")
+                and not (version == 11 and name == "usage_events" and c in usage.ATTRIBUTION_FIELDS)
+            )
+            required[name] = filtered
         if schema_needs_repair(db, required):
             raise SchemaMigrationError(f"v{version} 历史源库缺少必要结构，拒绝补建空表")
     columns = {row[1] for row in db.execute("PRAGMA table_info(context_cards)")}
     if columns and "view_uses_raw" not in columns:
         db.execute("ALTER TABLE context_cards ADD COLUMN view_uses_raw " + _VIEW_REFERENCE)
+    usage_columns = {row[1] for row in db.execute("PRAGMA table_info(usage_events)")}
+    if usage_columns:
+        for column in usage.ATTRIBUTION_FIELDS:
+            if column not in usage_columns:
+                db.execute(f"ALTER TABLE usage_events ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+        if any(column not in usage_columns for column in usage.ATTRIBUTION_FIELDS):
+            db.execute("DROP TRIGGER IF EXISTS usage_detach")
     execute_schema(db, SCHEMA)
 
 

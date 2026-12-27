@@ -4,7 +4,7 @@ import sqlite3
 import pytest
 
 from provider.protocol.models import KemoResponse
-from run.cards import CardStore, IntegrationStore, RequestSnapshot, DynamicTail
+from run.cards import CARD_SCHEMA_VERSION, CardStore, IntegrationStore, RequestSnapshot, DynamicTail
 from run.cards.errors import CardConflictError
 from run.conversation.native_fidelity import NativeFidelity
 from run.cards.native_replay import load_native_checkpoint
@@ -33,7 +33,7 @@ def test_v8_to_v9_is_additive_preserves_raw_and_does_not_forge_replay(tmp_path):
     assert store.snapshot("web", "native") == snap
     assert load_native_checkpoint(integration) is None
     with store.db() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert db.execute("PRAGMA user_version").fetchone()[0] == CARD_SCHEMA_VERSION == 12
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
 

@@ -132,7 +132,10 @@ def resume_task(scheduler, task_id, *, source, session_id, guidance="", timeout=
                     "budget": record.get("budget"), "stop_reason": record.get("stop_reason"),
                 })
                 record.update(
-                    **ownership, status="queued", execution_live=True,
+                    **ownership,
+                    root_execution_id=parent.get("root_execution_id") or parent["id"],
+                    parent_task_id=str(ownership.get("parent_task_id") or parent["id"]),
+                    status="queued", execution_live=True,
                     run_count=task.run_count, resumable=False, delivered=False, handled=False,
                     result=None, result_integrity=None, error=None,
                     started_at="", finished_at="", updated_at=now(),

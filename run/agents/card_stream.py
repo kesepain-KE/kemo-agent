@@ -100,7 +100,12 @@ def read_checkpoint(store: CardStore, task_id: str, run_count: int) -> dict[str,
 def _agent_scope(context, task, run_count):
     source, session = context.source, context.session_id
     name = context.definition.name
-    scope = UsageScope(agent=name, purpose="subagent", task=task, run_count=run_count)
+    root_exec = context.root_execution_id or task
+    direct_parent = context.parent_task_id or ""
+    scope = UsageScope(
+        agent=name, purpose="subagent", task=task, parent=direct_parent,
+        run_count=run_count, root=root_exec,
+    )
     if source == "store":
         return replace(scope, purpose="market")
     root, user = context.runner.root, context.runner.user
@@ -116,16 +121,27 @@ def _agent_scope(context, task, run_count):
                     "SELECT * FROM agent_tasks WHERE id=? AND source=? AND session=?",
                     (context.task_id, source, session),
                 ).fetchone())
-            if owner and owner.get("cardstream_generation"):
-                return replace(scope, key=key, generation=owner["cardstream_generation"],
-                               turn=owner.get("cardstream_integration_id") or "",
-                               parent=owner.get("root_task_id") or "")
+            if owner:
+                owner_root = owner.get("root_execution_id") or owner.get("root_task_id") or root_exec
+                owner_parent = owner.get("parent_task_id") or owner.get("root_task_id") or direct_parent
+                if owner.get("cardstream_generation"):
+                    return replace(
+                        scope, key=key, generation=owner["cardstream_generation"],
+                        turn=owner.get("cardstream_integration_id") or "",
+                        root=owner_root, parent=owner_parent,
+                    )
+                return replace(scope, root=owner_root, parent=owner_parent)
         return scope
     # Session summaries and memory jobs may belong to a session, not to any one turn.
     with card_read_connection(root, user) as db:
         row = db.execute("SELECT generation FROM card_sessions WHERE session_key=? AND lifecycle!='deleted'",
                          (key,)).fetchone() if db else None
     if row:
+        if context.root_execution_id or context.parent_task_id or context.integration_id:
+            return replace(
+                scope, key=key, generation=row[0], turn=context.integration_id,
+                purpose="subagent",
+            )
         return replace(scope, key=key, generation=row[0], purpose="maintenance")
     return replace(scope, purpose="background")
 
@@ -423,6 +439,9 @@ class AgentCardStream:
 
     def metered_provider(self, provider):
         return MeteredProvider(provider, self.store.root, self.store.user, self.usage_scope)
+
+    def execution_id(self, call_id: str) -> str:
+        return self._calls.get(call_id, "")
 
     def start_tool(self, call: ToolCallItem) -> None:
         self.integration.start_registered_tool(self._calls[call.call_id])

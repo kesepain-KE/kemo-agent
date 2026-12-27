@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 from contextlib import nullcontext
+from dataclasses import replace
 import logging
 from multiprocessing.util import Finalize, is_exiting
 import queue
@@ -11,7 +12,7 @@ import time
 from typing import TYPE_CHECKING, Any, Callable, Literal
 
 from events import RunEvent
-from run.cards import Card, IntegrationStore
+from run.cards import Card, IntegrationStore, UsageScope
 from run.infra import diagnostic_text
 from run.retry import HOST_CONTROL_EXCEPTIONS
 from run.tools import (
@@ -380,6 +381,10 @@ class ToolRuntime:
         execution, created = self.integration.register_tool(call.call_id, original)
         if created:
             context = dict(context)
+            if isinstance(context.get("usage_scope"), UsageScope):
+                context["usage_scope"] = replace(
+                    context["usage_scope"], execution_id=execution["execution_id"],
+                )
             if isinstance(context.get("shell_ownership"), dict):
                 context["shell_ownership"] = {
                     **context["shell_ownership"],
