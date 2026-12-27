@@ -981,8 +981,8 @@ def run(*, context):
         path = session_history(root, 'alice', 'cli', 'tool')
         window = require_present(path).refresh()
         self.assertEqual(window.messages[-1]['content'], 'final')
-        self.assertEqual(window.tools[0]['status'], 'completed')
-        self.assertGreaterEqual(window.tools[0]['elapsed_ms'], 0)
+        self.assertEqual(window.terminal_tools[0]['status'], 'completed')
+        self.assertGreaterEqual(window.terminal_tools[0]['elapsed_ms'], 0)
         self.assertEqual(window.usage['total_tokens'], 6)
         self.assertEqual(window.usage['provider_request_count'], 2)
         snapshot = context_status({"user": "alice", "source": "cli", "session_id": "tool"}, root=root)["context"]
@@ -1212,7 +1212,7 @@ def run(*, context):
         self.assertEqual(json.loads(artifact.read_text("utf-8")), result_event.result)
         self.assertEqual(events[-1].type, "done", events[-1].to_dict())
         history = require_present(session_history(root, "alice", "cli", "oversized-tool-result"))
-        self.assertEqual(history.tools[0]["result"]["result"], receipt)
+        self.assertEqual(history.terminal_tools[0]["result"]["result"], receipt)
 
     def test_native_provider_state_is_preserved_across_tool_continuation(self) -> None:
         _, root = self.make_root()
@@ -1391,7 +1391,7 @@ def run(*, context):
         self.assertEqual(events[-1].metadata["tool_calls"], 2)
         saved = require_present(session_history(root, "alice", "cli", "long-tools"))
         self.assertEqual(len(saved.integrations), 1)
-        self.assertEqual([tool["status"] for tool in saved.tools], ["completed", "completed"])
+        self.assertEqual([tool["status"] for tool in saved.terminal_tools], ["completed", "completed"])
         self.assertEqual(saved.messages[-1]["content"], "全部完成")
 
     def test_task_plan_creation_stops_only_the_current_conversation_run(self) -> None:
@@ -1539,8 +1539,8 @@ def run(*, context):
         self.assertEqual(len(window_a.integrations), 1)
         self.assertEqual(window_a.integrations[0]['stop_reason'], 'task_plan_approval_required')
         self.assertTrue(window_a.integrations[0]['awaiting_user_approval'])
-        self.assertEqual(len(window_a.tools), 2)
-        saved_mutation = next(tool for tool in window_a.tools if tool["name"] == "mutation")
+        self.assertEqual(len(window_a.terminal_tools), 2)
+        saved_mutation = next(tool for tool in window_a.terminal_tools if tool["name"] == "mutation")
         self.assertEqual(saved_mutation["status"], "not_executed")
 
         provider_b = ScriptedProvider(
@@ -2020,7 +2020,7 @@ def run(*, context):
         self.assertEqual(len(starts), 1)
         self.assertEqual(starts[0].tool_call_id, "callid_live")
         history = require_present(session_history(root, "alice", "cli", "incremental-tool"))
-        self.assertEqual(history.tools[0]["status"], "completed")
+        self.assertEqual(history.terminal_tools[0]["status"], "completed")
 
     def test_stream_tool_requests_follow_model_parallel_capability(self) -> None:
         class DeclaredProvider(ScriptedProvider):
@@ -2211,7 +2211,7 @@ def run(*, context):
         self.assertNotIn(malformed, provider.requests[1].system_prompt)
         self.assertEqual(events[-1].metadata["tool_argument_retries"], 1)
         window = require_present(session_history(root, 'alice', 'cli', 'native-tool-argument-retry')).refresh()
-        self.assertEqual([tool["status"] for tool in window.tools], ["invalid_arguments", "completed"])
+        self.assertEqual([tool["status"] for tool in window.terminal_tools], ["invalid_arguments", "completed"])
         self.assertEqual(window.cards[1].raw_payload["arguments_raw"], malformed)
         self.assertEqual(window.integrations[0]['tool_argument_retries'], 1)
 
@@ -3048,7 +3048,7 @@ def run(*, context):
 
         self.assertEqual(result["text"], "completed after blocked retry")
         self.assertEqual(mocked_execute.call_count, 1)
-        calls = require_present(session_history(root, 'alice', 'cli', 'retry-blocked-tool')).refresh().tools
+        calls = require_present(session_history(root, 'alice', 'cli', 'retry-blocked-tool')).refresh().terminal_tools
         self.assertEqual(
             [call["status"] for call in calls],
             ["failed", "duplicate_blocked"],
@@ -3099,7 +3099,7 @@ def run(*, context):
         self.assertEqual(len(history.integrations), 1)
         self.assertEqual(history.integrations[0]["status"], "failed")
         self.assertEqual(history.integrations[0]["tool_argument_retries"], 4)
-        self.assertEqual([tool["status"] for tool in history.tools], ["invalid_arguments"] * 5)
+        self.assertEqual([tool["status"] for tool in history.terminal_tools], ["invalid_arguments"] * 5)
         self.assertIn("已纠错 4 次", history.integrations[0]["error"]["message"])
         self.assertTrue(all(card.raw_payload["arguments_raw"] == "{" for card in history.cards if card.raw_kind == "tool_call"))
 
@@ -3206,7 +3206,7 @@ def run(*, context):
             "sensitive upstream body",
             json.dumps(error_window.integrations, ensure_ascii=False),
         )
-        self.assertEqual(error_window.tools, [])
+        self.assertEqual(error_window.terminal_tools, [])
 
         cancel = threading.Event()
         cancel_provider = ScriptedProvider(
@@ -3298,7 +3298,7 @@ def run(*, context):
             )
         window = require_present(session_history(root, 'alice', 'cli', 'dup')).refresh()
         self.assertEqual(mocked_execute.call_count, 1)
-        terminal = [call for call in window.tools if call["status"] != "running"]
+        terminal = window.terminal_tools
         self.assertEqual(len(terminal), 2)
         calls = {call["id"]: call for call in terminal}
         self.assertEqual(set(calls), {"callid_first", "callid_duplicate"})
@@ -3342,7 +3342,7 @@ def run(*, context):
 
         self.assertEqual(mocked_execute.call_count, 2)
         window = require_present(session_history(root, 'alice', 'cli', 'file-live-read')).refresh()
-        calls = window.tools
+        calls = window.terminal_tools
         self.assertEqual([call["status"] for call in calls], ["completed", "completed"])
         self.assertFalse(calls[1]["duplicate"])
         self.assertEqual(calls[1]["result"]["result"]["entries"][0]["name"], "new")
@@ -3399,7 +3399,7 @@ def run(*, context):
             )
         self.assertEqual(mocked_execute.call_count, 3)
         window = require_present(session_history(root, 'alice', 'cli', 'expand-live-status')).refresh()
-        calls = window.tools
+        calls = window.terminal_tools
         self.assertEqual([call["status"] for call in calls], ["completed"] * 3)
         self.assertFalse(calls[2]["duplicate"])
         self.assertTrue(calls[2]["result"]["result"]["active"])
@@ -3460,7 +3460,7 @@ def run(*, context):
             )
         self.assertEqual(mocked_execute.call_count, 3)
         window = require_present(session_history(root, 'alice', 'cli', 'expand-mutation-dedup')).refresh()
-        calls = window.tools
+        calls = window.terminal_tools
         self.assertEqual(
             [call["status"] for call in calls],
             ["completed", "completed", "completed"],
@@ -3507,7 +3507,7 @@ def run(*, context):
 
         self.assertEqual(mocked_execute.call_count, 2)
         window = require_present(session_history(root, 'alice', 'cli', 'failed-duplicate')).refresh()
-        calls = window.tools
+        calls = window.terminal_tools
         self.assertFalse(calls[0]["duplicate"])
         self.assertFalse(calls[1]["duplicate"])
         self.assertEqual(calls[0]["status"], "failed")
@@ -3594,7 +3594,7 @@ def run(*, context):
                 provider_factory=lambda _: provider,
             )
         window = require_present(session_history(root, 'alice', 'cli', 'identical-limit')).refresh()
-        calls = window.tools
+        calls = window.terminal_tools
         self.assertEqual(calls[0]["status"], "completed")
         self.assertTrue(all(call["status"] == "duplicate_blocked" for call in calls[1:9]))
         self.assertTrue(all(call["result"]["execution"]["executed"] is False for call in calls[1:9]))

@@ -78,10 +78,15 @@ class SessionHistory:
              "arguments": card.raw_payload["original_call"].get("arguments", {}),
              "result": card.raw_payload.get("result"),
              "status": card.raw_payload["execution"]["status"],
+             "execution_live": bool(card.raw_payload["execution"].get("execution_live")),
              "elapsed_ms": card.raw_payload["execution"].get("duration_ms", 0),
              "duplicate": card.raw_payload["execution"]["status"].startswith("duplicate")}
             for card in self.cards if card.raw_kind == "tool_result"
         ]
+
+    @property
+    def terminal_tools(self):
+        return [tool for tool in self.tools if tool["execution_live"] is False]
 
     @property
     def items(self):
