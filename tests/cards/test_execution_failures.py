@@ -1,4 +1,5 @@
 """Faults and execution races must not turn into partial commits or replays."""
+import json
 import threading
 import time
 from types import SimpleNamespace
@@ -350,3 +351,50 @@ def test_interrupted_tool_cleanup_rolls_back_with_the_recovery_notice(store):
     with patch("run.infra.process_identity_matches", return_value=False):
         following.start()
     assert len(store.snapshot("web", "s1").cards) == 2
+
+
+def test_dead_owner_unknown_shell_is_not_replayed_or_treated_as_unexecuted(store):
+    integration = IntegrationStore(store, "web", "s1", "lost-shell")
+    integration.start()
+    original = {
+        "name": "shell",
+        "arguments": {"action": "run", "command": "offline-delete-once"},
+    }
+    execution, _ = integration.register_tool("callid_shell", original)
+    with store.db(write=True) as db:
+        db.execute(
+            "UPDATE card_integrations SET owner_pid=987654321,owner_token='other' "
+            "WHERE integration_id='lost-shell'"
+        )
+    following = IntegrationStore(store, "web", "s1", "following-shell")
+    with patch("run.infra.process_snapshot", return_value={"alive": False}), patch(
+            "run.infra.process_identity_matches", return_value=False):
+        assert following.recover_interrupted() == ["lost-shell"]
+        following.start()
+    with store.db() as db:
+        tool = dict(db.execute(
+            "SELECT * FROM card_tool_executions WHERE execution_id=?",
+            (execution["execution_id"],),
+        ).fetchone())
+        row = dict(db.execute(
+            "SELECT * FROM card_integrations WHERE integration_id='lost-shell'"
+        ).fetchone())
+        executions = db.execute(
+            "SELECT count(*) FROM card_tool_executions WHERE tool_call_id='callid_shell'"
+        ).fetchone()[0]
+    assert executions == 1
+    assert tool["status"] == "interrupted_unknown"
+    assert tool["execution_live"] == 1 and not tool["finished_at"]
+    recovery = json.loads(row["record_json"])["recovery"]
+    assert recovery["reason"] == "owner_lost"
+    assert recovery["replay_permitted"] is False
+    assert recovery["tools_detached"] is True
+    snapshot = store.snapshot("web", "s1")
+    assert [card.view_kind for card in snapshot.cards] == ["tool_result"]
+    notice = snapshot.cards[0]
+    assert notice.raw_payload["original_call"] == original
+    assert notice.raw_payload["result"]["error"]["code"] == "owner_lost"
+    assert "不自动重放" in notice.raw_payload["result"]["error"]["message"]
+    items = protocol_items(snapshot.cards)
+    assert len(items) == 1 and isinstance(items[0], MessageItem)
+    assert "interrupted_unknown" in str(items[0])

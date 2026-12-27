@@ -1,9 +1,11 @@
-"""Unified attempt-level retry contracts for main runs and subagents.
+"""Shared retry classification and the subagent run-level retry loop.
 
-The retry budget belongs to one interruption sequence inside one Run:
-``MAX_RETRIES`` is five and ``MAX_ATTEMPTS`` is therefore six.  A later
+The run-level budget belongs to one interruption sequence inside one subagent
+Run: ``MAX_RETRIES`` is five and ``MAX_ATTEMPTS`` is therefore six.  A later
 interruption, or a new Run started by the user, receives a fresh budget.  This
-package never persists a conversation-wide retry counter.
+package never persists a conversation-wide retry counter.  The main
+conversation shares the classification helpers and retries Provider requests
+in its own request-level loop.
 
 Transport retries keep their own request-level budgets.  They may stop an
 outer retry only by setting ``retry_budget_exhausted``.  Attempt-local repair

@@ -556,3 +556,7 @@ Kemo 网关已经提供类型化 `ToolCallItem`、明确响应状态和有序 SS
 - ChatRequest 最终 payload 的 extra 使用已知字段白名单；仅适配器显式选择的映射字段可扩展，
   不接受任意私有簿记键，仍禁止覆盖 messages/system/input/instructions、模型、工具与凭据。
 - 反向合同同时验证旁路参数不存在、未知高级能力仍被拒、基础兼容标记与最终 payload 一致、合成思考不进入协议/回放。
+
+## 重放决策表
+
+完整路径、逐项 `file:line` 依据和 5 条 `interrupted_unknown` 实测核对见 [重放决策表](replay-safety.md)。框架不会自动重放已声明为副作用的 `AttemptToolDedup` `block` 类工具；Provider 无输出传输重放保留同一 `request_id`，已有部分输出或失败终态才换新 `request_id`，已发布媒体不重试。`expand_call` 的 `reexecute` 声明、Cron 整任务重跑和主对话中断恢复后的新整合同签名调用没有框架层幂等保护，分别依赖模块或任务的幂等合同和 `owner_lost` 提示；子代理续跑用 `_legacy_unknown` 拦截。现有 `RetryManager.call` 的 `replay_safe` 布尔调用点只有摘要与轮询，均为安全操作，接口无需改为三态。

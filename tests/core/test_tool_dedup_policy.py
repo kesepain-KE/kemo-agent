@@ -499,3 +499,12 @@ def test_plan_resume_refreshes_state_in_the_same_main_run(workspace, monkeypatch
     snapshots = [r["result"]["result"]["plan"] for r in terminal_records]
     assert [p["status"] for p in snapshots] == ["approved", "approved", "paused", "paused", "approved"]
     assert [p["revision"] for p in snapshots] == [2, 2, 3, 3, 4]
+
+
+def test_undeclared_tool_and_action_do_not_gain_replay_eligibility():
+    from run.retry.tool_dedup import attempt_dedup_policy
+
+    assert attempt_dedup_policy("custom_plugin", {}) == "block"
+    assert attempt_dedup_policy("file", {"action": "chmod"}) == "block"
+    assert attempt_dedup_policy("shell", {"action": "run", "command": "offline"}) == "block"
+    assert attempt_dedup_policy("file", {"action": "read", "path": "same.txt"}) == "reexecute"
