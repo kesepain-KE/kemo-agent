@@ -70,6 +70,23 @@ def test_valid_images(fmt, suffix, mime):
     assert validate_background(image_bytes(fmt)) == (suffix, mime)
 
 
+
+def test_8k_background_is_accepted():
+    # 7680x4320 is 33,177,600 pixels: standard 8K must not hit a hidden 32 MP cap.
+    stream = io.BytesIO()
+    Image.new("RGB", (7680, 4320), "#9cabce").save(stream, format="JPEG", quality=1)
+    assert validate_background(stream.getvalue()) == (".jpg", "image/jpeg")
+
+
+def test_decompression_bomb_protection_remains_enabled():
+    # Removing the custom pixel cap must not disable Pillow's built-in protection.
+    assert Image.MAX_IMAGE_PIXELS is not None
+    stream = io.BytesIO()
+    Image.new("RGB", (32, 24), "#9cabce").save(stream, format="PNG")
+    with patch.object(Image, "MAX_IMAGE_PIXELS", 100):
+        with pytest.raises(InvalidRequestError):
+            validate_background(stream.getvalue())
+
 @pytest.mark.parametrize("payload", [b"", b"<svg/>", b"GIF89a" + b"\0" * 40, b"\xff\xd8invalid", b"RIFF0000WEBPinvalid",
                                       mp4_bytes(video=False), mp4_bytes()[:-1], webm_bytes(video=False), webm_bytes()[:-2]])
 def test_invalid_or_audio_only_background_rejected(payload):

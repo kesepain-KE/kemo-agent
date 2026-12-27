@@ -124,7 +124,7 @@ def validate_background(data: bytes) -> tuple[str, str]:
                 warnings.simplefilter("error", Image.DecompressionBombWarning)
                 with Image.open(io.BytesIO(data)) as image:
                     suffix = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}.get(image.format or "")
-                    if not suffix or image.width * image.height > 32_000_000 or getattr(image, "is_animated", False):
+                    if not suffix or getattr(image, "is_animated", False):
                         raise ValueError("unsupported image")
                     image.verify()
                 with Image.open(io.BytesIO(data)) as image:
