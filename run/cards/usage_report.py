@@ -61,33 +61,45 @@ def _series(db, today, period, where, params, events, totals_table):
 
 _COLUMNS = ",".join(usage.COUNTERS)
 _RANK = "total_tokens DESC,tool_count DESC,id"
+_VISIBLE = "(SELECT session_key AS visible_key FROM card_sessions WHERE lifecycle!='deleted')"
+_SESSION_JOIN = f"LEFT JOIN {_VISIBLE} AS s ON s.visible_key=e.session_key"
 
 
-def _sessions(db, totals, events, limit, offset):
+def _sessions(db, totals, events, limit, offset, has_sessions):
     # Session projections already include every direct and delegated request.
-    # The remainder is the anonymous/background bucket. Only look up timestamps
+    # The remainder includes hidden sessions and anonymous jobs. Only look up timestamps
     # for this page, never regroup all retained events for an unfiltered ranking.
-    active = db.execute(f"SELECT {usage.SUMS} FROM usage_totals WHERE axis='session'").fetchone()
+    join = f"JOIN {_VISIBLE} AS s ON s.visible_key=bucket" if has_sessions else ""
+    visible = f"FROM usage_totals {join} WHERE axis='session'"
+    active = db.execute(f"SELECT {usage.SUMS} {visible}").fetchone()
     other = tuple(totals[k] - (active[k] or 0) for k in usage.COUNTERS)
-    sql = (f"SELECT bucket AS id,{_COLUMNS} FROM usage_totals WHERE axis='session' "
+    sql = (f"SELECT bucket AS id,{_COLUMNS} {visible} "
            "AND (request_count OR tool_count OR estimated_count OR total_tokens)")
     if any(other):
         sql += " UNION ALL SELECT ''," + ",".join("?" for _ in other)
     rows = db.execute(f"{sql} ORDER BY {_RANK} LIMIT ? OFFSET ?", (*(other if any(other) else ()), limit, offset))
     result = []
     for row in rows:
-        when = db.execute(f"SELECT max(occurred_at) FROM {events} WHERE session_key=?", (row["id"],)).fetchone()[0]
+        if has_sessions and not row["id"]:
+            when = db.execute(
+                f"SELECT max(occurred_at) FROM {events} AS e {_SESSION_JOIN} WHERE s.visible_key IS NULL"
+            ).fetchone()[0]
+        else:
+            when = db.execute(f"SELECT max(occurred_at) FROM {events} WHERE session_key=?", (row["id"],)).fetchone()[0]
         result.append({**dict(row), "last_seen": when})
     return result
 
 
-def _grouped(db, dimension, totals, end, where, params, page, page_size, events):
+def _grouped(db, dimension, totals, end, where, params, page, page_size, events, *, has_sessions):
     column = DIMENSIONS[dimension]
     limit, offset = page_size + 1, (page - 1) * page_size
     if dimension == "session" and not where and not db.execute(
         f"SELECT 1 FROM {events} WHERE occurred_at<? OR occurred_at>=? LIMIT 1", (totals["start"], end)
     ).fetchone():
-        return _sessions(db, totals, events, limit, offset)
+        return _sessions(db, totals, events, limit, offset, has_sessions)
+    if dimension == "session" and has_sessions:
+        events = f"{events} AS e {_SESSION_JOIN}"
+        column = "coalesce(s.visible_key,'')"
     if dimension in ("agent", "task", "tool", "call", "execution", "model"):
         where += f" AND {column}!=''"
     args = (totals["start"], end, *params, limit, offset)
@@ -159,7 +171,9 @@ def report(root, user, *, now=None, period="today", dimension="", page=1, page_s
         if not dimension:
             return totals
         end = (today + timedelta(days=1)).isoformat()
-        entries = _grouped(db, dimension, totals, end, where, params, page, page_size, events)
+        # v9/v10 projections already exclude hidden sessions; job-only projections have no session table.
+        entries = _grouped(db, dimension, totals, end, where, params, page, page_size, events,
+                           has_sessions=db is source)
         rows = list(_entries(source, entries[:page_size], dimension))
         more = len(entries) > page_size
         return {"tokens": totals, "dimension": dimension, "period": period,

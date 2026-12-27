@@ -16,8 +16,8 @@ from run.infra import (
 )
 
 
-SCHEMA_VERSION = 12
-READABLE_SCHEMA_VERSIONS = (9, 10, 11, SCHEMA_VERSION)
+SCHEMA_VERSION = 13
+READABLE_SCHEMA_VERSIONS = (9, 10, 11, 12, SCHEMA_VERSION)
 # v9 enforces non-NULL active views. Only an explicit, constrained flag
 # makes JSON null a reference. A missing VIEW is still SQL NULL.
 _VIEW_REFERENCE = """INTEGER NOT NULL DEFAULT 0 CHECK(
@@ -279,13 +279,19 @@ def storage_incomplete(db: sqlite3.Connection) -> bool:
     trigger = db.execute(
         "SELECT sql FROM sqlite_schema WHERE type='trigger' AND tbl_name='card_sessions' AND name='usage_detach'"
     ).fetchone()
-    return not trigger or "root_execution_id" not in trigger[0] or "execution_id" not in trigger[0]
+    if not trigger:
+        return True
+    sql = " ".join(trigger[0].lower().split())
+    if "when old.generation is not new.generation begin" not in sql:
+        return True
+    assignments = sql.replace(" ", "")
+    return any(f",{column}=''" not in assignments for column in usage.ATTRIBUTION_FIELDS)
 
 
 def add_storage_schema(db: sqlite3.Connection) -> None:
-    """Additive only: no rewrite of pre-v10 cards or integration records."""
+    """Upgrade tables and replace the purge trigger without rewriting history."""
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version in (9, 10, 11):
+    if version in (9, 10, 11, 12):
         required = {}
         for name, cols in REQUIRED.items():
             if version in (9, 10) and name in usage.REQUIRED:
@@ -308,8 +314,8 @@ def add_storage_schema(db: sqlite3.Connection) -> None:
         for column in usage.ATTRIBUTION_FIELDS:
             if column not in usage_columns:
                 db.execute(f"ALTER TABLE usage_events ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
-        if any(column not in usage_columns for column in usage.ATTRIBUTION_FIELDS):
-            db.execute("DROP TRIGGER IF EXISTS usage_detach")
+    # v12 already has both columns, but its trigger also detaches on hide.
+    db.execute("DROP TRIGGER IF EXISTS usage_detach")
     execute_schema(db, SCHEMA)
 
 

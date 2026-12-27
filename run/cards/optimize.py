@@ -124,7 +124,7 @@ def _build(staged: Path) -> tuple[Path, dict]:
         load_simple(db)
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version not in READABLE_SCHEMA_VERSIONS:
-            raise SchemaMigrationError("副本工具只接受 CardStream v9、v10、v11 或 v12 数据库")
+            raise SchemaMigrationError("副本工具只接受 CardStream v9、v10、v11、v12 或 v13 数据库")
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA synchronous=FULL")
         # This file is an unpublished, exclusive copy. Never alter the source journal.

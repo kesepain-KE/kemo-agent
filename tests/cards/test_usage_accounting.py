@@ -299,6 +299,9 @@ def test_owned_child_and_independent_usage_share_report_not_history(workspace):
     runner.run("general_worker", {"task": "independent"})
     assert not CardStore(root, "alice").path.exists()
     assert report(root, "alice")["total_tokens"] == 3
+    jobs = report(root, "alice", dimension="session")["rows"]
+    assert [(row["id"], row["total_tokens"]) for row in jobs] == [("", 3)]
+    assert not CardStore(root, "alice").path.exists()
     turn = start(root)
     parent = TaskCoordinator(root, "alice", "web", "a", "owner", {
         "_cardstream_integration_id": turn.id, "_cardstream_generation": turn.generation,
@@ -361,6 +364,9 @@ def test_readonly_v10_backfill_rollback_and_final_copy(root, monkeypatch):
         assert memory.execute("SELECT count(*) FROM history.card_integrations").fetchone()[0] == 1
     totals = report(root, "alice")
     assert totals["estimated"] and totals["total_tokens"] == 90 and totals["request_count"] == 2
+    for filters in ({}, {"session": turn.key}):
+        rows = report(root, "alice", period="all", dimension="session", filters=filters)["rows"]
+        assert [(row["id"], row["total_tokens"]) for row in rows] == [(turn.key, 90)]
     assert before == path.read_bytes()
     clone = optimize.compact_history_copy(path, root / "v11.sqlite3", final=True)
     assert clone["source_logical_sha256"] == clone["logical_sha256"]
