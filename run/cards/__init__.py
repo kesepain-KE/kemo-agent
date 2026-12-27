@@ -18,7 +18,12 @@ from run.cards.compaction import CompactionResult, compact, select_batch
 from run.cards.summarize import ProviderSummarizer, SummaryCandidate
 from run.cards.barrier import PreparedCardRequest, compression_history_budget, compression_threshold, prepare_request
 from run.cards import usage
-from run.cards.usage_report import report as token_consumption_report
+from run.cards.usage_report import (
+    report as token_consumption_report,
+    root_execution_report,
+    slowest_tool_executions,
+    tool_execution_attribution,
+)
 from run.cards.usage import Scope as UsageScope
 from run.cards.usage_meter import MeteredProvider, for_purpose, observe_poll
 from run.cards.execution import IntegrationStore
@@ -43,7 +48,9 @@ __all__ = [
     "PreparedCardRequest", "compression_history_budget", "compression_threshold", "prepare_request",
     "IntegrationStore", "MessageReceipts", "iter_request_diagnostics", "matching_input_count",
     "append_native_batch", "load_native_checkpoint", "load_agent_replay", "save_agent_replay", "switch_unstarted_native",
-    "card_connection", "usage", "token_consumption_report", "UsageScope", "MeteredProvider", "for_purpose", "observe_poll",
+    "card_connection", "usage", "token_consumption_report",
+    "root_execution_report", "slowest_tool_executions", "tool_execution_attribution",
+    "UsageScope", "MeteredProvider", "for_purpose", "observe_poll",
     "card_read_connection",
     "CARD_SCHEMA_VERSION", "READABLE_CARD_SCHEMAS",
     "card_database_path",

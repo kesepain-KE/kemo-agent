@@ -468,7 +468,8 @@ class _Conversation:
         usage = accounting.inclusive(copy.deepcopy(self.usage_total), totals.get(self.integration_id), live=True)
         return {
             "user": self.user, "source": self.source, "session_id": self.session_id, "run_id": self.run_id,
-            "integration_id": self.integration_id, "status": status,
+            "integration_id": self.integration_id, "root_execution_id": self.integration.root_execution_id,
+            "status": status,
             "committed": True, "cancelled": status == "cancelled",
             "text": self.final_payload["text"] if status == "completed" and self.final_payload else "".join(self.all_text),
             "reasoning": "".join(self.all_reasoning),
@@ -582,6 +583,7 @@ class _Conversation:
             context = {
                 "root": str(self.root), "user": self.user, "source": self.source, "session_id": self.session_id,
                 "run_id": self.run_id, "integration_id": self.integration_id,
+                "root_execution_id": self.integration.root_execution_id,
                 "shell_ownership": self.shell.ownership(), "tool_timeout": self.tool_settings.get("timeout", 240),
                 "agent_timeout": (self.config.get("agent_runtime") or {}).get("default_timeout", DEFAULT_AGENT_TIMEOUT_SECONDS),
                 "knowledge_scopes": list(self.prepared.source_policy.direct_knowledge_scopes()),

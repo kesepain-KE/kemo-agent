@@ -12,11 +12,16 @@ def record_attempt(root: Path, user: str, task: dict[str, Any], result: dict[str
                    status: str, started: datetime, duration_ms: int) -> None:
     failure = result.get("last_failure", {})
     attempt = task["retry_attempts"] + 1
+    run_result: dict[str, Any] = {"status": result["status"]}
+    if task.get("_root_execution_id"):
+        run_result["root_execution_id"] = task["_root_execution_id"]
+    if task.get("_session_id"):
+        run_result["session_id"] = task["_session_id"]
     LogStore(root).append_cron({
         "user": user, "task_id": task["task_id"], "executed_at": started.isoformat(),
         "status": ("retry_wait" if result["status"] == "retry_wait" else
                    "success" if status == "completed" else status),
-        "duration_ms": duration_ms, "result": {"status": result["status"]},
+        "duration_ms": duration_ms, "result": run_result,
         "occurrence_id": task["occurrence_id"], "attempt_id": task["attempt_id"],
         "run_attempt": attempt, "retry_attempts": task["retry_attempts"],
         "retry_at": result["retry_at"], "next_retry_at": result["retry_at"],

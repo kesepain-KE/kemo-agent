@@ -27,15 +27,20 @@ _RECOVERY_OWNER_FIELDS = ("owner_pid", "owner_token", "generation")
 class IntegrationStore:
     """One integration owns a session until its response and executions close."""
 
-    def __init__(self, store: CardStore, source: str, session_id: str, integration_id: str):
+    def __init__(self, store: CardStore, source: str, session_id: str, integration_id: str,
+                 *, root_execution_id: str = ""):
         self.store, self.source, self.session_id = store, source, session_id
         self.id, self.key = integration_id, session_key(source, session_id)
         self.generation = ""
         self.metered = False
+        self.root_execution_id = str(root_execution_id or "")
 
     @property
     def usage_scope(self):
-        return Scope(self.key, self.generation, self.id)
+        return Scope(
+            self.key, self.generation, self.id,
+            task=self.root_execution_id, root=self.root_execution_id,
+        )
 
     def _legacy_usage(self, db, record, now, *, closed):
         # Importers and legacy callers can provide only an aggregate. A live
@@ -121,6 +126,11 @@ class IntegrationStore:
                 (os.getpid(), _OWNER, json_text(record), utc_now(), self.id),
             )
             self.generation = row["generation"]
+            self.root_execution_id = str(
+                record.get("root_execution_id")
+                or (record.get("decision_checkpoint") or {}).get("_agent_root_task_id")
+                or self.root_execution_id
+            )
             return record
 
     def start(self) -> dict[str, Any]:
@@ -146,11 +156,14 @@ class IntegrationStore:
             if pending:
                 raise CardConflictError("会话仍有未关闭的整合或未实际退出的工具；不重复执行未知副作用")
             now = utc_now()
+            initial_record: dict[str, Any] = {"owner_identity": owner_identity}
+            if self.root_execution_id:
+                initial_record["root_execution_id"] = self.root_execution_id
             db.execute(
                 "INSERT INTO card_integrations(integration_id,session_key,generation,"
                 "owner_pid,owner_token,record_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
                 (self.id, self.key, self.generation, os.getpid(), _OWNER,
-                 json_text({"owner_identity": owner_identity}), now, now),
+                 json_text(initial_record), now, now),
             )
         return state
 
@@ -381,7 +394,7 @@ class IntegrationStore:
                 db.execute("SAVEPOINT tool_meter")
                 try:
                     record_tool(db, self.usage_scope, original_call.get("name") or "unknown",
-                                tool_call_id, at=now, verified=True)
+                                tool_call_id, at=now, verified=True, execution_id=execution_id)
                 except (sqlite3.Error, ValueError, TypeError, OverflowError, OSError):
                     if not db.in_transaction:
                         raise

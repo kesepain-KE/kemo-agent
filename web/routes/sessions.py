@@ -361,22 +361,25 @@ def register_session_routes(app: FastAPI, backend: WebRunService) -> None:
     async def token_consumption(
         user: str,
         period: Literal["today", "7d", "30d", "year", "all"] = "today",
-        dimension: Literal["session", "turn", "agent", "task", "tool", "call", "model", "purpose", "request"] = "session",
+        dimension: Literal["session", "turn", "agent", "task", "root", "tool", "call", "execution", "model", "purpose", "request"] = "session",
         page: int = Query(default=1, ge=1, le=10_000_000),
         page_size: int = Query(default=15, ge=1, le=100),
         session: str | None = Query(None, max_length=2048),
         turn: str | None = Query(None, max_length=256),
         agent: str | None = Query(None, max_length=256),
         task: str | None = Query(None, max_length=256),
+        root: str | None = Query(None, max_length=256),
         tool: str | None = Query(None, max_length=256),
         call: str | None = Query(None, max_length=128),
+        execution: str | None = Query(None, max_length=128),
         model: str | None = Query(None, max_length=512),
         purpose: str | None = Query(None, max_length=64),
     ) -> dict[str, Any]:
         return await asyncio.to_thread(
             backend.token_consumption, user, period=period, dimension=dimension, page=page,
             page_size=page_size, filters=dict(session=session, turn=turn, agent=agent,
-                                             task=task, tool=tool, call=call, model=model, purpose=purpose),
+                                             task=task, root=root, tool=tool, call=call,
+                                             execution=execution, model=model, purpose=purpose),
         )
 
     @app.get("/api/users/{user}/runtime/status", response_model=RuntimeResponse, response_model_exclude_unset=True)

@@ -267,6 +267,8 @@ def _run_user_attempt(
     exec_mode = task.get("exec_mode", "agent")
     if exec_mode == "subagent":
         name, input_data = _parse_subagent_prompt(task["prompt"])
+        subagent_task_id = f"agent-task-{task['attempt_id']}"
+        task["_root_execution_id"] = subagent_task_id
         try:
             AgentRunner(
                 root,
@@ -277,7 +279,7 @@ def _run_user_attempt(
                 name,
                 input_data,
                 cancel_event=cancel_event,
-                task_id=f"agent-task-{task['attempt_id']}",
+                task_id=subagent_task_id,
                 event_callback=receipts.observe,
             )
         except (AgentCancelledError, AgentTimeoutError) as exc:
@@ -297,11 +299,15 @@ def _run_user_attempt(
         return AttemptOutcome.result(result, function=True)
     background_session_id = new_conversation_id()
     background_source = f"background:cron:{task_id}"
+    root_execution_id = f"main-task-{uuid.uuid4().hex}"
+    task["_root_execution_id"] = root_execution_id
+    task["_session_id"] = background_session_id
     request_payload: dict[str, Any] = {
         "user": task["user"],
         "prompt": task["prompt"],
         "source": background_source,
         "session_id": background_session_id,
+        "_agent_root_task_id": root_execution_id,
         "_subagent_event_callback": receipts.observe,
     }
     if transport_registry is not None:

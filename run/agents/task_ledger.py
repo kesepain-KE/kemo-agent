@@ -449,16 +449,25 @@ class TaskLedger:
             if existing:
                 if (existing["source"], existing["session_id"]) != (source, session_id):
                     raise ValueError("主任务作用域不匹配")
+                if existing.get("agent") != "main" or existing.get("root_task_id"):
+                    raise ValueError("任务 ID 已被非主任务占用")
+                if existing.get("response_closed"):
+                    raise ValueError("主任务已收束，不能复用同一根任务 ID 启动新执行")
+                existing_iid = existing.get("cardstream_integration_id") or ""
+                if existing_iid and cardstream_integration_id and existing_iid != cardstream_integration_id:
+                    raise ValueError("主任务已绑定其他 CardStream 整合，不能跨整合复用根任务 ID")
                 existing.update(status="running", run_id=run_id, attempt_id=attempt_id, updated_at=now(),
                                 finished_at="", owner=_OWNER, pid=os.getpid(),
                                 process_started=process_started,
-                                cardstream_integration_id=cardstream_integration_id,
-                                cardstream_generation=cardstream_generation,
-                                cardstream_meter_key=cardstream_meter_key)
+                                root_execution_id=existing.get("root_execution_id") or task_id,
+                                cardstream_integration_id=cardstream_integration_id or existing_iid,
+                                cardstream_generation=cardstream_generation or existing.get("cardstream_generation", ""),
+                                cardstream_meter_key=cardstream_meter_key or existing.get("cardstream_meter_key", ""))
                 self.put(db, existing)
                 return
             self.put(db, {
-                "id": task_id, "root_task_id": "", "source": source, "session_id": session_id,
+                "id": task_id, "root_task_id": "", "root_execution_id": task_id, "parent_task_id": "",
+                "source": source, "session_id": session_id,
                 "run_id": run_id, "attempt_id": attempt_id, "agent": "main",
                 "description": safe(description), "status": "running",
                 "cardstream_integration_id": cardstream_integration_id,
@@ -476,6 +485,8 @@ class TaskLedger:
             if standalone:
                 import psutil
                 ownership = {"root_task_id": ""}
+                root_execution_id = task.id
+                parent_task_id = ""
                 parent = {"owner": _OWNER, "pid": os.getpid(), "process_started": psutil.Process().create_time()}
             else:
                 parent = self.decode(db.execute("SELECT * FROM agent_tasks WHERE id=?",
@@ -485,6 +496,18 @@ class TaskLedger:
                         or parent["attempt_id"] != ownership["attempt_id"]):
                     raise ValueError("主任务已收束或子任务归属无效")
                 self.require_dependency_owner(parent)
+                root_execution_id = parent.get("root_execution_id") or parent["id"]
+                parent_task_id = str(ownership.get("parent_task_id") or parent["id"])
+                if parent_task_id != parent["id"]:
+                    direct_parent = self.decode(db.execute(
+                        "SELECT * FROM agent_tasks WHERE id=?", (parent_task_id,),
+                    ).fetchone())
+                    if (not direct_parent
+                            or direct_parent["source"] != task.source
+                            or direct_parent["session_id"] != task.session_id
+                            or (direct_parent.get("root_execution_id") or direct_parent.get("root_task_id")) != root_execution_id
+                            or direct_parent["status"] not in _LIVE | _OPEN_PARENT):
+                        raise ValueError("嵌套子任务的直接父任务无效或已退出")
                 previous_count = db.execute("SELECT count(*) FROM agent_tasks WHERE parent=?",
                                             (parent["id"],)).fetchone()[0]
                 task.submission_order = max(parent.get("last_submission_order", 0), previous_count) + 1
@@ -492,7 +515,9 @@ class TaskLedger:
                 self.put(db, parent)
             self.put(db, {
                 "id": task.id, "agent": task.agent, "source": task.source,
-                "session_id": task.session_id, **ownership, "required": True,
+                "session_id": task.session_id, **ownership,
+                "root_execution_id": root_execution_id, "parent_task_id": parent_task_id,
+                "required": True,
                 "submission_order": task.submission_order,
                 "description": safe(description[:4000] if isinstance(description, str) else task.agent),
                 "status": "queued", "created_at": task.created_at, "updated_at": now(),

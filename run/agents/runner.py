@@ -271,6 +271,9 @@ class AgentExecutionContext:
     input_token_limit: int | None = None
     compression_budget: Any = None
     managed: bool = False
+    root_execution_id: str = ""
+    parent_task_id: str = ""
+    integration_id: str = ""
     # Some paged executors supply their own bounded continuation instead of prior turns.
     independent_inputs: bool = False
     # JSON-only executors may reject private data before it reaches cards or tools.
@@ -445,6 +448,9 @@ class AgentRunner:
         managed: bool = False,
         store_definition_digest: str = "",
         allowed_tools: Collection[str] | None = None,
+        root_execution_id: str = "",
+        parent_task_id: str = "",
+        integration_id: str = "",
     ) -> AgentRunResult:
         definition = self.refresh_registry().get(name)
         expected = None
@@ -531,6 +537,9 @@ class AgentRunner:
             input_token_limit=input_token_limit,
             compression_budget=compression_budget,
             managed=managed,
+            root_execution_id=str(root_execution_id or "").strip(),
+            parent_task_id=str(parent_task_id or "").strip(),
+            integration_id=str(integration_id or "").strip(),
         )
         function = _load_executor(definition)
         _event(
