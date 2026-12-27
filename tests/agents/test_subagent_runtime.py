@@ -210,6 +210,31 @@ class SubAgentRuntimeTests(unittest.TestCase):
             provider_factory=lambda _: provider,
         )
 
+    def test_installer_capabilities_and_v2_expansion_declarations(self) -> None:
+        initial = discover_agents(self.root).get("capability_installer")
+        caps = initial.capabilities
+        self.assertEqual(caps.plugin_tools, ("*",))
+        self.assertEqual(set(caps.plugin_permissions), {"read", "write", "delete", "external"})
+        self.assertEqual(caps.shared_skills, ("*",))
+        self.assertEqual(caps.user_skills, ("*",))
+        self.assertEqual(caps.knowledge_scopes, ("global", "shared", "user"))
+        self.assertTrue(caps.inherit_main_history and caps.inherit_current_request)
+        self.assertEqual(caps.exposure, "internal")
+        self.assertEqual(caps.max_tool_iterations, 0)
+        self.assertEqual((caps.global_expand, caps.shared_expand, caps.user_expand), ((), (), ()))
+        path = initial.directory / "agent-config.json"
+        raw = json.loads(path.read_text("utf-8"))
+        raw["tools"]["expand"] = {"allow": ["*"]}
+        raw["knowledge_body_access"] = "search_tool"
+        path.write_text(json.dumps(raw), "utf-8")
+        caps = discover_agents(self.root).get("capability_installer").capabilities
+        self.assertEqual((caps.global_expand, caps.shared_expand, caps.user_expand), (("*",),) * 3)
+        self.assertEqual(caps.knowledge_body_access, "search_tool")
+        raw["knowledge_body_access"] = ["search_tool"]
+        path.write_text(json.dumps(raw), "utf-8")
+        with self.assertRaisesRegex(AgentManifestError, "knowledge_body_access"):
+            discover_agents(self.root)
+
     def test_discovery_order_lookup_disabled_and_manifest_validation(self) -> None:
         registry = discover_agents(self.root)
         self.assertEqual(list(registry.agents), sorted(registry.agents, key=str.casefold))

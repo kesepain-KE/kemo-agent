@@ -513,6 +513,7 @@ class AgentRunner:
             definition,
             self.config,
             allowed_tools=allowed_tools,
+            allow_forbidden=source == "store",
         )
         if expected is not None and set(tool_registry.tools) != expected:
             raise AgentRunError("市场安装代理工具权限已变化")

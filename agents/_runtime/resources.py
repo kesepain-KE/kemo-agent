@@ -116,13 +116,14 @@ def build_agent_tool_registry(
     config: dict[str, Any] | None = None,
     *,
     allowed_tools: Collection[str] | None = None,
+    allow_forbidden: bool = False,
 ) -> ToolRegistry:
     discovered = discover_tools(root, user)
     allowed = set(definition.capabilities.plugin_tools)
     # Interactive questions belong to the main conversation's execution
     # barrier. Workers report questions to their caller rather than opening
     # unowned cards from their independent model loop.
-    forbidden = {"subagent_dispatch", "user_decision"}
+    forbidden = set() if allow_forbidden else {"subagent_dispatch", "user_decision"}
     unknown = sorted((allowed - forbidden - {"*"}) - set(discovered.tools))
     if unknown:
         raise AgentCapabilityError(
