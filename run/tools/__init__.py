@@ -163,6 +163,20 @@ def _execute_tool_impl(
     validate_arguments(tool.input_schema, arguments)
     if cancel_event is not None and cancel_event.is_set():
         raise ToolCancelledError(_cancelled_message(execution_owner))
+    # 工具审批接口是预留位：暂时不做审批，默认实现恒放行，不阻碍现有执行。
+    # 未来实现若抛出异常，按审批不可用处理并拒绝执行；这里复用 ToolError，避免
+    # 为尚未启用的审批流程增加新的错误类型或状态。
+    from run.tools import approval
+    try:
+        decision = approval.check_tool_approval(
+            tool.name, arguments, context, definition=tool,
+        )
+    except Exception as exc:
+        raise ToolError(f"工具审批接口异常 [TOOL_APPROVAL_ERROR]：{exc}") from exc
+    if decision.outcome != "allow":
+        code = "TOOL_APPROVAL_REQUIRED" if decision.outcome == "confirm" else "TOOL_APPROVAL_DENIED"
+        reason = f"：{decision.reason}" if decision.reason else ""
+        raise ToolError(f"工具审批未放行 [{code}]{reason}")
     if tool.name == "shell":
         context = {**context, "_shell_default_timeout": timeout}
     effective_timeout = resolve_tool_timeout(
@@ -306,6 +320,10 @@ def execute_tool(
 
 
 _LAZY_EXPORTS = {
+    "ApprovalDecision": "approval",
+    "approval_context": "approval",
+    "check_tool_approval": "approval",
+    "describe_tool_call": "approval",
     "ToolRuntime": "runtime",
     "DecisionClosedError": "user_decisions",
     "DecisionError": "user_decisions",
