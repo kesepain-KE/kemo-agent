@@ -8,8 +8,8 @@ CardStream、tasks、logs、memory 共用 `run/infra/sqlite_migrations.py` 的�
 
 | 数据库 | 版本权威 | 当前 schema |
 |---|---|---|
-| `users/<user>/history/cards.sqlite3` | `PRAGMA user_version` | 11 |
-| `users/<user>/runtime/token_usage.sqlite3`（独立任务） | `PRAGMA user_version` | 1 |
+| `users/<user>/history/cards.sqlite3` | `PRAGMA user_version` | 12 |
+| `users/<user>/runtime/token_usage.sqlite3`（独立任务） | `PRAGMA user_version` | 2 |
 | `users/<user>/task_plan/task_plans.sqlite3` | `task_plan_meta.schema_version` | 2 |
 | `users/<user>/runtime/agent_tasks.sqlite3` | `PRAGMA user_version` | 2 |
 | `runtime/logs.sqlite3` | `PRAGMA user_version` | 3 |

@@ -363,6 +363,7 @@ DeepSeek 原生保真预览不做预防压缩。输入、回放或安全点超�
 | 默认长任务、取消、partial与完成屏障 | `run/conversation/main_orchestration.py`、`run/scheduler/runtime_host.py` |
 | 子任务后台进度、并行排序、结果续接与主任务屏障 | `run/agents/task_ledger.py` |
 | Provider 重试、SSE、图片、能力 unknown 或 reasoning | `provider/retry.py`、`run/conversation/provider_exchange.py` |
+| 工具审批预留接口、重放决策表、执行归因 | `knowledge/global/runtime/tool-approval-interface.md`、`replay-safety.md` |
 | 版本基线、内核/模块更新边界 | `knowledge/global/release/version-and-update-modules.md` |
 | 模块完成后如何独立验证 | `knowledge/global/modules/module-template-validation.md` |
 | 新用户骨架、知识目录、索引或用户数据路径 | `knowledge/global/engineering/knowledge-and-user-data.md` |

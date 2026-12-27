@@ -38,6 +38,8 @@
 
 历史保留当时说过的话，记忆帮助我理解你，知识库保存你我都能查阅的资料，技能记录可复用的方法。插件执行具体操作，感知提供只读观测，拓展连接服务。摘要、旧记录和工具结果都不能新增授权。
 
+工具审批接口（`run/tools/approval.py` 的描述、背景信息、审批三接口）目前只是核心执行路径的预留位，默认恒放行，不做审批。用量按 `root_execution_id`、`task_id`、`parent_id` 分层归因，工具执行与用量靠 `execution_id` 关联；重放边界见 `knowledge/global/runtime/replay-safety.md`。
+
 ## 5. 全局知识库：真需要查规矩时我去哪翻
 
 只在涉及 Kemo 本身时查对应专题。设计见 `knowledge/global/overview/architecture-overview.md`，提示词见 `knowledge/global/engineering/prompt-authoring-standard.md`，维护见 `knowledge/global/engineering/engineering-operations.md`，界面见 `knowledge/global/web/frontend-conventions.md`，发布见 `knowledge/global/release/deployment-and-release.md`。
