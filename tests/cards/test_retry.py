@@ -41,7 +41,7 @@ def test_replay_safety_must_be_declared_explicitly():
         raise ProviderError("temporary", category="connection_error", retryable=True)
 
     with pytest.raises(TypeError):
-        RetryManager(base_delay=0).call(transient_failure)
+        RetryManager(base_delay=0).call(transient_failure)  # type: ignore[call-arg]
     assert attempts == []
     with pytest.raises(ProviderError):
         RetryManager(base_delay=0).call(transient_failure, replay_safe=False)

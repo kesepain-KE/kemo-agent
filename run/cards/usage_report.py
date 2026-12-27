@@ -6,6 +6,8 @@ import json
 
 from run.cards import usage
 from run.cards.schema import read_connection
+from run.config import user_dir
+from run.infra import storage_paths
 
 DIMENSIONS = {"session": "session_key", "turn": "integration_id", "agent": "agent",
               "task": "task_id", "root": "root_execution_id", "tool": "tool", "call": "call_key",
@@ -350,17 +352,14 @@ def tool_execution_attribution(root, user, *, execution_id: str = "", call_key: 
             ).fetchone()
             if execution_row is None and usage_rows and usage_rows[0]["task_id"]:
                 task_id = usage_rows[0]["task_id"]
-                from run.agents.card_stream import agent_store
-                from run.agents.continuation import TASK_ID
-                if TASK_ID.fullmatch(task_id):
-                    sub_store = agent_store(root, user, task_id)
-                    if sub_store.path.is_file():
-                        with read_connection(root, user, store_path=sub_store._store_path) as sub_db:
-                            if sub_db is not None:
-                                execution_row = sub_db.execute(
-                                    "SELECT * FROM card_tool_executions WHERE execution_id=?",
-                                    (execution_id,),
-                                ).fetchone()
+                if storage_paths.SUBAGENT_ID.fullmatch(task_id):
+                    sub_path = user_dir(user, root) / storage_paths.PRIVATE_STORES / task_id / "cards.sqlite3"
+                    with read_connection(root, user, store_path=sub_path) as sub_db:
+                        if sub_db is not None:
+                            execution_row = sub_db.execute(
+                                "SELECT * FROM card_tool_executions WHERE execution_id=?",
+                                (execution_id,),
+                            ).fetchone()
         link_status = classify_tool_link(execution_row, usage_rows)
         totals = dict.fromkeys(usage.COUNTERS, 0)
         for row in usage_rows:

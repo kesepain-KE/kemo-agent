@@ -30,7 +30,7 @@ from run.cards import (
 )
 from run.engine import iter_request_events
 from run.history import delete_session
-from run.infra import LogStore
+from run.infra import LogStore, load_simple
 from run.scheduler import CronStore, normalize_task
 from run.tools import ToolRegistry
 from tests.agents import test_general_worker
@@ -38,6 +38,7 @@ from tests.agents.test_general_worker import OUTPUT
 from tests.agents.test_subagent_continuation import Provider, call as child_call, write_plugin
 from tests.cards import test_runtime
 from tests.cards.test_runtime import call, definition, response, run
+from tests.type_assertions import require_present
 
 root = test_runtime.root
 workspace = test_general_worker.workspace
@@ -105,7 +106,7 @@ def test_root_execution_spans_main_5_concurrent_children_nested_grandchild_and_r
         root_id = context["root_execution_id"]
         iid = context["integration_id"]
         store = CardStore(base, "alice")
-        gen = store.session(context["source"], context["session_id"])["generation"]
+        gen = require_present(store.session(context["source"], context["session_id"]))["generation"]
         coord = TaskCoordinator(
             base, "alice", context["source"], context["session_id"], context["run_id"],
             {
@@ -320,6 +321,7 @@ def test_v11_upgrade_to_v12_and_background_v1_to_v2_preserves_unknown_history(ro
 
     # Downgrade cards.sqlite3 to exact v11 schema (24 columns, old usage_detach trigger).
     with closing(sqlite3.connect(cards_path)) as db, db:
+        load_simple(db)
         db.execute("DROP TRIGGER usage_detach")
         db.execute("DROP INDEX IF EXISTS idx_usage_root")
         db.execute("DROP INDEX IF EXISTS idx_usage_execution")
@@ -350,6 +352,7 @@ def test_v11_upgrade_to_v12_and_background_v1_to_v2_preserves_unknown_history(ro
     bg_path = usage.background_path(root, "alice")
     bg_path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(bg_path)) as db, db:
+        load_simple(db)
         nums = ",".join(f"{k} INTEGER NOT NULL CHECK(typeof({k})='integer' AND {k}>=0)" for k in usage.COUNTERS)
         db.execute(
             f"CREATE TABLE usage_events("
