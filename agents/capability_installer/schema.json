@@ -3,7 +3,9 @@
     "type": "object",
     "properties": {
       "task": {"type": "string"},
-      "action": {"type": "string", "enum": ["install", "update", "uninstall", "repair"]}
+      "action": {"type": "string", "enum": ["install", "update", "uninstall", "repair"]},
+      "answers": {"type": "object"},
+      "sensitive": {"type": "object"}
     },
     "required": ["task", "action"],
     "additionalProperties": false

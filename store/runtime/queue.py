@@ -42,8 +42,9 @@ _EXECUTIONS = {}
 _EXECUTIONS_LOCK = threading.Lock()
 
 
-def _input(action):
-    return {"task": _SUBMISSION, "action": "install" if action == "materialize" else action}
+def _input(action, answers=None, sensitive=None):
+    return {"task": _SUBMISSION, "action": "install" if action == "materialize" else action,
+            "answers": answers or {}, "sensitive": sensitive or {}}
 
 
 def fingerprint(definition):
@@ -54,19 +55,12 @@ def fingerprint(definition):
 
 
 def _eligible(root, user, config, definition):
-    if (not definition.enabled or definition.executor != "builtin:llm" or definition.execution != "sync"
-            or set(definition.capabilities.plugin_tools) != {"store_manage"}
-            or definition.capabilities.inherit_main_history or definition.capabilities.inherit_current_request
-            or definition.capabilities.shared_skills or definition.capabilities.user_skills
-            or definition.capabilities.knowledge_scopes or definition.capabilities.global_expand
-            or definition.capabilities.shared_expand or definition.capabilities.user_expand
-            or definition.capabilities.knowledge_body_access != "none"):
-        return "需要普通同步代理、独立上下文，且工具白名单仅包含 store_manage"
+    if not definition.enabled or definition.executor != "builtin:llm" or definition.execution != "sync":
+        return "需要已启用的同步模型代理"
     try:
         for action in ("install", "update", "uninstall", "repair"):
             validate_json_schema(_input(action), definition.input_schema)
-        if set(build_agent_tool_registry(root, user, definition, config).tools) != {"store_manage"}:
-            return "当前用户配置没有授权市场工具"
+        build_agent_tool_registry(root, user, definition, config, allow_forbidden=True)
     except (AgentRunError, AgentCapabilityError, ToolError):
         return "安装代理的输入合同或工具权限不符合要求"
     return ""
@@ -291,7 +285,7 @@ class Queue:
                 if plan.get("setup"):
                     if not body.authorize_setup:
                         raise StoreError("setup_consent_required", "需要单独确认本次外部部署", 409)
-                    plan["setup_digest"] = deployment.authorize(db, state.root, user, definition, config)
+                    plan["setup_digest"] = deployment.authorize(state.root, user, definition, config)
                 self._capacity(db)
                 data = {**plan, "created_at": now(), "agent_name": definition.name,
                         "agent_digest": fingerprint(definition), "source": SOURCE, "session_id": session(user)}
@@ -421,7 +415,7 @@ class Queue:
                     raise StoreError("cancelled", "已取消市场执行", 409)
                 self._check_origin(db, user, task)
                 if task.get("setup"):
-                    if deployment.authorize(db, root, user, definition, config) != task.get("setup_digest"):
+                    if deployment.authorize(root, user, definition, config) != task.get("setup_digest"):
                         raise StoreError("permission_changed", "增强部署定义已变化", 409)
                 if deploying:
                     deployment.check_binding(state, db, task)
@@ -454,9 +448,11 @@ class Queue:
             with _EXECUTIONS_LOCK:
                 _EXECUTIONS[(root, task_id)] = execution
             scheduler = get_agent_scheduler(root, user, config=config)
+            agent_input = _input(task["action"], answers=data.get("answers"), sensitive=data.get("sensitive"))
+            if deploying:
+                agent_input["task"] = "已确认外部部署；只执行部署阶段，先 inspect。"
             aid = scheduler.submit(
-                definition.name, {**_input(task["action"]), **({"task": "已确认外部部署；只执行部署阶段，先 inspect。"}
-                                                              if deploying else {})}, allow_sync=True, source=SOURCE, session_id=sid,
+                definition.name, agent_input, allow_sync=True, source=SOURCE, session_id=sid,
                 config=config, store_submission=(task_id, task["agent_digest"]), event_callback=lambda _event: None,
             )
             with suppress(AgentRunError, AgentQueueError):

@@ -3,7 +3,7 @@ import shutil
 
 from provider.protocol.models import Item
 from test_market import (ALICE, ROOT, InstallerProvider, KemoResponse, MessageItem, ResponseStatus,
-                          ToolCallItem, ToolResultItem, archive, digest, dumps, host, market_app, ok, wait_task)
+                          ToolCallItem, ToolResultItem, agent_input, archive, digest, dumps, host, market_app, ok, wait_task)
 
 
 def package(*, corrupt=False):
@@ -13,9 +13,12 @@ def package(*, corrupt=False):
                  external_network=False, executes_build=True, starts_service=False, runtime_data_policy="preserve")
     info = dict(schema_version=1, id="demo", name="Demo", version="1.0.0", primary_kind="skill",
                 risk="high", supported_scopes=["user"], compatibility=">=2.1", setup=setup,
+                questions_schema="questions.json",
+                config_targets=[dict(id="label", path="store/data/users/{user}/store_data/demo/config.yaml", key="label")],
                 components=[dict(kind="skill", name="demo", scope="user", source="components/demo.zip",
                                  target="users/{user}/user_skills/user_create/demo")])
-    return archive({"kemo-package.json": dumps(info), "components/demo.zip": archive({
+    questions = dict(type="object", properties={"label": {"type": "string", "x-ui": "text"}})
+    return archive({"kemo-package.json": dumps(info), "questions.json": dumps(questions), "components/demo.zip": archive({
         "SKILL.md": "# Demo", "docs/SETUP.md": guide,
         "scripts/healthcheck.py": """print('{"ok":true,"version":"1.0.0","runtime":"ready"}')"""})})
 
@@ -31,18 +34,21 @@ def test_setup_lifecycle(host, monkeypatch):
     assert preview(package(corrupt=True)).status_code == 400
     plan = ok(preview(package()))
     assert plan["setup"]["component"] == "demo"
-    req = {"preview_id": plan["preview_id"], "request_id": "deployment"}
+    req = {"preview_id": plan["preview_id"], "request_id": "deployment", "answers": {"label": "fixture"}}
     assert http.post(ALICE + "/tasks", json=req).json()["error"]["code"] == "setup_consent_required"
     req["authorize_setup"] = True
-    assert http.post(ALICE + "/tasks", json=req).json()["error"]["code"] == "setup_disabled"
-    ok(http.put(ALICE + "/settings", json={"agent_name": "capability_installer", "enhanced_installer_enabled": True}))
+    assert ok(http.get(ALICE + "/settings"))["enhanced_installer_enabled"] is False
     command = deployment.health_command(market.state, {"target": "users/alice/user_skills/user_create/demo"})
     calls = []
+    deployment_inputs = []
     def create(request):
         results = [item for item in request.input if isinstance(item, ToolResultItem)]
         if len(provider.requests) < 3:
             return InstallerProvider.create(provider, request)
         n = len(results)
+        if n == 0:
+            assert "增强安装助手 · 部署阶段" in request.system_prompt
+            deployment_inputs.append(agent_input(request))
         actions = [
             ("store_manage", {"action": "inspect"}),
             ("store_manage", {"action": "complete_setup", "setup_status": "deployed", "setup_stage": "healthcheck", "evidence_ref":"fake"}),
@@ -70,6 +76,11 @@ def test_setup_lifecycle(host, monkeypatch):
     resumed = wait_task(http, key, predicate=terminal)
     assert resumed["setup_attempt"] == 2 and resumed["setup_status"] == "deployed"
     assert len(provider.requests) == 3
+    assert agent_input(provider.requests[0])["answers"] == {"label": "fixture"}
+    assert deployment_inputs == [{
+        "task": "已确认外部部署；只执行部署阶段，先 inspect。",
+        "action": "install", "answers": {}, "sensitive": {},
+    }] * 2
 
 
 def test_setup_crash_after_commit_never_reapplies(host):
@@ -78,7 +89,6 @@ def test_setup_crash_after_commit_never_reapplies(host):
     root, state = market.state.root, market.state
     for plugin in set(deployment.TOOLS) - {"store_manage"}:
         shutil.copytree(ROOT / "plugins" / plugin, root / "plugins" / plugin, ignore=shutil.ignore_patterns("__pycache__"))
-    ok(http.put(ALICE + "/settings", json={"agent_name": "capability_installer", "enhanced_installer_enabled": True}))
     plan = ok(http.post(ALICE + "/packages/local/preview", files={"file": ("demo.zip", package())}))
     key = ok(http.post(ALICE + "/tasks", json={"preview_id": plan["preview_id"], "request_id": "unknown",
                                              "authorize_setup": True}))["store_task_id"]

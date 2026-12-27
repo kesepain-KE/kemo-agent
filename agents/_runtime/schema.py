@@ -328,6 +328,12 @@ def _load_capabilities(path: Path) -> AgentCapabilities:
         field="tools.user_skills",
         path=path,
     )
+    expand = _allow_list(tools_raw.get("expand"), "allow", field="tools.expand", path=path)
+    knowledge_body_access = raw.get("knowledge_body_access", "none")
+    if (not isinstance(knowledge_body_access, str)
+            or knowledge_body_access.strip() not in ("none", "search_tool")):
+        raise AgentManifestError(f"knowledge_body_access 必须是 none 或 search_tool：{path}")
+    knowledge_body_access = knowledge_body_access.strip()
     max_iterations = _load_max_tool_iterations(tools_raw, path=path)
     scopes = tuple(
         scope
@@ -346,11 +352,11 @@ def _load_capabilities(path: Path) -> AgentCapabilities:
         max_tool_iterations=max_iterations,
         shared_skills=shared_skills,
         user_skills=user_skills,
-        global_expand=(),
-        shared_expand=(),
-        user_expand=(),
+        global_expand=expand,
+        shared_expand=expand,
+        user_expand=expand,
         knowledge_scopes=scopes,
-        knowledge_body_access="none",
+        knowledge_body_access=knowledge_body_access,
         inherit_main_history=inherit_main_history,
         inherit_current_request=inherit_main_history,
     )

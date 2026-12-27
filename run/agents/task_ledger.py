@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sqlite3
 import stat
 import threading
@@ -74,8 +75,13 @@ def task_progress(task, fallback):
     callback = task.event_callback or fallback
     if task.ledger is None:
         return callback
+    redact = _store_trace_redactor(task)
 
     def progress(event):
+        if event.metadata:
+            for key in ("arguments", "result", "summary"):
+                if key in event.metadata:
+                    event.metadata[key] = redact(event.metadata[key])
         if (event.metadata or {}).get("task_id") == task.id:
             task.progress = {k: event.metadata[k] for k in ("status", "tool_name", "iteration", "budget", "usage")
                              if k in event.metadata}
@@ -88,6 +94,27 @@ def task_progress(task, fallback):
         if callback is not None:
             callback(event)
     return progress
+
+
+def _store_trace_redactor(task):
+    # Questionnaire keys need not look like credentials; a file or shell
+    # call can repeat the literal inside a larger string (e.g. YAML content).
+    sensitive = task.input_data.get("sensitive") if task.store_definition_digest else None
+    values = {v for v in (sensitive or {}).values() if isinstance(v, str) and v}
+    if not values:
+        return lambda value: value
+    pattern = re.compile("|".join(re.escape(v) for v in sorted(values, key=len, reverse=True)))
+
+    def redact(value):
+        if isinstance(value, str):
+            return pattern.sub("[redacted]", value)
+        if isinstance(value, dict):
+            return {key: redact(child) for key, child in value.items()}
+        if isinstance(value, list):
+            return [redact(child) for child in value]
+        return value
+
+    return redact
 
 
 def now() -> str:
@@ -601,10 +628,11 @@ class TaskLedger:
         # output data and reliable numeric usage. Tool details use the separate
         # bounded public event projection, never raw runner metadata.
         from run.agents.conclusions import project_conclusion
+        redact = _store_trace_redactor(task)
         public_result, integrity = None, None
         if isinstance(result, dict):
             data = result["data"] if "agent" in result and "data" in result else result
-            public_result, integrity = project_conclusion(data)
+            public_result, integrity = project_conclusion(redact(data))
         metadata = getattr(task.result, "metadata", None)
         plan = metadata.get("plan") if isinstance(metadata, dict) else None
         usage = result.get("usage") if isinstance(result, dict) else (task.resume_state or {}).get("usage")
@@ -631,7 +659,7 @@ class TaskLedger:
             record.update(status=actual, started_at=snapshot["started_at"],
                           finished_at="" if live else snapshot["finished_at"],
                           result=public_result, result_integrity=integrity,
-                          error=safe(error) if error else None,
+                          error=safe(redact(error)) if error else None,
                           usage={k: v for k, v in (usage or {}).items()
                                  if isinstance(v, (int, float)) and not isinstance(v, bool)},
                           execution_live=live, run_count=task.run_count,

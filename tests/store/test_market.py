@@ -25,7 +25,7 @@ from fastapi.testclient import TestClient
 
 from provider.protocol.enums import ResponseStatus
 from provider.protocol.enums import StreamEventType
-from provider.protocol.models import Item, KemoResponse, MessageItem, ToolCallItem, ToolResultItem
+from provider.protocol.models import Item, KemoResponse, MessageItem, ToolCallItem, ToolResultItem, text_from_content
 from provider.protocol.streaming import ProviderStreamEvent, iter_sse_payloads
 from provider.schema import ProviderError
 from run.agents import AgentTask, TaskLedger, close_agent_schedulers, get_agent_scheduler
@@ -52,6 +52,12 @@ def archive(files):
         for name, data in files.items():
             z.writestr(name, data)
     return output.getvalue()
+
+
+def agent_input(request):
+    item = request.input[0]
+    assert isinstance(item, MessageItem)
+    return json.loads(text_from_content(item.content))
 
 
 def skill(package, version="1.0.0", *, survey=False, secret=True, summary=None, target_name=None, tags=None):
@@ -1002,7 +1008,7 @@ def test_partial_index_blocks_preview_and_queued_task_but_preserves_favorite_and
 
 @pytest.mark.skipif(sys.platform == "win32" and sys.version_info < (3, 13),
                     reason="Windows before Python 3.13 cannot create the restricted secret directory")
-def test_web_market_roundtrip_uses_both_index_forms_and_real_ledger(host):
+def test_web_market_roundtrip_uses_both_index_forms_and_real_ledger(host, monkeypatch):
     http, market, provider, peers = host
     alpha = skill("field-notes", survey=True, summary="Field Notes")
     beta = skill("repo-notes")
@@ -1019,6 +1025,7 @@ def test_web_market_roundtrip_uses_both_index_forms_and_real_ledger(host):
     repo_task = ok(submit(http, repo_preview["preview_id"], "repo-install"))["store_task_id"]
     assert wait_task(http, repo_task)["status"] == "succeeded"
     assert (market.state.root / repo_preview["targets"][0] / "SKILL.md").is_file()
+    assert agent_input(provider.requests[0])["answers"] == agent_input(provider.requests[0])["sensitive"] == {}
 
     source = shop["id"]
     detail = ok(http.get(f"{ALICE}/packages/{source}/field-notes"))
@@ -1034,20 +1041,51 @@ def test_web_market_roundtrip_uses_both_index_forms_and_real_ledger(host):
     denied = submit(http, token, "other", survey=True, user=BOB)
     assert denied.status_code == 409
     assert submit(http, token, "missing").json()["error"]["code"] == "invalid_answers"
-    key = ok(submit(http, token, "install-v1", survey=True))["store_task_id"]
-    assert ok(submit(http, token, "install-v1", survey=True))["store_task_id"] == key
-    installed = wait_task(http, key)
+    root = market.state.root
+    for plugin in ("file", "subagent_dispatch", "user_decision"):
+        shutil.copytree(ROOT / "plugins" / plugin, root / "plugins" / plugin, ignore=shutil.ignore_patterns("__pycache__"))
+    path = root / "users/alice/user_config.yaml"
+    config = yaml.safe_load(path.read_text("utf-8"))
+    config["interactive_decisions"] = {"enabled": True}
+    path.write_text(yaml.safe_dump(config), "utf-8")
+    extra_config = "skills/local-fixture/config.yaml"
+    install_input = []
+    def configure(request):
+        results = [item for item in request.input if isinstance(item, ToolResultItem)]
+        if not results:
+            install_input.append(agent_input(request))
+            assert {"file", "subagent_dispatch", "user_decision"} <= {tool.name for tool in request.tools}
+        if len(results) < 2:
+            return InstallerProvider.create(provider, request)
+        output: list[Item]
+        if len(results) == 2:
+            assert '"binding_id"' in results[-1].model_dump_json()
+            output = [ToolCallItem(id="call_config", call_id="callid_config", name="file", arguments={
+                "action": "write", "path": extra_config, "content": "key: " + install_input[0]["sensitive"]["key"],
+            })]
+        else:
+            # A misbehaving model must not echo the literal into the public conclusion.
+            output = [MessageItem.text("assistant", '{"summary":"配置已写入：' + SENSITIVE + '"}', phase="final_answer")]
+        return KemoResponse(request_id=request.request_id, status=ResponseStatus.COMPLETED, model=request.model, output=output)
+    with monkeypatch.context() as patch:
+        patch.setattr(provider, "create", configure)
+        key = ok(submit(http, token, "install-v1", survey=True))["store_task_id"]
+        assert ok(submit(http, token, "install-v1", survey=True))["store_task_id"] == key
+        installed = wait_task(http, key)
     assert installed["status"] == "succeeded", installed
+    assert len(install_input) == 1 and install_input[0]["action"] == "install"
+    assert install_input[0]["answers"] == {"unit": "custom-metric"} and install_input[0]["sensitive"] == {"key": SENSITIVE}
+    assert yaml.safe_load((root / extra_config).read_text("utf-8")) == {"key": SENSITIVE}
     scope = "?source=store&session_id=store-alice"
     whitebox = ok(http.get(f"/api/users/alice/workspace/agents/{installed['agent_task_id']}{scope}"))["task"]
     assert whitebox["status"] == "completed"
     assert any(event.get("tool_name") == "store_manage" for event in whitebox["events"])
+    assert any(event.get("tool_name") == "file" and event.get("tool_status") == "completed" for event in whitebox["events"])
     assert "Version 1.0.0" in (market.state.root / prepared["targets"][0] / "SKILL.md").read_text()
     config = market.state.directory / "users/alice/store_data/field-notes"
     assert yaml.safe_load((config / "config.yaml").read_text()) == {"unit": "custom-metric"}
     assert yaml.safe_load((config / "private/secrets.yaml").read_text()) == {"key": SENSITIVE}
     assert not list((market.state.directory / "users/alice/secrets").glob("*.yaml"))
-    assert all(SENSITIVE not in request.model_dump_json() for request in provider.requests)
     assert SENSITIVE not in dumps(whitebox)
     assert SENSITIVE.encode() not in (market.state.directory / "market.sqlite3").read_bytes()
     assert SENSITIVE.encode() not in TaskLedger(market.state.root, "alice").path.read_bytes()
@@ -1109,6 +1147,7 @@ def test_installer_settings_are_per_user_and_keep_queued_snapshots(host):
     settings = ok(http.get(ALICE + "/settings"))
     assert settings["agent_name"] == settings["default_agent_name"] == "capability_installer"
     assert {a["name"] for a in settings["agents"] if a["eligible"]} == {"capability_installer", "alternate_installer"}
+    assert all(a["tools"] == ["*"] for a in settings["agents"] if a["eligible"])
     assert http.put(BOB + "/settings", json={"agent_name": "alternate_installer"}).status_code == 409
 
     peers.publish(SHOP, skill("before"), skill("after"))
@@ -1272,7 +1311,8 @@ def test_rolled_back_questionnaire_requires_fresh_confirmation(host, monkeypatch
     denied = http.post(f"{ALICE}/tasks/{task_id}/retry")
     assert denied.status_code == 409 and denied.json()["error"]["code"] == "task_not_retryable"
     assert len(ok(http.get(ALICE + "/tasks"))["tasks"]) == 2
-    assert all(fresh_secret not in request.model_dump_json() for request in provider.requests)
+    assert any(agent_input(request)["sensitive"] == {"key": fresh_secret} for request in provider.requests
+               if not any(isinstance(item, ToolResultItem) for item in request.input)) == has_secret_storage
 
     monkeypatch.setattr(installer, "_apply_ownership", verify)
     retry_path = f"{ALICE}/tasks/{task_id}/preview-retry"

@@ -678,11 +678,11 @@ def test_extraction_lease_prevents_duplicate_processing_and_recovers_expiration(
     assert require_present(ledger.get("lease"))["payload"]["resumed"]
 
 
-def test_builtin_and_template_subagents_use_80_without_relaxing_guards():
+def test_subagent_tool_budgets_keep_global_guards():
     root = Path(__file__).resolve().parents[2]
     for path in [*(root / "agents").glob("*/agent-config.json"),
                  root / "template/agent/agent-config.json"]:
-        expected = 8 if path.parent.name == "capability_installer" else 80
+        expected = 0 if path.parent.name == "capability_installer" else 80
         assert json.loads(path.read_text("utf-8"))["tools"]["max_iterations"] == expected
     config = yaml.safe_load((root / "config/global_config.yaml").read_text("utf-8"))
     assert config["tools"]["consecutive_identical_call_limit"] == 3

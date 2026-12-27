@@ -635,10 +635,6 @@ class _ModelAttempt:
         self.stream.start_tool(call)
         try:
             self.provider.tool_started(call, execution_id=exec_id)
-            if self.context.source == "store" and call.name != "store_manage":
-                from store.runtime.deployment import check_turn
-                check_turn(self.agent_runner.root, self.agent_runner.user, self.context.source,
-                           self.context.session_id, self.context.task_id)
             tool = self.context.tool_registry.get(call.name)
             self.progress("tool_running", iteration=iteration, tool_name=call.name,
                           tool_call_id=call.call_id, arguments=call.arguments,
