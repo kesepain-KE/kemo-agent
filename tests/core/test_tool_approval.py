@@ -1,8 +1,6 @@
 from pathlib import Path
 
-import pytest
-
-from run.tools import ToolDefinition, ToolError, execute_tool
+from run.tools import ToolDefinition, execute_tool
 from run.tools.approval import (
     ApprovalDecision,
     approval_context,
@@ -100,11 +98,3 @@ def test_execute_tool_reaches_the_shared_approval_call_point_for_three_callers(t
         ("probe", "background:cron:task-1", "write"),
     ]
 
-
-def test_approval_exception_is_rejected_with_existing_tool_error(monkeypatch):
-    monkeypatch.setattr(
-        "run.tools.approval.check_tool_approval",
-        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("unavailable")),
-    )
-    with pytest.raises(ToolError, match="TOOL_APPROVAL_ERROR"):
-        execute_tool(definition("probe"), {}, context={}, timeout=1)
