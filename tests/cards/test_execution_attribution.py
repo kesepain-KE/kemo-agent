@@ -22,6 +22,7 @@ from run.cards import (
     MeteredProvider,
     optimize,
     root_execution_report,
+    schema,
     session_key,
     slowest_tool_executions,
     token_consumption_report,
@@ -29,7 +30,7 @@ from run.cards import (
     usage,
 )
 from run.engine import iter_request_events
-from run.history import delete_session
+from run.history import cleanup_cron_history, delete_all_sessions, delete_session, session_statistics
 from run.infra import LogStore, load_simple
 from run.scheduler import CronStore, normalize_task
 from run.tools import ToolRegistry
@@ -311,7 +312,143 @@ def test_consecutive_same_session_and_concurrent_crons_never_cross_attribute(roo
     assert root_execution_report(root, "alice", cron_r2)["totals"]["total_tokens"] == 501
 
 
-def test_v11_upgrade_to_v12_and_background_v1_to_v2_preserves_unknown_history(root):
+_LINKS = ("session_key", "generation", "integration_id", "task_id", "parent_id",
+          "call_key", "root_execution_id", "execution_id")
+
+
+@pytest.fixture
+def closed_cron(root, monkeypatch):
+    monkeypatch.setattr("run.cards.execution.utc_now", lambda: NOW.isoformat())
+    turn = _start_integration(root, source="background:cron:brief", session_id="brief", root_id="main-task-brief")
+    tool, _ = turn.register_tool("call_brief", {"name": "work", "arguments": {}})
+    scope = usage.replace(turn.usage_scope, task="child", parent=turn.root_execution_id, agent="worker")
+    scope = scope.for_tool("work", "call_brief", execution_id=tool["execution_id"])
+    with turn.store.db(write=True) as db:
+        _add_req(db, scope, "brief", 100, 20)
+    turn.tool_result(scope.execution_id, {"ok": True}, status="completed", duration_ms=1)
+    _close_integration(turn)
+    turn.store.close(turn.source, turn.session_id)
+    return turn, scope
+
+
+def _hide_cron(root):
+    after_retention = NOW + timedelta(days=8)
+    assert cleanup_cron_history(root, "alice", now=after_retention)["deleted_sessions"] == 1
+    assert cleanup_cron_history(root, "alice", now=after_retention)["deleted_sessions"] == 0
+
+
+def test_cron_hide_preserves_attribution_and_folds_only_session_ranking(root, closed_cron):
+    turn, scope = closed_cron
+    visible = _start_integration(root, iid="int-visible", root_id="main-task-visible")
+    with visible.store.db(write=True) as db:
+        _add_req(db, visible.usage_scope, "visible", 30, 4)
+    _close_integration(visible)
+    visible.store.close(visible.source, visible.session_id)
+    with usage.usage_writer(root, "alice", background=True) as db:
+        _add_req(db, usage.Scope(), "job", 7, 1, at=NOW - timedelta(minutes=1))
+
+    def report(dimension, **filters):
+        return token_consumption_report(root, "alice", now=NOW, dimension=dimension, filters=filters)
+
+    before = report("session")
+    assert {r["id"] for r in before["rows"]} == {turn.key, visible.key, ""}
+    axes = ("root", "execution", "task", "turn", "agent", "tool", "call", "model", "purpose", "request")
+    attributed = {axis: report(axis, root=scope.root)["rows"] for axis in axes}
+    assert all(attributed.values())
+    _hide_cron(root)
+    assert root_execution_report(root, "alice", scope.root)["totals"]["total_tokens"] == 120
+    link = tool_execution_attribution(root, "alice", execution_id=scope.execution_id)
+    assert link["link_status"] == "linked"
+    receipt = next(row for row in link["usage_events"] if row["kind"] == "request")
+    assert tuple(receipt[k] for k in _LINKS) == (
+        turn.key, turn.generation, turn.id, scope.task, scope.parent, scope.call, scope.root, scope.execution_id,
+    )
+    assert session_statistics(root, "alice", turn.source, turn.session_id)["usage"]["total_tokens"] == 120
+    for axis in axes:
+        assert report(axis, root=scope.root)["rows"] == attributed[axis]
+
+    after = report("session")
+    assert after["tokens"] == before["tokens"]
+    for result in (after, report("session", model="fixture")):
+        rows = result["rows"]
+        assert [(r["id"], r["total_tokens"]) for r in rows] == [("", 128), (visible.key, 34)]
+        assert "session_id" not in rows[0] and rows[0]["last_seen"] == usage.stamp(NOW)
+        for field in usage.COUNTERS:
+            assert sum(r[field] for r in rows) == result["tokens"][field]
+    assert [r["id"] for r in report("session", session=turn.key)["rows"]] == [""]
+
+
+@pytest.mark.parametrize("bulk", [False, True])
+def test_hidden_cron_purge_scrubs_links_and_late_receipts(root, closed_cron, bulk):
+    turn, scope = closed_cron
+    _hide_cron(root)
+    with turn.store.db(write=True) as db:
+        state = db.execute("SELECT lifecycle,generation,last_seq FROM card_sessions").fetchone()
+        assert state["lifecycle"] == "deleted" and state["generation"] == scope.generation and state["last_seq"] > 0
+        _add_req(db, scope, "after-hide", 5, 1)
+        late = db.execute("SELECT * FROM usage_events WHERE event_id=?",
+                          (usage.identity("request", "after-hide"),)).fetchone()
+        assert all(late[k] == "" for k in _LINKS)
+        assert db.execute("SELECT total_tokens FROM usage_totals WHERE axis='session' AND bucket=?",
+                          (scope.key,)).fetchone()[0] == 120
+        hours = db.execute("SELECT * FROM usage_totals WHERE axis='hour'").fetchall()
+    before = token_consumption_report(root, "alice", now=NOW)
+    assert before["total_tokens"] == 126
+    if bulk:
+        assert delete_all_sessions(root, "alice") == (1, 0)
+    else:
+        assert delete_session(root, "alice", turn.source, turn.session_id) == 1
+    assert token_consumption_report(root, "alice", now=NOW) == before
+    with turn.store.db(write=True) as db:
+        assert db.execute("SELECT generation FROM card_sessions").fetchone()[0] != scope.generation
+        assert db.execute("SELECT * FROM usage_totals WHERE axis='hour'").fetchall() == hours
+        _add_req(db, scope, "after-purge", 3, 1)
+        rows = db.execute("SELECT * FROM usage_events").fetchall()
+        assert len(rows) == 4 and all(row[k] == "" for row in rows for k in _LINKS)
+        assert db.execute("SELECT 1 FROM usage_totals WHERE axis='session'").fetchone() is None
+    assert not root_execution_report(root, "alice", scope.root)["branches"]
+    assert tool_execution_attribution(root, "alice", execution_id=scope.execution_id)["link_status"] == "missing"
+
+
+def test_v12_copy_and_upgrade_replace_hide_trigger_without_relinking_history(root, closed_cron):
+    turn, scope = closed_cron
+    path = turn.store.path
+    with closing(sqlite3.connect(path)) as db, db:
+        load_simple(db)
+        db.execute("DROP TRIGGER usage_detach")
+        db.execute(
+            "CREATE TRIGGER usage_detach AFTER UPDATE OF lifecycle,generation ON card_sessions "
+            "WHEN NEW.lifecycle='deleted' OR OLD.generation!=NEW.generation "
+            "BEGIN UPDATE usage_events SET session_key='',generation='',integration_id='',task_id='',parent_id='',"
+            "call_key='',root_execution_id='',execution_id='' WHERE session_key=OLD.session_key; "
+            "DELETE FROM usage_totals WHERE axis='session' AND bucket=OLD.session_key; END"
+        )
+        assert schema.storage_incomplete(db)
+        db.execute("PRAGMA user_version=12")
+        db.row_factory = sqlite3.Row
+        _add_req(db, usage.Scope(), "anonymous", 1, 2)
+
+    assert root_execution_report(root, "alice", scope.root)["totals"]["total_tokens"] == 120
+    copy = optimize.compact_history_copy(path, root / "v13_copy.sqlite3", final=True)
+    assert copy["source_version"] == 12 and copy["target_version"] == 13
+    assert copy["source_logical_sha256"] == copy["logical_sha256"]
+    with turn.store.db(write=True) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == CARD_SCHEMA_VERSION == 13
+        assert not schema.storage_incomplete(db)
+        sql = db.execute("SELECT sql FROM sqlite_schema WHERE name='usage_detach'").fetchone()[0]
+        assert "WHEN OLD.generation IS NOT NEW.generation" in sql and "NEW.lifecycle" not in sql
+        row = db.execute("SELECT * FROM usage_events WHERE event_id=?",
+                         (usage.identity("request", "anonymous"),)).fetchone()
+        assert all(row[k] == "" for k in _LINKS)
+    backup, = path.parent.glob("cards.sqlite3.bak.v12.*")
+    with closing(sqlite3.connect(backup)) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 12
+        assert "NEW.lifecycle" in db.execute("SELECT sql FROM sqlite_schema WHERE name='usage_detach'").fetchone()[0]
+    turn.store.close(turn.source, turn.session_id, deleted=True)
+    assert root_execution_report(root, "alice", scope.root)["totals"]["total_tokens"] == 120
+
+
+def test_v11_upgrade_to_v13_and_background_v1_to_v2_preserves_unknown_history(root):
     """A.5: v11 cards.sqlite3 and v1 token_usage.sqlite3 stay readable pre-upgrade and upgrade safely."""
     turn = _start_integration(root, session_id="legacy", iid="int-legacy", root_id="main-task-old")
     with turn.store.db(write=True) as db:
@@ -384,14 +521,14 @@ def test_v11_upgrade_to_v12_and_background_v1_to_v2_preserves_unknown_history(ro
     assert cards_path.read_bytes() == cards_before
     assert bg_path.read_bytes() == bg_before
 
-    # optimize.compact_history_copy verifies v11 -> v12 logical digest equality.
-    compacted = optimize.compact_history_copy(cards_path, root / "v12_copy.sqlite3", final=True)
+    # optimize.compact_history_copy verifies v11 -> v13 logical digest equality.
+    compacted = optimize.compact_history_copy(cards_path, root / "v13_copy.sqlite3", final=True)
     assert compacted["source_logical_sha256"] == compacted["logical_sha256"]
-    assert compacted["target_version"] == CARD_SCHEMA_VERSION == 12
+    assert compacted["target_version"] == CARD_SCHEMA_VERSION == 13
 
-    # Writable open upgrades v11 -> v12 (with backup) and v1 -> v2 (with backup).
+    # Writable open upgrades v11 -> v13 (with backup) and v1 -> v2 (with backup).
     with CardStore(root, "alice").db(write=True) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == CARD_SCHEMA_VERSION == 12
+        assert db.execute("PRAGMA user_version").fetchone()[0] == CARD_SCHEMA_VERSION == 13
         old_row = db.execute("SELECT root_execution_id,execution_id FROM usage_events").fetchone()
         assert old_row["root_execution_id"] == "" and old_row["execution_id"] == ""
     assert list(cards_path.parent.glob("cards.sqlite3.bak.v11.*"))

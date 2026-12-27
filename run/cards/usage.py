@@ -43,8 +43,8 @@ CREATE TABLE IF NOT EXISTS usage_totals(
 # This is part of the same transaction as a purge, including bulk purge. The
 # anonymous request fingerprint survives replays; a new generation cannot inherit it.
 PURGE = """
-CREATE TRIGGER IF NOT EXISTS usage_detach AFTER UPDATE OF lifecycle,generation ON card_sessions
-WHEN NEW.lifecycle='deleted' OR OLD.generation!=NEW.generation
+CREATE TRIGGER IF NOT EXISTS usage_detach AFTER UPDATE OF generation ON card_sessions
+WHEN OLD.generation IS NOT NEW.generation
 BEGIN
     UPDATE usage_events SET session_key='',generation='',integration_id='',task_id='',parent_id='',
         call_key='',root_execution_id='',execution_id='' WHERE session_key=OLD.session_key;
