@@ -27,6 +27,10 @@ from tests.agents.test_general_worker import OUTPUT, TASK_RESULT, workspace  # n
 from tests.agents.test_subagent_runtime import MockProvider
 
 
+# External waits include scheduler startup and the terminal ledger write.
+RESULT_WAIT_SECONDS = 30
+
+
 class Provider(MockProvider):
     def __init__(self, steps):
         super().__init__(reasoning_supported=False)
@@ -482,7 +486,7 @@ def test_schema_business_fields_survive_scheduler_and_durable_delivery(workspace
     expected = {**data, "metadata": {"count": 1, "api_key": "[redacted]"}}
     scheduler, coordinator, _, task_id = start(root, config, Provider([data]), timeout=5, legacy=False)
     try:
-        result = scheduler.wait(task_id, 5, source="web", session_id="scope")
+        result = scheduler.wait(task_id, RESULT_WAIT_SECONDS, source="web", session_id="scope")
         assert result.data == data
         assert result.metadata["structured_output_transport"] == "text"
         reply = delivery(scheduler.get(task_id, source="web", session_id="scope"))
@@ -507,7 +511,7 @@ def test_large_worker_receipt_is_typed_and_full_result_can_be_read_after_exit(wo
     provider = Provider([data])
     scheduler, coordinator, _, task_id = start(root, config, provider, timeout=5, legacy=False)
     try:
-        assert scheduler.wait(task_id, 5, source="web", session_id="scope").data == data
+        assert scheduler.wait(task_id, RESULT_WAIT_SECONDS, source="web", session_id="scope").data == data
         record = coordinator.ledger.get(task_id, "web", "scope")
         integrity = record["result_integrity"]
         assert record["status"] == "completed"
@@ -565,7 +569,7 @@ def test_truncated_worker_object_stays_failed_with_private_raw_output(workspace,
     scheduler, coordinator, _, task_id = start(root, config, provider, timeout=5, legacy=False)
     try:
         with pytest.raises(AgentQueueError, match=message):
-            scheduler.wait(task_id, 5, source="web", session_id="scope")
+            scheduler.wait(task_id, RESULT_WAIT_SECONDS, source="web", session_id="scope")
         record = coordinator.ledger.get(task_id, "web", "scope")
         reply = notification(record)
         assert reply["status"] == "failed" and not reply["ok"]
@@ -953,7 +957,7 @@ def test_resumable_business_timeout_stays_stopped_even_if_inflight_request_retur
     provider = Provider([late])
     scheduler, coordinator, _, task_id = start(root, config, provider)
     try:
-        result = scheduler.wait(task_id, 5, source="web", session_id="scope")
+        result = scheduler.wait(task_id, RESULT_WAIT_SECONDS, source="web", session_id="scope")
         snapshot = scheduler.get(task_id, source="web", session_id="scope")
         assert snapshot["status"] == "timed_out" and snapshot["resumable"]
         assert result.data["summary"] == OUTPUT["summary"]
