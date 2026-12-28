@@ -1,5 +1,5 @@
 name: expand_call
-description: 在隔离子进程中调用当前用户获准使用的拓展操作。参数通过 stdin 传递，支持结构化数据和文件产物；不可逆外部操作须先确认。
+description: 在隔离进程中调用获准的拓展命令。
 input_schema:
   type: object
   properties:
@@ -9,21 +9,16 @@ input_schema:
       - global
       - shared
       - user
-      description: 拓展所在作用域
     module:
       type: string
-      description: 拓展模块目录名
     command:
       type: string
-      description: 操作层声明的命令名
     params:
       type: object
-      description: 命令结构化参数
     timeout:
       type: integer
       minimum: 1
       maximum: 3600
-      description: 可选超时秒数；默认使用 global_config.yaml → tools.timeout
   required:
   - scope
   - module
@@ -35,3 +30,10 @@ strict: false
 entrypoint: tool.py:run
 permission: write
 origin: builtin
+operation: expand_call
+contract_version: '1.0'
+annotations:
+  read_only: false
+  independent: false
+  destructive: false
+  dedup_policy: reexecute

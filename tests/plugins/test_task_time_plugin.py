@@ -262,24 +262,27 @@ class TaskTimePluginOptimizationTests(unittest.TestCase):
             PROJECT_ROOT / "plugins" / "task_time" / "SKILL.md",
             root=PROJECT_ROOT,
         )
-        schema = manifest.tool["input_schema"]
+        tools = {item["name"]: item["input_schema"] for item in manifest.tools}
+        schema = tools["schedule_create"]
         self.assertEqual(manifest.tool["version"], "2.3.0")
         self.assertEqual(
-            set(schema["properties"]["action"]["enum"]),
-            {"list", "get", "history", "create", "update", "delete"},
+            set(tools),
+            {"schedule_list", "schedule_get", "schedule_history",
+             "schedule_create", "schedule_update", "schedule_delete"},
         )
         self.assertEqual(schema["properties"]["interval_seconds"]["minimum"], 60)
         self.assertIn("weekly", schema["properties"]["type"]["enum"])
         self.assertIn("monthly", schema["properties"]["type"]["enum"])
-        self.assertIn("history", schema["properties"]["action"]["enum"])
-        self.assertIn("query", schema["properties"])
+        self.assertIn("query", tools["schedule_list"]["properties"])
+        self.assertIn("retry", schema["properties"])
+        self.assertNotIn("action", schema["properties"])
 
         skill_text = (PROJECT_ROOT / "plugins" / "task_time" / "SKILL.md").read_text("utf-8")
         trigger_text = (PROJECT_ROOT / "agents" / "time_plan" / "trigger.md").read_text("utf-8")
         agents_text = (PROJECT_ROOT / "agents.md").read_text("utf-8")
-        self.assertIn("自然语言定时需求必须先走 time_plan", skill_text)
+        self.assertIn("自然语言定时需求必须先经 `time_plan` 子代理解析", skill_text)
         self.assertIn("主智能体硬性调用规则", trigger_text)
-        self.assertIn("task_time get", trigger_text)
+        self.assertIn("schedule_get", trigger_text)
         self.assertIn("不得直接猜测时间参数", agents_text)
 
 

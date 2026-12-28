@@ -236,8 +236,12 @@ def test_validation_rejects_invalid_and_mixed_arguments(root, kwargs):
 def test_manifest_preserves_discoverable_search_and_archive_actions():
     manifest = next(m for m in discover_plugin_manifests(PROJECT_ROOT) if m.tool["name"] == "history_search")
     assert manifest.tool["version"] == "1.3.0"
-    assert manifest.tool["input_schema"]["required"] == []
-    assert set(manifest.tool["input_schema"]["properties"]["action"]["enum"]) == {"search", "dates", "list", "read"}
+    tools = {item["name"]: item["input_schema"] for item in manifest.tools}
+    assert set(tools) == {"history_search", "history_list", "history_read"}
+    assert tools["history_search"]["required"] == ["query"]
+    assert tools["history_list"]["properties"]["mode"]["enum"] == ["list", "dates"]
+    for schema in tools.values():
+        assert "action" not in schema["properties"]
 
 
 def test_search_hit_reads_five_text_cards_per_side_past_tool_gaps(root):
@@ -396,20 +400,20 @@ def test_anchor_read_does_not_create_missing_history_store(root):
 
 def test_manifest_and_tool_validator_accept_text_and_tool_anchor_parameters():
     manifest = next(m for m in discover_plugin_manifests(PROJECT_ROOT) if m.tool["name"] == "history_search")
-    schema = manifest.tool["input_schema"]
-    args = {"action": "read", "anchor_card_id": "card_example", "before": 0, "after": 20}
+    schema = next(item["input_schema"] for item in manifest.tools if item["name"] == "history_read")
+    args = {"anchor_card_id": "card_example", "before": 0, "after": 20}
     validate_arguments(schema, args)
     for name in ("before", "after"):
         assert schema["properties"][name]["default"] == 5
     assert schema["properties"]["include_tools"]["default"] is False
-    assert schema["properties"]["max_tool_chars"]["default"] == 2000
     validator = Draft202012Validator(schema)
     for cap in (0, 200, 20_000):
         options = {**args, "include_tools": True, "max_tool_chars": cap}
         validate_arguments(schema, options)
         assert validator.is_valid(options)
     for cap in (1, 199, 20_001):
-        assert not validator.is_valid({**args, "max_tool_chars": cap})
+        assert not validator.is_valid({**args, "include_tools": True, "max_tool_chars": cap})
+    assert not validator.is_valid({**args, "max_tool_chars": 200})
     for extra in ({"after": 21}, {"before": True}, {"anchor_seq": 1}, {"include_tools": 1}):
         with pytest.raises(ToolValidationError):
             validate_arguments(schema, {**args, **extra})

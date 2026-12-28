@@ -529,3 +529,166 @@ def run(
     if action == "transcribe_audio":
         result["transcript"] = text
     return result
+
+
+# ── 新模型契约入口 ────────────────────────────────────────────────
+
+
+def _new_multimodal_call(
+    operation: str, action: str, context: dict[str, Any], **kwargs: Any,
+) -> dict[str, Any]:
+    try:
+        result = run(action, context=context, **kwargs)
+    except ValueError as error:
+        return {
+            "ok": False,
+            "operation": operation,
+            "error": {
+                "code": "invalid_arguments",
+                "category": "validation_error",
+                "message": str(error),
+                "repair_action": "correct_arguments",
+            },
+        }
+    value = dict(result)
+    value.pop("action", None)
+    value["operation"] = operation
+    return value
+
+
+def analyze_image(
+    instruction: str,
+    *,
+    context: dict[str, Any],
+    asset_ids: list[str] | None = None,
+    paths: list[str] | None = None,
+    detail: str = "auto",
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_multimodal_call(
+        "analyze_image", "analyze_image", context,
+        asset_ids=asset_ids, paths=paths, instruction=instruction, detail=detail,
+    )
+
+
+def generate_image(
+    instruction: str,
+    *,
+    context: dict[str, Any],
+    output_format: str = "",
+    size: str = "",
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_multimodal_call(
+        "generate_image", "generate_image", context,
+        instruction=instruction, output_format=output_format, size=size,
+    )
+
+
+def edit_image(
+    instruction: str,
+    *,
+    context: dict[str, Any],
+    asset_ids: list[str] | None = None,
+    paths: list[str] | None = None,
+    asset_roles: list[str] | None = None,
+    output_format: str = "",
+    size: str = "",
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_multimodal_call(
+        "edit_image", "edit_image", context,
+        asset_ids=asset_ids, paths=paths, instruction=instruction,
+        asset_roles=asset_roles, output_format=output_format, size=size,
+    )
+
+
+def transcribe_audio(
+    instruction: str,
+    *,
+    context: dict[str, Any],
+    asset_ids: list[str] | None = None,
+    paths: list[str] | None = None,
+    output_format: str = "",
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_multimodal_call(
+        "transcribe_audio", "transcribe_audio", context,
+        asset_ids=asset_ids, paths=paths, instruction=instruction,
+        output_format=output_format,
+    )
+
+
+def generate_speech(
+    instruction: str,
+    *,
+    context: dict[str, Any],
+    voice: str = "",
+    output_format: str = "",
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_multimodal_call(
+        "generate_speech", "generate_speech", context,
+        instruction=instruction, voice=voice, output_format=output_format,
+    )
+
+
+def convert_speech(
+    instruction: str,
+    *,
+    context: dict[str, Any],
+    asset_ids: list[str] | None = None,
+    paths: list[str] | None = None,
+    voice: str = "",
+    output_format: str = "",
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_multimodal_call(
+        "convert_speech", "convert_speech", context,
+        asset_ids=asset_ids, paths=paths, instruction=instruction,
+        voice=voice, output_format=output_format,
+    )
+
+
+def analyze_video(
+    instruction: str,
+    *,
+    context: dict[str, Any],
+    asset_ids: list[str] | None = None,
+    paths: list[str] | None = None,
+    detail: str = "auto",
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_multimodal_call(
+        "analyze_video", "analyze_video", context,
+        asset_ids=asset_ids, paths=paths, instruction=instruction, detail=detail,
+    )
+
+
+def generate_video(
+    instruction: str,
+    *,
+    context: dict[str, Any],
+    output_format: str = "",
+    duration_seconds: float | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_multimodal_call(
+        "generate_video", "generate_video", context,
+        instruction=instruction, output_format=output_format,
+        duration_seconds=duration_seconds,
+    )
+
+
+def analyze_file(
+    instruction: str,
+    *,
+    context: dict[str, Any],
+    asset_ids: list[str] | None = None,
+    paths: list[str] | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_multimodal_call(
+        "analyze_file", "analyze_file", context,
+        asset_ids=asset_ids, paths=paths, instruction=instruction,
+    )

@@ -5,7 +5,7 @@ description: 在复杂的当前对话 Run 内维护 Todo 工作清单，依据�
 
 # todo
 
-在本轮复杂委托中跟进进度，以当前 run_todo 为准。已有清单接着用，跨轮保存计划另用 task_plan。
+在复杂委托中维护当前 Run 的 Todo 清单，依据实际进度申请完成。
 
 ## 按本轮状态操作
 
@@ -23,12 +23,14 @@ description: 在复杂的当前对话 Run 内维护 Todo 工作清单，依据�
 原样提交现有 `goal`，可与步骤更新同批提交；用户改变目标时，提交新 `goal` 并调整步骤，
 可在同一批中标明上一目标已不再适用的条目。
 
-步骤变更放在 `changes`，不用 `steps`。已做完的步骤用 `{"id":"verify","op":"request_complete"}`
+步骤变更放在 `changes`，不用 `steps`；`changes` 只允许在 `create`/`apply`，`get`/`end` 不接受目标或步骤变更。`end` 必须提供非空 `reason`。
+已做完的步骤用 `{"id":"verify","op":"request_complete"}`
 申请完成，不传 `status`。`update` 只能设为 `pending` 或 `in_progress`，也可用来重开步骤。
 辅助模式不承诺客观验收；
 严格模式依据宿主提供的 Shell 验收配置运行对应命令，再使用真实通过的 `check_ids`。
 每次最多申请完成三项；`results` 按申请顺序返回每项是否完成。结构或版本错误整批拒绝，
 证据不成立只拒绝该项；其余有效变更一次提交。全部被拒且无其他有效变更时，版本不变。
+成功结果统一包含 `revision`、`completed`、`open`、`can_create`、`needs_review`；`get` 同时保留 `board` 详情与分页。完成回执 `results[]` 带 `verification`（严格模式为 `passed`，辅助模式为 `unverified`）。
 验收失败就继续处理或记录阻塞，不重复产生已经确认的副作用。
 当状态为 `ready_to_finish`，且其他工作也确实结束后，直接回复正文。`todo end` 只用于确需提前停止，
 必须单独调用，提供非空 `reason`，不用它确认目标或提交成功终答。

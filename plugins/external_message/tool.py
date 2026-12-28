@@ -165,3 +165,63 @@ def run(
     if normalized_file:
         result["file"] = normalized_file
     return result
+
+
+# ── 新模型契约入口 ────────────────────────────────────────────────
+
+
+def _new_failure(operation: str, error: BaseException) -> dict[str, Any]:
+    if isinstance(error, PermissionError):
+        code, category, repair = "permission_denied", "permission_denied", "use_allowed_outbound_path"
+    elif isinstance(error, ValueError):
+        code, category, repair = "invalid_arguments", "validation_error", "correct_arguments"
+    else:
+        code, category, repair = "external_message_error", "tool_error", "check_platform_binding"
+    return {
+        "ok": False,
+        "operation": operation,
+        "delivery_status": "unconfirmed",
+        "error": {"code": code, "category": category, "message": str(error), "repair_action": repair},
+    }
+
+
+def _new_call(operation: str, action: str, context: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    try:
+        result = run(action, context=context, **kwargs)
+    except (PermissionError, ValueError, RuntimeError) as error:
+        return _new_failure(operation, error)
+    value = dict(result)
+    value.pop("action", None)
+    value["operation"] = operation
+    value["delivery_status"] = "confirmed" if value.get("ok") is True else "unconfirmed"
+    return value
+
+
+def send_message(
+    platform: str,
+    target: str,
+    chat_type: str,
+    message: str,
+    *,
+    context: dict[str, Any],
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "send_message", "send_message", context,
+        platform=platform, target=target, chat_type=chat_type, message=message,
+    )
+
+
+def send_file(
+    platform: str,
+    target: str,
+    chat_type: str,
+    file_path: str,
+    *,
+    context: dict[str, Any],
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "send_file", "send_file", context,
+        platform=platform, target=target, chat_type=chat_type, file_path=file_path,
+    )

@@ -104,12 +104,12 @@
         {
           "path": "run/tools/runtime.py",
           "symbol": "ToolRuntime._execute",
-          "ast_sha256": "3a4ceba31228b9fac5eab8031af0265638ceb6e38c86c1eb934e52b125364aad"
+          "ast_sha256": "359a60b89865b0b723007c5fc682900707a77e090af89a09f2106b86e725ed1a"
         },
         {
           "path": "run/tools/result_limits.py",
           "symbol": "limit_tool_result",
-          "ast_sha256": "006e95162342b766adbd10083e3c0e0da50e49f392a095561f99c4bad81ad880"
+          "ast_sha256": "97d932d9b8393ae44c6456cefa13d55d05798c2bbd5419c8df5a7ab35fa11424"
         },
         {
           "path": "run/tools/result_limits.py",
@@ -377,7 +377,7 @@
         {
           "path": "run/tools/arguments.py",
           "symbol": "resolve_tool_timeout",
-          "ast_sha256": "2283417e5ea8ce2d003b16dac81c605279d930f5f386fe43d445fbffddefd4f7"
+          "ast_sha256": "28266bf97a64f9921d9c0e9e45e273e635409ee6326cd980325a39b62f926f4e"
         },
         {
           "path": "run/agents/budgets.py",
@@ -506,34 +506,34 @@
       ],
       "source_guards": [
         {
-          "path": "run/retry/recovery.py",
+          "path": "run/tools/legacy.py",
           "symbol": "_LIVE_READ_ACTIONS",
           "ast_sha256": "321599ce0e509d5692b8ac214cd2aea9d6a6f8c30d12dae64e3fe59d03e9daed"
         },
         {
-          "path": "run/retry/recovery.py",
+          "path": "run/tools/legacy.py",
           "symbol": "_FILE_LIVE_READ_ACTIONS",
           "ast_sha256": "ada27d29698c5e990e5af0f4b287ac04981999e7f18f20422144624f1000669b"
         },
         {
-          "path": "run/retry/tool_dedup.py",
+          "path": "run/tools/legacy.py",
           "symbol": "REEXECUTE_ACTIONS",
           "ast_sha256": "c48f11416eaa4065b1917073f289dbcb660750bd0f29f3d623044fa9d09ba121"
         },
         {
-          "path": "run/retry/tool_dedup.py",
+          "path": "run/tools/legacy.py",
           "symbol": "BLOCK_ACTIONS",
           "ast_sha256": "0f40da1f0b1d63b345543c7782d56b6d4e9f3e7d32f2904659cdf29f0e1d0537"
         },
         {
           "path": "run/retry/tool_dedup.py",
           "symbol": "attempt_dedup_policy",
-          "ast_sha256": "2f0acbc884f5fe3ab22b29acf4d91441e5d9b1e2d370058276ea9a68a1ef1305"
+          "ast_sha256": "bf0374c935a013a6e5a647a712f0bea7b4e6bf0029014d8fdf225c63bdc445c9"
         },
         {
           "path": "run/retry/tool_dedup.py",
           "symbol": "AttemptToolDedup",
-          "ast_sha256": "23a587d3f934a6228a91a9e020cbfa8c18e990db67f731e54ed0112e34a42975"
+          "ast_sha256": "7eabb23eb28165265baf3d0c6dfd08885bc56a2bd3eeac807529a01abc0c27ae"
         }
       ]
     },

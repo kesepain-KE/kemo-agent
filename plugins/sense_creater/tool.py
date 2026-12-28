@@ -324,3 +324,59 @@ def run(
     if action == "validate":
         return _run_validate(root, name)
     return _run_create(root, name, explain, sense_content, data_update)
+
+
+# ── 新模型契约入口 ────────────────────────────────────────────────
+
+
+def _new_failure(operation: str, error: BaseException) -> dict[str, Any]:
+    if isinstance(error, PermissionError):
+        code, category, repair = "permission_denied", "permission_denied", "use_allowed_scope"
+    elif isinstance(error, FileExistsError):
+        code, category, repair = "module_exists", "conflict", "choose_new_name"
+    elif isinstance(error, FileNotFoundError):
+        code, category, repair = "not_found", "not_found", "check_name"
+    elif isinstance(error, (ValueError, OSError)):
+        code, category, repair = "invalid_arguments", "validation_error", "correct_arguments"
+    else:
+        code, category, repair = "sense_error", "tool_error", "inspect_module_state"
+    return {
+        "ok": False,
+        "operation": operation,
+        "error": {"code": code, "category": category, "message": str(error), "repair_action": repair},
+    }
+
+
+def _new_call(operation: str, action: str, context: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    try:
+        result = run(action, context=context, **kwargs)
+    except (PermissionError, FileExistsError, FileNotFoundError, ValueError, OSError) as error:
+        return _new_failure(operation, error)
+    value = dict(result)
+    value.pop("action", None)
+    value["operation"] = operation
+    return value
+
+
+def sense_list(*, context: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    return _new_call("sense_list", "list", context)
+
+
+def sense_create(
+    name: str,
+    explain: str,
+    sense_content: str,
+    *,
+    context: dict[str, Any],
+    data_update: str = "",
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "sense_create", "create", context,
+        name=name, explain=explain, sense_content=sense_content,
+        data_update=data_update,
+    )
+
+
+def sense_validate(name: str, *, context: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    return _new_call("sense_validate", "validate", context, name=name)

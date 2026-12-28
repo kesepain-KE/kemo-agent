@@ -166,6 +166,10 @@ def test_subagent_last_model_budget_still_processes_required_shell(workspace, st
     root, config = workspace
     plugin(root)
     config["tools"]["max_iterations"] = 1
+    agent_config_path = root / "agents/general_worker/agent-config.json"
+    agent_config = json.loads(agent_config_path.read_text("utf-8"))
+    agent_config["tools"]["max_iterations"] = 1
+    agent_config_path.write_text(json.dumps(agent_config), "utf-8")
     submit = ToolCallItem(id="call_submit", call_id="callid_submit",
                           name="submit_structured_output", arguments=OUTPUT)
     provider = Provider([

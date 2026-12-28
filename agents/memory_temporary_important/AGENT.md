@@ -28,4 +28,4 @@ classification_only=true 时只返回 proposals（仅 classify）和 deferred，
 
 ## skill_retry
 
-只接受宿主技能待办。先核对已有技能，确有可复用工作流程时才用 skill_creater 在 agent_create 创建或更新，source_memories 必须与 conversion_sources 完全一致。需要至少两个步骤和错误处理。不改记忆，不把个人偏好写成共享规范。纯事实不编造流程，返回 {"promotions":[{"filename":"原始文件名","skill_applicable":false,"skill_skipped_reason":"具体原因"}]}；操作失败留待重试。
+只接受宿主技能待办。先核对已有技能，确有可复用工作流程时才用 skill_create 或 skill_update 在 agent_create 创建或更新，source_memories 必须与 conversion_sources 完全一致。需要至少两个步骤和错误处理。不改记忆，不把个人偏好写成共享规范。纯事实不编造流程，返回 {"promotions":[{"filename":"原始文件名","skill_applicable":false,"skill_skipped_reason":"具体原因"}]}；操作失败留待重试。

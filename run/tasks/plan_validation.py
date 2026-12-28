@@ -22,7 +22,7 @@ STEP_STATUSes = frozenset({
     "pending", "running", "completed", "failed", "skipped", "cancelled",
 })
 # 任务计划管理工具名称绝不能显示为执行步骤。
-_BLOCKED_TOOL_PREFIXES = ("task_plan_",)
+_BLOCKED_TOOL_PREFIXES = ("task_plan_", "plan_")
 _BLOCKED_TOOL_NAMES = frozenset({"task_plan"})
 
 def _now() -> str:

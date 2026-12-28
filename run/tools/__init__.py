@@ -7,6 +7,18 @@ import logging
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from run.tools.batch_policy import (
+        batch_admission as batch_admission,
+        batch_can_admit_independently as batch_can_admit_independently,
+        is_independent_read_only_call as is_independent_read_only_call,
+    )
+    from run.tools.contracts import ToolAnnotations as ToolAnnotations
+    from run.tools.legacy import (
+        legacy_coerce_control as legacy_coerce_control,
+        legacy_dedup_policy as legacy_dedup_policy,
+        legacy_is_independent_read_only_call as legacy_is_independent_read_only_call,
+    )
+    from run.tools.normalize import normalize_call_arguments as normalize_call_arguments
     from run.tools.runtime import ToolRuntime as ToolRuntime, _ToolExecution
     from run.tools.foreground_handoff import ShellHandoffUncertain as ShellHandoffUncertain
     from run.tools.background_notifications import ShellInbox as ShellInbox
@@ -83,6 +95,7 @@ from run.tools.registry import (
     apply_runtime_tool_policy as apply_runtime_tool_policy,
     discover_tools as discover_tools,
 )
+from run.tools.normalize import normalize_arguments as normalize_tool_arguments
 from run.tools.process import (
     _CancellationSignal as _CancellationSignal,
     _cancelled_message,
@@ -145,29 +158,15 @@ def _execute_tool_impl(
     preserve_result: bool = False,
     execution_owner: _ToolExecution | None = None,
 ) -> Any:
-    if tool.name == "file" and isinstance(arguments, dict):
-        mode = arguments.get("mode")
-        if mode is not None and mode not in {"name", "content"}:
-            raise ToolValidationError(
-                "mode 只接受 name / content；旧值 file、name 对应 name，"
-                "旧值 text、content、code 对应 content"
-            )
-    if tool.name == "web_search" and isinstance(arguments, dict):
-        if "include_answer" in arguments:
-            raise ToolValidationError(
-                "answer 只接受 none / basic / advanced（替代原 include_answer）"
-            )
-        if "include_raw_content" in arguments:
-            raise ToolValidationError(
-                "raw_content 只接受 none / markdown / text（替代原 include_raw_content）"
-            )
+    if isinstance(arguments, dict):
+        arguments = normalize_tool_arguments(tool, arguments)
     validate_arguments(tool.input_schema, arguments)
     if cancel_event is not None and cancel_event.is_set():
         raise ToolCancelledError(_cancelled_message(execution_owner))
     # 工具审批接口预留：暂时不做审批，只留调用点，返回值不使用，不阻碍现有执行。
     from run.tools import approval
     approval.check_tool_approval(tool.name, arguments, context, definition=tool)
-    if tool.name == "shell":
+    if tool.name == "shell" or getattr(tool, "plugin", "") == "shell":
         context = {**context, "_shell_default_timeout": timeout}
     effective_timeout = resolve_tool_timeout(
         tool,
@@ -310,6 +309,14 @@ def execute_tool(
 
 
 _LAZY_EXPORTS = {
+    "ToolAnnotations": "contracts",
+    "normalize_call_arguments": "normalize",
+    "legacy_coerce_control": "legacy",
+    "legacy_is_independent_read_only_call": "legacy",
+    "legacy_dedup_policy": "legacy",
+    "batch_admission": "batch_policy",
+    "batch_can_admit_independently": "batch_policy",
+    "is_independent_read_only_call": "batch_policy",
     "ApprovalDecision": "approval",
     "approval_context": "approval",
     "check_tool_approval": "approval",

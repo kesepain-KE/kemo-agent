@@ -23,9 +23,25 @@ from run.tools import DEFAULT_QUERY_WAIT_SECONDS, ToolCancelledError, query_wait
 _MAX_EXTERNAL_REQUEST_TIMEOUT_SECONDS = 3600.0
 _STATUS_TERMINAL = SCHEDULER_TERMINAL_STATUSES | FINAL_TASK_STATUSES
 _DIRECT_WRITE_AGENT_TOOLS = {
-    "memory_temporary_important": "memory_manage",
-    "task_plan": "task_plan",
+    "memory_temporary_important": frozenset({
+        "memory_manage", "memory_add", "memory_update",
+        "memory_archive", "memory_forget", "memory_maintain",
+    }),
+    "task_plan": frozenset({
+        "task_plan", "plan_edit", "plan_revise_remaining",
+        "plan_step_done", "plan_step_fail", "plan_step_retry",
+        "plan_step_reset", "plan_step_skip", "plan_abort",
+        "plan_approve", "plan_pause", "plan_resume",
+    }),
 }
+_FILE_WRITE_TOOLS = frozenset({
+    "file", "write_file", "append_file", "edit_file", "edit_lines",
+    "apply_patch", "move_path", "copy_path", "make_dir", "delete_path",
+})
+
+
+def _allows_any(allowed: frozenset[str] | None, required: frozenset[str]) -> bool:
+    return allowed is None or bool(allowed & required)
 
 
 def _scope(context: dict[str, Any]) -> tuple[str, str]:
@@ -161,9 +177,8 @@ def run(
                 **describe_agent(root, user, definition, config, allowed_tools=entry_allowed_tools),
             }
             for definition in public.values()
-            if entry_allowed_tools is None
-            or (required_tool := _DIRECT_WRITE_AGENT_TOOLS.get(definition.name)) is None
-            or required_tool in entry_allowed_tools
+            if (required_tools := _DIRECT_WRITE_AGENT_TOOLS.get(definition.name)) is None
+            or _allows_any(entry_allowed_tools, required_tools)
         ]
         if entry_allowed_tools is None or "expand_call" in entry_allowed_tools:
             for binding in discover_external_agents(root, user):
@@ -182,7 +197,7 @@ def run(
                 )
         return {"ok": True, "agents": agents}
     if action == "create":
-        if entry_allowed_tools is not None and "file" not in entry_allowed_tools:
+        if not _allows_any(entry_allowed_tools, _FILE_WRITE_TOOLS):
             raise AgentError("当前入口未授权创建子代理（缺少 file 工具权限）")
         return {
             "ok": True,
@@ -235,13 +250,17 @@ def run(
         agent_definition = public.get(agent)
         if agent_definition is None:
             raise AgentError(f"子代理未公开或不存在：{agent}")
-        required_tool = _DIRECT_WRITE_AGENT_TOOLS.get(agent)
+        required_tools = _DIRECT_WRITE_AGENT_TOOLS.get(agent)
         if (
-            entry_allowed_tools is not None
-            and required_tool is not None
-            and required_tool not in entry_allowed_tools
+            required_tools is not None
+            and not _allows_any(entry_allowed_tools, required_tools)
         ):
-            raise AgentError(f"当前入口未授权调用 {agent}（缺少 {required_tool} 工具权限）")
+            labels = {
+                "memory_temporary_important": "memory_manage/memory_*",
+                "task_plan": "task_plan/plan_*",
+            }
+            label = labels.get(agent, "/".join(sorted(required_tools)))
+            raise AgentError(f"当前入口未授权调用 {agent}（缺少 {label} 工具权限）")
         invocation = prepare_main_agent_invocation(
             root=root,
             user=user,
@@ -363,3 +382,166 @@ def run(
             "cancelled": state.get("cancel_state") == "exited",
         }
     raise ValueError(f"未知 action：{action}")
+
+
+# ── 新模型契约入口 ────────────────────────────────────────────────
+
+
+def _new_failure(operation: str, error: BaseException) -> dict[str, Any]:
+    if isinstance(error, AgentTaskNotFoundError):
+        code, repair = "agent_task_not_found", "check_task_id_and_scope"
+    elif isinstance(error, ExternalAgentError):
+        code, repair = "external_agent_error", "check_external_binding"
+    elif isinstance(error, AgentQueueError):
+        code, repair = "agent_queue_error", "inspect_scheduler_state"
+    elif isinstance(error, PermissionError):
+        code, repair = "permission_denied", "use_allowed_agent_or_context"
+    elif isinstance(error, AgentError):
+        code, repair = "agent_error", "inspect_agent_and_input"
+    else:
+        code, repair = "invalid_arguments", "correct_arguments"
+    return {
+        "ok": False,
+        "operation": operation,
+        "terminal": False,
+        "result_ready": False,
+        "process_terminated": False,
+        "stop_reason": "",
+        "error": {
+            "code": code,
+            "category": "agent_error" if code != "invalid_arguments" else "validation_error",
+            "message": str(error),
+            "repair_action": repair,
+        },
+    }
+
+
+def _new_call(
+    operation: str, action: str, context: dict[str, Any], **kwargs: Any,
+) -> dict[str, Any]:
+    try:
+        result = run(action, context=context, **kwargs)
+    except (
+        AgentError, AgentQueueError, ExternalAgentError,
+        ValueError, KeyError, PermissionError,
+    ) as error:
+        return _new_failure(operation, error)
+    value = dict(result)
+    value.pop("action", None)
+    value["operation"] = operation
+    status = str(value.get("status") or value.get("task_status") or "")
+    terminal = status in _STATUS_TERMINAL
+    value.setdefault("terminal", terminal)
+    value.setdefault(
+        "result_ready",
+        bool(terminal and (value.get("data") is not None or value.get("result") is not None)),
+    )
+    value.setdefault("process_terminated", bool(terminal and not value.get("execution_live", False)))
+    value.setdefault("stop_reason", str(value.get("stop_reason") or ""))
+    return value
+
+
+def agent_list(*, context: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    return _new_call("agent_list", "list", context)
+
+
+def agent_define(
+    definition: dict[str, Any], *, context: dict[str, Any], **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call("agent_define", "create", context, definition=definition)
+
+
+def agent_spawn(
+    agent: str,
+    input: dict[str, Any],
+    *,
+    context: dict[str, Any],
+    wait: bool = False,
+    timeout: float | None = None,
+    max_tool_calls: int | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "agent_spawn", "call", context,
+        agent=agent, input=input, wait=wait, timeout=timeout,
+        max_tool_calls=max_tool_calls,
+    )
+
+
+def agent_status(
+    task_id: str,
+    *,
+    context: dict[str, Any],
+    wait: bool = False,
+    timeout: float | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "agent_status", "status", context,
+        task_id=task_id, wait=wait, timeout=timeout,
+    )
+
+
+def agent_result(
+    task_id: str,
+    *,
+    context: dict[str, Any],
+    result_pointer: str = "",
+    offset: int = 0,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "agent_result", "read_result", context,
+        task_id=task_id, result_pointer=result_pointer, offset=offset,
+    )
+
+
+def agent_guide(
+    task_id: str,
+    guidance: str,
+    *,
+    context: dict[str, Any],
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "agent_guide", "guide", context, task_id=task_id, guidance=guidance,
+    )
+
+
+def agent_resume(
+    task_id: str,
+    *,
+    context: dict[str, Any],
+    guidance: str = "",
+    wait: bool = False,
+    timeout: float | None = None,
+    max_tool_calls: int | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "agent_resume", "resume", context,
+        task_id=task_id, guidance=guidance, wait=wait,
+        timeout=timeout, max_tool_calls=max_tool_calls,
+    )
+
+
+def agent_cancel(
+    task_id: str, *, context: dict[str, Any], **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call("agent_cancel", "cancel", context, task_id=task_id)
+
+
+def agent_split(
+    task_id: str,
+    tasks: list[dict[str, Any]],
+    *,
+    context: dict[str, Any],
+    timeout: float | None = None,
+    max_tool_calls: int | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "agent_split", "split", context,
+        task_id=task_id, tasks=tasks, timeout=timeout,
+        max_tool_calls=max_tool_calls,
+    )

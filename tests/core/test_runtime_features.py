@@ -324,7 +324,8 @@ class RuntimeFeatureTests(unittest.TestCase):
         self.assertEqual(error["limit_chars"], 100_000)
         self.assertTrue(error["content_omitted"])
         self.assertFalse(error["retryable"])
-        self.assertIn("file.read_range", error["instruction"])
+        self.assertIn("read_file", error["instruction"])
+        self.assertIn("start_line/end_line", error["instruction"])
         self.assertNotIn("X" * 100, json.dumps(error, ensure_ascii=False))
 
     def test_tool_result_limit_counts_serialized_unicode_and_escaping(self) -> None:

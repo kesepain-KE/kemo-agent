@@ -14,7 +14,7 @@ from provider.factory import ProviderCongestionError, provider_request_slot
 from provider.protocol.diagnostics import redact_diagnostic_text, safe_provider_message
 from provider.protocol.enums import MessageRole, ResponseStatus
 from provider.protocol.models import (
-    KemoRequest, KemoResponse, MessageItem, ReasoningConfig,
+    KemoRequest, KemoResponse, MessageItem,
     ToolCallItem, ToolDefinition, ToolResultItem, text_from_content,
 )
 from provider.token_usage import reported_token_fields
@@ -33,16 +33,19 @@ from run.agents.model_output import STRUCTURED_OUTPUT_TOOL_NAME, guard_json_outp
 from run.agents.budgets import SegmentBudget, capture_budget, stopped_result, overridable, provider_attempt, validate_input_budget
 from run.agents.controls import take_guidance
 from run.agents.retry_policy import (
-    _AgentRetryState, _agent_recovery_records, _agent_tool_failure_is_retryable, _record_agent_recovery,
+    _AgentRetryState, _agent_tool_failure_is_retryable, _record_agent_recovery,
 )
 from run.retry import HOST_CONTROL_EXCEPTIONS, AttemptToolDedup, view_from_error
 from run.tools import (
     ConsecutiveIdenticalToolCallTracker, ConsecutiveToolFailureTracker, ShellInbox,
     ToolCancelledError, ToolExecutionCapacityError, ToolResultTooLargeError, execute_tool,
-    response_invalid_tool_arguments_error,
     system_prompt_with_tool_argument_repair, tool_argument_repair_hint, tool_call_signature,
-    tool_result_payload, validate_tool_call_batch,
+    tool_result_payload,
 )
+from run.agents.partial_admission import (
+    advertised_tool_schemas, record_invalid_receipt, validate_response_calls,
+)
+from run.agents.model_helpers import committed_tools, request_reasoning
 
 if TYPE_CHECKING:
     from run.agents.runner import AgentExecutionContext
@@ -50,44 +53,6 @@ if TYPE_CHECKING:
 
 _HEARTBEAT_INTERVAL_SECONDS = 600
 _heartbeat_clock = time.monotonic
-
-
-def _request_reasoning(reasoning_selection) -> ReasoningConfig | None:
-    request_reasoning = None
-    if reasoning_selection.enabled and reasoning_selection.capabilities is not None:
-        declared = reasoning_selection.capabilities.reasoning
-        return_mode = next(
-            (mode for mode in ("content", "auto", "summary", "none") if mode in declared.returns),
-            None,
-        )
-        context_mode = next((
-            mode for mode in ("auto", "none", "current_turn", "all_turns")
-            if mode in declared.contexts and (mode != "all_turns" or declared.persisted_state)
-        ), None)
-        if return_mode is not None and context_mode is not None:
-            request_reasoning = ReasoningConfig.model_validate({
-                "enabled": True, "effort": reasoning_selection.effort,
-                "return": return_mode, "context": context_mode,
-            })
-    return request_reasoning
-
-
-def _committed_tools(retry_state: _AgentRetryState, recovery_signatures_at_start: set[str],
-                     tool_records: list[dict]) -> list[dict]:
-    current_tool_ids = {
-        str(record.get("id") or "") for record in tool_records if isinstance(record, dict)
-    }
-    return [
-        *_agent_recovery_records(
-            {
-                signature: value
-                for signature, value in retry_state.recovery.items()
-                if signature in recovery_signatures_at_start
-            },
-            exclude_ids=current_tool_ids,
-        ),
-        *tool_records,
-    ]
 
 
 def run_model(
@@ -154,7 +119,7 @@ class _ModelAttempt:
             model=self.runtime["model"],
             cancel_event=self.context.cancel_event,
         )
-        self.request_reasoning = _request_reasoning(self.reasoning_selection)
+        self.request_reasoning = request_reasoning(self.reasoning_selection)
         self.stream.bind_reasoning(self.runtime, self.reasoning_selection)
         self.media_inputs = MediaInputHost(
             root=self.agent_runner.root, user=self.agent_runner.user,
@@ -205,6 +170,7 @@ class _ModelAttempt:
         self.shell_notices: list[tuple[tuple[str, ...], str]] = []
         self.provider_input_limit: int | None = None
         self.preventative_retry_at = 0.0
+        self._pending_invalid_receipts: dict[str, dict[str, Any]] = {}
 
     def take_shell_notice(self) -> bool:
         before = len(self.shell_inbox.delivered)
@@ -300,7 +266,7 @@ class _ModelAttempt:
             request_input_limit = min(request_input_limit, self.provider_input_limit)
         invalid_tool_arguments_retries = 0
         repair_error = None
-        advertised_schemas = {tool.name: tool.parameters for tool in tool_definitions}
+        advertised_schemas = advertised_tool_schemas(tool_definitions, self.context.tool_registry.tools)
         overflow_attempts = 0
         overflow_wire = None
 
@@ -422,16 +388,19 @@ class _ModelAttempt:
             if (self.context.json_output_guard is not None
                     and response.status in {ResponseStatus.COMPLETED, ResponseStatus.REQUIRES_ACTION}):
                 self.final_data = guard_json_output(response, self.context)
-            invalid_error = response_invalid_tool_arguments_error(response)
-            if invalid_error is None:
-                invalid_error = validate_tool_call_batch(
-                    [
-                        item
-                        for item in response.output
-                        if isinstance(item, ToolCallItem)
-                    ],
-                    validation_schemas(self.context.tool_registry.schemas(), tool_definitions),
-                )
+            calls = [
+                item for item in response.output
+                if isinstance(item, ToolCallItem)
+            ]
+            invalid_error, receipts = validate_response_calls(
+                response, calls, advertised_schemas, self.context.tool_registry.tools,
+                retry_limit=self.invalid_tool_arguments_retry_limit,
+                retry_count=invalid_tool_arguments_retries,
+            )
+            if receipts:
+                self._pending_invalid_receipts = receipts
+                self.tool_argument_retry_count += 1
+                break
             if invalid_error is None:
                 break
             if self.continuation.wrap_injected:
@@ -545,11 +514,18 @@ class _ModelAttempt:
     def dispatch(self, calls: list[ToolCallItem], iteration: int) -> None:
         self.retry_state.progress = True
         retryable_tool_failure: AgentToolRetryError | None = None
+        pending_invalid = self._pending_invalid_receipts
+        self._pending_invalid_receipts = {}
         for call in calls:
             if self.context.cancel_event.is_set():
                 raise AgentCancelledError(f"子代理 {self.definition.name} 已取消")
             if self.continuation.wrap_up.is_set():
                 break
+            if call.call_id in pending_invalid:
+                record_invalid_receipt(
+                    self, call, pending_invalid.pop(call.call_id), iteration,
+                )
+                continue
 
             tool_started = time.monotonic()
             if not self.context.budget.consume(self.context, call):
@@ -558,10 +534,14 @@ class _ModelAttempt:
                 self.continuation.capture(self.total_usage, self.response_ids)
                 break
             signature = tool_call_signature(call.name, call.arguments)
+            definition = self.context.tool_registry.get(call.name)
             duplicate = False
             identical_call_count = self.identical_calls.count if signature == self.identical_calls.signature else 0
             dedup_result = (None if self.failures.is_unavailable(call.name)
-                            else self.seen_calls.check(call.name, call.arguments, self.identical_calls))
+                            else self.seen_calls.check(
+                                call.name, call.arguments, self.identical_calls,
+                                definition=definition,
+                            ))
             if self.stream.unknown_legacy_call(call):
                 payload = {"ok": False, "error": {
                     "code": "legacy_execution_unknown",
@@ -585,7 +565,9 @@ class _ModelAttempt:
                 }
                 status = "temporarily_unavailable"
             else:
-                payload, status, identical_call_count = self.execute(call, iteration, tool_started, identical_call_count)
+                payload, status, identical_call_count = self.execute(
+                    call, iteration, tool_started, identical_call_count, definition=definition,
+                )
             self.tool_records.append(
                 {
                     "id": call.call_id,
@@ -604,7 +586,9 @@ class _ModelAttempt:
                           tool_call_id=call.call_id, tool_status=status,
                           arguments=call.arguments, result=payload, elapsed_ms=duration_ms,
                           summary="执行成功" if payload.get("ok") else "执行失败")
-            _record_agent_recovery(self.retry_state, call, payload, iteration=iteration)
+            _record_agent_recovery(
+                self.retry_state, call, payload, iteration=iteration, definition=definition,
+            )
             capture_budget(self.context)
             self.continuation.capture(self.total_usage, self.response_ids)
             if (
@@ -629,13 +613,14 @@ class _ModelAttempt:
         if retryable_tool_failure is not None:
             raise retryable_tool_failure
 
-    def execute(self, call: ToolCallItem, iteration: int, tool_started: float, identical_call_count: int):
+    def execute(self, call: ToolCallItem, iteration: int, tool_started: float, identical_call_count: int,
+                *, definition: Any = None):
         capacity_limited = execution_attempted = False
         exec_id = self.stream.execution_id(call.call_id)
         self.stream.start_tool(call)
         try:
             self.provider.tool_started(call, execution_id=exec_id)
-            tool = self.context.tool_registry.get(call.name)
+            tool = definition if definition is not None else self.context.tool_registry.get(call.name)
             self.progress("tool_running", iteration=iteration, tool_name=call.name,
                           tool_call_id=call.call_id, arguments=call.arguments,
                           tool_count=len(self.tool_records) + 1)
@@ -669,7 +654,7 @@ class _ModelAttempt:
                         "usage_scope": self.stream.usage_scope.for_tool(call.name, call.call_id, execution_id=exec_id),
                         "user_text": self.media_inputs.user_text,
                         "tool_records": copy.deepcopy(self.tool_records),
-                    } if call.name == "multimodal" else {}),
+                    } if call.name == "multimodal" or tool.plugin == "multimodal" else {}),
                 },
                 timeout=self.tool_timeout,
                 cancel_event=self.context.cancel_event,
@@ -682,6 +667,7 @@ class _ModelAttempt:
             payload = tool_result_payload(
                 call.name, value, root=self.agent_runner.root,
                 user=self.agent_runner.user, session_id=self.context.session_id,
+                definition=tool,
             )
             status = "completed" if payload["ok"] is True else "failed"
         except ToolCancelledError as exc:
@@ -770,7 +756,7 @@ class _ModelAttempt:
                             and not self.context.structured_output_tool),
         )
         stopped_result(self.context, self.total_usage, self.response_ids, conclusion=data)
-        committed_tool_records = _committed_tools(self.retry_state, self.recovery_signatures_at_start, self.tool_records)
+        committed_tool_records = committed_tools(self.retry_state, self.recovery_signatures_at_start, self.tool_records)
         return AgentRunResult(
             agent=self.definition.name,
             data=data,

@@ -88,13 +88,13 @@ class ConsecutiveToolFailureTracker:
             return self.record(name, succeeded=True)
         if isinstance(error, dict) and not error.get("still_running"):
             category = error.get("category")
-            if name == "shell" and category == "shell_command_exit":
+            if category == "shell_command_exit":
                 return self.record(name, succeeded=True)
             # A refusal is a failed request, not a failed executor. Keep prior
             # execution failures intact; only a successful call clears them.
             if (category in ("permission_denied", "validation_error", "invalid_arguments",
                              "invalid_tool_arguments", "precondition_failed")
-                    or (name == "todo" and category == "todo_precondition")
+                    or category == "todo_precondition"
                     or (category in (None, "", "tool_result_error") and error.get("exception_type") in (
                         "PermissionError", "ValidationError", "ToolValidationError"))):
                 return 0

@@ -12,8 +12,11 @@ from run.cards import Card
 
 def time_plan_writes(name: str, arguments: dict[str, Any]) -> tuple[str, ...]:
     """Map a time parser invocation to the cron writes it controls."""
-    if (name != "subagent_dispatch" or arguments.get("action") != "call"
-            or arguments.get("agent") != "time_plan"):
+    is_spawn = (
+        name == "agent_spawn"
+        or (name == "subagent_dispatch" and arguments.get("action") == "call")
+    )
+    if not is_spawn or arguments.get("agent") != "time_plan":
         return ()
     payload = arguments.get("input")
     action = payload.get("action") if isinstance(payload, dict) else None
@@ -47,8 +50,11 @@ def task_plan_creation_batch(calls: list[ToolCallItem], *, record) -> Iterator[t
     """Yield through plan generation and record the remainder as unexecuted."""
     for index, call in enumerate(calls):
         plan_generation = (
-            call.name == "subagent_dispatch"
-            and call.arguments.get("action") == "call"
+            (
+                call.name == "agent_spawn"
+                or (call.name == "subagent_dispatch"
+                    and call.arguments.get("action") == "call")
+            )
             and call.arguments.get("agent") == "task_plan"
         )
         yield call, plan_generation
@@ -100,9 +106,11 @@ def detect_task_plan_creation_boundary(
 ) -> TaskPlanCreationBoundary | None:
     """Return a boundary only for a successfully persisted plan creation."""
 
-    if tool_name != "subagent_dispatch":
+    if tool_name not in {"subagent_dispatch", "agent_spawn"}:
         return None
-    if str(arguments.get("action") or "").strip().casefold() != "call":
+    if tool_name == "subagent_dispatch" and (
+        str(arguments.get("action") or "").strip().casefold() != "call"
+    ):
         return None
     if str(arguments.get("agent") or "").strip() != "task_plan":
         return None

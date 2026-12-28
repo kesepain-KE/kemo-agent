@@ -18,7 +18,11 @@ def describe_agent(root, user, definition, config, *, allowed_tools=None):
         "supports_budget_override": overridable(definition),
         "supports_resume": overridable(definition),
         "authorized_plugins": sorted(
-            build_agent_tool_registry(root, user, definition, config, allowed_tools=allowed_tools).tools
+            name
+            for name in build_agent_tool_registry(
+                root, user, definition, config, allowed_tools=allowed_tools,
+            ).tools
+            if not name.startswith("__legacy__")
         ),
         "knowledge_scopes": list(effective_knowledge_scopes(definition, config)),
     }

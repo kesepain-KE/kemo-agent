@@ -412,12 +412,16 @@ def test_every_builtin_action_has_an_explicit_classification():
     registry = discover_tools(Path(__file__).resolve().parents[2], "not-a-real-user")
     whole_tools = REEXECUTE_TOOLS | BLOCK_TOOLS | {"expand_call"}
     for name, definition in registry.tools.items():
-        if name in whole_tools:
+        canonical = definition.name if getattr(definition, "legacy", False) else name
+        if canonical in whole_tools:
+            continue
+        if getattr(definition, "operation", "") and not getattr(definition, "legacy", False):
+            assert definition.annotations.dedup_policy in {"reexecute", "block"}
             continue
         actions = definition.input_schema["properties"]["action"]["enum"]
-        classified = set().union(*(table.get(name, ()) for table in
+        classified = set().union(*(table.get(canonical, ()) for table in
                                    (REEXECUTE_ACTIONS, BLOCK_ACTIONS)))
-        assert set(actions) <= classified, (name, set(actions) - classified)
+        assert set(actions) <= classified, (canonical, set(actions) - classified)
 
 
 @pytest.mark.parametrize("agent", ["main", "child"])

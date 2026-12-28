@@ -32,7 +32,7 @@ def pause(root):
 
 def invoke(root, text, **args):
     manifest = Path(__file__).resolve().parents[2] / "plugins/memory_manage/plugin.yaml"
-    schema = yaml.safe_load(manifest.read_text(encoding="utf8"))["input_schema"]
+    schema = yaml.safe_load(manifest.read_text(encoding="utf8"))["legacy"]["input_schema"]
     tool = definition(root, manage, name="memory_manage", schema=schema)
 
     class Fake:

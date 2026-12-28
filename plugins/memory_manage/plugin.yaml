@@ -1,183 +1,963 @@
 name: memory_manage
-description: 查询、增改与自主整理当前档案记忆。主智能体可直接用 maintain 批量合并、拆分、精简、归档、分类和关联四层碎片。repair 只修复临时层标题；永久改名用带版本的 edit。delete 仅做可恢复归档；本人明确要求遗忘时使用独立的 forget。query 按标签、重要度与时效查询，neighbors 查关联，sources 查历史坐标。search_many 批量检索四层，match_mode=fulltext 使用中文分词和 BM25。关闭注入不关闭工具。
-input_schema:
-  type: object
-  properties:
-    action:
-      type: string
-      enum:
-      - query
-      - neighbors
-      - list
-      - get
-      - search_by_title
-      - search_by_content
-      - search_many
-      - sources
-      - add
-      - edit
-      - delete
-      - forget
-      - maintain
-      description: 按操作和目标执行，不要求用户重述为指定句式。delete 可恢复归档，forget 正式遗忘；批量整理用 maintain + changes，不传顶层 tier。
-    changes:
-      type: array
-      minItems: 1
-      maxItems: 20
-      description: 按精确引用整理。四层均可分类、关联与同层同域整理，跨层只允许关联；state 仅分类与关联。repair 仅限临时层。各项独立回执，冲突项跳过；自动校验已有读取版本。
-      items:
-        type: object
-        required: ["op", "memory_ref"]
-        additionalProperties: false
-        properties:
-          op: {"type": "string", "enum": ["repair", "archive", "merge", "split", "compact", "classify", "link", "unlink"]}
-          memory_ref: {"type": "string", "maxLength": 180, "description": "精确引用，如 seven_days:项目甲.md"}
-          new_filename: {"type": "string", "minLength": 1, "description": "仅 repair：按已有正文修复错配标题，不改正文。需本轮读取回执或配对的 id、revision。"}
-          id: {"type": "string", "description": "可与 revision 成对传入，不猜测"}
-          revision: {"type": "integer", "minimum": 1}
-          targets:
-            type: array
-            minItems: 1
-            maxItems: 5
-            items: {"type": "string", "maxLength": 180}
-            description: merge 的其余 1～5 条 memory_ref；link、unlink 仅 1 条。保留主片由框架选定。
-          cuts: {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "integer", "minimum": 1}, "description": "split 在第几句之后切开，递增"}
-          tags: {"type": "array", "minItems": 6, "maxItems": 9, "items": {"type": "string", "maxLength": 48}, "description": "classify 提供完整标签及 importance"}
-          importance: {"type": "string", "enum": ["low", "medium", "high"]}
-          kind: {"type": "string", "enum": ["related", "supplements"], "description": "link 或 unlink 的自动关联类型"}
-        allOf:
-        - {"if": {"properties": {"op": {"const": "repair"}}}, "then": {"required": ["new_filename"]}, "else": {"not": {"required": ["new_filename"]}}}
-    tier:
-      type: string
-      enum:
-      - seven_days
-      - one_month
-      - half_year
-      - permanent
-      - important
-      - all
-      description: 记忆层级；临时新增只允许 seven_days，长期约定用 permanent；all 用于 list 和搜索，统一读取 seven_days、one_month、half_year、permanent 四层，不含 important
-    query:
-      type: string
-      minLength: 1
-      description: search_* 的非空查询；空格分隔的多个关键词在同一条记忆内按覆盖率匹配，不是任意词匹配。标题匹配任一词时可用 regex=true 和 query="shell|终端"；列出全部请使用 list
-    tiers: {"type": "array", "items": {"type": "string"}}
-    domains: {"type": "array", "items": {"type": "string"}}
-    tags: {"type": "array", "items": {"type": "string"}, "maxItems": 9}
-    tag_mode: {"type": "string", "enum": ["any", "all"]}
-    validity: {"type": "array", "items": {"type": "string", "enum": ["active", "historical", "needs_review", "expired"]}}
-    importance: {"type": "array", "items": {"type": "string", "enum": ["low", "medium", "high"]}}
-    confidence: {"type": "array", "items": {"type": "string", "enum": ["confirmed", "supported", "uncertain"]}}
-    cursor: {"type": "string"}
-    as_of: {"type": "string"}
-    id: {"type": "string", "description": "neighbors 起点或编辑、删除目标，使用读取结果的 id"}
-    revision: {"type": "integer", "minimum": 1, "description": "永久编辑、遗忘现有条目、修正标题需要本轮读取回执或配对的 id、revision。"}
-    depth: {"type": "integer", "minimum": 1, "maximum": 2}
-    kinds: {"type": "array", "items": {"type": "string", "enum": ["related", "supplements", "supersedes"]}}
-    sort:
-      type: array
-      items:
-        type: object
-        properties:
-          field: {"type": "string", "enum": ["relevance", "importance", "weight", "confidence", "validity", "created_at", "updated_at", "confirmed_at", "expires_at", "tag_match"]}
-          order: {"type": "string", "enum": ["asc", "desc"]}
-        required: ["field", "order"]
-        additionalProperties: false
-    queries:
-      type: array
-      minItems: 1
-      maxItems: 20
-      items:
-        type: object
-        properties:
-          title:
-            type: string
-          content:
-            type: string
-        additionalProperties: false
-      description: search_many 的批量标题和正文查询；keywords 模式建议传核心词，其他模式按完整查询匹配
-    filename:
-      type: string
-      description: get/add/edit/delete/forget 使用的记忆文件名；sources 可用 tier + filename 定位
-    memory_ref:
-      type: string
-      maxLength: 180
-      description: sources 使用的精确记忆引用，例如 seven_days:示例.md
-    archive_id:
-      type: string
-      maxLength: 4096
-      description: sources 回传的归档 ID；传入后 limit 和 offset 用于翻该归档内的卡片
-    content:
-      type: string
-      description: add/edit 使用的 Markdown 正文
-    new_filename:
-      type: string
-      description: edit 使用的重命名目标
-    memory_type:
-      type: string
-      enum:
-      - A
-      - B
-      description: add/edit 的主题记忆类型；A 为连贯画像或主题，A/B 均建议不超过 3200 字，硬上限 4000 字
-    limit:
-      type: integer
-      minimum: 1
-      maximum: 500
-      default: 50
-      description: list/search 最大返回条数；sources 仅接受 1 至 50
-    offset:
-      type: integer
-      minimum: 0
-      maximum: 1000000
-      default: 0
-      description: list/sources 分页起点；sources 依层级使用 next_offset 或 next_card_offset 继续
-    compact:
-      type: boolean
-      default: false
-      description: list 是否省略时间与到期元数据
-    include_content:
-      type: boolean
-      default: false
-      description: list/search_many 是否为返回条目附带完整正文
-    page_char_limit:
-      type: integer
-      minimum: 1000
-      maximum: 90000
-      default: 80000
-      description: list(include_content=true) 的单页序列化条目字符预算
-    context_chars:
-      type: integer
-      minimum: 60
-      maximum: 6000
-      default: 240
-      description: search_by_content 的 snippet 最大字符数，包含省略号
-    match_mode:
-      type: string
-      enum:
-      - keywords
-      - substring
-      - word
-      - exact
-      - fulltext
-      default: keywords
-      description: 相关记忆可显式选 fulltext（中文分词+BM25，仅四个碎片层）；keywords 保留覆盖率评分，其他模式与 history_search 共用文本匹配
-    regex:
-      type: boolean
-      default: false
-      description: search_* 是否使用正则；为 true 时优先于 match_mode
-    case_sensitive:
-      type: boolean
-      default: false
-      description: search_* 是否区分大小写
-  required:
-  - action
-  allOf:
-  - {"if": {"properties": {"action": {"const": "sources"}}}, "then": {"anyOf": [{"required": ["memory_ref"]}, {"required": ["tier", "filename"]}]}, "else": {"anyOf": [{"properties":{"action":{"enum":["query","neighbors","maintain"]}}},{"required":["tier"]}]}}
-  - {"if": {"properties": {"action": {"const": "forget"}}}, "then": {"required": ["tier", "filename"]}}
-  - {"if": {"properties": {"action": {"const": "maintain"}}}, "then": {"required": ["changes"]}}
-  additionalProperties: false
+description: 记忆工具族：检索/列表/读取、增改、可恢复归档、正式遗忘与批量整理。旧 memory_manage action 仅作为退役兼容入口保留。
 version: 1.12.0
 enabled: true
-entrypoint: tool.py:run
-permission: delete
 origin: builtin
+permission: delete
+execution_mode: process
+timeout_policy: argument_or_default
+tools:
+- name: memory_search
+  description: 检索、批量查询或结构化筛选记忆。
+  entrypoint: tool.py:memory_search
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
+  input_schema:
+    type: object
+    properties:
+      query:
+        type: string
+      queries:
+        type: array
+        minItems: 1
+        maxItems: 20
+        items:
+          type: object
+          properties:
+            title:
+              type: string
+            content:
+              type: string
+          additionalProperties: false
+      fields:
+        type: string
+        enum:
+        - all
+        - title
+        - content
+        default: all
+      tier:
+        type: string
+        enum:
+        - seven_days
+        - one_month
+        - half_year
+        - permanent
+        - important
+        - all
+        default: all
+      limit:
+        type: integer
+        minimum: 1
+        maximum: 500
+        default: 50
+        x-kemo-coerce-from-string: true
+      context_chars:
+        type: integer
+        minimum: 60
+        maximum: 6000
+        default: 240
+        x-kemo-coerce-from-string: true
+      include_content:
+        type: boolean
+        default: false
+      match_mode:
+        type: string
+        enum:
+        - keywords
+        - substring
+        - word
+        - exact
+        - fulltext
+        default: keywords
+      regex:
+        type: boolean
+        default: false
+      case_sensitive:
+        type: boolean
+        default: false
+      tiers:
+        type: array
+        items:
+          type: string
+      domains:
+        type: array
+        items:
+          type: string
+      tags:
+        type: array
+        items:
+          type: string
+        maxItems: 9
+      tag_mode:
+        type: string
+        enum:
+        - any
+        - all
+        default: any
+      validity:
+        type: array
+        items:
+          type: string
+          enum:
+          - active
+          - historical
+          - needs_review
+          - expired
+      importance:
+        type: array
+        items:
+          type: string
+          enum:
+          - low
+          - medium
+          - high
+      confidence:
+        type: array
+        items:
+          type: string
+          enum:
+          - confirmed
+          - supported
+          - uncertain
+      cursor:
+        type: string
+      as_of:
+        type: string
+      sort_by:
+        type: string
+        enum:
+        - relevance
+        - importance
+        - weight
+        - confidence
+        - validity
+        - created_at
+        - updated_at
+        - confirmed_at
+        - expires_at
+        - tag_match
+      sort_order:
+        type: string
+        enum:
+        - asc
+        - desc
+        default: desc
+    additionalProperties: false
+    allOf:
+    - anyOf:
+      - required:
+        - query
+      - required:
+        - queries
+      - required:
+        - tiers
+      - required:
+        - domains
+      - required:
+        - tags
+      - required:
+        - validity
+      - required:
+        - importance
+      - required:
+        - confidence
+      - required:
+        - cursor
+      - required:
+        - sort_by
+      - required:
+        - as_of
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - memory_not_found
+  tier: default
+- name: memory_list
+  description: 按层级分页列出记忆。
+  entrypoint: tool.py:memory_list
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
+  input_schema:
+    type: object
+    properties:
+      tier:
+        type: string
+        enum:
+        - seven_days
+        - one_month
+        - half_year
+        - permanent
+        - important
+        - all
+      limit:
+        type: integer
+        minimum: 1
+        maximum: 500
+        default: 50
+        x-kemo-coerce-from-string: true
+      offset:
+        type: integer
+        minimum: 0
+        maximum: 1000000
+        default: 0
+        x-kemo-coerce-from-string: true
+      compact:
+        type: boolean
+        default: false
+      include_content:
+        type: boolean
+        default: false
+      page_char_limit:
+        type: integer
+        minimum: 1000
+        maximum: 90000
+        default: 80000
+        x-kemo-coerce-from-string: true
+    additionalProperties: false
+    required:
+    - tier
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  tier: default
+- name: memory_get
+  description: 读取记忆内容、来源或关联。
+  entrypoint: tool.py:memory_get
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
+  input_schema:
+    type: object
+    properties:
+      memory_ref:
+        type: string
+        maxLength: 180
+        description: canonical tier:filename
+      tier:
+        type: string
+        enum:
+        - seven_days
+        - one_month
+        - half_year
+        - permanent
+        - important
+        - all
+      filename:
+        type: string
+      relation:
+        type: string
+        enum:
+        - sources
+        - neighbors
+      id:
+        type: string
+      depth:
+        type: integer
+        minimum: 1
+        maximum: 2
+        default: 1
+        x-kemo-coerce-from-string: true
+      kinds:
+        type: array
+        items:
+          type: string
+          enum:
+          - related
+          - supplements
+          - supersedes
+      archive_id:
+        type: string
+        maxLength: 4096
+      limit:
+        type: integer
+        minimum: 1
+        maximum: 50
+        default: 50
+        x-kemo-coerce-from-string: true
+      offset:
+        type: integer
+        minimum: 0
+        maximum: 1000000
+        default: 0
+        x-kemo-coerce-from-string: true
+    additionalProperties: false
+    allOf:
+    - if:
+        properties:
+          relation:
+            const: neighbors
+        required:
+        - relation
+      then:
+        required:
+        - id
+    - if:
+        properties:
+          relation:
+            const: sources
+        required:
+        - relation
+      then:
+        anyOf:
+        - required:
+          - memory_ref
+        - required:
+          - tier
+          - filename
+    - if:
+        not:
+          required:
+          - relation
+      then:
+        anyOf:
+        - required:
+          - memory_ref
+        - required:
+          - tier
+          - filename
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - memory_not_found
+  tier: default
+- name: memory_add
+  description: 新增记忆片段。
+  entrypoint: tool.py:memory_add
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    dedup_policy: block
+  input_schema:
+    type: object
+    properties:
+      memory_ref:
+        type: string
+        maxLength: 180
+        description: canonical tier:filename
+      tier:
+        type: string
+        enum:
+        - seven_days
+        - permanent
+      filename:
+        type: string
+      content:
+        type: string
+        minLength: 1
+      memory_type:
+        type: string
+        enum:
+        - A
+        - B
+    additionalProperties: false
+    required:
+    - content
+    allOf:
+    - anyOf:
+      - required:
+        - memory_ref
+      - required:
+        - tier
+        - filename
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  tier: default
+- name: memory_update
+  description: 更新已有记忆。
+  entrypoint: tool.py:memory_update
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    dedup_policy: block
+  input_schema:
+    type: object
+    properties:
+      memory_ref:
+        type: string
+        maxLength: 180
+        description: canonical tier:filename
+      tier:
+        type: string
+        enum:
+        - seven_days
+        - one_month
+        - half_year
+        - permanent
+      filename:
+        type: string
+      content:
+        type: string
+        minLength: 1
+      new_filename:
+        type: string
+        minLength: 1
+      memory_type:
+        type: string
+        enum:
+        - A
+        - B
+      id:
+        type: string
+      revision:
+        type: integer
+        minimum: 1
+        x-kemo-coerce-from-string: true
+        description: 读取回执版本
+    additionalProperties: false
+    required:
+    - content
+    allOf:
+    - anyOf:
+      - required:
+        - memory_ref
+      - required:
+        - tier
+        - filename
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - memory_not_found
+  tier: default
+- name: memory_archive
+  description: 可恢复归档记忆。
+  entrypoint: tool.py:memory_archive
+  annotations:
+    read_only: false
+    independent: false
+    destructive: true
+    dedup_policy: block
+  input_schema:
+    type: object
+    properties:
+      memory_ref:
+        type: string
+        maxLength: 180
+        description: canonical tier:filename
+      tier:
+        type: string
+        enum:
+        - seven_days
+        - one_month
+        - half_year
+        - permanent
+      filename:
+        type: string
+      id:
+        type: string
+      revision:
+        type: integer
+        minimum: 1
+        x-kemo-coerce-from-string: true
+        description: 读取回执版本
+    additionalProperties: false
+    allOf:
+    - anyOf:
+      - required:
+        - memory_ref
+      - required:
+        - tier
+        - filename
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - memory_not_found
+  tier: default
+- name: memory_forget
+  description: 正式遗忘记忆。
+  entrypoint: tool.py:memory_forget
+  annotations:
+    read_only: false
+    independent: false
+    destructive: true
+    dedup_policy: block
+  input_schema:
+    type: object
+    properties:
+      memory_ref:
+        type: string
+        maxLength: 180
+        description: canonical tier:filename
+      tier:
+        type: string
+        enum:
+        - seven_days
+        - one_month
+        - half_year
+        - permanent
+      filename:
+        type: string
+      id:
+        type: string
+      revision:
+        type: integer
+        minimum: 1
+        x-kemo-coerce-from-string: true
+        description: 读取回执版本
+    additionalProperties: false
+    allOf:
+    - anyOf:
+      - required:
+        - memory_ref
+      - required:
+        - tier
+        - filename
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - memory_not_found
+  tier: default
+- name: memory_maintain
+  description: 按精确引用批量整理记忆。
+  entrypoint: tool.py:memory_maintain
+  annotations:
+    read_only: false
+    independent: false
+    destructive: true
+    dedup_policy: block
+  input_schema:
+    type: object
+    properties:
+      changes:
+        type: array
+        minItems: 1
+        maxItems: 20
+        items:
+          type: object
+          required:
+          - op
+          - memory_ref
+          additionalProperties: false
+          properties:
+            op:
+              type: string
+              enum:
+              - repair
+              - archive
+              - merge
+              - split
+              - compact
+              - classify
+              - link
+              - unlink
+            memory_ref:
+              type: string
+              maxLength: 180
+            new_filename:
+              type: string
+              minLength: 1
+            id:
+              type: string
+            revision:
+              type: integer
+              minimum: 1
+            targets:
+              type: array
+              minItems: 1
+              maxItems: 5
+              items:
+                type: string
+                maxLength: 180
+            cuts:
+              type: array
+              minItems: 1
+              maxItems: 3
+              items:
+                type: integer
+                minimum: 1
+            tags:
+              type: array
+              minItems: 6
+              maxItems: 9
+              items:
+                type: string
+                maxLength: 48
+            importance:
+              type: string
+              enum:
+              - low
+              - medium
+              - high
+            kind:
+              type: string
+              enum:
+              - related
+              - supplements
+          allOf:
+          - if:
+              properties:
+                op:
+                  const: repair
+            then:
+              required:
+              - new_filename
+            else:
+              not:
+                required:
+                - new_filename
+        description: 精确引用变更
+    additionalProperties: false
+    required:
+    - changes
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - memory_not_found
+  tier: default
+legacy:
+  name: memory_manage
+  description: 查询、增改与自主整理当前档案记忆。主智能体可直接用 maintain 批量合并、拆分、精简、归档、分类和关联四层碎片。repair 只修复临时层标题；永久改名用带版本的 edit。delete 仅做可恢复归档；本人明确要求遗忘时使用独立的 forget。query 按标签、重要度与时效查询，neighbors 查关联，sources 查历史坐标。search_many 批量检索四层，match_mode=fulltext 使用中文分词和 BM25。关闭注入不关闭工具。
+  input_schema:
+    type: object
+    properties:
+      action:
+        type: string
+        enum:
+        - query
+        - neighbors
+        - list
+        - get
+        - search_by_title
+        - search_by_content
+        - search_many
+        - sources
+        - add
+        - edit
+        - delete
+        - forget
+        - maintain
+        description: 按操作和目标执行，不要求用户重述为指定句式。delete 可恢复归档，forget 正式遗忘；批量整理用 maintain + changes，不传顶层 tier。
+      changes:
+        type: array
+        minItems: 1
+        maxItems: 20
+        description: 按精确引用整理。四层均可分类、关联与同层同域整理，跨层只允许关联；state 仅分类与关联。repair 仅限临时层。各项独立回执，冲突项跳过；自动校验已有读取版本。
+        items:
+          type: object
+          required:
+          - op
+          - memory_ref
+          additionalProperties: false
+          properties:
+            op:
+              type: string
+              enum:
+              - repair
+              - archive
+              - merge
+              - split
+              - compact
+              - classify
+              - link
+              - unlink
+            memory_ref:
+              type: string
+              maxLength: 180
+              description: 精确引用，如 seven_days:项目甲.md
+            new_filename:
+              type: string
+              minLength: 1
+              description: 仅 repair：按已有正文修复错配标题，不改正文。需本轮读取回执或配对的 id、revision。
+            id:
+              type: string
+              description: 可与 revision 成对传入，不猜测
+            revision:
+              type: integer
+              minimum: 1
+            targets:
+              type: array
+              minItems: 1
+              maxItems: 5
+              items:
+                type: string
+                maxLength: 180
+              description: merge 的其余 1～5 条 memory_ref；link、unlink 仅 1 条。保留主片由框架选定。
+            cuts:
+              type: array
+              minItems: 1
+              maxItems: 3
+              items:
+                type: integer
+                minimum: 1
+              description: split 在第几句之后切开，递增
+            tags:
+              type: array
+              minItems: 6
+              maxItems: 9
+              items:
+                type: string
+                maxLength: 48
+              description: classify 提供完整标签及 importance
+            importance:
+              type: string
+              enum:
+              - low
+              - medium
+              - high
+            kind:
+              type: string
+              enum:
+              - related
+              - supplements
+              description: link 或 unlink 的自动关联类型
+          allOf:
+          - if:
+              properties:
+                op:
+                  const: repair
+            then:
+              required:
+              - new_filename
+            else:
+              not:
+                required:
+                - new_filename
+      tier:
+        type: string
+        enum:
+        - seven_days
+        - one_month
+        - half_year
+        - permanent
+        - important
+        - all
+        description: 记忆层级；临时新增只允许 seven_days，长期约定用 permanent；all 用于 list 和搜索，统一读取 seven_days、one_month、half_year、permanent 四层，不含 important
+      query:
+        type: string
+        minLength: 1
+        description: search_* 的非空查询；空格分隔的多个关键词在同一条记忆内按覆盖率匹配，不是任意词匹配。标题匹配任一词时可用 regex=true 和 query="shell|终端"；列出全部请使用 list
+      tiers:
+        type: array
+        items:
+          type: string
+      domains:
+        type: array
+        items:
+          type: string
+      tags:
+        type: array
+        items:
+          type: string
+        maxItems: 9
+      tag_mode:
+        type: string
+        enum:
+        - any
+        - all
+      validity:
+        type: array
+        items:
+          type: string
+          enum:
+          - active
+          - historical
+          - needs_review
+          - expired
+      importance:
+        type: array
+        items:
+          type: string
+          enum:
+          - low
+          - medium
+          - high
+      confidence:
+        type: array
+        items:
+          type: string
+          enum:
+          - confirmed
+          - supported
+          - uncertain
+      cursor:
+        type: string
+      as_of:
+        type: string
+      id:
+        type: string
+        description: neighbors 起点或编辑、删除目标，使用读取结果的 id
+      revision:
+        type: integer
+        minimum: 1
+        description: 永久编辑、遗忘现有条目、修正标题需要本轮读取回执或配对的 id、revision。
+      depth:
+        type: integer
+        minimum: 1
+        maximum: 2
+      kinds:
+        type: array
+        items:
+          type: string
+          enum:
+          - related
+          - supplements
+          - supersedes
+      sort:
+        type: array
+        items:
+          type: object
+          properties:
+            field:
+              type: string
+              enum:
+              - relevance
+              - importance
+              - weight
+              - confidence
+              - validity
+              - created_at
+              - updated_at
+              - confirmed_at
+              - expires_at
+              - tag_match
+            order:
+              type: string
+              enum:
+              - asc
+              - desc
+          required:
+          - field
+          - order
+          additionalProperties: false
+      queries:
+        type: array
+        minItems: 1
+        maxItems: 20
+        items:
+          type: object
+          properties:
+            title:
+              type: string
+            content:
+              type: string
+          additionalProperties: false
+        description: search_many 的批量标题和正文查询；keywords 模式建议传核心词，其他模式按完整查询匹配
+      filename:
+        type: string
+        description: get/add/edit/delete/forget 使用的记忆文件名；sources 可用 tier + filename 定位
+      memory_ref:
+        type: string
+        maxLength: 180
+        description: sources 使用的精确记忆引用，例如 seven_days:示例.md
+      archive_id:
+        type: string
+        maxLength: 4096
+        description: sources 回传的归档 ID；传入后 limit 和 offset 用于翻该归档内的卡片
+      content:
+        type: string
+        description: add/edit 使用的 Markdown 正文
+      new_filename:
+        type: string
+        description: edit 使用的重命名目标
+      memory_type:
+        type: string
+        enum:
+        - A
+        - B
+        description: add/edit 的主题记忆类型；A 为连贯画像或主题，A/B 均建议不超过 3200 字，硬上限 4000 字
+      limit:
+        type: integer
+        minimum: 1
+        maximum: 500
+        default: 50
+        description: list/search 最大返回条数；sources 仅接受 1 至 50
+      offset:
+        type: integer
+        minimum: 0
+        maximum: 1000000
+        default: 0
+        description: list/sources 分页起点；sources 依层级使用 next_offset 或 next_card_offset 继续
+      compact:
+        type: boolean
+        default: false
+        description: list 是否省略时间与到期元数据
+      include_content:
+        type: boolean
+        default: false
+        description: list/search_many 是否为返回条目附带完整正文
+      page_char_limit:
+        type: integer
+        minimum: 1000
+        maximum: 90000
+        default: 80000
+        description: list(include_content=true) 的单页序列化条目字符预算
+      context_chars:
+        type: integer
+        minimum: 60
+        maximum: 6000
+        default: 240
+        description: search_by_content 的 snippet 最大字符数，包含省略号
+      match_mode:
+        type: string
+        enum:
+        - keywords
+        - substring
+        - word
+        - exact
+        - fulltext
+        default: keywords
+        description: 相关记忆可显式选 fulltext（中文分词+BM25，仅四个碎片层）；keywords 保留覆盖率评分，其他模式与 history_search 共用文本匹配
+      regex:
+        type: boolean
+        default: false
+        description: search_* 是否使用正则；为 true 时优先于 match_mode
+      case_sensitive:
+        type: boolean
+        default: false
+        description: search_* 是否区分大小写
+    required:
+    - action
+    allOf:
+    - if:
+        properties:
+          action:
+            const: sources
+      then:
+        anyOf:
+        - required:
+          - memory_ref
+        - required:
+          - tier
+          - filename
+      else:
+        anyOf:
+        - properties:
+            action:
+              enum:
+              - query
+              - neighbors
+              - maintain
+        - required:
+          - tier
+    - if:
+        properties:
+          action:
+            const: forget
+      then:
+        required:
+        - tier
+        - filename
+    - if:
+        properties:
+          action:
+            const: maintain
+      then:
+        required:
+        - changes
+    additionalProperties: false
+  version: 1.12.0
+  enabled: true
+  entrypoint: tool.py:run
+  permission: delete
+  origin: builtin

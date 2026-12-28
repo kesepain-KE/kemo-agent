@@ -103,7 +103,75 @@ class PluginManifestTests(unittest.TestCase):
             )
 
         registry = discover_tools(PROJECT_ROOT, "alice")
-        self.assertEqual(list(registry.tools), names)
+        new_tools = {
+            "file": [
+                "read_file", "write_file", "append_file", "edit_file", "edit_lines",
+                "search_files", "find_files", "list_dir", "tree_dir", "file_info",
+                "apply_patch", "move_path", "copy_path", "make_dir", "delete_path",
+            ],
+            "shell": [
+                "exec", "process_read", "process_write", "process_status",
+                "process_cancel", "process_resize",
+            ],
+            "network": ["http_request", "read_url"],
+            "memory_manage": [
+                "memory_search", "memory_list", "memory_get", "memory_add",
+                "memory_update", "memory_archive", "memory_forget", "memory_maintain",
+            ],
+            "history_search": ["history_search", "history_list", "history_read"],
+            "web_search": [
+                "web_search", "web_extract", "web_crawl", "web_map", "web_research",
+            ],
+            "multimodal": [
+                "analyze_image", "generate_image", "edit_image", "transcribe_audio",
+                "generate_speech", "convert_speech", "analyze_video", "generate_video",
+                "analyze_file",
+            ],
+            "subagent_dispatch": [
+                "agent_spawn", "agent_define", "agent_list", "agent_status",
+                "agent_result", "agent_guide", "agent_resume", "agent_cancel",
+                "agent_split",
+            ],
+            "task_plan": [
+                "plan_view", "plan_list", "plan_edit", "plan_revise_remaining",
+                "plan_step_done", "plan_step_fail", "plan_step_retry",
+                "plan_step_reset", "plan_step_skip", "plan_abort",
+                "plan_approve", "plan_pause", "plan_resume",
+            ],
+            "task_time": [
+                "schedule_list", "schedule_get", "schedule_history",
+                "schedule_create", "schedule_update", "schedule_delete",
+            ],
+            "kemo_graph_read": [
+                "graph_status", "graph_query", "graph_documents", "graph_view",
+                "graph_entity", "graph_cache", "graph_logs", "graph_projects",
+            ],
+            "kemo_graph_write": [
+                "graph_activate", "graph_sync", "graph_ingest", "graph_import",
+                "graph_documents_write", "graph_cache_write", "graph_maintenance",
+                "graph_projects_write", "graph_entity_write",
+            ],
+            "expand_creater": ["expand_list", "expand_create", "expand_validate"],
+            "sense_creater": ["sense_list", "sense_create", "sense_validate"],
+            "skill_creater": [
+                "skill_list", "skill_get", "skill_validate", "skill_create",
+                "skill_update", "skill_delete",
+            ],
+            "external_message": ["send_message", "send_file"],
+        }
+        advertised = [tool.name for tool in registry.enabled_tools()]
+        expected = [
+            name for name in names if name not in new_tools
+        ] + [tool for tools in new_tools.values() for tool in tools]
+        self.assertEqual(set(advertised), set(expected))
+        self.assertEqual(len(advertised), len(expected))
+        for legacy in new_tools:
+            self.assertIn(legacy, registry.tools)
+            if registry.tools[legacy].advertised:
+                self.assertIn(f"__legacy__{legacy}", registry.tools)
+                self.assertFalse(registry.tools[f"__legacy__{legacy}"].advertised)
+            else:
+                self.assertFalse(registry.tools[legacy].advertised)
         for definition in registry.tools.values():
             Draft202012Validator.check_schema(definition.input_schema)
         for name, default, modes in (

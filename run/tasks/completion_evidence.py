@@ -44,7 +44,8 @@ def completion_receipt(store, plan, step, context):
 
     name, args = step.get("tool_name"), step.get("tool_arguments")
     run_id, integration = context.get("run_id"), context.get("integration_id")
-    if (not run_id or not integration or not name or name == "task_plan" or not args
+    if (not run_id or not integration or not name or name == "task_plan"
+            or name.startswith("plan_") or not args
             or current_step(plan) != step or context.get("task_plan_mode")):
         raise EvidenceRequired()
     matches = []

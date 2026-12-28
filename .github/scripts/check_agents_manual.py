@@ -156,6 +156,26 @@ def plugin_name(root: Path, path: Path) -> str:
         raise ValueError(f"invalid tool identity: {path.relative_to(root)}")
     if raw.get("origin", "builtin") not in ("builtin", "user"):
         raise ValueError(f"invalid plugin origin: {metadata.relative_to(root)}")
+    if "tools" in raw:
+        tools = raw.get("tools")
+        if not isinstance(tools, list) or not tools:
+            raise ValueError(f"tool {name}: tools must be a non-empty list")
+        for field in ("description", "version"):
+            if not isinstance(raw.get(field), str) or not raw[field].strip():
+                raise ValueError(f"tool {name}: missing {field}")
+        for index, tool in enumerate(tools):
+            if not isinstance(tool, dict):
+                raise ValueError(f"tool {name}: tools[{index}] must be a mapping")
+            for field in ("name", "description", "entrypoint"):
+                if not isinstance(tool.get(field), str) or not tool[field].strip():
+                    raise ValueError(f"tool {name}: tools[{index}] missing {field}")
+            if not isinstance(tool.get("input_schema"), dict) or tool["input_schema"].get("type") != "object":
+                raise ValueError(f"tool {name}: tools[{index}] object input_schema required")
+            entry, separator, function = tool["entrypoint"].partition(":")
+            target = (path.parent / entry).resolve()
+            if not separator or not function or not target.is_relative_to(path.parent.resolve()) or not target.is_file():
+                raise ValueError(f"tool {name}: invalid/missing entrypoint")
+        return name
     for field in ("description", "version", "entrypoint"):
         if not isinstance(raw.get(field), str) or not raw[field].strip():
             raise ValueError(f"tool {name}: missing {field}")

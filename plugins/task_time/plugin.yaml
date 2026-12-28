@@ -1,129 +1,505 @@
 name: task_time
-description: 管理北京时间 cron 定时任务，支持创建、列出、查询、修改和删除。用户自然语言定时需求必须先经过 time_plan 子代理解析，禁止主智能体直接猜测调度参数。
-input_schema:
-  type: object
-  properties:
-    action:
-      type: string
-      enum:
-      - list
-      - get
-      - history
-      - create
-      - update
-      - delete
-      description: list=列出，get=查询单个，history=执行历史，create=创建，update=修改，delete=删除
-    task_id:
-      type: string
-      description: 任务 ID，get/update/delete 使用
-    title:
-      type: string
-      description: 任务标题，create/update 使用
-    prompt:
-      type: string
-      description: 自包含执行提示词，create/update 使用；用户自然语言需求应使用 time_plan 输出
-    type:
-      type: string
-      enum:
-      - daily
-      - weekly
-      - monthly
-      - once
-      - recurring
-      description: 任务类型，用户自然语言需求应使用 time_plan 输出
-    time:
-      type: string
-      description: daily 的北京时间 HH:MM
-    times:
-      type: array
-      items:
-        type: string
-      maxItems: 24
-      description: daily/weekly/monthly 的多个北京时间 HH:MM
-    weekdays:
-      type: array
-      items:
-        type: integer
-        minimum: 1
-        maximum: 7
-      description: weekly 的 ISO 星期，1=周一、7=周日
-    month_days:
-      type: array
-      items:
-        type: integer
-        minimum: 1
-        maximum: 31
-      description: monthly 的日期；不存在的日期跳过
-    interval_seconds:
-      type: integer
-      minimum: 60
-      description: recurring 间隔秒数
-    next_run_at:
-      type: string
-      description: once 的北京时间 ISO 8601
-    start_date:
-      type: string
-      description: 生效开始日期 YYYY-MM-DD
-    end_date:
-      type: string
-      description: 生效结束日期 YYYY-MM-DD，首尾包含
-    max_runs:
-      type: integer
-      minimum: 1
-      description: 最大成功执行次数
-    clear_max_runs:
-      type: boolean
-      description: update 时清除最大成功次数限制
-    timeout:
-      type: integer
-      minimum: 1
-      maximum: 86400
-      description: 单次执行总时限（秒）；创建时省略则继承，更新时省略则保留原设置
-    no_timeout:
-      type: boolean
-      description: create/update 时取消 Cron 总时限；不能与 timeout 或 clear_timeout 同时使用
-    clear_timeout:
-      type: boolean
-      description: update 时清除任务级超时设置，恢复继承全局默认
-    retry_max_retries:
-      type: integer
-      minimum: 0
-      maximum: 10
-      description: 额外执行次数，默认 0。仅按用户明确要求开启；重试会重新执行任务，可能重复产生副作用。
-    retry_initial_seconds:
-      type: integer
-      minimum: 1
-      maximum: 3600
-      description: 首次重试等待秒数，默认 60。
-    retry_max_seconds:
-      type: integer
-      minimum: 1
-      maximum: 86400
-      description: 指数退避封顶秒数，默认 900，不小于首次间隔。
-    retry_on_timeout:
-      type: boolean
-      description: 是否在任务超时且执行已确认退出后重试，默认关闭。
-    status:
-      type: string
-      enum:
-      - enabled
-      - paused
-      - cancelled
-      description: update 可设置的任务状态
-    query:
-      type: string
-      description: list 按标题子串过滤，大小写不敏感
-    history_limit:
-      type: integer
-      minimum: 0
-      maximum: 50
-      description: get/history 返回的最近执行记录数量
-  required:
-  - action
-  additionalProperties: false
+description: 定时任务工具族：schedule_list/get/history/create/update/delete。自然语言调度参数必须先经 time_plan 解析。旧 task_time action 仅作为退役兼容入口保留。
 version: 2.3.0
 enabled: true
-entrypoint: tool.py:run
-permission: write
-timeout_policy: submission
 origin: builtin
+permission: write
+execution_mode: process
+timeout_policy: submission
+tools:
+- name: schedule_list
+  description: 列出定时任务。
+  entrypoint: tool.py:schedule_list
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
+  input_schema:
+    type: object
+    properties:
+      query:
+        type: string
+        default: ''
+    additionalProperties: false
+  error_codes:
+  - invalid_arguments
+  tier: default
+- name: schedule_get
+  description: 查询定时任务详情。
+  entrypoint: tool.py:schedule_get
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
+  input_schema:
+    type: object
+    properties:
+      task_id:
+        type: string
+        minLength: 1
+      history_limit:
+        type: integer
+        minimum: 0
+        maximum: 50
+        default: 0
+        x-kemo-coerce-from-string: true
+    additionalProperties: false
+    required:
+    - task_id
+  error_codes:
+  - invalid_arguments
+  - schedule_not_found
+  tier: default
+- name: schedule_history
+  description: 查询定时任务执行历史。
+  entrypoint: tool.py:schedule_history
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
+  input_schema:
+    type: object
+    properties:
+      task_id:
+        type: string
+        minLength: 1
+      history_limit:
+        type: integer
+        minimum: 0
+        maximum: 50
+        default: 10
+        x-kemo-coerce-from-string: true
+    additionalProperties: false
+    required:
+    - task_id
+  error_codes:
+  - invalid_arguments
+  - schedule_not_found
+  tier: default
+- name: schedule_create
+  description: 创建北京时间定时任务；自然语言需先经 time_plan。
+  entrypoint: tool.py:schedule_create
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    dedup_policy: block
+    batch_coupled: true
+    time_plan_write: create
+  input_schema:
+    type: object
+    properties:
+      title:
+        type: string
+        minLength: 1
+      prompt:
+        type: string
+        minLength: 1
+      type:
+        type: string
+        enum:
+        - daily
+        - weekly
+        - monthly
+        - once
+        - recurring
+        default: daily
+      time:
+        type: string
+        description: 北京时间 HH:MM
+      times:
+        type: array
+        items:
+          type: string
+        maxItems: 24
+        description: 北京时间数组
+      weekdays:
+        type: array
+        items:
+          type: integer
+          minimum: 1
+          maximum: 7
+        description: 1=周一..7=周日
+      month_days:
+        type: array
+        items:
+          type: integer
+          minimum: 1
+          maximum: 31
+        description: 不存在则跳过
+      interval_seconds:
+        type: integer
+        minimum: 60
+        x-kemo-coerce-from-string: true
+      next_run_at:
+        type: string
+        description: 北京时间 ISO 8601
+      start_date:
+        type: string
+        description: YYYY-MM-DD（含）
+      end_date:
+        type: string
+        description: YYYY-MM-DD（含）
+      max_runs:
+        type: integer
+        minimum: 1
+        x-kemo-coerce-from-string: true
+      retry:
+        type: object
+        properties:
+          max_retries:
+            type: integer
+            minimum: 0
+            maximum: 10
+          initial_seconds:
+            type: integer
+            minimum: 1
+            maximum: 3600
+          max_seconds:
+            type: integer
+            minimum: 1
+            maximum: 86400
+          on_timeout:
+            type: boolean
+        additionalProperties: false
+        description: 仅明确要求时开启
+      timeout:
+        type: object
+        properties:
+          seconds:
+            type: integer
+            minimum: 1
+            maximum: 86400
+            x-kemo-coerce-from-string: true
+          no_timeout:
+            type: boolean
+            const: true
+        additionalProperties: false
+        oneOf:
+        - required:
+          - seconds
+          not:
+            required:
+            - no_timeout
+        - required:
+          - no_timeout
+          not:
+            required:
+            - seconds
+        description: 省略时新建继承默认
+    additionalProperties: false
+    required:
+    - title
+    - prompt
+  error_codes:
+  - invalid_arguments
+  - schedule_error
+  tier: default
+- name: schedule_update
+  description: 修改定时任务。
+  entrypoint: tool.py:schedule_update
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    dedup_policy: block
+    batch_coupled: true
+    time_plan_write: update
+  input_schema:
+    type: object
+    properties:
+      task_id:
+        type: string
+        minLength: 1
+      title:
+        type: string
+        minLength: 1
+      prompt:
+        type: string
+        minLength: 1
+      type:
+        type: string
+        enum:
+        - daily
+        - weekly
+        - monthly
+        - once
+        - recurring
+      time:
+        type: string
+        description: 北京时间 HH:MM
+      times:
+        type: array
+        items:
+          type: string
+        maxItems: 24
+        description: 北京时间数组
+      weekdays:
+        type: array
+        items:
+          type: integer
+          minimum: 1
+          maximum: 7
+        description: 1=周一..7=周日
+      month_days:
+        type: array
+        items:
+          type: integer
+          minimum: 1
+          maximum: 31
+        description: 不存在则跳过
+      interval_seconds:
+        type: integer
+        minimum: 60
+        x-kemo-coerce-from-string: true
+      next_run_at:
+        type: string
+        description: 北京时间 ISO 8601
+      start_date:
+        type: string
+        description: YYYY-MM-DD（含）
+      end_date:
+        type: string
+        description: YYYY-MM-DD（含）
+      max_runs:
+        type: integer
+        minimum: 1
+        x-kemo-coerce-from-string: true
+      retry:
+        type: object
+        properties:
+          max_retries:
+            type: integer
+            minimum: 0
+            maximum: 10
+          initial_seconds:
+            type: integer
+            minimum: 1
+            maximum: 3600
+          max_seconds:
+            type: integer
+            minimum: 1
+            maximum: 86400
+          on_timeout:
+            type: boolean
+        additionalProperties: false
+        description: 仅明确要求时开启
+      clear_max_runs:
+        type: boolean
+      status:
+        type: string
+        enum:
+        - enabled
+        - paused
+        - cancelled
+      timeout:
+        type: object
+        properties:
+          seconds:
+            type: integer
+            minimum: 1
+            maximum: 86400
+            x-kemo-coerce-from-string: true
+          no_timeout:
+            type: boolean
+            const: true
+          clear_timeout:
+            type: boolean
+            const: true
+        additionalProperties: false
+        oneOf:
+        - required:
+          - seconds
+          not:
+            anyOf:
+            - required:
+              - no_timeout
+            - required:
+              - clear_timeout
+        - required:
+          - no_timeout
+          not:
+            anyOf:
+            - required:
+              - seconds
+            - required:
+              - clear_timeout
+        - required:
+          - clear_timeout
+          not:
+            anyOf:
+            - required:
+              - seconds
+            - required:
+              - no_timeout
+        description: 省略时保留原设置
+    additionalProperties: false
+    required:
+    - task_id
+    allOf:
+    - not:
+        required:
+        - max_runs
+        - clear_max_runs
+  error_codes:
+  - invalid_arguments
+  - schedule_error
+  - schedule_not_found
+  tier: default
+- name: schedule_delete
+  description: 删除定时任务。
+  entrypoint: tool.py:schedule_delete
+  annotations:
+    read_only: false
+    independent: false
+    destructive: true
+    dedup_policy: block
+    batch_coupled: true
+    time_plan_write: delete
+  input_schema:
+    type: object
+    properties:
+      task_id:
+        type: string
+        minLength: 1
+    additionalProperties: false
+    required:
+    - task_id
+  error_codes:
+  - invalid_arguments
+  - schedule_not_found
+  - schedule_error
+  tier: default
+legacy:
+  name: task_time
+  description: 管理北京时间 cron 定时任务，支持创建、列出、查询、修改和删除。用户自然语言定时需求必须先经过 time_plan 子代理解析，禁止主智能体直接猜测调度参数。
+  input_schema:
+    type: object
+    properties:
+      action:
+        type: string
+        enum:
+        - list
+        - get
+        - history
+        - create
+        - update
+        - delete
+        description: list=列出，get=查询单个，history=执行历史，create=创建，update=修改，delete=删除
+      task_id:
+        type: string
+        description: 任务 ID，get/update/delete 使用
+      title:
+        type: string
+        description: 任务标题，create/update 使用
+      prompt:
+        type: string
+        description: 自包含执行提示词，create/update 使用；用户自然语言需求应使用 time_plan 输出
+      type:
+        type: string
+        enum:
+        - daily
+        - weekly
+        - monthly
+        - once
+        - recurring
+        description: 任务类型，用户自然语言需求应使用 time_plan 输出
+      time:
+        type: string
+        description: daily 的北京时间 HH:MM
+      times:
+        type: array
+        items:
+          type: string
+        maxItems: 24
+        description: daily/weekly/monthly 的多个北京时间 HH:MM
+      weekdays:
+        type: array
+        items:
+          type: integer
+          minimum: 1
+          maximum: 7
+        description: weekly 的 ISO 星期，1=周一、7=周日
+      month_days:
+        type: array
+        items:
+          type: integer
+          minimum: 1
+          maximum: 31
+        description: monthly 的日期；不存在的日期跳过
+      interval_seconds:
+        type: integer
+        minimum: 60
+        description: recurring 间隔秒数
+      next_run_at:
+        type: string
+        description: once 的北京时间 ISO 8601
+      start_date:
+        type: string
+        description: 生效开始日期 YYYY-MM-DD
+      end_date:
+        type: string
+        description: 生效结束日期 YYYY-MM-DD，首尾包含
+      max_runs:
+        type: integer
+        minimum: 1
+        description: 最大成功执行次数
+      clear_max_runs:
+        type: boolean
+        description: update 时清除最大成功次数限制
+      timeout:
+        type: integer
+        minimum: 1
+        maximum: 86400
+        description: 单次执行总时限（秒）；创建时省略则继承，更新时省略则保留原设置
+      no_timeout:
+        type: boolean
+        description: create/update 时取消 Cron 总时限；不能与 timeout 或 clear_timeout 同时使用
+      clear_timeout:
+        type: boolean
+        description: update 时清除任务级超时设置，恢复继承全局默认
+      retry_max_retries:
+        type: integer
+        minimum: 0
+        maximum: 10
+        description: 额外执行次数，默认 0。仅按用户明确要求开启；重试会重新执行任务，可能重复产生副作用。
+      retry_initial_seconds:
+        type: integer
+        minimum: 1
+        maximum: 3600
+        description: 首次重试等待秒数，默认 60。
+      retry_max_seconds:
+        type: integer
+        minimum: 1
+        maximum: 86400
+        description: 指数退避封顶秒数，默认 900，不小于首次间隔。
+      retry_on_timeout:
+        type: boolean
+        description: 是否在任务超时且执行已确认退出后重试，默认关闭。
+      status:
+        type: string
+        enum:
+        - enabled
+        - paused
+        - cancelled
+        description: update 可设置的任务状态
+      query:
+        type: string
+        description: list 按标题子串过滤，大小写不敏感
+      history_limit:
+        type: integer
+        minimum: 0
+        maximum: 50
+        description: get/history 返回的最近执行记录数量
+    required:
+    - action
+    additionalProperties: false
+  version: 2.3.0
+  enabled: true
+  entrypoint: tool.py:run
+  permission: write
+  timeout_policy: submission
+  origin: builtin

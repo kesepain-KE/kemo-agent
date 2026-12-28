@@ -902,7 +902,7 @@ class MultimodalRoutingTests(unittest.TestCase):
         )
         self.assertIsInstance(user_message["content"], str)
         self.assertIn(descriptor["asset_id"], user_message["content"])
-        self.assertIn("需要查看时调用 multimodal 工具", user_message["content"])
+        self.assertIn("需要查看时调用 multimodal 专用工具（analyze_image）", user_message["content"])
 
     def test_kemo_generation_downloads_verified_artifact(self) -> None:
         root, _ = self.make_root()

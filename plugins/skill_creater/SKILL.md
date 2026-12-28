@@ -1,56 +1,47 @@
 # skill_creater
 
-把可复用方法整理为个人或共享技能，也能查阅和维护已有技能。先查重，确认范围。未经同意不把个人资料写入共享技能。
+把可复用方法整理为个人或共享技能，也能查阅和维护已有技能。
 
 ## 适用范围与准备
 
-安全列出、读取、校验、创建、更新或删除当前用户技能及共享技能，支持结构化参数和全文两种写入方式。
+| 工具 | 职责 |
+|---|---|
+| `skill_list` | `scope=agent_create/user_create/shared`，列出技能。 |
+| `skill_get` | `scope`+`name`，读取技能内容与校验信息。 |
+| `skill_validate` | `scope`+`name`，校验技能格式与安全门禁。 |
+| `skill_create` | `scope`+`name`；全文 `content` 或结构化 `title+description+instruction/tool_schema` 二选一；自动技能可带 `source_memories`。 |
+| `skill_update` | `scope`+`name`；写入模式同 create，只替换 `SKILL.md` 并保留其他文件。 |
+| `skill_delete` | `scope`+`name`，删除整个技能目录；删除前必须确认所有配套内容。 |
 
-技能用于可复用的任务方法，不是自动执行器。主智能体只注入发现摘要，正文按来源路径读取；配套脚本须通过已有获准工具执行，不注册 Provider 工具。创建前先查重并确认作用域和内容；编写规范见 `knowledge/global/engineering/prompt-authoring-standard.md`。结构化模式中的 `tool_schema` 仅生成参数文档。
+## 作用域与权限
 
-## 使用原则
-
-- `agent_create`：智能体生成的当前用户技能；主智能体和 `self_improve` 可以使用。
-- `user_create`：用户自建的当前用户技能；由主智能体使用。
+- `agent_create`：智能体生成的当前用户技能；主智能体和 `self_improve` 可使用。
+- `user_create`：用户自建当前用户技能；由主智能体使用。
 - `shared`：跨用户共享技能；由主智能体使用。
-- `self_improve` 只能访问 `agent_create`，不能访问 `user_create` 或 `shared`。
-- 写入前会检查疑似敏感凭据；创建或更新后的格式校验失败时会自动回滚。
+- `self_improve` 只能访问 `agent_create`，不能访问 `user_create` 或 `shared`；`memory_temporary_important` 只允许受控 `skill_retry` 写入 `agent_create`，且 `source_memories` 必须与待办来源完全一致。
 
 ## 创建技能四步流程（必须遵守）
 
-1. 判断是否真的需要技能。一次性任务直接执行；需要独立推理循环时使用子代理；对接外部系统时使用拓展模块。
+1. 判断是否真的需要技能：一次性任务直接执行；需要独立推理循环用子代理；对接外部系统用拓展模块。
 2. 确认 scope：`agent_create`、`user_create` 或 `shared`。
-3. 确认技能名称、标题、描述及指令正文；`instruction` 与 `tool_schema` 二选一。
-4. 先调用 `list` 查重，向用户最终确认后调用 `create`，再报告创建结果。
+3. 确认技能名称、标题、描述及指令正文；`instruction` 与 `tool_schema` 二选一；全文模式与结构化模式不得混用。
+4. 先 `skill_list` 查重，向用户最终确认后 `skill_create`，再报告创建结果。写入前检查疑似敏感凭据；格式校验失败自动回滚。
 
 ## 技能与记忆联动（仅用户主动发起时）
 
-用户主动要求**创建、修改或升级**技能时（`user_create` / `shared`，由主智能体发起），若该技能主题已有相关记忆，主智能体必须**先提醒用户**：
+用户主动要求创建、修改或升级 `user_create`/`shared` 技能时，若主题已有相关记忆，主智能体必须先提醒用户：
 
-1. 用 `memory_manage action=search_many tier=all` 查询该技能主题相关的记忆（查询词用技能名、主题关键词 2～4 个）；
-2. 命中后向用户说明：「发现 N 条与该技能相关的记忆：<文件名清单>。是否把这部分记忆融合进技能、或做相应整理？」
-3. **默认保留记忆，不删除**。只有用户明确同意后才做后续处理；用户未表态时，技能照常创建/更新，记忆原样保留；
-4. 用户拒绝融合时，不要再重复询问同一技能的同类记忆。
+1. 用 `memory_search`（`tier=all`，`queries` 批量或 `query` 单条）查询该技能主题相关记忆（技能名、主题关键词 2～4 个）；
+2. 命中后向用户说明找到的条目，并询问是否融合或整理；
+3. 默认保留记忆，不删除；只有用户明确同意后才处理；拒绝后不重复询问同一技能。
+4. `self_improve` 后台自动创建技能不适用本节。
 
-`self_improve` 在 180d→permanent 晋升时**后台自动创建**技能，不适用本节：不提醒、不询问，记忆与技能各自独立保留。
+## 技能目录与自动生命周期
 
-## 技能目录不是固定模板
+- 技能目录是自由工作区；可用正常文件工具添加任意配套文件，框架不会自动注入或执行；`skill_update` 只替换 `SKILL.md`，`skill_delete` 删除整个目录。
+- `self_improve` 创建前先 `skill_list`，对相近标题用 `skill_get` 核对完整正文；同内容自动复用，同名不同内容使用稳定摘要后缀，形似但非完全相同返回 `valid=false, deferred=true, deduplication.resolution=needs_similarity_review`，不是成功创建回执。
+- 自动产物必须包含有实质内容的「何时使用」「步骤（至少两项）」「失败处理」章节；`source_memories` 由宿主核对并写入溯源；来源修正/删除/到期使技能 stale，不自动删除。
 
-`skill_creater` 只负责创建或更新框架能够发现的 `SKILL.md`。技能目录是自由工作区，可以继续使用正常文件工具添加任意文件、任意层级资料、脚本、资源或完整配套工程；框架不会因模板未列出而拒绝这些内容，也不会自动把它们注入 Prompt、注册为工具或执行。
+## 结果字段
 
-不要套用固定的 `references/scripts/assets` 目录树，应根据真实需求组织，并由 `SKILL.md` 使用相对路径说明何时读取。`update` 只替换 `SKILL.md` 并保留其他文件；`delete` 会删除整个技能目录，因此删除前必须确认所有配套内容。
-
-## 自动技能生命周期
-
-`self_improve` 创建前先 `list`，对相近标题用 `get` 核对完整正文。同内容自动复用；
-同名不同内容使用稳定摘要后缀，不覆盖旧技能。形似但非完全相同的内容返回
-`valid=false, deferred=true, deduplication.resolution=needs_similarity_review`：
-必须先读取候选技能并判断是否确为同一方法；相同方法用 `update`，独立方法则使用明确区分的名称和正文。
-这不是成功创建回执，不能宣称已生成技能。
-
-自动产物必须包含有实质内容的「何时使用」「步骤（至少两项）」「失败处理」章节；
-只含事实的工作记忆不得硬编操作步骤，返回 `skill_applicable=false` 与 `skill_skipped_reason`。
-`source_memories` 由宿主核对并写入 `memory_skill_sources`，旁车 `memory-provenance.json` 保存可携带的来源快照。
-正常晋升/融合/拆分传递来源身份；修正/删除/到期移出活跃记忆使技能 stale。
-Cron、网页读取和 Prompt 技能发现都执行核对；stale 不再自动注入，网页显示原因，保留人工编辑/删除入口，绝不自动删技能。
-创建失败、工具被连续失败闸门移出或未执行时，晋升可继续，独立待办由后续维护周期重试。
+`ok`、`operation`；列表/读取/校验返回对应 `scope`/`name`/`skills`/`content`/`valid`/`errors`；创建/更新返回 `path`/`valid`（自动生成时含 `provenance`/`deduplication`）；删除返回 `deleted`；失败返回 `error`（`code`/`category`/`message`/`repair_action`）。

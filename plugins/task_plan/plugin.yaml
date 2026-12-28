@@ -1,89 +1,486 @@
 name: task_plan
-description: 管理任务计划运行状态：查看或列出计划、修正计划、重试或重置失败步骤、标记步骤完成或失败，以及批准、暂停、恢复和中止。创建用同名子智能体，入队不等于落库或批准。仅主智能体手动维护步骤时调用 step_done 或 step_fail，框架维护时不得重复回填。
-input_schema:
-  type: object
-  properties:
-    action:
-      type: string
-      enum:
-      - view
-      - list
-      - edit
-      - revise_remaining
-      - retry_step
-      - reset_step
-      - skip_step
-      - step_done
-      - step_fail
-      - abort
-      - approve
-      - pause
-      - resume
-      description: 任务计划运行态操作
-    plan_id:
-      type: string
-      description: 计划 ID；view 和 abort 可省略并自动选择非终态计划
-    step_id:
-      type: string
-      description: 步骤 ID；retry_step、reset_step、skip_step、step_done 和 step_fail 必需
-    revision:
-      type: integer
-      minimum: 1
-      description: edit/revise_remaining/retry_step/reset_step/skip_step 的乐观并发版本
-    title:
-      type: string
-      minLength: 1
-      description: edit 可选的新计划标题
-    description:
-      type: string
-      minLength: 1
-      description: edit 可选的新计划描述
-    steps:
-      type: array
-      description: edit 的步骤补丁，或 revise_remaining 的剩余步骤重排/插入/删除列表
-      items:
-        type: object
-        properties:
-          step_id:
-            type: string
-          position:
-            type: integer
-            minimum: 1
-          title:
-            type: string
-            minLength: 1
-          description:
-            type: string
-            minLength: 1
-          tool_name:
-            type:
-            - string
-            - 'null'
-          tool_arguments:
-            type: object
-          depends_on:
-            type: array
-            items:
-              type: string
-          critical:
-            type: boolean
-        required:
-        - step_id
-        additionalProperties: false
-    result:
-      type: string
-      description: step_done 的执行结果摘要
-    error:
-      type: string
-      description: step_fail 的错误描述
-    retry_failed:
-      type: boolean
-      description: revise_remaining 是否把 failed 步骤重置为 pending，默认 false
-  required:
-  - action
-  additionalProperties: false
+description: 任务计划管理工具族：plan_view/list/edit/revise_remaining/step_done/step_fail/step_retry/step_reset/step_skip/abort/approve/pause/resume。旧 task_plan action 仅作为退役兼容入口保留。
 version: 1.2.0
 enabled: true
-entrypoint: tool.py:run
-permission: write
 origin: builtin
+permission: write
+execution_mode: process
+timeout_policy: argument_or_default
+tools:
+- name: plan_view
+  description: 查看计划；省略 plan_id 选活跃计划。
+  entrypoint: tool.py:plan_view
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
+  input_schema:
+    type: object
+    properties:
+      plan_id:
+        type: string
+    additionalProperties: false
+  error_codes:
+  - plan_error
+  tier: default
+- name: plan_list
+  description: 列出当前对话计划。
+  entrypoint: tool.py:plan_list
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
+  input_schema:
+    type: object
+    properties: {}
+    additionalProperties: false
+  error_codes:
+  - plan_error
+  tier: default
+- name: plan_edit
+  description: 修改计划元数据或步骤补丁。
+  entrypoint: tool.py:plan_edit
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    dedup_policy: block
+  input_schema:
+    type: object
+    properties:
+      plan_id:
+        type: string
+        minLength: 1
+      revision:
+        type: integer
+        minimum: 1
+        x-kemo-coerce-from-string: true
+      title:
+        type: string
+        minLength: 1
+      description:
+        type: string
+        minLength: 1
+      steps:
+        type: array
+        items:
+          type: object
+          properties:
+            step_id:
+              type: string
+            position:
+              type: integer
+              minimum: 1
+            title:
+              type: string
+              minLength: 1
+            description:
+              type: string
+              minLength: 1
+            tool_name:
+              type:
+              - string
+              - 'null'
+            tool_arguments:
+              type: object
+            depends_on:
+              type: array
+              items:
+                type: string
+            critical:
+              type: boolean
+          required:
+          - step_id
+          additionalProperties: false
+        description: 步骤补丁
+    additionalProperties: false
+    required:
+    - plan_id
+    - revision
+  error_codes:
+  - plan_error
+  - plan_conflict
+  tier: default
+- name: plan_revise_remaining
+  description: 重排、增删剩余步骤。
+  entrypoint: tool.py:plan_revise_remaining
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    dedup_policy: block
+  input_schema:
+    type: object
+    properties:
+      plan_id:
+        type: string
+        minLength: 1
+      revision:
+        type: integer
+        minimum: 1
+        x-kemo-coerce-from-string: true
+      steps:
+        type: array
+        items:
+          type: object
+          properties:
+            step_id:
+              type: string
+            position:
+              type: integer
+              minimum: 1
+            title:
+              type: string
+              minLength: 1
+            description:
+              type: string
+              minLength: 1
+            tool_name:
+              type:
+              - string
+              - 'null'
+            tool_arguments:
+              type: object
+            depends_on:
+              type: array
+              items:
+                type: string
+            critical:
+              type: boolean
+          required:
+          - step_id
+          additionalProperties: false
+        description: 剩余步骤列表
+      retry_failed:
+        type: boolean
+        default: false
+        description: failed 重置为 pending
+    additionalProperties: false
+    required:
+    - plan_id
+    - revision
+    - steps
+  error_codes:
+  - plan_error
+  - plan_conflict
+  tier: default
+- name: plan_step_done
+  description: 标记步骤完成。
+  entrypoint: tool.py:plan_step_done
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    dedup_policy: block
+  input_schema:
+    type: object
+    properties:
+      plan_id:
+        type: string
+        minLength: 1
+      step_id:
+        type: string
+        minLength: 1
+      result:
+        type: string
+        default: ''
+    additionalProperties: false
+    required:
+    - plan_id
+    - step_id
+  error_codes:
+  - plan_error
+  - evidence_required
+  - execution_busy
+  tier: default
+- name: plan_step_fail
+  description: 标记步骤失败。
+  entrypoint: tool.py:plan_step_fail
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    dedup_policy: block
+  input_schema:
+    type: object
+    properties:
+      plan_id:
+        type: string
+        minLength: 1
+      step_id:
+        type: string
+        minLength: 1
+      error:
+        type: string
+        minLength: 1
+    additionalProperties: false
+    required:
+    - plan_id
+    - step_id
+    - error
+  error_codes:
+  - plan_error
+  tier: default
+- name: plan_step_retry
+  description: 重试失败步骤。
+  entrypoint: tool.py:plan_step_retry
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    dedup_policy: block
+  input_schema:
+    type: object
+    properties:
+      plan_id:
+        type: string
+        minLength: 1
+      step_id:
+        type: string
+        minLength: 1
+      revision:
+        type: integer
+        minimum: 1
+        x-kemo-coerce-from-string: true
+    additionalProperties: false
+    required:
+    - plan_id
+    - step_id
+    - revision
+  error_codes:
+  - plan_error
+  - plan_conflict
+  tier: default
+- name: plan_step_reset
+  description: 重置步骤状态。
+  entrypoint: tool.py:plan_step_reset
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    dedup_policy: block
+  input_schema:
+    type: object
+    properties:
+      plan_id:
+        type: string
+        minLength: 1
+      step_id:
+        type: string
+        minLength: 1
+      revision:
+        type: integer
+        minimum: 1
+        x-kemo-coerce-from-string: true
+    additionalProperties: false
+    required:
+    - plan_id
+    - step_id
+    - revision
+  error_codes:
+  - plan_error
+  - plan_conflict
+  tier: default
+- name: plan_step_skip
+  description: 跳过待执行步骤。
+  entrypoint: tool.py:plan_step_skip
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    dedup_policy: block
+  input_schema:
+    type: object
+    properties:
+      plan_id:
+        type: string
+        minLength: 1
+      step_id:
+        type: string
+        minLength: 1
+      revision:
+        type: integer
+        minimum: 1
+        x-kemo-coerce-from-string: true
+    additionalProperties: false
+    required:
+    - plan_id
+    - step_id
+    - revision
+  error_codes:
+  - plan_error
+  - plan_conflict
+  tier: default
+- name: plan_abort
+  description: 中止计划；省略 plan_id 选活跃计划。
+  entrypoint: tool.py:plan_abort
+  annotations:
+    read_only: false
+    independent: false
+    destructive: true
+    dedup_policy: block
+  input_schema:
+    type: object
+    properties:
+      plan_id:
+        type: string
+    additionalProperties: false
+  error_codes:
+  - plan_error
+  - execution_busy
+  tier: default
+- name: plan_approve
+  description: 批准待批准计划。
+  entrypoint: tool.py:plan_approve
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    dedup_policy: block
+  input_schema:
+    type: object
+    properties:
+      plan_id:
+        type: string
+        minLength: 1
+    additionalProperties: false
+    required:
+    - plan_id
+  error_codes:
+  - plan_error
+  - execution_busy
+  tier: default
+- name: plan_pause
+  description: 暂停计划。
+  entrypoint: tool.py:plan_pause
+  annotations:
+    read_only: false
+    independent: false
+    idempotent: true
+    dedup_policy: reexecute
+  input_schema:
+    type: object
+    properties:
+      plan_id:
+        type: string
+        minLength: 1
+    additionalProperties: false
+    required:
+    - plan_id
+  error_codes:
+  - plan_error
+  - execution_busy
+  tier: default
+- name: plan_resume
+  description: 恢复已暂停计划。
+  entrypoint: tool.py:plan_resume
+  annotations:
+    read_only: false
+    independent: false
+    idempotent: true
+    dedup_policy: reexecute
+  input_schema:
+    type: object
+    properties:
+      plan_id:
+        type: string
+        minLength: 1
+    additionalProperties: false
+    required:
+    - plan_id
+  error_codes:
+  - plan_error
+  - execution_busy
+  tier: default
+legacy:
+  name: task_plan
+  description: 管理任务计划运行状态：查看或列出计划、修正计划、重试或重置失败步骤、标记步骤完成或失败，以及批准、暂停、恢复和中止。创建用同名子智能体，入队不等于落库或批准。仅主智能体手动维护步骤时调用 step_done 或 step_fail，框架维护时不得重复回填。
+  input_schema:
+    type: object
+    properties:
+      action:
+        type: string
+        enum:
+        - view
+        - list
+        - edit
+        - revise_remaining
+        - retry_step
+        - reset_step
+        - skip_step
+        - step_done
+        - step_fail
+        - abort
+        - approve
+        - pause
+        - resume
+        description: 任务计划运行态操作
+      plan_id:
+        type: string
+        description: 计划 ID；view 和 abort 可省略并自动选择非终态计划
+      step_id:
+        type: string
+        description: 步骤 ID；retry_step、reset_step、skip_step、step_done 和 step_fail 必需
+      revision:
+        type: integer
+        minimum: 1
+        description: edit/revise_remaining/retry_step/reset_step/skip_step 的乐观并发版本
+      title:
+        type: string
+        minLength: 1
+        description: edit 可选的新计划标题
+      description:
+        type: string
+        minLength: 1
+        description: edit 可选的新计划描述
+      steps:
+        type: array
+        description: edit 的步骤补丁，或 revise_remaining 的剩余步骤重排/插入/删除列表
+        items:
+          type: object
+          properties:
+            step_id:
+              type: string
+            position:
+              type: integer
+              minimum: 1
+            title:
+              type: string
+              minLength: 1
+            description:
+              type: string
+              minLength: 1
+            tool_name:
+              type:
+              - string
+              - 'null'
+            tool_arguments:
+              type: object
+            depends_on:
+              type: array
+              items:
+                type: string
+            critical:
+              type: boolean
+          required:
+          - step_id
+          additionalProperties: false
+      result:
+        type: string
+        description: step_done 的执行结果摘要
+      error:
+        type: string
+        description: step_fail 的错误描述
+      retry_failed:
+        type: boolean
+        description: revise_remaining 是否把 failed 步骤重置为 pending，默认 false
+    required:
+    - action
+    additionalProperties: false
+  version: 1.2.0
+  enabled: true
+  entrypoint: tool.py:run
+  permission: write
+  origin: builtin

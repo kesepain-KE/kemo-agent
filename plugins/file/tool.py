@@ -44,7 +44,6 @@ from plugins.file.text_editing import (
     validate_expected_text as _validate_expected_text,
 )
 
-
 _DEFAULT_SEARCH_FILE_MAX_BYTES = 52_428_800
 _DEFAULT_DIR_PAGE_SIZE = 200
 _MAX_DIR_PAGE_SIZE = 1000
@@ -124,9 +123,7 @@ _BINARY_EXTENSIONS = {
     ".avro",
 }
 
-
 # ── 读取 ──────────────────────────────────────────────────────────
-
 
 def _run_read(
     path: str, encoding: str = "", max_bytes: int = 0, **_kw: Any
@@ -160,9 +157,7 @@ def _run_read(
         encoding=used_encoding,
     )
 
-
 _READ_RANGE_RESULT_CHARS = 80_000
-
 
 def _limit_range_result(
     result: dict[str, Any], selected: list[str], first_line: int, *, tail_mode: bool
@@ -201,7 +196,6 @@ def _limit_range_result(
         "start_line": entries[0]["line"] if entries else 0,
         "end_line": entries[-1]["line"] if entries else 0,
     }
-
 
 def _run_read_range(
     path: str,
@@ -279,9 +273,7 @@ def _run_read_range(
         tail_mode=bool(requested_tail),
     )
 
-
 # ── 写入 ──────────────────────────────────────────────────────────
-
 
 def _run_write(
     path: str, content: str = "", encoding: str = "", **_kw: Any
@@ -311,7 +303,6 @@ def _run_write(
         snapshot_truncated=snapshot_truncated,
     )
 
-
 def _run_append(
     path: str, content: str = "", encoding: str = "", **_kw: Any
 ) -> dict[str, Any]:
@@ -323,9 +314,7 @@ def _run_append(
         handle.write(added)
     return _result(True, path=path, appended=len(added))
 
-
 # ── 编辑 ──────────────────────────────────────────────────────────
-
 
 def _run_edit(
     path: str,
@@ -535,10 +524,7 @@ def _run_edit(
         preview=_preview_lines(updated, line),
     )
 
-
 # ── 目录与元数据 ──────────────────────────────────────────────────
-
-
 
 from plugins.file.browse_operations import (
     _run_copy,
@@ -552,8 +538,6 @@ from plugins.file.browse_operations import (
     _run_stat,
     _run_tree_dir,
 )
-
-
 
 # ── 分发 ──────────────────────────────────────────────────────────
 
@@ -574,7 +558,6 @@ _ACTIONS = {
     "make_dir": _run_make_dir,
     "delete": _run_delete,
 }
-
 
 def run(
     action: str, path: str, *, context: dict[str, Any], **kwargs: Any
@@ -603,3 +586,17 @@ def run(
         return handler(path=str(resolved_path), **kwargs)
     except OSError as error:
         return _result(False, path=path, error=str(error), action=action)
+
+
+_FILE_CONTRACT_TOOLS = frozenset({
+    "read_file", "write_file", "append_file", "edit_file", "edit_lines",
+    "search_files", "find_files", "list_dir", "tree_dir", "file_info",
+    "apply_patch", "move_path", "copy_path", "make_dir", "delete_path",
+})
+
+
+def __getattr__(name: str) -> Any:
+    if name in _FILE_CONTRACT_TOOLS:
+        from plugins.file import contract_tools
+        return getattr(contract_tools, name)
+    raise AttributeError(name)

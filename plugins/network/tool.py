@@ -387,6 +387,125 @@ def _run_read(
     )
 
 
+_HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE"}
+
+
+def _timeout_seconds(timeout_ms: int | None, context: dict[str, Any]) -> float:
+    if timeout_ms is not None:
+        if type(timeout_ms) is not int or timeout_ms < 1000 or timeout_ms > 3_600_000:
+            raise ValueError("timeout_ms 必须是 1000..3600000 的整数毫秒")
+        return max(1.0, min(timeout_ms / 1000.0, 3600.0))
+    context_timeout = context.get("tool_timeout")
+    if context_timeout is None:
+        raise ValueError("tool_timeout 未在上下文中提供，请检查配置链路")
+    return max(1.0, min(float(context_timeout), 3600.0))
+
+
+def http_request(
+    method: str,
+    url: str,
+    *,
+    context: dict[str, Any],
+    headers: dict[str, Any] | None = None,
+    body: str = "",
+    timeout_ms: int | None = None,
+    max_bytes: int = 0,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    normalized_method = str(method or "").strip().upper()
+    if normalized_method not in _HTTP_METHODS:
+        raise ValueError("method 必须是 GET/POST/PUT/PATCH/DELETE")
+    value = _validate_url(url)
+    if normalized_method in {"GET", "DELETE"} and body:
+        raise ValueError(f"{normalized_method} 不接受 body")
+    timeout = _timeout_seconds(timeout_ms, context)
+    limit = max(_MIN_BYTES_LIMIT, min(max_bytes or _DEFAULT_MAX_BYTES, _MAX_BYTES_LIMIT))
+    data = body.encode("utf-8") if normalized_method in {"POST", "PUT", "PATCH"} else None
+    try:
+        status, response_headers, raw, truncated, reason = _open(
+            value, method=normalized_method, data=data, headers=headers,
+            timeout=timeout, max_bytes=limit,
+        )
+    except ConnectionError as error:
+        return {
+            "ok": False,
+            "operation": "http_request",
+            "method": normalized_method,
+            "status": 0,
+            "headers": {},
+            "body": "",
+            "url": value,
+            "final_url": value,
+            "content_type": "",
+            "truncated": False,
+            "error": {
+                "code": "network_error",
+                "message": str(error),
+                "retryable": True,
+                "repair_action": "check_url_and_network_then_retry",
+            },
+        }
+    content_type = _header(response_headers, "content-type")
+    ok = 200 <= status < 400
+    result: dict[str, Any] = {
+        "ok": ok,
+        "operation": "http_request",
+        "method": normalized_method,
+        "status": status,
+        "headers": dict(response_headers),
+        "body": _body(raw, content_type),
+        "url": value,
+        "final_url": value,
+        "content_type": content_type,
+        "truncated": truncated,
+    }
+    if not ok:
+        result["error"] = {
+            "code": "http_status",
+            "message": reason or f"HTTP {status}",
+            "status_code": status,
+            "retryable": status == 429 or status >= 500,
+            "repair_action": "inspect_status_before_retry",
+        }
+    return result
+
+
+def read_url(
+    url: str,
+    *,
+    context: dict[str, Any],
+    format: str = "text",
+    strategy: str = "auto",
+    reader_service: str = "auto",
+    timeout_ms: int | None = None,
+    max_chars: int = 0,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    if format not in {"text", "markdown"}:
+        raise ValueError("format 必须是 text 或 markdown")
+    timeout = _timeout_seconds(timeout_ms, context)
+    result = _run_read(
+        url,
+        strategy=strategy,
+        reader_service=reader_service,
+        max_chars=max_chars,
+        timeout=timeout,
+    )
+    value = dict(result)
+    value["operation"] = "read_url"
+    value["format"] = format
+    value["final_url"] = value.get("url") or url
+    value["markdown"] = value.get("text", "") if format == "markdown" else None
+    if not value.get("ok") and not isinstance(value.get("error"), dict):
+        value["error"] = {
+            "code": "read_url_failed",
+            "message": str(value.get("error") or "无法获取网页正文"),
+            "retryable": True,
+            "repair_action": "try_direct_or_check_url",
+        }
+    return value
+
+
 _ACTIONS = {
     "get": _run_get,
     "post": _run_post,

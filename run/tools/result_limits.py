@@ -67,8 +67,8 @@ def limit_tool_result(
         receipt["artifact"] = artifact
         receipt["instruction"] += (
             "完整 JSON 在 artifact.path。按需提取少量字段或字符；"
-            "多行文件可用 file.read_range 小范围读取，"
-            "长单行 JSON 请用 shell 解析后限制输出，不要整文件读回上下文。"
+            "多行文件可用 read_file 小范围读取，"
+            "长单行 JSON 请用 exec 解析后限制输出，不要整文件读回上下文。"
         )
     else:
         # The card's RAW is committed with this VIEW. A failed optional export
@@ -85,37 +85,18 @@ def limit_tool_result(
     return receipt
 
 
-def _file_write_receipt(payload: dict[str, Any]) -> dict[str, Any] | None:
-    original = payload.get("original_call") or {}
-    execution = payload.get("execution") or {}
-    result = payload.get("result")
-    if (original.get("name") != "file" or execution.get("status") != "completed"
-            or execution.get("execution_live") or not isinstance(result, dict) or result.get("ok") is not True):
-        return None
-    value = result.get("result", result)
-    if isinstance(value, dict) and value.get("ok") is True and value.get("action") == "write":
-        return value
-    return None
-
-
 def project_tool_receipt(
     payload: dict[str, Any], *, detached_call: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Keep execution facts; restore call context only for a bounded, standalone receipt."""
-    write = _file_write_receipt(payload)
-    if detached_call and write is None:
+    if detached_call:
         detached = {**payload, "original_call": detached_call}
         if len(_render(detached)) <= MAX_TOOL_RESULT_CHARS:
             return detached
 
     original = payload.get("original_call") or {}
     identity = {"name": original.get("name"), "arguments_omitted": True}
-    view = {**payload, "original_call": identity} if original and original != identity else payload
-    if write is not None and "lines" in write:
-        short = {key: value for key, value in write.items() if key not in {"lines", "shown", "snapshot_truncated"}}
-        result = payload["result"]
-        view = {**view, "result": short if result is write else {**result, "result": short}}
-    return view
+    return {**payload, "original_call": identity} if original and original != identity else payload
 
 
 def tool_result_card_view(

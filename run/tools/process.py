@@ -19,6 +19,8 @@ class _CancellationSignal(Protocol):
 
 
 def _is_foreground_shell_run(name: str, arguments: dict[str, Any]) -> bool:
+    if name == "exec":
+        return not arguments.get("background")
     return name == "shell" and arguments.get("action", "run") == "run" and not arguments.get("background")
 
 
@@ -40,7 +42,8 @@ def _execute_tool_process(
     if not separator or not file_name or not function_name:
         raise ToolError(f"工具 {tool.name} entrypoint 无效：{tool.entrypoint}")
     outbound_transport = None
-    if tool.name == "external_message":
+    annotations = getattr(tool, "annotations", None)
+    if annotations is not None and getattr(annotations, "outbound", False):
         from message.isolated_output import prepare_outbound
         snapshot, outbound_transport = prepare_outbound(context, str(arguments.get("platform") or ""))
         context = {**context, "_outbound_snapshot": snapshot}

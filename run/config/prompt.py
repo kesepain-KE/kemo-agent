@@ -314,6 +314,7 @@ def _bounded_section(
 class _PromptTool(Protocol):
     name: str
     permission: str
+    plugin: str
 
 
 class _PromptRegistry(Protocol):
@@ -334,32 +335,62 @@ def _prompt_tools(
     if not (config.get("tools") or {}).get("enabled", True):
         return (), set()
 
-    def allowed(name: str, permission: str) -> bool:
-        if not policy.plugins.allows(name) or permission not in policy.plugin_permissions:
+    def allowed(name: str, permission: str, plugin: str = "") -> bool:
+        if not (
+            policy.plugins.allows(name)
+            or (plugin and policy.plugins.allows(plugin))
+        ) or permission not in policy.plugin_permissions:
             return False
-        if name == "user_decision":
+        if name == "user_decision" or plugin == "user_decision":
             return interactive_decisions_enabled(config)
-        if name == "history_search":
+        if plugin == "history_search" or name in {
+            "history_search", "history_list", "history_read",
+        }:
             return (config.get("memory") or {}).get("history_read_enabled", True)
         return True
 
     # 注入工具不一定有清单。运行时能力以实际工具为准，清单只提供说明。
     available = None
     if registry is not None:
-        available = {t.name for t in registry.enabled_tools() if allowed(t.name, t.permission)}
+        available = {
+            t.name for t in registry.enabled_tools()
+            if allowed(t.name, t.permission, t.plugin)
+        }
         manifests = registry.plugin_manifests
+        visible = [
+            manifest for manifest in manifests
+            if manifest.enabled and any(
+                str(tool.get("name") or "") in available
+                for tool in manifest.tools
+                if tool.get("enabled", True)
+            )
+        ]
+        return tuple(visible), available
     elif manifests is None:
         manifests = discover_plugin_manifests(root)
 
     visible = []
     for manifest in manifests:
-        name = manifest.tool["name"]
-        if available is not None and name not in available:
-            continue
-        if manifest.enabled and allowed(name, manifest.tool.get("permission", "write")):
+        names = [
+            str(tool.get("name") or "")
+            for tool in manifest.tools
+            if tool.get("enabled", True)
+            and allowed(
+                str(tool.get("name") or ""),
+                str(tool.get("permission") or manifest.tool.get("permission") or "write"),
+                manifest.tool["name"],
+            )
+        ]
+        if manifest.enabled and names:
             visible.append(manifest)
+            if available is not None:
+                available.update(names)
     if available is None:
-        available = {m.tool["name"] for m in visible}
+        available = {
+            str(tool.get("name") or "")
+            for manifest in visible for tool in manifest.tools
+            if tool.get("enabled", True)
+        }
     return tuple(visible), available
 
 
@@ -463,7 +494,14 @@ def build_prompt_bundle(
     )
     if section:
         sections.append(section)
-    if "subagent_dispatch" in available:
+    if any(
+        name in available
+        for name in (
+            "subagent_dispatch", "agent_spawn", "agent_list", "agent_status",
+            "agent_define", "agent_result", "agent_guide", "agent_resume",
+            "agent_cancel", "agent_split",
+        )
+    ):
         sections.extend(_public_subagent_sections(root, user))
 
     section = _descriptor_section(

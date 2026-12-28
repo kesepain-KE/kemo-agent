@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+import re
 from typing import Any
 
 from run.config import load_config
@@ -511,3 +512,233 @@ def run(
         return _result(False, error=str(exc), error_code=exc.code, plan=store.read(selected_plan_id))
     except Exception as exc:
         return _result(False, error=str(exc))
+
+
+# ── 新模型契约入口 ────────────────────────────────────────────────
+
+
+def _new_failure(operation: str, error: BaseException) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "operation": operation,
+        "error": {
+            "code": "plan_error",
+            "category": "tool_error",
+            "message": str(error),
+            "repair_action": "inspect_plan_state",
+        },
+    }
+
+
+def _new_call(
+    operation: str, action: str, context: dict[str, Any], **kwargs: Any,
+) -> dict[str, Any]:
+    try:
+        result = run(action=action, context=context, **kwargs)
+    except ValueError as error:
+        return _new_failure(operation, error)
+    value = dict(result)
+    value.pop("action", None)
+    value["operation"] = operation
+    if value.get("ok") is False and isinstance(value.get("error"), str):
+        error_code = str(value.get("error_code") or "plan_error")
+        message = value["error"]
+        revision_match = re.search(r"revision[=:]\s*(\d+)", message)
+        current_revision = int(revision_match.group(1)) if revision_match else None
+        conflict = (
+            error_code in {"plan_revision_conflict", "plan_conflict"}
+            or "版本" in message or "冲突" in message
+        )
+        if conflict and current_revision is None:
+            plan_id = str(kwargs.get("plan_id") or "")
+            if plan_id:
+                try:
+                    current_revision = int(
+                        PlanStore(Path(str(context["root"])), str(context["user"]))
+                        .read(plan_id).get("revision")
+                    )
+                except Exception:
+                    current_revision = None
+        value["error"] = {
+            "code": "plan_revision_conflict" if conflict and error_code == "plan_error" else error_code,
+            "category": "precondition_failed" if error_code in {
+                "evidence_required", "execution_busy", "plan_conflict",
+            } or conflict else "tool_error",
+            "message": message,
+            "repair_action": "inspect_plan_state",
+        }
+        if conflict:
+            value["error"]["suggested_action"] = "reload_plan_and_retry"
+            value.setdefault("suggested_action", "reload_plan_and_retry")
+            if current_revision is not None:
+                value["error"]["current_revision"] = current_revision
+                value.setdefault("current_revision", current_revision)
+    plan = value.get("plan")
+    if isinstance(plan, dict):
+        steps = [item for item in (plan.get("steps") or []) if isinstance(item, dict)]
+        progress_value = value.get("progress")
+        progress: dict[str, Any] = progress_value if isinstance(progress_value, dict) else {}
+        completed = progress.get("completed")
+        if not isinstance(completed, int):
+            completed = sum(item.get("status") == "completed" for item in steps)
+        total = progress.get("total")
+        if not isinstance(total, int):
+            total = len(steps)
+        current_step = value.get("current_step") or value.get("next_step")
+        if not isinstance(current_step, dict):
+            current_step = (
+                next((item for item in steps if item.get("status") == "running"), None)
+                or next((item for item in steps if item.get("status") == "pending"), None)
+            )
+        blocked_reason = value.get("blocked_reason")
+        if not blocked_reason and plan.get("status") in {"paused", "failed", "cancelled"}:
+            failed = next(
+                (item for item in steps if item.get("status") == "failed" and item.get("error")),
+                None,
+            )
+            blocked_reason = str(
+                (failed or {}).get("error") or plan.get("stop_reason") or plan.get("status") or ""
+            )
+        value.setdefault("current_step", current_step)
+        value.setdefault("completed", completed)
+        value.setdefault("total", total)
+        value.setdefault("percent", round(completed / total * 100, 1) if total else 0.0)
+        value.setdefault("blocked_reason", blocked_reason or "")
+    return value
+
+
+def plan_view(
+    *, context: dict[str, Any], plan_id: str = "", **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call("plan_view", "view", context, plan_id=plan_id)
+
+
+def plan_list(*, context: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    return _new_call("plan_list", "list", context)
+
+
+def plan_edit(
+    plan_id: str,
+    revision: int,
+    *,
+    context: dict[str, Any],
+    title: str | None = None,
+    description: str | None = None,
+    steps: list[dict[str, Any]] | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "plan_edit", "edit", context,
+        plan_id=plan_id, revision=revision, title=title,
+        description=description, steps=steps,
+    )
+
+
+def plan_revise_remaining(
+    plan_id: str,
+    revision: int,
+    steps: list[dict[str, Any]],
+    *,
+    context: dict[str, Any],
+    retry_failed: bool = False,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "plan_revise_remaining", "revise_remaining", context,
+        plan_id=plan_id, revision=revision, steps=steps,
+        retry_failed=retry_failed,
+    )
+
+
+def plan_step_done(
+    plan_id: str,
+    step_id: str,
+    *,
+    context: dict[str, Any],
+    result: str = "",
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "plan_step_done", "step_done", context,
+        plan_id=plan_id, step_id=step_id, result=result,
+    )
+
+
+def plan_step_fail(
+    plan_id: str,
+    step_id: str,
+    error: str,
+    *,
+    context: dict[str, Any],
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "plan_step_fail", "step_fail", context,
+        plan_id=plan_id, step_id=step_id, error=error,
+    )
+
+
+def plan_step_retry(
+    plan_id: str,
+    step_id: str,
+    revision: int,
+    *,
+    context: dict[str, Any],
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "plan_step_retry", "retry_step", context,
+        plan_id=plan_id, step_id=step_id, revision=revision,
+    )
+
+
+def plan_step_reset(
+    plan_id: str,
+    step_id: str,
+    revision: int,
+    *,
+    context: dict[str, Any],
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "plan_step_reset", "reset_step", context,
+        plan_id=plan_id, step_id=step_id, revision=revision,
+    )
+
+
+def plan_step_skip(
+    plan_id: str,
+    step_id: str,
+    revision: int,
+    *,
+    context: dict[str, Any],
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "plan_step_skip", "skip_step", context,
+        plan_id=plan_id, step_id=step_id, revision=revision,
+    )
+
+
+def plan_abort(
+    *, context: dict[str, Any], plan_id: str = "", **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call("plan_abort", "abort", context, plan_id=plan_id)
+
+
+def plan_approve(
+    plan_id: str, *, context: dict[str, Any], **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call("plan_approve", "approve", context, plan_id=plan_id)
+
+
+def plan_pause(
+    plan_id: str, *, context: dict[str, Any], **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call("plan_pause", "pause", context, plan_id=plan_id)
+
+
+def plan_resume(
+    plan_id: str, *, context: dict[str, Any], **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call("plan_resume", "resume", context, plan_id=plan_id)

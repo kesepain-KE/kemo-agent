@@ -8,7 +8,10 @@ import pytest
 import yaml
 
 from cron.system_tasks import execute_memory_defrag
-from plugins.memory_manage.tool import run as manage
+from plugins.memory_manage.tool import (
+    memory_archive, memory_list, memory_maintain, memory_search,
+    run as manage,
+)
 from run.memory import MemoryStore, query_memory, update_catalog, utc_now
 from run.memory.control import retired
 from run.memory.generated_skills import record_sources, reconcile
@@ -47,13 +50,24 @@ def maintain(store, *changes):
     return manage("maintain", changes=list(changes), context=context(store.root, TEXT))
 
 
+def tool_schema(name: str):
+    manifest = Path(__file__).resolve().parents[2] / "plugins/memory_manage/plugin.yaml"
+    tools = yaml.safe_load(manifest.read_text(encoding="utf8"))["tools"]
+    return next(item["input_schema"] for item in tools if item["name"] == name)
+
+
+def new_tool(store, name: str, function):
+    return definition(store.root, function, name=name, schema=tool_schema(name))
+
+
 def test_question_in_main_conversation_can_classify_all_tiers(store):
     tiers = ["seven_days"] * 16 + ["half_year"] * 2 + ["permanent", "one_month"]
     for n, tier in enumerate(tiers):
         store.create_fragment(tier, f"记录{n}", f"待分类的项目资料{n}")
-    manifest = Path(__file__).resolve().parents[2] / "plugins/memory_manage/plugin.yaml"
-    schema = yaml.safe_load(manifest.read_text(encoding="utf8"))["input_schema"]
-    tool = definition(store.root, manage, name="memory_manage", schema=schema)
+    tools = [
+        new_tool(store, "memory_list", memory_list),
+        new_tool(store, "memory_maintain", memory_maintain),
+    ]
 
     class Provider:
         count = 0
@@ -61,16 +75,15 @@ def test_question_in_main_conversation_can_classify_all_tiers(store):
         def create(self, request):
             self.count += 1
             if self.count == 1:
-                return response(request, "", [call("memory_manage", action="list", tier="all",
+                return response(request, "", [call("memory_list", tier="all",
                                                    limit=500, compact=True, include_content=False)])
             if self.count == 2:
                 changes = [dict(op="classify", memory_ref=f"{tier}:记录{n}.md",
                                 tags=TAGS, importance="high") for n, tier in enumerate(tiers)]
-                return response(request, "", [call("memory_manage", "callid_tags",
-                                                   action="maintain", changes=changes)])
+                return response(request, "", [call("memory_maintain", "callid_tags", changes=changes)])
             return response(request)
 
-    events = list(run(store.root, Provider(), text="你确定？永久层也没有，全部补上", tools=[tool]))
+    events = list(run(store.root, Provider(), text="你确定？永久层也没有，全部补上", tools=tools))
     assert events[-1].type == "done", events[-1].error
     results = [e.result for e in events if e.type == "tool_call_result" and not e.metadata.get("execution_live")]
     assert len(results) == 2 and results[-1]["ok"], results[-1]
@@ -277,9 +290,11 @@ def test_concurrent_screenshot_deletes_are_serialized_without_approvals(store):
 def test_main_loop_honors_previous_read_revision_including_target(store):
     for name in ("甲", "乙", "丙", "丁"):
         store.create_fragment(TIER, name, "原文" + name)
-    manifest = Path(__file__).resolve().parents[2] / "plugins/memory_manage/plugin.yaml"
-    schema = yaml.safe_load(manifest.read_text(encoding="utf8"))["input_schema"]
-    tool = definition(store.root, manage, name="memory_manage", schema=schema)
+    tools = [
+        new_tool(store, "memory_list", memory_list),
+        new_tool(store, "memory_maintain", memory_maintain),
+        new_tool(store, "memory_archive", memory_archive),
+    ]
 
     class Provider:
         calls = 0
@@ -287,22 +302,22 @@ def test_main_loop_honors_previous_read_revision_including_target(store):
         def create(self, request):
             self.calls += 1
             if self.calls == 1:
-                return response(request, "", [call("memory_manage", action="list", tier=TIER, compact=True)])
+                return response(request, "", [call("memory_list", tier=TIER, compact=True)])
             if self.calls == 2:
                 store.edit_fragment(TIER, "乙", "人工修正")
-                return response(request, "", [call("memory_manage", "callid_b", action="maintain", changes=[
+                return response(request, "", [call("memory_maintain", "callid_b", changes=[
                     {"op": "merge", "memory_ref": ref("甲"), "targets": [ref("乙")]},
                     {"op": "archive", "memory_ref": ref("丙")},
                 ])])
             if self.calls == 3:
-                return response(request, "", [call("memory_manage", "callid_c", action="delete",
+                return response(request, "", [call("memory_archive", "callid_c",
                                                    tier=TIER, filename="乙.md")])
             if self.calls == 4:
-                return response(request, "", [call("memory_manage", "callid_d", action="delete",
+                return response(request, "", [call("memory_archive", "callid_d",
                                                    tier=TIER, filename="丁.md")])
             return response(request)
 
-    events = list(run(store.root, Provider(), text=TEXT, tools=[tool]))
+    events = list(run(store.root, Provider(), text=TEXT, tools=tools))
     assert events[-1].type == "done", events[-1].error
     assert not store.locate("丙") and not store.locate("丁")
     assert require_present(store.get_entry(TIER, "甲"))["content"] == "原文甲"
@@ -474,9 +489,12 @@ def test_online_writes_depend_on_structured_operations_not_legacy_prompt_fields(
 
 def test_main_loop_still_reads_after_five_denials_and_checks_repair_version(store):
     store.create_fragment(TIER, "原名", "合成数据")
-    manifest = Path(__file__).resolve().parents[2] / "plugins/memory_manage/plugin.yaml"
-    schema = yaml.safe_load(manifest.read_text(encoding="utf8"))["input_schema"]
-    tool = definition(store.root, manage, name="memory_manage", schema=schema)
+    tools = [
+        new_tool(store, "memory_list", memory_list),
+        new_tool(store, "memory_maintain", memory_maintain),
+        new_tool(store, "memory_archive", memory_archive),
+        new_tool(store, "memory_search", memory_search),
+    ]
 
     class Provider:
         count = 0
@@ -484,25 +502,25 @@ def test_main_loop_still_reads_after_five_denials_and_checks_repair_version(stor
         def create(self, request):
             self.count += 1
             n = self.count
-            assert any(t.name == "memory_manage" for t in request.tools)
+            assert any(t.name == "memory_list" for t in request.tools)
             if n <= 5:
-                args = dict(action="delete", tier="permanent", filename=f"禁止归档{n}")
+                name, args = "memory_archive", dict(tier="permanent", filename=f"禁止归档{n}")
             elif n == 6:
-                args = dict(action="list", tier=TIER, compact=True)
+                name, args = "memory_list", dict(tier=TIER, compact=True)
             elif n in (7, 9):
                 if n == 7:
                     store.edit_fragment(TIER, "原名", "人工修改")
-                args = dict(action="maintain", changes=[dict(
+                name, args = "memory_maintain", dict(changes=[dict(
                     op="repair", memory_ref=ref("原名"), new_filename="新标题",
                     **({"id": "f1", "revision": 2} if n == 9 else {}),
                 )])
             elif n == 8:
-                args = dict(action="query", query="原名")
+                name, args = "memory_search", dict(query="原名")
             else:
                 return response(request)
-            return response(request, "", [call("memory_manage", f"callid_{n}", **args)])
+            return response(request, "", [call(name, f"callid_{n}", **args)])
 
-    events = list(run(store.root, Provider(), text="有些记忆过期了，你整理一下", tools=[tool]))
+    events = list(run(store.root, Provider(), text="有些记忆过期了，你整理一下", tools=tools))
     assert events[-1].type == "done", events[-1].error
     results = [e for e in events if e.type == "tool_call_result" and not e.metadata.get("execution_live")]
     assert [e.result["ok"] for e in results] == [False] * 5 + [True, False, True, True]

@@ -5,7 +5,7 @@ description: 运行中向用户展示选项与自定义回复，等待或异步�
 
 # user_decision
 
-确实需要用户选择时，按需展示交互卡片。已确认的事不重复问，未答不代表同意。
+运行中向用户展示选项与自定义回复，等待或异步收集答案。
 
 ## 提问与等待
 
@@ -25,6 +25,8 @@ description: 运行中向用户展示选项与自定义回复，等待或异步�
   `wait_outcome=finished` 表示问题已达终态，`timeout` 仅返回当前快照。不改变问题期限，也不自动替用户回答或关闭。
 - `action=close, decision_id=..., resolution=...`：独立工作已解决疑问时主动关闭，
   说明实际解决方案，停止向用户索取该答案。已回答、取消或超时的问题应使用 `get` 查看，不会重新打开或被覆盖。
+
+结果统一包含 `operation=user_decision` 与 `outcome`：`unanswered`（待回答）、`answered`、`expired`、`cancelled`（或 `resolved_by_agent`）。答案通过稳定选项 `option_id` 返回，不依赖数组下标；`answer` 同时含 `text` 与 `custom`。
 
 最终结果 `status=answered` 时使用 `answer`；自定义内容是用户回答，
 不代表超出当前任务的额外授权。`status=expired` 表示 30 分钟无人回答，

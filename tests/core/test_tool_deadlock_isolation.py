@@ -12,6 +12,7 @@ from run.tools import (
     ToolExecutionCapacityError,
     execute_tool,
 )
+from run.tools.contracts import ToolAnnotations
 from run.tools import execution_watchdog as watchdog
 
 
@@ -93,17 +94,18 @@ def test_aged_deadlock_degrades_new_call_but_keeps_original_registration(tmp_pat
 
 
 @pytest.mark.parametrize("name,arguments", [
-    ("file", {"action": "write"}), ("shell", {"action": "run"}),
+    ("write_file", {"path": "x", "content": "y"}), ("exec", {"command": "echo"}),
 ])
 def test_side_effect_tool_cannot_opt_into_thread_mode(tmp_path, name, arguments):
     (tmp_path / "tool.py").write_text(
         "import os\ndef run(context, **kwargs): return {'ok': True, 'pid': os.getpid()}\n", "utf-8")
-    assert execute_tool(tool_at(tmp_path, name), arguments, context={}, timeout=5)["pid"] != os.getpid()
+    tool = tool_at(tmp_path, name, execution_mode="process")
+    assert execute_tool(tool, arguments, context={}, timeout=5)["pid"] != os.getpid()
 
 
 @pytest.mark.parametrize("name,arguments", [
-    ("file", {"action": "write", "path": "probe.txt"}),
-    ("shell", {"action": "run"}),
+    ("write_file", {"path": "probe.txt", "content": "x"}),
+    ("exec", {"command": "echo"}),
 ])
 def test_memory_injected_side_effect_tool_still_uses_process_boundary(
     tmp_path, name, arguments,
@@ -115,6 +117,7 @@ def test_memory_injected_side_effect_tool_still_uses_process_boundary(
     tool = tool_at(
         tmp_path,
         name,
+        annotations=ToolAnnotations(force_process=True),
         _callable=lambda **_kwargs: {"ok": True, "pid": os.getpid()},
     )
     result = execute_tool(tool, arguments, context={}, timeout=5)
@@ -248,6 +251,7 @@ def test_pickleable_entrypoint_subagent_is_still_thread_bound_at_capacity(tmp_pa
 
     (tmp_path / "tool.py").write_text("def run(context): return {'ok': True}\n", "utf-8")
     definition = tool_at(tmp_path, "subagent_dispatch", execution_mode="thread")
+    definition.annotations = ToolAnnotations(live_thread_dependency=True)
     if loaded_callable:
         definition._callable = lambda context: {"ok": True}
         definition._loaded_from_entrypoint = True
@@ -262,6 +266,7 @@ def test_pickleable_entrypoint_subagent_is_still_thread_bound_at_capacity(tmp_pa
         isolation_policy.reserve_tool_execution(definition, {}, context)
     # Only the subagent identity changes: an independent entrypoint can migrate.
     definition.name = "independent_probe"
+    definition.annotations = ToolAnnotations()
     assert isolation_policy.reserve_tool_execution(definition, {}, context) is None
 
 
@@ -282,7 +287,11 @@ def test_external_message_isolates_only_output_and_preserves_receipt(tmp_path):
     transport._running = True
     registry = TransportRegistry()
     registry.register(transport, transport.policy).state = "running"
-    tool = tool_at(Path(__file__).resolve().parents[2] / "plugins/external_message", "external_message")
+    tool = tool_at(
+        Path(__file__).resolve().parents[2] / "plugins/external_message",
+        "external_message", execution_mode="process",
+        annotations=ToolAnnotations(outbound=True),
+    )
     result = execute_tool(tool, {"action": "send_message", "platform": "filedemo",
                           "target": "test", "chat_type": "private", "message": "probe"},
                           context={"root": str(tmp_path), "user": "alice",

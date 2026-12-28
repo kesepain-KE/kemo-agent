@@ -51,4 +51,5 @@ def run(
         )
         result["artifacts"] = artifacts
         result["result"]["artifacts"] = artifacts
+    result["operation"] = "expand_call"
     return result

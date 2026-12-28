@@ -57,12 +57,13 @@ def _agent_json(value: Any) -> str:
 def _agent_tool_result_dedup_required(
     name: str,
     arguments: dict[str, Any],
+    definition: Any = None,
 ) -> bool:
     """Keep a signature guard for calls that must not execute twice."""
 
     from run.retry import attempt_dedup_policy
 
-    return attempt_dedup_policy(name, arguments) == "block"
+    return attempt_dedup_policy(name, arguments, definition) == "block"
 
 
 def _record_agent_recovery(
@@ -71,10 +72,11 @@ def _record_agent_recovery(
     payload: dict[str, Any],
     *,
     iteration: int = 0,
+    definition: Any = None,
 ) -> None:
     if not isinstance(payload, dict):
         return
-    if not _agent_tool_result_dedup_required(call.name, call.arguments):
+    if not _agent_tool_result_dedup_required(call.name, call.arguments, definition):
         return
     signature = tool_call_signature(call.name, call.arguments)
     if signature in state.recovery:

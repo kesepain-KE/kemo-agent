@@ -45,11 +45,17 @@ def request_media_attachment(
     count = sum(len(values) for values in checked.values())
     if not 1 <= count <= MAX_ATTACH_ITEMS:
         raise AttachmentError(f"每次必须装载 1..{MAX_ATTACH_ITEMS} 个资产或路径")
+    if checked["asset_ids"] and checked["paths"]:
+        raise AttachmentError("asset_ids 与 paths 只能提供一组，不能同时装载")
     if not isinstance(note, str) or len(note) > 4000:
         raise AttachmentError("note 必须是不超过 4000 字的字符串")
     if not isinstance(detail, str) or detail not in {"auto", "low", "high"}:
         raise AttachmentError("detail 必须是 auto、low 或 high")
-    return {"ok": True, "media_input_request": {**checked, "note": note, "detail": detail}}
+    return {
+        "ok": True,
+        "operation": "attach_media",
+        "media_input_request": {**checked, "note": note, "detail": detail},
+    }
 
 
 def _local_path(root: Path, raw: str) -> Path:

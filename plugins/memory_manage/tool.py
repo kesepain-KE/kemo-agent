@@ -5,7 +5,7 @@ from typing import Any
 
 from run.config import load_config
 from run.memory import (
-    MEMORY_WRITE_ACTIONS, MemoryInputError, MemoryNotFound, MemoryStore, read_memory_sources,
+    MEMORY_WRITE_ACTIONS, MemoryError, MemoryInputError, MemoryNotFound, MemoryStore, read_memory_sources,
     recall_replacements, validate_memory_fragment_size,
 )
 
@@ -257,3 +257,281 @@ def run(
             memory_type=memory_type,
         )
     raise MemoryInputError(f"未知 memory_manage action：{action}")
+
+
+# ── 新模型契约入口 ────────────────────────────────────────────────
+
+
+def _new_failure(operation: str, error: BaseException) -> dict[str, Any]:
+    if isinstance(error, PermissionError):
+        code, category, repair = "permission_denied", "permission_denied", "use_allowed_tool_or_context"
+    elif isinstance(error, MemoryNotFound):
+        code, category, repair = "memory_not_found", "not_found", "refresh_search_results"
+    elif isinstance(error, (MemoryInputError, ValueError)):
+        code, category, repair = "invalid_arguments", "validation_error", "correct_arguments"
+    else:
+        code, category, repair = "memory_error", "tool_error", "inspect_request_and_retry"
+    return {
+        "ok": False,
+        "operation": operation,
+        "error": {
+            "code": code,
+            "category": category,
+            "message": str(error),
+            "repair_action": repair,
+        },
+    }
+
+
+def _new_call(operation: str, action: str, context: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    try:
+        result = run(action, context=context, **kwargs)
+    except (PermissionError, MemoryInputError, MemoryNotFound, MemoryError, ValueError) as error:
+        return _new_failure(operation, error)
+    value = dict(result)
+    value.pop("action", None)
+    value["operation"] = operation
+    return value
+
+
+def _resolve_ref(memory_ref: str = "", tier: str = "", filename: str = "") -> tuple[str, str]:
+    ref = str(memory_ref or "").strip()
+    if ref:
+        ref_tier, separator, ref_name = ref.partition(":")
+        if not separator or not ref_tier or not ref_name:
+            raise MemoryInputError("memory_ref 必须形如 tier:filename")
+        if tier and tier != ref_tier:
+            raise MemoryInputError("memory_ref 与 tier 不一致")
+        if filename and filename != ref_name:
+            raise MemoryInputError("memory_ref 与 filename 不一致")
+        return ref_tier, ref_name
+    if not tier or not filename:
+        raise MemoryInputError("需要 memory_ref 或同时提供 tier 与 filename")
+    return tier, filename
+
+
+def memory_search(
+    *,
+    context: dict[str, Any],
+    query: str | None = None,
+    queries: list[dict[str, Any]] | None = None,
+    fields: str = "all",
+    tier: str = "all",
+    limit: int = 50,
+    context_chars: int = 240,
+    include_content: bool = False,
+    match_mode: str = "keywords",
+    regex: bool = False,
+    case_sensitive: bool = False,
+    tiers: list[str] | None = None,
+    domains: list[str] | None = None,
+    tags: list[str] | None = None,
+    tag_mode: str = "any",
+    validity: list[str] | None = None,
+    importance: list[str] | None = None,
+    confidence: list[str] | None = None,
+    cursor: str = "",
+    as_of: str | None = None,
+    sort_by: str | None = None,
+    sort_order: str = "desc",
+    **kwargs: Any,
+) -> dict[str, Any]:
+    structured = any(value is not None and value != [] for value in (
+        tiers, domains, tags, validity, importance, confidence,
+    )) or bool(cursor) or bool(sort_by) or bool(as_of)
+    if structured:
+        sort = [{"field": sort_by, "order": sort_order}] if sort_by else None
+        result = _new_call(
+            "memory_search", "query", context,
+            tier=tier, query=query or "", tiers=tiers, domains=domains,
+            tags=tags, tag_mode=tag_mode, validity=validity,
+            importance=importance, confidence=confidence,
+            sort=sort, cursor=cursor, limit=limit, as_of=as_of,
+        )
+        return result
+    if queries:
+        return _new_call(
+            "memory_search", "search_many", context,
+            tier=tier, queries=queries, limit=limit,
+            context_chars=context_chars, case_sensitive=case_sensitive,
+            match_mode=match_mode, regex=regex, include_content=include_content,
+        )
+    text = query or ""
+    if fields == "title":
+        return _new_call(
+            "memory_search", "search_by_title", context,
+            tier=tier, query=text, limit=limit,
+            case_sensitive=case_sensitive, match_mode=match_mode, regex=regex,
+        )
+    if fields == "content":
+        return _new_call(
+            "memory_search", "search_by_content", context,
+            tier=tier, query=text, limit=limit,
+            context_chars=context_chars, case_sensitive=case_sensitive,
+            match_mode=match_mode, regex=regex,
+        )
+    if not text.strip():
+        raise MemoryInputError("query 不能为空")
+    result = _new_call(
+        "memory_search", "search_many", context,
+        tier=tier, queries=[{"title": text, "content": text}],
+        limit=limit, context_chars=context_chars,
+        case_sensitive=case_sensitive, match_mode=match_mode,
+        regex=regex, include_content=include_content,
+    )
+    if result.get("ok") is True and isinstance(result.get("results"), list):
+        matches: list[dict[str, Any]] = []
+        total = 0
+        for group in result["results"]:
+            if isinstance(group, dict):
+                matches.extend(group.get("matches") or [])
+                total += int(group.get("total_matches") or len(group.get("matches") or []))
+        result["matches"] = matches
+        result["total"] = total
+        result["truncated"] = any(bool(group.get("truncated")) for group in result["results"] if isinstance(group, dict))
+    return result
+
+
+def memory_list(
+    tier: str,
+    *,
+    context: dict[str, Any],
+    limit: int = 50,
+    offset: int = 0,
+    compact: bool = False,
+    include_content: bool = False,
+    page_char_limit: int = 80_000,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "memory_list", "list", context,
+        tier=tier, limit=limit, offset=offset, compact=compact,
+        include_content=include_content, page_char_limit=page_char_limit,
+    )
+
+
+def memory_get(
+    *,
+    context: dict[str, Any],
+    memory_ref: str = "",
+    tier: str = "",
+    filename: str = "",
+    relation: str | None = None,
+    id: str | None = None,
+    depth: int = 1,
+    kinds: list[str] | None = None,
+    archive_id: str = "",
+    limit: int = 50,
+    offset: int = 0,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    if relation == "neighbors":
+        return _new_call(
+            "memory_get", "neighbors", context,
+            id=id, depth=depth, kinds=kinds, limit=limit,
+        )
+    ref_tier, ref_name = _resolve_ref(memory_ref, tier, filename)
+    if relation == "sources":
+        canonical = f"{ref_tier}:{ref_name}"
+        return _new_call(
+            "memory_get", "sources", context,
+            memory_ref=canonical, tier=ref_tier, filename=ref_name,
+            archive_id=archive_id, limit=limit, offset=offset,
+        )
+    return _new_call(
+        "memory_get", "get", context, tier=ref_tier, filename=ref_name,
+    )
+
+
+def memory_add(
+    *,
+    context: dict[str, Any],
+    content: str,
+    memory_ref: str = "",
+    tier: str = "",
+    filename: str = "",
+    memory_type: str | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    try:
+        ref_tier, ref_name = _resolve_ref(memory_ref, tier, filename)
+    except MemoryInputError as error:
+        return _new_failure("memory_add", error)
+    return _new_call(
+        "memory_add", "add", context,
+        tier=ref_tier, filename=ref_name, content=content, memory_type=memory_type,
+    )
+
+
+def memory_update(
+    *,
+    context: dict[str, Any],
+    content: str,
+    memory_ref: str = "",
+    tier: str = "",
+    filename: str = "",
+    new_filename: str | None = None,
+    memory_type: str | None = None,
+    id: str | None = None,
+    revision: int | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    try:
+        ref_tier, ref_name = _resolve_ref(memory_ref, tier, filename)
+    except MemoryInputError as error:
+        return _new_failure("memory_update", error)
+    return _new_call(
+        "memory_update", "edit", context,
+        tier=ref_tier, filename=ref_name, content=content,
+        new_filename=new_filename, memory_type=memory_type,
+        id=id, revision=revision,
+    )
+
+
+def memory_archive(
+    *,
+    context: dict[str, Any],
+    memory_ref: str = "",
+    tier: str = "",
+    filename: str = "",
+    id: str | None = None,
+    revision: int | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    try:
+        ref_tier, ref_name = _resolve_ref(memory_ref, tier, filename)
+    except MemoryInputError as error:
+        return _new_failure("memory_archive", error)
+    return _new_call(
+        "memory_archive", "delete", context,
+        tier=ref_tier, filename=ref_name, id=id, revision=revision,
+    )
+
+
+def memory_forget(
+    *,
+    context: dict[str, Any],
+    memory_ref: str = "",
+    tier: str = "",
+    filename: str = "",
+    id: str | None = None,
+    revision: int | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    try:
+        ref_tier, ref_name = _resolve_ref(memory_ref, tier, filename)
+    except MemoryInputError as error:
+        return _new_failure("memory_forget", error)
+    return _new_call(
+        "memory_forget", "forget", context,
+        tier=ref_tier, filename=ref_name, id=id, revision=revision,
+    )
+
+
+def memory_maintain(
+    *,
+    context: dict[str, Any],
+    changes: list[dict[str, Any]],
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call("memory_maintain", "maintain", context, changes=changes)

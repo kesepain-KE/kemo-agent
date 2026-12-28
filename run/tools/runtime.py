@@ -315,12 +315,20 @@ class ToolRuntime:
                     with owner._changed, self._publish_lock:
                         if owner._command_started is not notice or owner._terminal_claimed or owner.is_set():
                             return None
+                        next_action = (
+                            {"name": "process_status", "arguments": {
+                                "process_id": job.job_id,
+                            }}
+                            if owner.name == "exec" else
+                            {"name": "shell", "arguments": {
+                                "action": "status", "job_id": job.job_id,
+                            }}
+                        )
                         receipt = {
                             "ok": True, "status": "handed_off", "job_id": job.job_id,
+                            "process_id": job.job_id,
                             "message": "原工具调用已转为后台作业。请按新的用户引导继续，不要重复执行原调用。",
-                            "next_action": {"name": "shell", "arguments": {
-                                "action": "status", "job_id": job.job_id,
-                            }},
+                            "next_action": next_action,
                         }
                         interrupted = None
                         try:
@@ -609,6 +617,7 @@ class ToolRuntime:
             payload = tool_result_payload(
                 original["name"], value, root=self.integration.store.root,
                 user=self.integration.store.user, session_id=self.integration.session_id,
+                definition=definition,
             )
             self._publish(execution, payload, self._status(payload), started)
 

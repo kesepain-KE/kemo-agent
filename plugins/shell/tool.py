@@ -640,6 +640,8 @@ _execute = _execution_wrapper("_execute")
 
 
 
+
+
 def run(
     command: str = "",
     working_dir: str = "",
@@ -786,3 +788,13 @@ def run(
         return invoke()
     with session["lock"]:
         return invoke()
+
+
+_SHELL_CONTRACT_TOOLS = frozenset({"exec", "process_read", "process_write", "process_status", "process_cancel", "process_resize"})
+
+
+def __getattr__(name: str) -> Any:
+    if name in _SHELL_CONTRACT_TOOLS:
+        from plugins.shell import contract_tools
+        return getattr(contract_tools, name)
+    raise AttributeError(name)

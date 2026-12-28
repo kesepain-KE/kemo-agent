@@ -279,25 +279,28 @@ def matches_tool_type(value: Any, expected: Any) -> bool:
     return expected is None
 
 
-def _control_value(name: str, field: str, value: str, rule: Mapping[str, Any], status: bool) -> Any:
-    """Only normalize unambiguous controls, never text, IDs or permission switches."""
+_COERCE_KEY = "x-kemo-coerce-from-string"
+
+
+def _declared_coercion(field: str, value: str, rule: Mapping[str, Any]) -> Any:
+    """Only coerce when the schema itself opts in via x-kemo-coerce-from-string."""
+    del field
+    if rule.get(_COERCE_KEY) is not True:
+        return value
     expected = rule.get("type")
     types = expected if isinstance(expected, list) else [expected]
-    if not types or any(t not in ("integer", "number", "null") for t in types):
-        if (field == "wait" and status and expected == "boolean"
-                and value in ("true", "false")):
-            return value == "true"
+    if "boolean" in types and value in ("true", "false"):
+        return value == "true"
+    if not any(item in ("integer", "number") for item in types):
         return value
-    if field == "timeout":
-        if name != "shell" and not status:
-            return value
-        if not (value.isascii() and value.isdecimal() and not value.startswith("0")
-                and len(value) <= 5 and int(value) <= (60 if status else 86400)):
-            return value
-    elif field not in ("limit", "offset", "page", "page_size", "max_bytes", "max_chars"):
+    if not value or len(value) > 15 or not value.isascii():
         return value
-    # JSON decimal notation only. No units, sign, whitespace, leading zeros or exponent.
-    if not value or len(value) > 15 or not value.isascii() or not value.replace(".", "", 1).isdecimal():
+    if value.startswith(("0", "-", "+")) and value != "0":
+        return value
+    if value.count(".") > 1:
+        return value
+    whole, dot, fraction = value.partition(".")
+    if not whole.isdecimal() or (dot and (not fraction or not fraction.isdecimal())):
         return value
     try:
         number = json.loads(value)
@@ -308,30 +311,42 @@ def _control_value(name: str, field: str, value: str, rule: Mapping[str, Any], s
     return number
 
 
-def normalize_tool_arguments(call: Any, schema: Mapping[str, Any]) -> None:
+def normalize_tool_arguments(
+    call: Any, schema: Mapping[str, Any], definition: Any = None,
+) -> None:
     """Repair declared controls before validation; the original wire JSON stays intact."""
     if getattr(call, "parse_error", None) is not None or not isinstance(call.arguments, dict):
         return
     properties = schema.get("properties")
     if not isinstance(properties, dict):
         return
-    status = call.name in ("subagent_dispatch", "shell") and call.arguments.get("action") == "status"
     changes = {}
+    action = str(call.arguments.get("action") or "") if isinstance(call.arguments.get("action"), str) else ""
     for field, value in call.arguments.items():
         rule = properties.get(field)
         if not isinstance(value, str) or not isinstance(rule, dict):
             continue
-        fixed = _control_value(call.name, field, value, rule, status)
+        fixed = _declared_coercion(field, value, rule)
+        if fixed == value and _COERCE_KEY not in rule:
+            from run.tools import legacy_coerce_control
+
+            fixed = legacy_coerce_control(str(call.name), field, value, rule, action)
         if not isinstance(fixed, str):
             changes[field] = fixed
     if not changes:
-        return
-    raw = getattr(call, "arguments_raw", None)
-    if raw is not None:
-        parsed = parse_tool_arguments(raw)
-        if parsed.parse_error or parsed.arguments != call.arguments:
-            return
-    call.arguments = {**call.arguments, **changes}
+        pass
+    else:
+        raw = getattr(call, "arguments_raw", None)
+        if raw is not None:
+            parsed = parse_tool_arguments(raw)
+            if parsed.parse_error or parsed.arguments != call.arguments:
+                changes = {}
+        if changes:
+            call.arguments = {**call.arguments, **changes}
+    if definition is not None:
+        from run.tools import normalize_call_arguments
+
+        normalize_call_arguments(call, schema, definition)
 
 
 def is_subagent_status(call: Any) -> bool:

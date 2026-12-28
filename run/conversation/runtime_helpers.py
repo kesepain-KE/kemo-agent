@@ -220,8 +220,12 @@ def restore_execution_facts(store, integration, resume_id, identical):
     """Rebuild duplicate protection from durable facts without replaying tools."""
     import json
     from run.retry import AttemptToolDedup
-    from run.tools import tool_call_signature
+    from run.tools import discover_tools, tool_call_signature
     seen = AttemptToolDedup()
+    try:
+        registry = discover_tools(store.root, store.user)
+    except Exception:
+        registry = None
     live_signatures: dict[str, str] = {}
     async_execution_ids: set[str] = set()
     prior = []
@@ -236,7 +240,8 @@ def restore_execution_facts(store, integration, resume_id, identical):
     for execution in prior:
         original = json.loads(execution["original_call"])
         name, arguments = original["name"], original["arguments"]
-        seen.check(name, arguments, identical)
+        definition = registry.tools.get(name) if registry is not None else None
+        seen.check(name, arguments, identical, definition=definition)
         if execution["execution_live"]:
             live_signatures[tool_call_signature(name, arguments)] = execution["execution_id"]
             if call_is_explicitly_async(SimpleNamespace(name=name, arguments=arguments)):
@@ -344,12 +349,23 @@ def finalize_failure(
 def call_is_explicitly_async(call) -> bool:
     """Only model-selected detached work may continue without its first result."""
     arguments = call.arguments if isinstance(call.arguments, dict) else {}
+    if call.name == "exec":
+        return arguments.get("background") is True
     if call.name == "shell":
         return (
             arguments.get("action") == "run"
             and arguments.get("background") is True
             and arguments.get("completion_mode") == "detached"
         )
+    if call.name == "agent_spawn":
+        return (
+            arguments.get("wait") is not True
+            and arguments.get("agent") not in {"task_plan", "time_plan"}
+        )
+    if call.name == "agent_resume":
+        return arguments.get("wait") is not True
+    if call.name == "agent_split":
+        return True
     if call.name == "subagent_dispatch":
         action = arguments.get("action")
         # Legacy synchronous dispatches still need their real tool receipt.
@@ -414,7 +430,7 @@ def settle_tool_without_execution(
     call: ToolCallItem, *, signature: str, integration: IntegrationStore, tool_runtime: ToolRuntime,
     batch_signatures: set[str], live_signatures: dict[str, str], failures: ConsecutiveToolFailureTracker,
     seen: AttemptToolDedup, identical: ConsecutiveIdenticalToolCallTracker, retry_recovery: bool,
-    repeat_check: bool = False,
+    repeat_check: bool = False, definition: Any = None,
 ) -> bool:
     if signature in batch_signatures:
         tool_runtime.record(call, {"ok": False, "execution": {"executed": False},
@@ -447,7 +463,7 @@ def settle_tool_without_execution(
             return True
         live_signatures.pop(signature, None)
     dedup = seen.check(call.name, call.arguments, identical, retry_recovery=retry_recovery,
-                       repeat_completed=repeat_check)
+                       repeat_completed=repeat_check, definition=definition)
     if dedup is not None:
         tool_runtime.record(call, dedup[0], status=dedup[1])
         return True
@@ -467,18 +483,18 @@ def configure_tool_call(
     media: MediaInputHost, prompt: str, tool_records: list[dict[str, Any]], run_id: str,
 ) -> Callable[[Any], Any] | None:
     """Attach the ownership and payload handling needed by this tool."""
-    if call.name == "external_message":
+    if call.name == "external_message" or getattr(definition, "plugin", "") == "external_message":
         context["transport_registry"] = request.get("_transport_registry")
     if call.name == "user_decision":
         integration.checkpoint_decisions(request)
-    if call.name == "shell":
+    if call.name == "shell" or getattr(definition, "plugin", "") == "shell":
         coordinator.ensure_started()
-    if call.name == "multimodal":
+    if call.name == "multimodal" or getattr(definition, "plugin", "") == "multimodal":
         context.update(
             user_text=prompt, tool_records=copy.deepcopy(tool_records),
             allow_unlisted_media_paths=media.allow_unlisted_paths,
         )
-    if call.name == "subagent_dispatch":
+    if call.name == "subagent_dispatch" or getattr(definition, "plugin", "") == "subagent_dispatch":
         entry_allowed_tools = request_allowed_tools(request)
         if entry_allowed_tools is not None:
             context["allowed_tools"] = entry_allowed_tools
@@ -487,9 +503,9 @@ def configure_tool_call(
             context["event_callback"] = lambda event: callback(replace(
                 event, tool_call_id=call.call_id,
                 metadata={**event.metadata, "parent_run_id": run_id}))
-        if call.arguments.get("action") == "call":
+        if call.name == "agent_spawn" or call.arguments.get("action") == "call":
             context["task_ownership_factory"] = lambda: coordinator.ownership(call.call_id)
-        elif call.arguments.get("action") in {"resume", "guide", "split"}:
+        elif call.name in {"agent_resume", "agent_guide", "agent_split"} or call.arguments.get("action") in {"resume", "guide", "split"}:
             context["task_ownership"] = coordinator.ownership(call.call_id)
     if call.name == "attach_media":
         return lambda value: media.accept(

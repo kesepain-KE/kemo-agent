@@ -330,3 +330,120 @@ def run(
         session_id=_bounded_filter(session_id, field="session_id"),
         limit=normalized_limit, offset=normalized_offset, page_char_limit=normalized_chars,
     )}
+
+
+# ── 新模型契约入口 ────────────────────────────────────────────────
+
+
+def _new_failure(operation: str, error: BaseException) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "operation": operation,
+        "error": {
+            "code": "invalid_arguments",
+            "category": "validation_error",
+            "message": str(error),
+            "repair_action": "correct_arguments",
+        },
+    }
+
+
+def _new_history_call(
+    operation: str, action: str, context: dict[str, Any], **kwargs: Any,
+) -> dict[str, Any]:
+    try:
+        result = run(action=action, context=context, **kwargs)
+    except ValueError as error:
+        return _new_failure(operation, error)
+    value = dict(result)
+    value.pop("action", None)
+    value["operation"] = operation
+    if operation == "history_search":
+        value.setdefault("total", value.get("total_matches"))
+        value.setdefault("next_cursor", value.get("next_offset"))
+    elif operation == "history_read":
+        value.setdefault("truncated", bool(value.get("has_more", False)))
+    return value
+
+
+def history_search(
+    query: str,
+    *,
+    context: dict[str, Any],
+    limit: int = 10,
+    since: str = "",
+    until: str = "",
+    role: str = "any",
+    match_mode: str = "substring",
+    regex: bool = False,
+    max_snippet: int = 500,
+    context_messages: int = 0,
+    max_context_chars: int = 1000,
+    offset: int = 0,
+    page_char_limit: int = 80_000,
+    source: str = "",
+    session_id: str = "",
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_history_call(
+        "history_search", "search", context,
+        query=query, limit=limit, since=since, until=until, role=role,
+        match_mode=match_mode, regex=regex, max_snippet=max_snippet,
+        context_messages=context_messages, max_context_chars=max_context_chars,
+        offset=offset, page_char_limit=page_char_limit,
+        source=source, session_id=session_id,
+    )
+
+
+def history_list(
+    *,
+    context: dict[str, Any],
+    mode: str = "list",
+    date: str = "",
+    since: str = "",
+    until: str = "",
+    limit: int = 10,
+    offset: int = 0,
+    page_char_limit: int = 80_000,
+    source: str = "",
+    session_id: str = "",
+    **kwargs: Any,
+) -> dict[str, Any]:
+    if mode not in {"list", "dates"}:
+        return _new_failure("history_list", ValueError("mode 必须是 list 或 dates"))
+    return _new_history_call(
+        "history_list", mode, context,
+        date=date, since=since, until=until, limit=limit, offset=offset,
+        page_char_limit=page_char_limit, source=source, session_id=session_id,
+    )
+
+
+def history_read(
+    *,
+    context: dict[str, Any],
+    archive_id: str = "",
+    cursor: str = "",
+    anchor_card_id: str = "",
+    before: int = 5,
+    after: int = 5,
+    include_tools: bool = False,
+    max_tool_chars: int | None = None,
+    role: str = "any",
+    limit: int = 10,
+    page_char_limit: int = 80_000,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    if max_tool_chars is not None and not include_tools:
+        return _new_failure(
+            "history_read", ValueError("max_tool_chars 只在 include_tools=true 时允许"),
+        )
+    options: dict[str, Any] = {}
+    if include_tools:
+        options["include_tools"] = True
+        options["max_tool_chars"] = 2000 if max_tool_chars is None else max_tool_chars
+    return _new_history_call(
+        "history_read", "read", context,
+        archive_id=archive_id, cursor=cursor, anchor_card_id=anchor_card_id,
+        before=before, after=after, role=role, limit=limit,
+        page_char_limit=page_char_limit, **options,
+    )

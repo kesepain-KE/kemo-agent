@@ -1054,14 +1054,14 @@ def test_web_market_roundtrip_uses_both_index_forms_and_real_ledger(host, monkey
         results = [item for item in request.input if isinstance(item, ToolResultItem)]
         if not results:
             install_input.append(agent_input(request))
-            assert {"file", "subagent_dispatch", "user_decision"} <= {tool.name for tool in request.tools}
+            assert {"write_file", "agent_spawn", "user_decision"} <= {tool.name for tool in request.tools}
         if len(results) < 2:
             return InstallerProvider.create(provider, request)
         output: list[Item]
         if len(results) == 2:
             assert '"binding_id"' in results[-1].model_dump_json()
-            output = [ToolCallItem(id="call_config", call_id="callid_config", name="file", arguments={
-                "action": "write", "path": extra_config, "content": "key: " + install_input[0]["sensitive"]["key"],
+            output = [ToolCallItem(id="call_config", call_id="callid_config", name="write_file", arguments={
+                "path": extra_config, "content": "key: " + install_input[0]["sensitive"]["key"],
             })]
         else:
             # A misbehaving model must not echo the literal into the public conclusion.
@@ -1080,7 +1080,7 @@ def test_web_market_roundtrip_uses_both_index_forms_and_real_ledger(host, monkey
     whitebox = ok(http.get(f"/api/users/alice/workspace/agents/{installed['agent_task_id']}{scope}"))["task"]
     assert whitebox["status"] == "completed"
     assert any(event.get("tool_name") == "store_manage" for event in whitebox["events"])
-    assert any(event.get("tool_name") == "file" and event.get("tool_status") == "completed" for event in whitebox["events"])
+    assert any(event.get("tool_name") == "write_file" and event.get("tool_status") == "completed" for event in whitebox["events"])
     assert "Version 1.0.0" in (market.state.root / prepared["targets"][0] / "SKILL.md").read_text()
     config = market.state.directory / "users/alice/store_data/field-notes"
     assert yaml.safe_load((config / "config.yaml").read_text()) == {"unit": "custom-metric"}

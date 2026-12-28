@@ -382,3 +382,104 @@ def run(
         "valid": True,
         **({"provenance": provenance, "deduplication": resolution} if generated else {}),
     }
+
+
+# ── 新模型契约入口 ────────────────────────────────────────────────
+
+
+def _new_failure(operation: str, error: BaseException) -> dict[str, Any]:
+    if isinstance(error, PermissionError):
+        code, category, repair = "permission_denied", "permission_denied", "use_allowed_scope_or_context"
+    elif isinstance(error, FileExistsError):
+        code, category, repair = "skill_exists", "conflict", "use_skill_update_or_new_name"
+    elif isinstance(error, FileNotFoundError):
+        code, category, repair = "not_found", "not_found", "check_scope_and_name"
+    elif isinstance(error, (ValueError, OSError)):
+        code, category, repair = "invalid_arguments", "validation_error", "correct_arguments"
+    else:
+        code, category, repair = "skill_error", "tool_error", "inspect_skill_state"
+    return {
+        "ok": False,
+        "operation": operation,
+        "error": {"code": code, "category": category, "message": str(error), "repair_action": repair},
+    }
+
+
+def _new_call(operation: str, action: str, context: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    try:
+        result = run(action, context=context, **kwargs)
+    except (PermissionError, FileExistsError, FileNotFoundError, ValueError, OSError) as error:
+        return _new_failure(operation, error)
+    value = dict(result)
+    value.pop("action", None)
+    value["operation"] = operation
+    return value
+
+
+def skill_list(scope: str, *, context: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    return _new_call("skill_list", "list", context, scope=scope)
+
+
+def skill_get(scope: str, name: str, *, context: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    return _new_call("skill_get", "get", context, scope=scope, name=name)
+
+
+def skill_validate(scope: str, name: str, *, context: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    return _new_call("skill_validate", "validate", context, scope=scope, name=name)
+
+
+def _write_kwargs(
+    content: str | None,
+    title: str,
+    description: str,
+    instruction: str | None,
+    tool_schema: dict[str, Any] | None,
+    source_memories: list[str] | None,
+) -> dict[str, Any]:
+    return {
+        "content": content, "title": title, "description": description,
+        "instruction": instruction, "tool_schema": tool_schema,
+        "source_memories": source_memories,
+    }
+
+
+def skill_create(
+    scope: str,
+    name: str,
+    *,
+    context: dict[str, Any],
+    content: str | None = None,
+    title: str = "",
+    description: str = "",
+    instruction: str | None = None,
+    tool_schema: dict[str, Any] | None = None,
+    source_memories: list[str] | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "skill_create", "create", context, scope=scope, name=name,
+        **_write_kwargs(content, title, description, instruction, tool_schema, source_memories),
+    )
+
+
+def skill_update(
+    scope: str,
+    name: str,
+    *,
+    context: dict[str, Any],
+    content: str | None = None,
+    title: str = "",
+    description: str = "",
+    instruction: str | None = None,
+    tool_schema: dict[str, Any] | None = None,
+    source_memories: list[str] | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "skill_update", "update", context, scope=scope, name=name,
+        **_write_kwargs(content, title, description, instruction, tool_schema, source_memories),
+    )
+
+
+def skill_delete(scope: str, name: str, *, context: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    return _new_call("skill_delete", "delete", context, scope=scope, name=name)

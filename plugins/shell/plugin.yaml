@@ -1,129 +1,398 @@
 name: shell
-description: 执行本地系统命令。支持同步执行、托管后台和独立后台；托管作业可按 job_id 查询、续等或取消。需要多轮输入时用 background=true、pty=true，再 read/write。
-input_schema:
-  type: object
-  properties:
-    action:
-      type: string
-      enum:
-      - run
-      - status
-      - cancel
-      - read
-      - write
-      - resize
-      default: run
-      description: run=执行，status=查作业，cancel=取消，read=增量读终端，write=发按键文本，resize=调整终端尺寸
-    pty:
-      type: boolean
-      description: run 时申请交互终端，必须 background=true、managed、required，不另开窗口。启动后先 read，不要直接等退出。
-    cursor:
-      type: integer
-      minimum: 0
-      description: read 从此位置读，初始 0，随后用上次 next_cursor
-    sequence:
-      type: integer
-      minimum: 1
-      description: write/resize 必传最近回执的 next_sequence，防止重复输入
-    cols:
-      type: integer
-      minimum: 10
-      maximum: 400
-      description: PTY 列数，默认 100
-    rows:
-      type: integer
-      minimum: 2
-      maximum: 150
-      description: PTY 行数，默认 30
-    command:
-      type: string
-      description: 要执行的命令，支持 &&、||、; 命令链
-    background:
-      type: boolean
-      default: false
-      description: action=run 时是否在后台运行；后台模式不支持 stdin
-    label:
-      type: string
-      maxLength: 160
-      description: 后台任务简短标题，不填敏感信息
-    completion_mode:
-      type: string
-      enum:
-      - required
-      - detached
-      default: required
-      description: 托管后台默认 required，本轮必须等到结果并处理后才结束；detached 只是不等完成，仍由 Kemo 管且最多一小时。托管长任务必须用 required；独立后台不等待。
-    lifetime:
-      type: string
-      enum:
-      - managed
-      - independent
-      default: managed
-      description: managed=托管；independent=真正独立后台，由宿主接管，不跟随本轮或 Kemo 的退出，不发心跳
-    show_terminal:
-      type: boolean
-      default: false
-      description: 仅本次 Windows 命令是否创建可见终端；默认 false，其他平台忽略
-    job_id:
-      type: string
-      description: action=status/cancel/read/write/resize 使用的后台作业 ID
-    wait:
-      type: boolean
-      default: false
-      description: status 等终态，read 等新输出或终态；默认不等
-    working_dir:
-      type: string
-      description: 工作目录，默认继承会话 cwd 或项目根。Windows 使用宿主路径，wsl、bash、bash_login 也接受 /mnt/d/目录 形式
-    timeout:
-      type: integer
-      minimum: 1
-      maximum: 86400
-      description: run 省略时仍用 tools.timeout，最多 3600 秒；显式后台可申请到 86400 秒，超过一小时的托管作业必须等结果并发心跳。status/read 且 wait=true 时只控制本次查询等待（1..60 秒，默认 30）
-    no_timeout:
-      type: boolean
-      default: false
-      description: 仅后台 run，显式取消作业截止时间，与 timeout 互斥。托管作业须等结果并发心跳；独立后台不发心跳。
-    stdin:
-      type: string
-      description: 前台标准输入，或 write 原样输入（不自动回车，提交一行请以 \r 结尾）。可用于用户授权的交互，注意输入可能回显和留痕。
-    env:
-      type: object
-      description: 附加环境变量
-    session_id:
-      type: string
-      description: 会话标识；相同 session_id 共享 cwd/env/history
-    reset_session:
-      type: boolean
-      description: 是否重置指定 session_id 的状态
-    shell_type:
-      type: string
-      enum:
-      - auto
-      - cmd
-      - powershell
-      - pwsh
-      - sh
-      - bash
-      - bash_login
-      - wsl
-      - git_bash
-      - zsh
-      - zsh_login
-      - fish
-      - fish_login
-      default: auto
-      description: auto 按平台与命令语法选择；Windows 可明确选 wsl（默认发行版 Bash）或 git_bash（Git for Windows）；bash 依 PATH 解析。仅 *_login 加载登录配置
-    chain_timeout_mode:
-      type: string
-      enum:
-      - total
-      - per_command
-      default: total
-      description: 框架内置命令链超时策略：total=全链共享 timeout，per_command=每段独立使用 timeout；外部脚本始终整体计时
-  required: []
-  additionalProperties: false
+description: Shell 工具族：exec 执行本地命令并返回稳定 process_id；process_read/write/status/cancel/resize 管理后台、PTY 与进程树。旧 shell action 仅作为退役兼容入口保留。
 version: 1.7.0
 enabled: true
-entrypoint: tool.py:run
-permission: delete
 origin: builtin
+permission: delete
+execution_mode: process
+timeout_policy: argument_or_default
+tools:
+- name: exec
+  description: 执行本地命令；支持前台、后台与 PTY。
+  entrypoint: tool.py:exec
+  timeout_policy: argument_or_default
+  annotations:
+    read_only: false
+    independent: false
+    destructive: true
+    dedup_policy: block
+    shell_command: true
+    background_submission: true
+  input_schema:
+    type: object
+    properties:
+      command:
+        type: string
+        minLength: 1
+      workdir:
+        type: string
+      timeout_ms:
+        type: integer
+        minimum: 1000
+        maximum: 86400000
+        multipleOf: 1000
+        x-kemo-coerce-from-string: true
+        description: 1000 整数倍
+      background:
+        type: boolean
+        default: false
+      label:
+        type: string
+        maxLength: 160
+      shell_type:
+        type: string
+        enum:
+        - auto
+        - cmd
+        - powershell
+        - pwsh
+        - sh
+        - bash
+        - bash_login
+        - wsl
+        - git_bash
+        - zsh
+        - zsh_login
+        - fish
+        - fish_login
+        default: auto
+      env:
+        type: object
+        additionalProperties:
+          type:
+          - string
+          - integer
+          - number
+          - boolean
+      interactive:
+        type: boolean
+        default: false
+        description: 需 background=true
+      stdin:
+        type: string
+    additionalProperties: false
+    required:
+    - command
+    allOf:
+    - if:
+        properties:
+          interactive:
+            const: true
+        required:
+        - interactive
+      then:
+        required:
+        - background
+        properties:
+          background:
+            const: true
+    - if:
+        properties:
+          background:
+            const: true
+        required:
+        - background
+      then:
+        not:
+          required:
+          - stdin
+  error_codes:
+  - process_failed
+  tier: default
+- name: process_read
+  description: 读取后台进程/PTY 增量输出。
+  entrypoint: tool.py:process_read
+  timeout_policy: submission
+  annotations:
+    read_only: true
+    independent: false
+    idempotent: true
+    dedup_policy: reexecute
+    wait_query: true
+    wait_timeout_field: timeout_ms
+    wait_timeout_unit: ms
+    wait_default: 30000
+    wait_max: 60000
+  input_schema:
+    type: object
+    properties:
+      process_id:
+        type: string
+        minLength: 1
+      cursor:
+        type: integer
+        minimum: 0
+        default: 0
+        x-kemo-coerce-from-string: true
+        description: 上次 next_cursor
+      wait:
+        type: boolean
+        default: false
+      timeout_ms:
+        type: integer
+        minimum: 1000
+        maximum: 60000
+        multipleOf: 1000
+        default: 30000
+        x-kemo-coerce-from-string: true
+    additionalProperties: false
+    required:
+    - process_id
+  error_codes:
+  - process_failed
+  tier: default
+- name: process_write
+  description: 向 PTY 写入按键文本。
+  entrypoint: tool.py:process_write
+  timeout_policy: submission
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    dedup_policy: block
+  input_schema:
+    type: object
+    properties:
+      process_id:
+        type: string
+        minLength: 1
+      chars:
+        type: string
+        minLength: 1
+        description: 不自动回车
+      sequence:
+        type: integer
+        minimum: 1
+        x-kemo-coerce-from-string: true
+    additionalProperties: false
+    required:
+    - process_id
+    - chars
+  error_codes:
+  - process_failed
+  tier: default
+- name: process_status
+  description: 查询后台进程状态。
+  entrypoint: tool.py:process_status
+  timeout_policy: submission
+  annotations:
+    read_only: true
+    independent: false
+    idempotent: true
+    dedup_policy: reexecute
+    wait_query: true
+    wait_timeout_field: timeout_ms
+    wait_timeout_unit: ms
+    wait_default: 30000
+    wait_max: 60000
+  input_schema:
+    type: object
+    properties:
+      process_id:
+        type: string
+        minLength: 1
+      wait:
+        type: boolean
+        default: false
+      timeout_ms:
+        type: integer
+        minimum: 1000
+        maximum: 60000
+        multipleOf: 1000
+        default: 30000
+        x-kemo-coerce-from-string: true
+    additionalProperties: false
+    required:
+    - process_id
+  error_codes:
+  - process_failed
+  tier: default
+- name: process_cancel
+  description: 取消后台进程树。
+  entrypoint: tool.py:process_cancel
+  timeout_policy: submission
+  annotations:
+    read_only: false
+    independent: false
+    destructive: true
+    dedup_policy: block
+  input_schema:
+    type: object
+    properties:
+      process_id:
+        type: string
+        minLength: 1
+    additionalProperties: false
+    required:
+    - process_id
+  error_codes:
+  - process_failed
+  tier: default
+- name: process_resize
+  description: 调整 PTY 终端尺寸。
+  entrypoint: tool.py:process_resize
+  timeout_policy: submission
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    dedup_policy: block
+  input_schema:
+    type: object
+    properties:
+      process_id:
+        type: string
+        minLength: 1
+      cols:
+        type: integer
+        minimum: 10
+        maximum: 400
+        x-kemo-coerce-from-string: true
+      rows:
+        type: integer
+        minimum: 2
+        maximum: 150
+        x-kemo-coerce-from-string: true
+      sequence:
+        type: integer
+        minimum: 1
+        x-kemo-coerce-from-string: true
+    additionalProperties: false
+    required:
+    - process_id
+    - cols
+    - rows
+  error_codes:
+  - process_failed
+  tier: default
+legacy:
+  name: shell
+  description: 执行本地系统命令。支持同步执行、托管后台和独立后台；托管作业可按 job_id 查询、续等或取消。需要多轮输入时用 background=true、pty=true，再 read/write。
+  input_schema:
+    type: object
+    properties:
+      action:
+        type: string
+        enum:
+        - run
+        - status
+        - cancel
+        - read
+        - write
+        - resize
+        default: run
+        description: run=执行，status=查作业，cancel=取消，read=增量读终端，write=发按键文本，resize=调整终端尺寸
+      pty:
+        type: boolean
+        description: run 时申请交互终端，必须 background=true、managed、required，不另开窗口。启动后先 read，不要直接等退出。
+      cursor:
+        type: integer
+        minimum: 0
+        description: read 从此位置读，初始 0，随后用上次 next_cursor
+      sequence:
+        type: integer
+        minimum: 1
+        description: write/resize 必传最近回执的 next_sequence，防止重复输入
+      cols:
+        type: integer
+        minimum: 10
+        maximum: 400
+        description: PTY 列数，默认 100
+      rows:
+        type: integer
+        minimum: 2
+        maximum: 150
+        description: PTY 行数，默认 30
+      command:
+        type: string
+        description: 要执行的命令，支持 &&、||、; 命令链
+      background:
+        type: boolean
+        default: false
+        description: action=run 时是否在后台运行；后台模式不支持 stdin
+      label:
+        type: string
+        maxLength: 160
+        description: 后台任务简短标题，不填敏感信息
+      completion_mode:
+        type: string
+        enum:
+        - required
+        - detached
+        default: required
+        description: 托管后台默认 required，本轮必须等到结果并处理后才结束；detached 只是不等完成，仍由 Kemo 管且最多一小时。托管长任务必须用 required；独立后台不等待。
+      lifetime:
+        type: string
+        enum:
+        - managed
+        - independent
+        default: managed
+        description: managed=托管；independent=真正独立后台，由宿主接管，不跟随本轮或 Kemo 的退出，不发心跳
+      show_terminal:
+        type: boolean
+        default: false
+        description: 仅本次 Windows 命令是否创建可见终端；默认 false，其他平台忽略
+      job_id:
+        type: string
+        description: action=status/cancel/read/write/resize 使用的后台作业 ID
+      wait:
+        type: boolean
+        default: false
+        description: status 等终态，read 等新输出或终态；默认不等
+      working_dir:
+        type: string
+        description: 工作目录，默认继承会话 cwd 或项目根。Windows 使用宿主路径，wsl、bash、bash_login 也接受 /mnt/d/目录 形式
+      timeout:
+        type: integer
+        minimum: 1
+        maximum: 86400
+        description: run 省略时仍用 tools.timeout，最多 3600 秒；显式后台可申请到 86400 秒，超过一小时的托管作业必须等结果并发心跳。status/read 且 wait=true 时只控制本次查询等待（1..60 秒，默认 30）
+      no_timeout:
+        type: boolean
+        default: false
+        description: 仅后台 run，显式取消作业截止时间，与 timeout 互斥。托管作业须等结果并发心跳；独立后台不发心跳。
+      stdin:
+        type: string
+        description: 前台标准输入，或 write 原样输入（不自动回车，提交一行请以 \r 结尾）。可用于用户授权的交互，注意输入可能回显和留痕。
+      env:
+        type: object
+        description: 附加环境变量
+      session_id:
+        type: string
+        description: 会话标识；相同 session_id 共享 cwd/env/history
+      reset_session:
+        type: boolean
+        description: 是否重置指定 session_id 的状态
+      shell_type:
+        type: string
+        enum:
+        - auto
+        - cmd
+        - powershell
+        - pwsh
+        - sh
+        - bash
+        - bash_login
+        - wsl
+        - git_bash
+        - zsh
+        - zsh_login
+        - fish
+        - fish_login
+        default: auto
+        description: auto 按平台与命令语法选择；Windows 可明确选 wsl（默认发行版 Bash）或 git_bash（Git for Windows）；bash 依 PATH 解析。仅 *_login 加载登录配置
+      chain_timeout_mode:
+        type: string
+        enum:
+        - total
+        - per_command
+        default: total
+        description: 框架内置命令链超时策略：total=全链共享 timeout，per_command=每段独立使用 timeout；外部脚本始终整体计时
+    required: []
+    additionalProperties: false
+  version: 1.7.0
+  enabled: true
+  entrypoint: tool.py:run
+  permission: delete
+  origin: builtin
+timeout_grace_seconds: 5

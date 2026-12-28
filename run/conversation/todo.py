@@ -68,6 +68,26 @@ class Check:
     def matches(self, arguments):
         # Do not count a status query, queued receipt, session env, input override
         # or a different interpreter as the configured foreground check.
+        legacy_shape = any(
+            key in arguments
+            for key in ("action", "working_dir", "lifetime", "completion_mode", "pty")
+        )
+        if not legacy_shape:
+            defaults = {"shell_type": "auto", "background": False, "interactive": False}
+            allowed = {
+                "command", "workdir", "shell_type", "timeout_ms",
+                "background", "interactive",
+            }
+            return (
+                set(arguments) <= allowed
+                and arguments.get("command") == self.command
+                and arguments.get("workdir", "") == self.working_dir
+                and all(
+                    arguments.get(key, defaults.get(key)) == value
+                    for key, value in defaults.items()
+                )
+                and arguments.get("shell_type", "auto") == self.shell_type
+            )
         defaults = {"shell_type": "auto", "action": "run", "background": False,
                     "lifetime": "managed", "completion_mode": "required"}
         return (set(arguments) <= {*self.arguments(), *defaults, "timeout"}
@@ -207,7 +227,7 @@ class TodoStore:
             "JOIN context_cards call ON call.session_key=c.session_key AND call.event_key=t.execution_id||':call' "
             "WHERE t.integration_id=? AND t.status IN ('completed','failed','timed_out','cancelled') "
             "AND t.execution_live=0 AND call.seq>? "
-            "AND json_extract(t.original_call,'$.name')='shell' "
+            "AND json_extract(t.original_call,'$.name') IN ('shell','exec') "
             "AND NOT coalesce(json_extract(c.raw_payload,'$.result.result.cached'),0) "
             "AND NOT coalesce(json_extract(c.raw_payload,'$.result.result.duplicate'),0) "
             + ("AND c.seq<=? " if through is not None else "") + "ORDER BY c.seq DESC",
@@ -216,14 +236,16 @@ class TodoStore:
         )
         proofs = {}
         for receipt in rows:
-            arguments = json.loads(receipt["original_call"])["arguments"]
+            original_call = json.loads(receipt["original_call"])
+            arguments = original_call["arguments"]
+            tool_name = str(original_call.get("name") or "shell")
             for key in list(wanted):
                 if wanted[key].matches(arguments):
                     if receipt["status"] == "completed" and receipt["passed"]:
                         proofs[key] = (receipt["call_seq"], {
                             "check": key, "call_id": receipt["tool_call_id"],
                             "execution_id": receipt["execution_id"], "seq": receipt["seq"],
-                            "tool": "shell", "exit_code": 0,
+                            "tool": tool_name, "exit_code": 0,
                         })
                     del wanted[key]
             if not wanted:
@@ -268,8 +290,18 @@ class TodoStore:
         if action == "get":
             with self.integration.store.db() as db:
                 _, _, board = self._load(db)
-                return {"ok": True, "board": {**_public(board), **_counts(board["items"]),
-                                              "items": board["items"][offset:offset + _PAGE]}}
+                counts = _counts(board["items"])
+                return {
+                    "ok": True,
+                    "revision": board["revision"],
+                    **counts,
+                    "can_create": not board["items"] and not board.get("end_reason"),
+                    "needs_review": bool(board.get("needs_review")),
+                    "board": {
+                        **_public(board), **counts,
+                        "items": board["items"][offset:offset + _PAGE],
+                    },
+                }
         if action not in {"create", "apply", "end"}:
             raise TodoError("Todo 操作必须是 create、apply、get 或 end")
         if expected_revision is not None and (type(expected_revision) is not int or expected_revision < 0):
@@ -315,7 +347,8 @@ class TodoStore:
                              revision=board["revision"] + 1)
                 self._save(db, record, board)
                 return {"ok": True, "revision": board["revision"], "end_reason": board["end_reason"],
-                        **counts}
+                        **counts, "can_create": False,
+                        "needs_review": bool(board.get("needs_review"))}
             if not changes and goal is None:
                 raise TodoError("apply 需要目标或变更")
             items = {item["id"]: item for item in board["items"]}
@@ -417,9 +450,11 @@ class TodoStore:
                 self._save(db, record, board)
             elif rejected:
                 return {"ok": False, "revision": board["revision"], **outcome,
+                        "can_create": False, "needs_review": bool(board.get("needs_review")),
                         "error": {**next(iter(rejected.values())), "category": "todo_precondition",
                                   "current_revision": revision, "can_create": False, "suggested_action": "verify"}}
             return {"ok": True, "revision": board["revision"], **outcome,
+                    "can_create": False, "needs_review": bool(board.get("needs_review")),
                     **({"revision_adjusted": True} if mismatch else {})}
 
     def steer(self, seq, *, transaction):
@@ -461,7 +496,7 @@ class TodoStore:
             calls = db.execute(
                 "SELECT t.original_call FROM card_tool_executions t JOIN context_cards c "
                 "ON c.session_key=? AND c.event_key=t.execution_id||':call' "
-                "WHERE t.integration_id=? AND c.seq>? AND json_extract(t.original_call,'$.name')='shell' "
+                "WHERE t.integration_id=? AND c.seq>? AND json_extract(t.original_call,'$.name') IN ('shell','exec') "
                 "AND (t.execution_live=1 OR t.status IN ('completed','failed','timed_out','cancelled'))",
                 (self.integration.key, self.integration.id, after),
             )

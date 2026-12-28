@@ -1369,7 +1369,8 @@ class KemoGraphExpandTests(unittest.TestCase):
             ROOT / "plugins" / "kemo_graph_write" / "SKILL.md",
             root=ROOT,
         )
-        paths_schema = manifest.tool["input_schema"]["properties"]["paths"]
+        tools = {item["name"]: item["input_schema"] for item in manifest.tools}
+        paths_schema = tools["graph_ingest"]["properties"]["paths"]
         self.assertEqual(paths_schema["minItems"], 1)
         self.assertEqual(paths_schema["maxItems"], 1000)
 
