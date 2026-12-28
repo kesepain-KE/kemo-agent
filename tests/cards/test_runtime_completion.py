@@ -9,7 +9,7 @@ import time
 import pytest
 
 from run.cards import CardStore, IntegrationStore
-from run.tools.background_jobs import prepare_background_job
+from run.tools.background_jobs import JOB_ACTIVE_STATUSES, prepare_background_job
 from run.tools.background_jobs import publish_background_result, read_background_job
 from run.tools.background_notifications import ShellInbox
 from run.tools.background_worker import _finish
@@ -292,6 +292,75 @@ def test_required_shell_waits_for_receipt_then_resumes_without_reexecution(root,
             card.raw_payload["result"]["output_tail"] for card in receipts} == {
         "first": ["[stdout] first complete"], "second": ["[stdout] complete"],
     }
+
+
+def test_required_shell_notice_after_pending_snapshot_does_not_add_extra_request(root, monkeypatch):
+    config_path = root / "config/global_config.yaml"
+    config = json.loads(config_path.read_text("utf-8"))
+    config["agent_runtime"] = {"default_timeout": .1}
+    config_path.write_text(json.dumps(config), "utf-8")
+    job_ids, requests = [], []
+
+    def fake_execute(tool, arguments, *, context, **kwargs):
+        record, _ = prepare_background_job(
+            root, "alice", source="web", session_id="s1", working_dir=str(root),
+            shell_type="auto", command_digest="test-only", ownership=context["shell_ownership"],
+        )
+        job_ids.append(record["job_id"])
+        return {"ok": True, "status": "running", "job_id": record["job_id"]}
+
+    monkeypatch.setattr("run.tools.runtime.execute_tool", fake_execute)
+
+    class Provider:
+        def create(self, request):
+            requests.append(request)
+            if len(requests) == 1:
+                return response(request, "draft", [
+                    call(name="shell", call_id="callid_first", label="first"),
+                    call(name="shell", call_id="callid_second", label="second"),
+                ])
+            return response(request)
+
+    pending_snapshot = threading.Event()
+    release_pending = threading.Event()
+    captured = []
+    original_pending = ShellInbox.pending
+
+    def controlled_pending(self, *, owned_task_ids=None, include_detached=False):
+        result = original_pending(self, owned_task_ids=owned_task_ids, include_detached=include_detached)
+        if (not captured and len(requests) == 3
+                and any(record.get("job_id") == job_ids[1]
+                        and record.get("status") in JOB_ACTIVE_STATUSES for record in result)):
+            captured.append(True)
+            pending_snapshot.set()
+            assert release_pending.wait(EVENT_WAIT)
+        return result
+
+    monkeypatch.setattr(ShellInbox, "pending", controlled_pending)
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(lambda: list(run(
+            root, Provider(), tools=[definition(root, lambda: None, name="shell")],
+        )))
+        try:
+            eventually(lambda: len(requests) == 2 and len(job_ids) == 2)
+            _finish(root, "alice", job_ids[0], exit_code=0, output_tail=["[stdout] first complete"])
+            eventually(lambda: len(requests) == 3)
+            assert pending_snapshot.wait(EVENT_WAIT)
+            _finish(root, "alice", job_ids[1], exit_code=0, output_tail=["[stdout] complete"])
+        finally:
+            release_pending.set()
+            for job_id in job_ids:
+                _finish(root, "alice", job_id, exit_code=0, output_tail=["[stdout] complete"])
+        events = future.result(EVENT_WAIT)
+    assert captured
+    assert events[-1].metadata["status"] == "completed"
+    assert len(requests) == 4 and len(job_ids) == 2
+    state = json.loads(text_from_content(requests[-1].input[-1].content).split("\n", 1)[1])["async_tasks"]
+    assert state["pending_count"] == 0 and not state["completion_blocked"]
+    assert state["pending_tasks"] == []
+    receipts = [card for card in history(root) if card.raw_payload.get("execution_id") in job_ids]
+    assert len(receipts) == 2
+    assert {card.raw_payload["original_call"]["arguments"]["label"] for card in receipts} == {"first", "second"}
 
 
 def shell_job(root, integration, *, mode="required"):

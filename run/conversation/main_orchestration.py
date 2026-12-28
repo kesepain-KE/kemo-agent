@@ -777,6 +777,14 @@ class _Conversation:
             # reuses the exact notices until the Provider accepts them.
             self.child_notice = self.coordinator.notifications(heartbeat_only=plan_waiting) if allow_notices else None
             self.shell_notice = self.shell.take() if allow_notices and not plan_waiting else None
+        # A dependency can finish between the pending snapshot and notice
+        # delivery; its delivered notice covers it for this request.
+        if self.child_notice is not None:
+            delivered_children = set(self.coordinator.delivered)
+            children = [child for child in children if child["id"] not in delivered_children]
+        if self.shell_notice is not None:
+            delivered_jobs = set(self.shell.delivered)
+            jobs = [job for job in jobs if job.get("job_id") not in delivered_jobs]
         dependencies_pending = bool(live or pending_handoffs or children or jobs or plan_waiting)
         needs_request = allow_notices and bool(
             self.continuation or self.pending_guidance or self.child_notice or self.shell_notice
