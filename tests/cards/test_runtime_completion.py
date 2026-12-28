@@ -9,12 +9,13 @@ import time
 import pytest
 
 from run.cards import CardStore, IntegrationStore
+from run.engine import iter_request_events
 from run.tools.background_jobs import JOB_ACTIVE_STATUSES, prepare_background_job
 from run.tools.background_jobs import publish_background_result, read_background_job
 from run.tools.background_notifications import ShellInbox
 from run.tools.background_worker import _finish
 from provider.protocol.models import KemoResponse, MessageItem, ReasoningItem, ToolResultItem, text_from_content
-from run.tools import ToolRuntime
+from run.tools import ToolRegistry, ToolRuntime
 from tests.cards.test_runtime import call, definition, history, response, root, run
 
 
@@ -257,12 +258,20 @@ def test_required_shell_waits_for_receipt_then_resumes_without_reexecution(root,
                 ])
             return response(request)
 
+    cancel = threading.Event()
     with ThreadPoolExecutor(1) as pool:
-        future = pool.submit(lambda: list(run(
-            root, Provider(), tools=[definition(root, lambda: None, name="shell")],
+        future = pool.submit(lambda: list(iter_request_events(
+            {"user": "alice", "source": "web", "session_id": "s1", "prompt": "hello"},
+            root=root,
+            provider_factory=lambda _: Provider(),
+            tool_registry_factory=lambda *_: ToolRegistry({
+                "shell": definition(root, lambda: None, name="shell"),
+            }),
+            cancel_event=cancel,
         )))
-        eventually(lambda: len(requests) == 2 and len(job_ids) == 2)
+        failed = False
         try:
+            eventually(lambda: len(requests) == 2 and len(job_ids) == 2, EVENT_WAIT)
             state = json.loads(text_from_content(requests[-1].input[-1].content).split("\n", 1)[1])["async_tasks"]
             assert state["pending_count"] == 2 and state["completion_blocked"]
             assert {task["id"] for task in state["pending_tasks"]} == set(job_ids)
@@ -270,14 +279,23 @@ def test_required_shell_waits_for_receipt_then_resumes_without_reexecution(root,
                 future.result(timeout=1.25)
             assert len(requests) == 2
             _finish(root, "alice", job_ids[0], exit_code=0, output_tail=["[stdout] first complete"])
-            eventually(lambda: len(requests) == 3)
+            eventually(lambda: len(requests) == 3, EVENT_WAIT)
             state = json.loads(text_from_content(requests[-1].input[-1].content).split("\n", 1)[1])["async_tasks"]
             assert state["pending_count"] == 1 and state["completion_blocked"]
             assert state["pending_tasks"][0]["id"] == job_ids[1]
             assert not future.done()
+        except BaseException:
+            failed = True
+            raise
         finally:
-            for job_id in job_ids:
-                _finish(root, "alice", job_id, exit_code=0, output_tail=["[stdout] complete"])
+            if failed:
+                cancel.set()
+            try:
+                for job_id in list(job_ids):
+                    _finish(root, "alice", job_id, exit_code=0, output_tail=["[stdout] complete"])
+            except BaseException:
+                cancel.set()
+                raise
         events = future.result(EVENT_WAIT)
     assert events[-1].metadata["status"] == "completed"
     assert len(requests) == 4 and len(job_ids) == 2
@@ -292,6 +310,19 @@ def test_required_shell_waits_for_receipt_then_resumes_without_reexecution(root,
             card.raw_payload["result"]["output_tail"] for card in receipts} == {
         "first": ["[stdout] first complete"], "second": ["[stdout] complete"],
     }
+
+
+def test_required_shell_waits_tolerates_slow_job_preparation(root, monkeypatch):
+    original = prepare_background_job
+
+    def delayed(*args, **kwargs):
+        time.sleep(4.5)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(
+        "tests.cards.test_runtime_completion.prepare_background_job", delayed,
+    )
+    test_required_shell_waits_for_receipt_then_resumes_without_reexecution(root, monkeypatch)
 
 
 def test_required_shell_notice_after_pending_snapshot_does_not_add_extra_request(root, monkeypatch):
@@ -337,20 +368,37 @@ def test_required_shell_notice_after_pending_snapshot_does_not_add_extra_request
         return result
 
     monkeypatch.setattr(ShellInbox, "pending", controlled_pending)
+    cancel = threading.Event()
     with ThreadPoolExecutor(1) as pool:
-        future = pool.submit(lambda: list(run(
-            root, Provider(), tools=[definition(root, lambda: None, name="shell")],
+        future = pool.submit(lambda: list(iter_request_events(
+            {"user": "alice", "source": "web", "session_id": "s1", "prompt": "hello"},
+            root=root,
+            provider_factory=lambda _: Provider(),
+            tool_registry_factory=lambda *_: ToolRegistry({
+                "shell": definition(root, lambda: None, name="shell"),
+            }),
+            cancel_event=cancel,
         )))
+        failed = False
         try:
-            eventually(lambda: len(requests) == 2 and len(job_ids) == 2)
+            eventually(lambda: len(requests) == 2 and len(job_ids) == 2, EVENT_WAIT)
             _finish(root, "alice", job_ids[0], exit_code=0, output_tail=["[stdout] first complete"])
-            eventually(lambda: len(requests) == 3)
+            eventually(lambda: len(requests) == 3, EVENT_WAIT)
             assert pending_snapshot.wait(EVENT_WAIT)
             _finish(root, "alice", job_ids[1], exit_code=0, output_tail=["[stdout] complete"])
+        except BaseException:
+            failed = True
+            raise
         finally:
             release_pending.set()
-            for job_id in job_ids:
-                _finish(root, "alice", job_id, exit_code=0, output_tail=["[stdout] complete"])
+            if failed:
+                cancel.set()
+            try:
+                for job_id in list(job_ids):
+                    _finish(root, "alice", job_id, exit_code=0, output_tail=["[stdout] complete"])
+            except BaseException:
+                cancel.set()
+                raise
         events = future.result(EVENT_WAIT)
     assert captured
     assert events[-1].metadata["status"] == "completed"
