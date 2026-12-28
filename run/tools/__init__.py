@@ -296,6 +296,14 @@ def execute_tool(
 
 
 _LAZY_EXPORTS = {
+    "ToolAnnotations": "contracts",
+    "normalize_call_arguments": "normalize",
+    "legacy_coerce_control": "legacy",
+    "legacy_is_independent_read_only_call": "legacy",
+    "legacy_dedup_policy": "legacy",
+    "batch_admission": "batch_policy",
+    "batch_can_admit_independently": "batch_policy",
+    "is_independent_read_only_call": "batch_policy",
     "ApprovalDecision": "approval",
     "approval_context": "approval",
     "check_tool_approval": "approval",

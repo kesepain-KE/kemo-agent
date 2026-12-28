@@ -328,7 +328,7 @@ def normalize_tool_arguments(
             continue
         fixed = _declared_coercion(field, value, rule)
         if fixed == value and _COERCE_KEY not in rule:
-            from run.tools.legacy import legacy_coerce_control
+            from run.tools import legacy_coerce_control
 
             fixed = legacy_coerce_control(str(call.name), field, value, rule, action)
         if not isinstance(fixed, str):
@@ -344,7 +344,7 @@ def normalize_tool_arguments(
         if changes:
             call.arguments = {**call.arguments, **changes}
     if definition is not None:
-        from run.tools.normalize import normalize_call_arguments
+        from run.tools import normalize_call_arguments
 
         normalize_call_arguments(call, schema, definition)
 

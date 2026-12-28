@@ -17,7 +17,7 @@
 
 ## 使用原则
 
-1. **先查再写**：新增或修改前先用 `memory_search`/`memory_get` 查同主题；修改已有条目必须引用最近读取回执的版本，禁止猜测 `id`/`revision`。
+1. **先查再写**：`add` / `edit` 前先检索同主题，先用 `memory_search`/`memory_get` 查询；修改已有条目必须引用最近读取回执的版本，禁止猜测 `id`/`revision`。
 2. **层级与权限**：`important` 是只读热画像，禁止通过本工具直接写入或删除；临时层只允许写入 `seven_days`，晋升由框架按证据执行。`all` 表示四个碎片层，不含 `important`。
 3. **归档与遗忘分离**：日常清理用 `memory_archive`（可恢复归档）；只有用户明确要求遗忘具体条目才用 `memory_forget`。不把遗忘说成删除原始对话或外部副本。
 4. **整理边界**：`memory_maintain` 的每一项独立回执，冲突项跳过；永久改名用带版本的 `memory_update`；`repair` 仅修复临时层标题。

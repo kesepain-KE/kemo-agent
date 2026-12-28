@@ -31,7 +31,7 @@ def attempt_dedup_policy(
         if policy in {"reexecute", "block"}:
             return policy
         return "block"
-    from run.tools.legacy import legacy_dedup_policy
+    from run.tools import legacy_dedup_policy
 
     return legacy_dedup_policy(name, arguments)
 

@@ -208,7 +208,7 @@ def _tool_entry(
         raise PluginManifestError(f"插件工具 {name} operation 必须是非空字符串：{path}")
     if not isinstance(merged["annotations"], dict):
         raise PluginManifestError(f"插件工具 {name} annotations 必须是对象：{path}")
-    from run.tools.contracts import ToolAnnotations
+    from run.tools import ToolAnnotations
 
     try:
         ToolAnnotations.from_mapping(merged["annotations"])

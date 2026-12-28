@@ -14,7 +14,7 @@ from provider.factory import ProviderCongestionError, provider_request_slot
 from provider.protocol.diagnostics import redact_diagnostic_text, safe_provider_message
 from provider.protocol.enums import MessageRole, ResponseStatus
 from provider.protocol.models import (
-    KemoRequest, KemoResponse, MessageItem, ReasoningConfig,
+    KemoRequest, KemoResponse, MessageItem,
     ToolCallItem, ToolDefinition, ToolResultItem, text_from_content,
 )
 from provider.token_usage import reported_token_fields
@@ -33,18 +33,19 @@ from run.agents.model_output import STRUCTURED_OUTPUT_TOOL_NAME, guard_json_outp
 from run.agents.budgets import SegmentBudget, capture_budget, stopped_result, overridable, provider_attempt, validate_input_budget
 from run.agents.controls import take_guidance
 from run.agents.retry_policy import (
-    _AgentRetryState, _agent_recovery_records, _agent_tool_failure_is_retryable, _record_agent_recovery,
+    _AgentRetryState, _agent_tool_failure_is_retryable, _record_agent_recovery,
 )
 from run.retry import HOST_CONTROL_EXCEPTIONS, AttemptToolDedup, view_from_error
 from run.tools import (
     ConsecutiveIdenticalToolCallTracker, ConsecutiveToolFailureTracker, ShellInbox,
     ToolCancelledError, ToolExecutionCapacityError, ToolResultTooLargeError, execute_tool,
-    partition_tool_call_batch,
-    response_invalid_tool_arguments_error,
     system_prompt_with_tool_argument_repair, tool_argument_repair_hint, tool_call_signature,
-    tool_result_payload, validate_tool_call_batch,
+    tool_result_payload,
 )
-from run.conversation.batch_policy import batch_can_admit_independently
+from run.agents.partial_admission import (
+    advertised_tool_schemas, record_invalid_receipt, validate_response_calls,
+)
+from run.agents.model_helpers import committed_tools, request_reasoning
 
 if TYPE_CHECKING:
     from run.agents.runner import AgentExecutionContext
@@ -52,44 +53,6 @@ if TYPE_CHECKING:
 
 _HEARTBEAT_INTERVAL_SECONDS = 600
 _heartbeat_clock = time.monotonic
-
-
-def _request_reasoning(reasoning_selection) -> ReasoningConfig | None:
-    request_reasoning = None
-    if reasoning_selection.enabled and reasoning_selection.capabilities is not None:
-        declared = reasoning_selection.capabilities.reasoning
-        return_mode = next(
-            (mode for mode in ("content", "auto", "summary", "none") if mode in declared.returns),
-            None,
-        )
-        context_mode = next((
-            mode for mode in ("auto", "none", "current_turn", "all_turns")
-            if mode in declared.contexts and (mode != "all_turns" or declared.persisted_state)
-        ), None)
-        if return_mode is not None and context_mode is not None:
-            request_reasoning = ReasoningConfig.model_validate({
-                "enabled": True, "effort": reasoning_selection.effort,
-                "return": return_mode, "context": context_mode,
-            })
-    return request_reasoning
-
-
-def _committed_tools(retry_state: _AgentRetryState, recovery_signatures_at_start: set[str],
-                     tool_records: list[dict]) -> list[dict]:
-    current_tool_ids = {
-        str(record.get("id") or "") for record in tool_records if isinstance(record, dict)
-    }
-    return [
-        *_agent_recovery_records(
-            {
-                signature: value
-                for signature, value in retry_state.recovery.items()
-                if signature in recovery_signatures_at_start
-            },
-            exclude_ids=current_tool_ids,
-        ),
-        *tool_records,
-    ]
 
 
 def run_model(
@@ -156,7 +119,7 @@ class _ModelAttempt:
             model=self.runtime["model"],
             cancel_event=self.context.cancel_event,
         )
-        self.request_reasoning = _request_reasoning(self.reasoning_selection)
+        self.request_reasoning = request_reasoning(self.reasoning_selection)
         self.stream.bind_reasoning(self.runtime, self.reasoning_selection)
         self.media_inputs = MediaInputHost(
             root=self.agent_runner.root, user=self.agent_runner.user,
@@ -303,10 +266,7 @@ class _ModelAttempt:
             request_input_limit = min(request_input_limit, self.provider_input_limit)
         invalid_tool_arguments_retries = 0
         repair_error = None
-        advertised_schemas = {tool.name: tool.parameters for tool in tool_definitions}
-        for tool_name, definition in self.context.tool_registry.tools.items():
-            if not getattr(definition, "advertised", True):
-                advertised_schemas.setdefault(definition.name, definition.input_schema)
+        advertised_schemas = advertised_tool_schemas(tool_definitions, self.context.tool_registry.tools)
         overflow_attempts = 0
         overflow_wire = None
 
@@ -432,53 +392,15 @@ class _ModelAttempt:
                 item for item in response.output
                 if isinstance(item, ToolCallItem)
             ]
-            provider_error = response_invalid_tool_arguments_error(response)
-            valid_calls, invalid_calls, invalid = partition_tool_call_batch(
-                calls, advertised_schemas,
-                registry_tools=self.context.tool_registry.tools,
+            invalid_error, receipts = validate_response_calls(
+                response, calls, advertised_schemas, self.context.tool_registry.tools,
+                retry_limit=self.invalid_tool_arguments_retry_limit,
+                retry_count=invalid_tool_arguments_retries,
             )
-            response_level_error = (
-                provider_error is not None
-                and response.status in {ResponseStatus.INCOMPLETE, ResponseStatus.FAILED}
-            )
-            has_invalid = bool(invalid_calls or provider_error)
-            partial_admission = (
-                bool(valid_calls)
-                and bool(invalid_calls)
-                and not response_level_error
-                and invalid_tool_arguments_retries < self.invalid_tool_arguments_retry_limit
-                and batch_can_admit_independently(
-                    calls, self.context.tool_registry.tools,
-                )
-            )
-            if partial_admission:
-                diagnostics = (invalid or {}).get("invalid_tool_calls") or []
-                receipts: dict[str, dict[str, Any]] = {}
-                for index, call in enumerate(invalid_calls):
-                    diag = diagnostics[index] if index < len(diagnostics) else None
-                    call_hint = tool_argument_repair_hint(
-                        {"incomplete_details": {"invalid_tool_calls": [diag]}}
-                        if diag else (invalid or {}),
-                        advertised_schemas,
-                    )
-                    message = (
-                        "该调用参数未通过校验，未执行；同批其他独立合法调用已照常执行。"
-                        "请按当前工具 Schema 修正该调用参数后重新提出。"
-                    )
-                    if call_hint:
-                        message = f"{message} {call_hint}"
-                    receipts[call.call_id] = {
-                        "ok": False,
-                        "execution": {"executed": False},
-                        "error": {
-                            "code": "invalid_tool_arguments",
-                            "message": message,
-                        },
-                    }
+            if receipts:
                 self._pending_invalid_receipts = receipts
                 self.tool_argument_retry_count += 1
                 break
-            invalid_error = provider_error or invalid if has_invalid else None
             if invalid_error is None:
                 break
             if self.continuation.wrap_injected:
@@ -600,23 +522,8 @@ class _ModelAttempt:
             if self.continuation.wrap_up.is_set():
                 break
             if call.call_id in pending_invalid:
-                payload = pending_invalid.pop(call.call_id)
-                self.tool_records.append({
-                    "id": call.call_id,
-                    "name": call.name,
-                    "arguments": call.arguments,
-                    "status": "invalid_arguments",
-                    "duplicate": False,
-                    "result": payload,
-                    "iteration": iteration,
-                    "consecutive_identical_calls": 0,
-                })
-                self.stream.result(call.call_id, payload, "invalid_arguments", duration_ms=0)
-                self.progress(
-                    "tool_finished", iteration=iteration, tool_name=call.name,
-                    tool_call_id=call.call_id, tool_status="invalid_arguments",
-                    arguments=call.arguments, result=payload, elapsed_ms=0,
-                    summary="参数校验失败",
+                record_invalid_receipt(
+                    self, call, pending_invalid.pop(call.call_id), iteration,
                 )
                 continue
 
@@ -849,7 +756,7 @@ class _ModelAttempt:
                             and not self.context.structured_output_tool),
         )
         stopped_result(self.context, self.total_usage, self.response_ids, conclusion=data)
-        committed_tool_records = _committed_tools(self.retry_state, self.recovery_signatures_at_start, self.tool_records)
+        committed_tool_records = committed_tools(self.retry_state, self.recovery_signatures_at_start, self.tool_records)
         return AgentRunResult(
             agent=self.definition.name,
             data=data,

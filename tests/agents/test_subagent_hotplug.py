@@ -332,7 +332,7 @@ class SubAgentHotPlugTests(unittest.TestCase):
         self.assertEqual(public_names, set(expected))
         self.assertIn("manual_review", registry.get("self_improve").trigger_content)
         self.assertIn(
-            "search_many tier=all",
+            'memory_search(queries=[...], tier="all")',
             registry.get("self_improve").trigger_content,
         )
         self.assertIn(
@@ -348,13 +348,13 @@ class SubAgentHotPlugTests(unittest.TestCase):
             registry.get("self_improve").trigger_content,
         )
         self.assertIn(
-            "subagent_dispatch",
+            "agent_spawn",
             registry.get("memory_temporary_important").trigger_content,
         )
         important_trigger = registry.get("memory_temporary_important").trigger_content
         self.assertIn("include_content=true", important_trigger)
         self.assertIn("page_char_limit=80000", important_trigger)
-        self.assertIn("不得再对全部结果逐条 `get`", important_trigger)
+        self.assertIn("不得再对全部结果逐条 `memory_get`", important_trigger)
 
     def test_dispatch_create_is_immediately_hot_plugged(self) -> None:
         _, root, _ = self.make_root()
