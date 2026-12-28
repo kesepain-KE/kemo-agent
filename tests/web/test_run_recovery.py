@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timezone
 import functools
 import json
 import sys
@@ -67,6 +68,32 @@ def test_finished_replay_batches_and_bounded_snapshot_keep_true_terminal():
         assert "done" not in types
     assert len(types) == 601 and types.count("done") == 1
     assert journal.snapshot()["terminal"]["metadata"]["status"] == "cancelled"
+
+
+def test_no_progress_accepts_z_suffix_and_preserves_threshold():
+    from run.history import web_execution
+
+    now = 1_700_000_000.0
+    threshold = web_execution._NO_PROGRESS_SECONDS
+
+    def z_time(epoch):
+        return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def offset_time(epoch):
+        return datetime.fromtimestamp(epoch, timezone.utc).isoformat()
+
+    for epoch, expected in (
+        (now - threshold - 1, True),
+        (now - threshold, True),
+        (now - threshold + 1, False),
+    ):
+        assert web_execution._no_progress(now, [z_time(epoch)]) is expected, epoch
+        assert web_execution._no_progress(now, [offset_time(epoch)]) is expected, epoch
+    # Newer progress in either format wins over an older stale timestamp.
+    stale_z = z_time(now - threshold - 1)
+    recent_offset = offset_time(now - threshold + 1)
+    assert web_execution._no_progress(now, [stale_z, recent_offset]) is False
+    assert web_execution._no_progress(now, [z_time(now)]) is False
 
 
 def test_terminal_snapshot_keeps_integration_identity_without_response_body():

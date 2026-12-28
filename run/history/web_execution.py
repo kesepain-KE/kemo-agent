@@ -263,7 +263,10 @@ def _execution_snapshot(root, user, sid, now):
 
 
 def _no_progress(now, progress):
-    stamps = (datetime.fromisoformat(value).timestamp() for value in progress if value)
+    stamps = (
+        datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        for value in progress if value
+    )
     return now - max(stamps) >= _NO_PROGRESS_SECONDS
 
 
