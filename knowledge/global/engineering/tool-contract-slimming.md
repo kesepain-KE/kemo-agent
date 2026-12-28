@@ -12,14 +12,14 @@ python .github/scripts/tool_schema_stats.py --base d5f9d437 --markdown
 
 ## 汇总
 
-| 指标 | 基线 d5f9d437 | 当前 | 变化 |
+| 指标 | 基线 d5f9d437 | 当前 | 变化（相对基线） |
 |---|---:|---:|---:|
 | 模型可见工具数 | 23 | 114 | +91 |
-| `input_schema` compact JSON 字符 | 39,709 | 59,516 | -13,379（-18.35%） |
+| `input_schema` compact JSON 字符 | 39,709 | 59,516 | +19,807（+49.88%） |
 | 递归移除全部 `description` 后结构字符 | — | 56,816 | 结构下界 |
 | 工具级 `description` 字符 | — | 1,326 | 已收敛为单句 |
 
-说明：当前 `input_schema` 总量 59,516，明显低于瘦身前 72,895，但高于基线 39,709。原因是 114 个模型可见工具的结构下界已达到 56,816：每个工具仍保留完整参数、类型、`required`、`additionalProperties`、`allOf`/`oneOf`/`not`、`enum`/`const`、`default`、数值/字符串约束、`items` 与 `x-kemo-*` 归一化声明。即使删除全部字段描述，结构下界仍高于基线 17,107 字符。要低于基线只能合并工具、删除有效参数或放宽校验，均不在本轮范围。当前仅保留 2,700 字符的字段描述（含 JSON 键开销），均为不能从字段名、类型、枚举、约束或默认值直接推断的语义。
+说明：当前 `input_schema` 总量 59,516，高于基线 39,709，增加 19,807（+49.88%）；相对瘦身前 72,895 减少 13,379（-18.35%）。本次达成的是单工具不再平铺无关 action 参数、Schema 描述冗余下降，不宣称总体 token 下降。原因是 114 个模型可见工具的结构下界已达到 56,816：每个工具仍保留完整参数、类型、`required`、`additionalProperties`、`allOf`/`oneOf`/`not`、`enum`/`const`、`default`、数值/字符串约束、`items` 与 `x-kemo-*` 归一化声明。即使删除全部字段描述，结构下界仍高于基线 17,107 字符。要低于基线只能合并工具、删除有效参数或放宽校验，均不在本轮范围。当前仅保留 2,700 字符的字段描述（含 JSON 键开销），均为不能从字段名、类型、枚举、约束或默认值直接推断的语义。
 
 ## 每插件统计
 
@@ -33,11 +33,11 @@ python .github/scripts/tool_schema_stats.py --base d5f9d437 --markdown
 | web_search | 5 | 4,154 | 3,858 | 45 |
 | multimodal | 9 | 3,816 | 3,816 | 57 |
 | history_search | 3 | 3,559 | 3,329 | 41 |
-| subagent_dispatch | 9 | 3,413 | 3,092 | 116 |
-| task_plan | 13 | 3,369 | 3,152 | 133 |
+| subagent_dispatch | 9 | 3,413 | 3,124 | 116 |
+| task_plan | 13 | 3,369 | 3,290 | 133 |
+| skill_creater | 6 | 2,590 | 2,590 | 38 |
 | shell | 6 | 2,570 | 2,458 | 78 |
-| skill_creater | 6 | 2,590 | 2,498 | 38 |
-| user_decision | 1 | 1,677 | 1,531 | 17 |
+| user_decision | 1 | 1,677 | 1,580 | 17 |
 | todo | 1 | 1,570 | 1,473 | 19 |
 | network | 2 | 1,215 | 1,215 | 18 |
 | wait_for_condition | 1 | 1,212 | 1,112 | 20 |
