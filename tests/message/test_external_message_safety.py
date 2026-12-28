@@ -304,7 +304,7 @@ def test_injected_env_exfiltration_is_a_failed_tool_result_not_a_send(tmp_path, 
     tool = ToolDefinition(
         name="external_message", description="offline send", input_schema={"type": "object"},
         version="1", enabled=True, entrypoint="x.py:run", source="test", directory=tmp_path,
-        _callable=invoke,
+        execution_mode="process", _callable=invoke,
     )
     provider = MediaProvider([
         ChatResponse(text="", tool_calls=[ToolCall(id="call-env", name="external_message", arguments={

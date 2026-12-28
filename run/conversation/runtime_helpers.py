@@ -483,7 +483,7 @@ def configure_tool_call(
     media: MediaInputHost, prompt: str, tool_records: list[dict[str, Any]], run_id: str,
 ) -> Callable[[Any], Any] | None:
     """Attach the ownership and payload handling needed by this tool."""
-    if call.name == "external_message":
+    if call.name == "external_message" or getattr(definition, "plugin", "") == "external_message":
         context["transport_registry"] = request.get("_transport_registry")
     if call.name == "user_decision":
         integration.checkpoint_decisions(request)

@@ -1,55 +1,166 @@
 name: expand_creater
-description: 列出、创建或校验用户拓展与共享拓展；创建前必须完成必要性判断、scope/名称确认、注入层/操作层确认和冲突检查四步流程。
-input_schema:
-  type: object
-  properties:
-    action:
-      type: string
-      enum:
-      - list
-      - create
-      - validate
-      description: list=列出模块，create=创建模块，validate=校验模块
-    scope:
-      type: string
-      enum:
-      - user
-      - shared
-      description: user=当前用户拓展，shared=共享拓展
-    name:
-      type: string
-      pattern: ^[A-Za-z][A-Za-z0-9_-]{0,63}$
-      description: create/validate 使用的模块目录名
-    explain:
-      type: string
-      maxLength: 2000
-      description: create 使用的一句话功能说明
-    injection:
-      type: string
-      maxLength: 100000
-      description: create 使用的注入层正文
-    operations:
-      type: string
-      maxLength: 100000
-      description: create 使用的操作层正文
-    open_input:
-      type: boolean
-      default: true
-      description: 是否开启健康数据注入
-    start_expand:
-      type: string
-      maxLength: 500000
-      description: 可选自定义 start_expand.py；不传则使用安全模板
-    data_update:
-      type: string
-      maxLength: 500000
-      description: 可选自定义 data_update.py；不传则使用安全模板
-  required:
-  - action
-  - scope
-  additionalProperties: false
+description: 拓展创建工具族：expand_list/expand_create/expand_validate。旧 expand_creater action 仅作为退役兼容入口保留。
 version: 1.2.0
 enabled: true
-entrypoint: tool.py:run
-permission: write
 origin: builtin
+permission: write
+execution_mode: process
+timeout_policy: argument_or_default
+tools:
+- name: expand_list
+  description: 列出指定作用域的拓展模块。
+  entrypoint: tool.py:expand_list
+  annotations: &id002
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
+  input_schema:
+    type: object
+    properties:
+      scope: &id001
+        type: string
+        enum:
+        - user
+        - shared
+    additionalProperties: false
+    required:
+    - scope
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - expand_error
+  tier: default
+- name: expand_create
+  description: 创建用户或共享拓展模块；需先完成必要性、名称、注入层/操作层和冲突确认。
+  entrypoint: tool.py:expand_create
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    dedup_policy: block
+  input_schema:
+    type: object
+    properties:
+      scope: *id001
+      name:
+        type: string
+        description: 模块目录名
+        pattern: ^[A-Za-z][A-Za-z0-9_-]{0,63}$
+      explain:
+        type: string
+        description: 一句话功能说明
+        minLength: 1
+        maxLength: 2000
+      injection:
+        type: string
+        description: 注入层正文
+        minLength: 1
+        maxLength: 100000
+      operations:
+        type: string
+        description: 操作层正文
+        minLength: 1
+        maxLength: 100000
+      open_input:
+        type: boolean
+        description: 是否开启健康数据注入
+        default: true
+      start_expand:
+        type: string
+        description: 可选自定义 start_expand.py
+        maxLength: 500000
+      data_update:
+        type: string
+        description: 可选自定义 data_update.py
+        maxLength: 500000
+    additionalProperties: false
+    required:
+    - scope
+    - name
+    - explain
+    - injection
+    - operations
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - module_exists
+  - expand_error
+  tier: default
+- name: expand_validate
+  description: 校验指定作用域的拓展模块。
+  entrypoint: tool.py:expand_validate
+  annotations: *id002
+  input_schema:
+    type: object
+    properties:
+      scope: *id001
+      name:
+        type: string
+        description: 模块目录名
+        pattern: ^[A-Za-z][A-Za-z0-9_-]{0,63}$
+    additionalProperties: false
+    required:
+    - scope
+    - name
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - expand_error
+  tier: default
+legacy:
+  name: expand_creater
+  description: 列出、创建或校验用户拓展与共享拓展；创建前必须完成必要性判断、scope/名称确认、注入层/操作层确认和冲突检查四步流程。
+  input_schema:
+    type: object
+    properties:
+      action:
+        type: string
+        enum:
+        - list
+        - create
+        - validate
+        description: list=列出模块，create=创建模块，validate=校验模块
+      scope:
+        type: string
+        enum:
+        - user
+        - shared
+        description: user=当前用户拓展，shared=共享拓展
+      name:
+        type: string
+        pattern: ^[A-Za-z][A-Za-z0-9_-]{0,63}$
+        description: create/validate 使用的模块目录名
+      explain:
+        type: string
+        maxLength: 2000
+        description: create 使用的一句话功能说明
+      injection:
+        type: string
+        maxLength: 100000
+        description: create 使用的注入层正文
+      operations:
+        type: string
+        maxLength: 100000
+        description: create 使用的操作层正文
+      open_input:
+        type: boolean
+        default: true
+        description: 是否开启健康数据注入
+      start_expand:
+        type: string
+        maxLength: 500000
+        description: 可选自定义 start_expand.py；不传则使用安全模板
+      data_update:
+        type: string
+        maxLength: 500000
+        description: 可选自定义 data_update.py；不传则使用安全模板
+    required:
+    - action
+    - scope
+    additionalProperties: false
+  version: 1.2.0
+  enabled: true
+  entrypoint: tool.py:run
+  permission: write
+  origin: builtin

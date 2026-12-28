@@ -300,15 +300,19 @@ class SkillCreaterPluginTests(unittest.TestCase):
             root=PROJECT_ROOT,
         )
         self.assertEqual(manifest.tool["version"], "1.2.0")
+        tools = {item["name"]: item["input_schema"] for item in manifest.tools}
         self.assertEqual(
-            set(manifest.tool["input_schema"]["properties"]["action"]["enum"]),
-            {"list", "get", "validate", "create", "update", "delete"},
+            set(tools),
+            {"skill_list", "skill_get", "skill_validate", "skill_create", "skill_update", "skill_delete"},
         )
-        self.assertEqual(manifest.tool["input_schema"]["required"], ["action", "scope"])
+        for schema in tools.values():
+            self.assertNotIn("action", schema["properties"])
+        self.assertEqual(tools["skill_create"]["required"], ["scope", "name"])
+        self.assertIn("allOf", tools["skill_create"])
         instructions = skill_path.read_text("utf-8")
-        self.assertIn("用户主动要求**创建、修改或升级**技能", instructions)
+        self.assertIn("用户主动要求创建、修改或升级", instructions)
         self.assertIn("默认保留记忆，不删除", instructions)
-        self.assertIn("用户未表态时，技能照常创建/更新，记忆原样保留", instructions)
+        self.assertIn("只有用户明确同意后才处理", instructions)
 
 
 if __name__ == "__main__":

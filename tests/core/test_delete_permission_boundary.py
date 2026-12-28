@@ -112,13 +112,13 @@ def test_delete_policy_allows_both_file_delete_and_shell_delete_consistently(tmp
     discovered = discover_tools(root, "alice")
 
     filtered = apply_runtime_tool_policy(discovered, cfg)
-    assert "file" in filtered.tools
-    assert "shell" in filtered.tools
+    assert "delete_path" in filtered.tools
+    assert "exec" in filtered.tools
 
     worker = discover_agents(root, "alice").get("general_worker")
     worker_tools = build_agent_tool_registry(root, "alice", worker, cfg)
-    assert "file" in worker_tools.tools
-    assert "shell" in worker_tools.tools
+    assert "delete_path" in worker_tools.tools
+    assert "exec" in worker_tools.tools
 
     target_file = root / "by_file.txt"
     target_shell = root / "by_shell.txt"
@@ -136,12 +136,12 @@ def test_delete_policy_allows_both_file_delete_and_shell_delete_consistently(tmp
                     status=ResponseStatus.REQUIRES_ACTION,
                     output=[
                         ToolCallItem(
-                            id="call_file", call_id="callid_file", name="file",
-                            arguments={"action": "delete", "path": str(target_file)},
+                            id="call_file", call_id="callid_file", name="delete_path",
+                            arguments={"path": str(target_file)},
                         ),
                         ToolCallItem(
-                            id="call_shell", call_id="callid_shell", name="shell",
-                            arguments={"action": "run", "command": f"rm {target_shell.name}"},
+                            id="call_shell", call_id="callid_shell", name="exec",
+                            arguments={"command": f"rm {target_shell.name}"},
                         ),
                     ],
                 )
@@ -159,6 +159,6 @@ def test_delete_policy_allows_both_file_delete_and_shell_delete_consistently(tmp
     ))
     assert events[-1].type == "done" and events[-1].metadata["status"] == "completed", events[-1].to_dict()
     advertised = {tool.name for tool in (requests[0].tools or [])}
-    assert "file" in advertised and "shell" in advertised
+    assert "delete_path" in advertised and "exec" in advertised
     assert not target_file.exists()
     assert not target_shell.exists()

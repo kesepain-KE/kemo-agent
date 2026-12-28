@@ -209,9 +209,17 @@ class ExternalMessageIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(manifest.descriptor.title, "external_message")
         self.assertEqual(manifest.tool["name"], "external_message")
+        tools = {item["name"]: item["input_schema"] for item in manifest.tools}
+        self.assertEqual(set(tools), {"send_message", "send_file"})
+        for schema in tools.values():
+            self.assertNotIn("action", schema["properties"])
         self.assertEqual(
-            manifest.tool["input_schema"]["properties"]["action"]["enum"],
-            ["send_message", "send_file"],
+            tools["send_message"]["required"],
+            ["platform", "target", "chat_type", "message"],
+        )
+        self.assertEqual(
+            tools["send_file"]["required"],
+            ["platform", "target", "chat_type", "file_path"],
         )
 
     def test_message_router_injects_its_registry(self) -> None:

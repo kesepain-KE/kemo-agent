@@ -1,131 +1,517 @@
 name: kemo_graph_write
-description: Kemo Graph 写入工具：生成 global:kemo_graph 的受限操作参数。
-input_schema:
-  type: object
-  properties:
-    action:
-      type: string
-      enum:
-      - operation_guide
-      description: 生成 global:kemo_graph 的受限操作参数
-    operation:
-      type: string
-      enum:
-      - activate
-      - initialize
-      - sync
-      - ingest
-      - upload
-      - import_file
-      - documents
-      - entities
-      - cache
-      - maintenance
-      - projects
-      - deactivate
-      description: 必填；通过 operation 指定实际的写入操作，仅允许当前权限对应的操作
-    library_ids:
-      type: array
-      items:
-        type: string
-      maxItems: 100
-    paths:
-      type: array
-      items:
-        type: string
-        minLength: 1
-        maxLength: 4096
-      minItems: 1
-      maxItems: 1000
-      description: 仅用于 ingest：精确整理或重试的 Markdown 路径；省略时处理普通待处理项
-    filename:
-      type: string
-    content:
-      type: string
-    path:
-      type: string
-    ingest_after_import:
-      type: boolean
-    document_action:
-      type: string
-      enum:
-      - update
-      - delete
-      - move
-    source_id:
-      type: string
-    source_ids:
-      type: array
-      items:
-        type: string
-        minLength: 1
-      minItems: 1
-      maxItems: 1000
-    expected_content_hash:
-      type: string
-    expected_relative_path:
-      type: string
-    confirm_deletions:
-      type: boolean
-    entity_kind:
-      type: string
-      enum:
-      - node
-      - relation
-    entity_action:
-      type: string
-      enum:
-      - delete
-    cache_action:
-      type: string
-      enum:
-      - clear
-    maintenance_action:
-      type: string
-      enum:
-      - summarize
-      - organize_graph
-      - organize-graph
-      - cleanup_recycle
-      - cleanup-recycle
-    cache_key:
-      type: string
-    stale_only:
-      type: boolean
-    page:
-      type: integer
-      minimum: 1
-    page_size:
-      type: integer
-      minimum: 1
-      maximum: 10000
-    expected_revision:
-      type: string
-      minLength: 64
-      maxLength: 64
-    use_llm:
-      type: boolean
-    summarize:
-      type: boolean
-    force:
-      type: boolean
-    project:
-      type: string
-      maxLength: 160
-    project_action:
-      type: string
-      enum:
-      - create
-    name:
-      type: string
-      minLength: 1
-      maxLength: 160
-  required:
-  - action
-  - operation
-  additionalProperties: false
+description: Kemo Graph 写入工具族：graph_activate/sync/ingest/import/documents_write/cache_write/maintenance/projects_write/entity_write，生成
+  global:kemo_graph 的受限写操作参数。
 version: 1.0.0
 enabled: true
-entrypoint: tool.py:run
-permission: write
 origin: builtin
+permission: write
+execution_mode: process
+timeout_policy: argument_or_default
+tools:
+- name: graph_activate
+  description: 激活、初始化或停用图谱拓展本地配置。
+  entrypoint: tool.py:graph_activate
+  annotations: &id001
+    read_only: false
+    independent: false
+    destructive: true
+    dedup_policy: block
+  input_schema:
+    type: object
+    properties:
+      mode:
+        type: string
+        enum:
+        - activate
+        - initialize
+        - deactivate
+        default: activate
+      library_ids: &id002
+        type: array
+        items:
+          type: string
+          minLength: 1
+        maxItems: 100
+        description: 图谱库 ID 列表
+    additionalProperties: false
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - graph_error
+  tier: default
+- name: graph_sync
+  description: 同步已注册 source_roots 的变化；默认不传播删除，需显式 confirm_deletions。
+  entrypoint: tool.py:graph_sync
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      library_ids: *id002
+      confirm_deletions:
+        type: boolean
+        description: 确认传播删除
+        default: false
+    additionalProperties: false
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - graph_error
+  tier: default
+- name: graph_ingest
+  description: 为单个图谱库生成 ingest 操作参数；可指定精确 Markdown 路径。
+  entrypoint: tool.py:graph_ingest
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      library_ids: &id003
+        type: array
+        items:
+          type: string
+          minLength: 1
+        minItems: 1
+        maxItems: 1
+        description: 必须且只能选择一个图谱库 ID
+      paths:
+        type: array
+        minItems: 1
+        maxItems: 1000
+        items:
+          type: string
+          minLength: 1
+          maxLength: 4096
+      mode:
+        type: string
+        enum:
+        - graph
+        - rag
+        - both
+        default: both
+    additionalProperties: false
+    required:
+    - library_ids
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - graph_error
+  tier: default
+- name: graph_import
+  description: 导入本地文件（path）或上传内联内容（filename+content）到单个图谱库；二者只能提供一组。
+  entrypoint: tool.py:graph_import
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      library_ids: *id003
+      path:
+        type: string
+        description: 本地文件绝对路径
+        minLength: 1
+        maxLength: 4096
+      filename:
+        type: string
+        description: 上传文件名
+        minLength: 1
+      content:
+        type: string
+        description: 上传内容
+        minLength: 1
+      ingest_after_import:
+        type: boolean
+        description: 导入后立即 ingest
+        default: false
+    additionalProperties: false
+    required:
+    - library_ids
+    allOf:
+    - oneOf:
+      - required:
+        - path
+      - required:
+        - filename
+        - content
+    - if:
+        required:
+        - path
+      then:
+        not:
+          anyOf:
+          - required:
+            - filename
+          - required:
+            - content
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - graph_error
+  tier: default
+- name: graph_documents_write
+  description: 更新、删除或移动图谱文档；move 支持单篇或批量且二选一。
+  entrypoint: tool.py:graph_documents_write
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      library_ids: *id003
+      document_action:
+        type: string
+        enum:
+        - update
+        - delete
+        - move
+      source_id:
+        type: string
+        description: 文档 source_id
+      source_ids:
+        type: array
+        minItems: 1
+        maxItems: 1000
+        items:
+          type: string
+          minLength: 1
+      content:
+        type: string
+        description: 更新后的正文
+      expected_content_hash:
+        type: string
+        description: 期望内容哈希
+      filename:
+        type: string
+        description: 移动目标文件名
+      project:
+        type: string
+        description: 移动目标项目
+        maxLength: 160
+      expected_relative_path:
+        type: string
+        description: 期望相对路径
+    additionalProperties: false
+    required:
+    - library_ids
+    - document_action
+    allOf:
+    - if:
+        properties:
+          document_action:
+            const: update
+        required:
+        - document_action
+      then:
+        required:
+        - source_id
+        - content
+    - if:
+        properties:
+          document_action:
+            const: delete
+        required:
+        - document_action
+      then:
+        required:
+        - source_id
+    - if:
+        properties:
+          document_action:
+            const: move
+        required:
+        - document_action
+      then:
+        oneOf:
+        - required:
+          - source_id
+        - required:
+          - source_ids
+    - if:
+        required:
+        - source_ids
+      then:
+        not:
+          anyOf:
+          - required:
+            - filename
+          - required:
+            - expected_relative_path
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - graph_error
+  tier: default
+- name: graph_cache_write
+  description: 清理图谱检索缓存。
+  entrypoint: tool.py:graph_cache_write
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      library_ids: *id003
+      cache_action:
+        type: string
+        enum:
+        - clear
+        default: clear
+      stale_only:
+        type: boolean
+        description: 只清理陈旧缓存
+        default: false
+    additionalProperties: false
+    required:
+    - library_ids
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - graph_error
+  tier: default
+- name: graph_maintenance
+  description: 图谱维护：summarize/organize_graph/cleanup_recycle，或副作用操作 refresh/scan。
+  entrypoint: tool.py:graph_maintenance
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      library_ids: *id003
+      maintenance_action:
+        type: string
+        enum:
+        - summarize
+        - organize_graph
+        - cleanup_recycle
+        - refresh
+        - scan
+        default: summarize
+      use_llm:
+        type: boolean
+        description: 是否使用 LLM
+        default: true
+      summarize:
+        type: boolean
+        description: 是否生成摘要
+        default: true
+      force:
+        type: boolean
+        description: 强制执行（cleanup_recycle 需再次确认）
+        default: false
+    additionalProperties: false
+    required:
+    - library_ids
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - graph_error
+  tier: default
+- name: graph_projects_write
+  description: 在所选图谱库创建项目。
+  entrypoint: tool.py:graph_projects_write
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    dedup_policy: block
+  input_schema:
+    type: object
+    properties:
+      library_ids: *id003
+      project_action:
+        type: string
+        enum:
+        - create
+        default: create
+      name:
+        type: string
+        description: 项目名称
+        minLength: 1
+        maxLength: 160
+    additionalProperties: false
+    required:
+    - library_ids
+    - name
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - graph_error
+  tier: default
+- name: graph_entity_write
+  description: 删除图谱节点或关系（高级写操作，需用户明确确认）。
+  entrypoint: tool.py:graph_entity_write
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      library_ids: *id003
+      entity_kind:
+        type: string
+        enum:
+        - node
+        - relation
+      entity_action:
+        type: string
+        enum:
+        - delete
+        default: delete
+      node_id:
+        type: string
+        description: 节点 ID
+        maxLength: 255
+      edge_id:
+        type: string
+        description: 关系 ID
+        maxLength: 255
+    additionalProperties: false
+    required:
+    - library_ids
+    - entity_kind
+    allOf:
+    - if:
+        properties:
+          entity_kind:
+            const: node
+        required:
+        - entity_kind
+      then:
+        required:
+        - node_id
+    - if:
+        properties:
+          entity_kind:
+            const: relation
+        required:
+        - entity_kind
+      then:
+        required:
+        - edge_id
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - graph_error
+  tier: advanced
+legacy:
+  name: kemo_graph_write
+  description: Kemo Graph 写入工具：生成 global:kemo_graph 的受限操作参数。
+  input_schema:
+    type: object
+    properties:
+      action:
+        type: string
+        enum:
+        - operation_guide
+        description: 生成 global:kemo_graph 的受限操作参数
+      operation:
+        type: string
+        enum:
+        - activate
+        - initialize
+        - sync
+        - ingest
+        - upload
+        - import_file
+        - documents
+        - entities
+        - cache
+        - maintenance
+        - projects
+        - deactivate
+        description: 必填；通过 operation 指定实际的写入操作，仅允许当前权限对应的操作
+      library_ids:
+        type: array
+        items:
+          type: string
+        maxItems: 100
+      paths:
+        type: array
+        items:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        minItems: 1
+        maxItems: 1000
+        description: 仅用于 ingest：精确整理或重试的 Markdown 路径；省略时处理普通待处理项
+      filename:
+        type: string
+      content:
+        type: string
+      path:
+        type: string
+      ingest_after_import:
+        type: boolean
+      document_action:
+        type: string
+        enum:
+        - update
+        - delete
+        - move
+      source_id:
+        type: string
+      source_ids:
+        type: array
+        items:
+          type: string
+          minLength: 1
+        minItems: 1
+        maxItems: 1000
+      expected_content_hash:
+        type: string
+      expected_relative_path:
+        type: string
+      confirm_deletions:
+        type: boolean
+      entity_kind:
+        type: string
+        enum:
+        - node
+        - relation
+      entity_action:
+        type: string
+        enum:
+        - delete
+      cache_action:
+        type: string
+        enum:
+        - clear
+      maintenance_action:
+        type: string
+        enum:
+        - summarize
+        - organize_graph
+        - organize-graph
+        - cleanup_recycle
+        - cleanup-recycle
+      cache_key:
+        type: string
+      stale_only:
+        type: boolean
+      page:
+        type: integer
+        minimum: 1
+      page_size:
+        type: integer
+        minimum: 1
+        maximum: 10000
+      expected_revision:
+        type: string
+        minLength: 64
+        maxLength: 64
+      use_llm:
+        type: boolean
+      summarize:
+        type: boolean
+      force:
+        type: boolean
+      project:
+        type: string
+        maxLength: 160
+      project_action:
+        type: string
+        enum:
+        - create
+      name:
+        type: string
+        minLength: 1
+        maxLength: 160
+    required:
+    - action
+    - operation
+    additionalProperties: false
+  version: 1.0.0
+  enabled: true
+  entrypoint: tool.py:run
+  permission: write
+  origin: builtin

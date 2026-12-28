@@ -142,6 +142,22 @@ class PluginManifestTests(unittest.TestCase):
                 "schedule_list", "schedule_get", "schedule_history",
                 "schedule_create", "schedule_update", "schedule_delete",
             ],
+            "kemo_graph_read": [
+                "graph_status", "graph_query", "graph_documents", "graph_view",
+                "graph_entity", "graph_cache", "graph_logs", "graph_projects",
+            ],
+            "kemo_graph_write": [
+                "graph_activate", "graph_sync", "graph_ingest", "graph_import",
+                "graph_documents_write", "graph_cache_write", "graph_maintenance",
+                "graph_projects_write", "graph_entity_write",
+            ],
+            "expand_creater": ["expand_list", "expand_create", "expand_validate"],
+            "sense_creater": ["sense_list", "sense_create", "sense_validate"],
+            "skill_creater": [
+                "skill_list", "skill_get", "skill_validate", "skill_create",
+                "skill_update", "skill_delete",
+            ],
+            "external_message": ["send_message", "send_file"],
         }
         advertised = [tool.name for tool in registry.enabled_tools()]
         expected = [

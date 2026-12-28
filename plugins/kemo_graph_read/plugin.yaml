@@ -1,158 +1,563 @@
 name: kemo_graph_read
-description: Kemo Graph 只读工具：生成 global:kemo_graph 的受限操作参数。
-input_schema:
-  type: object
-  properties:
-    action:
-      type: string
-      enum:
-      - overview
-      - libraries
-      - configuration_status
-      - operation_guide
-      description: 读取注册表信息或生成只读操作参数
-    operation:
-      type: string
-      enum:
-      - configuration_status
-      - libraries
-      - refresh
-      - status
-      - scan
-      - query
-      - documents
-      - jobs
-      - graph
-      - entities
-      - cache
-      - logs
-      - config
-      - update_status
-      - projects
-      description: 仅允许该工具权限等级对应的操作
-    library_ids:
-      type: array
-      items:
-        type: string
-      maxItems: 100
-    query:
-      type: string
-    mode:
-      type: string
-      enum:
-      - graph
-      - rag
-      - hybrid
-      - answer
-      - global
-      - both
-    document_action:
-      type: string
-      enum:
-      - list
-      - content
-    source_id:
-      type: string
-    job_id:
-      type: string
-    limit:
-      type: integer
-      minimum: 1
-      maximum: 10000
-    graph_action:
-      type: string
-      enum:
-      - full
-      - visualization_meta
-      - visualization_nodes
-      - visualization_edges
-      - neighborhood
-    entity_kind:
-      type: string
-      enum:
-      - node
-      - relation
-    entity_action:
-      type: string
-      enum:
-      - get
-    cache_action:
-      type: string
-      enum:
-      - list
-      - show
-    log_category:
-      type: string
-      enum:
-      - internal
-      - query
-      - terminal
-    log_date:
-      type: string
-      description: YYYY-MM-DD
-    node_id:
-      type: string
-      maxLength: 255
-    edge_id:
-      type: string
-      maxLength: 255
-    cache_key:
-      type: string
-    page:
-      type: integer
-      minimum: 1
-    page_size:
-      type: integer
-      minimum: 1
-      maximum: 10000
-    expected_revision:
-      type: string
-      minLength: 64
-      maxLength: 64
-    depth:
-      type: integer
-      minimum: 1
-      maximum: 10
-    direction:
-      type: string
-      enum:
-      - forward
-      - backward
-      - both
-    edge_limit:
-      type: integer
-      minimum: 1
-      maximum: 50000
-    nodes_page:
-      type: integer
-      minimum: 1
-    nodes_page_size:
-      type: integer
-      minimum: 1
-      maximum: 1000
-    project:
-      type: string
-      maxLength: 160
-    search:
-      type: string
-      maxLength: 200
-    graph_status:
-      type: string
-      maxLength: 20
-    rag_status:
-      type: string
-      maxLength: 20
-    include_summary:
-      type: boolean
-    project_action:
-      type: string
-      enum:
-      - list
-  required:
-  - action
-  additionalProperties: false
+description: Kemo Graph 只读工具族：graph_status/query/documents/view/entity/cache/logs/projects，生成 global:kemo_graph 的受限只读操作参数。refresh/scan
+  等副作用操作已移至写入/维护面。
 version: 1.0.0
 enabled: true
-entrypoint: tool.py:run
-permission: read
 origin: builtin
+permission: read
+execution_mode: process
+timeout_policy: argument_or_default
+tools:
+- name: graph_status
+  description: 读取图谱注册表/配置、库列表、总览、服务状态或作业状态。
+  entrypoint: tool.py:graph_status
+  annotations: &id001
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
+  input_schema:
+    type: object
+    properties:
+      view:
+        type: string
+        enum:
+        - configuration
+        - libraries
+        - overview
+        - service_status
+        - jobs
+        default: configuration
+      library_ids: &id002
+        type: array
+        items:
+          type: string
+          minLength: 1
+        maxItems: 100
+        description: 图谱库 ID 列表
+      job_id:
+        type: string
+        description: 作业 ID
+      limit:
+        type: integer
+        description: 最大返回条数
+        minimum: 1
+        maximum: 10000
+        x-kemo-coerce-from-string: true
+    additionalProperties: false
+    allOf:
+    - if:
+        properties:
+          view:
+            const: jobs
+        required:
+        - view
+      then:
+        required:
+        - library_ids
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - graph_error
+  tier: default
+- name: graph_query
+  description: 生成图谱查询（graph/rag/hybrid/answer/global）的受限 expand_call 参数。
+  entrypoint: tool.py:graph_query
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      query:
+        type: string
+        description: 查询内容
+        minLength: 1
+      mode:
+        type: string
+        enum:
+        - graph
+        - rag
+        - hybrid
+        - answer
+        - global
+        default: hybrid
+      library_ids: *id002
+    additionalProperties: false
+    required:
+    - query
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - graph_error
+  tier: default
+- name: graph_documents
+  description: 列出图谱文档或读取单个文档内容；list 只接受列表参数，content 必须带 source_id。
+  entrypoint: tool.py:graph_documents
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      library_ids: &id003
+        type: array
+        items:
+          type: string
+          minLength: 1
+        minItems: 1
+        maxItems: 1
+        description: 必须且只能选择一个图谱库 ID
+      document_action:
+        type: string
+        enum:
+        - list
+        - content
+        default: list
+      source_id:
+        type: string
+        description: 文档 source_id
+      page:
+        type: integer
+        description: 分页页码
+        minimum: 1
+        x-kemo-coerce-from-string: true
+      page_size:
+        type: integer
+        description: 每页数量
+        minimum: 1
+        maximum: 100
+        x-kemo-coerce-from-string: true
+      project:
+        type: string
+        description: 项目过滤
+        maxLength: 160
+      search:
+        type: string
+        description: 标题/内容搜索
+        maxLength: 200
+      graph_status:
+        type: string
+        description: 图状态过滤
+        maxLength: 20
+      rag_status:
+        type: string
+        description: RAG 状态过滤
+        maxLength: 20
+      include_summary:
+        type: boolean
+        description: 包含摘要
+        default: false
+    additionalProperties: false
+    required:
+    - library_ids
+    allOf:
+    - if:
+        properties:
+          document_action:
+            const: content
+        required:
+        - document_action
+      then:
+        required:
+        - source_id
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - graph_error
+  tier: default
+- name: graph_view
+  description: 读取图谱全量、可视化节点/边元数据或邻域视图。
+  entrypoint: tool.py:graph_view
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      library_ids: *id003
+      graph_action:
+        type: string
+        enum:
+        - full
+        - visualization_meta
+        - visualization_nodes
+        - visualization_edges
+        - neighborhood
+        default: full
+      page:
+        type: integer
+        description: 分页页码
+        minimum: 1
+        x-kemo-coerce-from-string: true
+      page_size:
+        type: integer
+        description: 每页数量
+        minimum: 1
+        maximum: 10000
+        x-kemo-coerce-from-string: true
+      expected_revision:
+        type: string
+        description: 期望图版本 SHA256
+        pattern: ^[0-9a-fA-F]{64}$
+      nodes_page:
+        type: integer
+        description: 节点页
+        minimum: 1
+        x-kemo-coerce-from-string: true
+      nodes_page_size:
+        type: integer
+        description: 节点页大小
+        minimum: 1
+        maximum: 1000
+        default: 100
+        x-kemo-coerce-from-string: true
+      node_id:
+        type: string
+        description: 邻域起点节点 ID
+        maxLength: 255
+      depth:
+        type: integer
+        description: 邻域深度
+        minimum: 1
+        maximum: 10
+        default: 2
+        x-kemo-coerce-from-string: true
+      direction:
+        type: string
+        enum:
+        - forward
+        - backward
+        - both
+        default: both
+      edge_limit:
+        type: integer
+        description: 边数量上限
+        minimum: 1
+        maximum: 50000
+        default: 10000
+        x-kemo-coerce-from-string: true
+    additionalProperties: false
+    required:
+    - library_ids
+    allOf:
+    - if:
+        properties:
+          graph_action:
+            const: neighborhood
+        required:
+        - graph_action
+      then:
+        required:
+        - node_id
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - graph_error
+  tier: default
+- name: graph_entity
+  description: 读取图谱节点或关系。
+  entrypoint: tool.py:graph_entity
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      library_ids: *id003
+      entity_kind:
+        type: string
+        enum:
+        - node
+        - relation
+      entity_action:
+        type: string
+        enum:
+        - get
+        default: get
+      node_id:
+        type: string
+        description: 节点 ID
+        maxLength: 255
+      edge_id:
+        type: string
+        description: 关系 ID
+        maxLength: 255
+    additionalProperties: false
+    required:
+    - library_ids
+    - entity_kind
+    allOf:
+    - if:
+        properties:
+          entity_kind:
+            const: node
+        required:
+        - entity_kind
+      then:
+        required:
+        - node_id
+    - if:
+        properties:
+          entity_kind:
+            const: relation
+        required:
+        - entity_kind
+      then:
+        required:
+        - edge_id
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - graph_error
+  tier: default
+- name: graph_cache
+  description: 列出或查看图谱检索缓存；show 必须带 cache_key。
+  entrypoint: tool.py:graph_cache
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      library_ids: *id003
+      cache_action:
+        type: string
+        enum:
+        - list
+        - show
+        default: list
+      cache_key:
+        type: string
+        description: 缓存键
+      page:
+        type: integer
+        description: 分页页码
+        minimum: 1
+        x-kemo-coerce-from-string: true
+      page_size:
+        type: integer
+        description: 每页数量
+        minimum: 1
+        maximum: 10000
+        x-kemo-coerce-from-string: true
+    additionalProperties: false
+    required:
+    - library_ids
+    allOf:
+    - if:
+        properties:
+          cache_action:
+            const: show
+        required:
+        - cache_action
+      then:
+        required:
+        - cache_key
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - graph_error
+  tier: default
+- name: graph_logs
+  description: 读取图谱服务运行日志（仅管理员）。
+  entrypoint: tool.py:graph_logs
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      log_category:
+        type: string
+        enum:
+        - internal
+        - query
+        - terminal
+        default: internal
+      log_date:
+        type: string
+        description: 日志日期 YYYY-MM-DD
+        pattern: ^\d{4}-\d{2}-\d{2}$
+      limit:
+        type: integer
+        description: 最大条数
+        minimum: 1
+        maximum: 500
+        default: 200
+        x-kemo-coerce-from-string: true
+      library_ids: *id002
+    additionalProperties: false
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - graph_error
+  tier: default
+- name: graph_projects
+  description: 列出图谱库项目。
+  entrypoint: tool.py:graph_projects
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      library_ids: *id003
+      project_action:
+        type: string
+        enum:
+        - list
+        default: list
+    additionalProperties: false
+    required:
+    - library_ids
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - graph_error
+  tier: default
+legacy:
+  name: kemo_graph_read
+  description: Kemo Graph 只读工具：生成 global:kemo_graph 的受限操作参数。
+  input_schema:
+    type: object
+    properties:
+      action:
+        type: string
+        enum:
+        - overview
+        - libraries
+        - configuration_status
+        - operation_guide
+        description: 读取注册表信息或生成只读操作参数
+      operation:
+        type: string
+        enum:
+        - configuration_status
+        - libraries
+        - refresh
+        - status
+        - scan
+        - query
+        - documents
+        - jobs
+        - graph
+        - entities
+        - cache
+        - logs
+        - config
+        - update_status
+        - projects
+        description: 仅允许该工具权限等级对应的操作
+      library_ids:
+        type: array
+        items:
+          type: string
+        maxItems: 100
+      query:
+        type: string
+      mode:
+        type: string
+        enum:
+        - graph
+        - rag
+        - hybrid
+        - answer
+        - global
+        - both
+      document_action:
+        type: string
+        enum:
+        - list
+        - content
+      source_id:
+        type: string
+      job_id:
+        type: string
+      limit:
+        type: integer
+        minimum: 1
+        maximum: 10000
+      graph_action:
+        type: string
+        enum:
+        - full
+        - visualization_meta
+        - visualization_nodes
+        - visualization_edges
+        - neighborhood
+      entity_kind:
+        type: string
+        enum:
+        - node
+        - relation
+      entity_action:
+        type: string
+        enum:
+        - get
+      cache_action:
+        type: string
+        enum:
+        - list
+        - show
+      log_category:
+        type: string
+        enum:
+        - internal
+        - query
+        - terminal
+      log_date:
+        type: string
+        description: YYYY-MM-DD
+      node_id:
+        type: string
+        maxLength: 255
+      edge_id:
+        type: string
+        maxLength: 255
+      cache_key:
+        type: string
+      page:
+        type: integer
+        minimum: 1
+      page_size:
+        type: integer
+        minimum: 1
+        maximum: 10000
+      expected_revision:
+        type: string
+        minLength: 64
+        maxLength: 64
+      depth:
+        type: integer
+        minimum: 1
+        maximum: 10
+      direction:
+        type: string
+        enum:
+        - forward
+        - backward
+        - both
+      edge_limit:
+        type: integer
+        minimum: 1
+        maximum: 50000
+      nodes_page:
+        type: integer
+        minimum: 1
+      nodes_page_size:
+        type: integer
+        minimum: 1
+        maximum: 1000
+      project:
+        type: string
+        maxLength: 160
+      search:
+        type: string
+        maxLength: 200
+      graph_status:
+        type: string
+        maxLength: 20
+      rag_status:
+        type: string
+        maxLength: 20
+      include_summary:
+        type: boolean
+      project_action:
+        type: string
+        enum:
+        - list
+    required:
+    - action
+    additionalProperties: false
+  version: 1.0.0
+  enabled: true
+  entrypoint: tool.py:run
+  permission: read
+  origin: builtin

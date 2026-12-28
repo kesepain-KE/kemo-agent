@@ -429,3 +429,66 @@ def run(
         start_expand,
         data_update,
     )
+
+
+# ── 新模型契约入口 ────────────────────────────────────────────────
+
+
+def _new_failure(operation: str, error: BaseException) -> dict[str, Any]:
+    if isinstance(error, PermissionError):
+        code, category, repair = "permission_denied", "permission_denied", "use_allowed_scope"
+    elif isinstance(error, FileExistsError):
+        code, category, repair = "module_exists", "conflict", "choose_new_name"
+    elif isinstance(error, FileNotFoundError):
+        code, category, repair = "not_found", "not_found", "check_scope_and_name"
+    elif isinstance(error, (ValueError, OSError)):
+        code, category, repair = "invalid_arguments", "validation_error", "correct_arguments"
+    else:
+        code, category, repair = "expand_error", "tool_error", "inspect_module_state"
+    return {
+        "ok": False,
+        "operation": operation,
+        "error": {"code": code, "category": category, "message": str(error), "repair_action": repair},
+    }
+
+
+def _new_call(operation: str, action: str, context: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    try:
+        result = run(action, context=context, **kwargs)
+    except (PermissionError, FileExistsError, FileNotFoundError, ValueError, OSError) as error:
+        return _new_failure(operation, error)
+    value = dict(result)
+    value.pop("action", None)
+    value["operation"] = operation
+    return value
+
+
+def expand_list(scope: str, *, context: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    return _new_call("expand_list", "list", context, scope=scope)
+
+
+def expand_create(
+    scope: str,
+    name: str,
+    explain: str,
+    injection: str,
+    operations: str,
+    *,
+    context: dict[str, Any],
+    open_input: bool = True,
+    start_expand: str = "",
+    data_update: str = "",
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "expand_create", "create", context,
+        scope=scope, name=name, explain=explain, injection=injection,
+        operations=operations, open_input=open_input,
+        start_expand=start_expand, data_update=data_update,
+    )
+
+
+def expand_validate(
+    scope: str, name: str, *, context: dict[str, Any], **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call("expand_validate", "validate", context, scope=scope, name=name)

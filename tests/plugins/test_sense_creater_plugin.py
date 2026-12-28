@@ -319,11 +319,12 @@ class SenseCreaterPluginTests(unittest.TestCase):
             root=PROJECT_ROOT,
         )
         self.assertEqual(manifest.tool["version"], "1.1.0")
-        self.assertEqual(
-            set(manifest.tool["input_schema"]["properties"]["action"]["enum"]),
-            {"list", "create", "validate"},
-        )
-        self.assertNotIn("scope", manifest.tool["input_schema"]["properties"])
+        tools = {item["name"]: item["input_schema"] for item in manifest.tools}
+        self.assertEqual(set(tools), {"sense_list", "sense_create", "sense_validate"})
+        for schema in tools.values():
+            self.assertNotIn("action", schema["properties"])
+        self.assertEqual(tools["sense_create"]["required"], ["name", "explain", "sense_content"])
+        self.assertTrue(all("scope" not in schema["properties"] for schema in tools.values()))
         self.assertIn(
             "创建感知模块四步流程",
             (PROJECT_ROOT / "plugins" / "sense_creater" / "SKILL.md").read_text("utf-8"),

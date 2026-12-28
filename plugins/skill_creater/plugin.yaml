@@ -1,54 +1,264 @@
 name: skill_creater
-description: 列出、读取、校验、创建、更新或删除用户技能及共享技能。支持全文 content 或 title+description+instruction/tool_schema 结构化写入；创建前必须执行四步确认流程。
-input_schema:
-  type: object
-  properties:
-    action:
-      type: string
-      enum:
-      - list
-      - get
-      - validate
-      - create
-      - update
-      - delete
-      description: 要执行的技能管理操作
-    scope:
-      type: string
-      enum:
-      - agent_create
-      - user_create
-      - shared
-      description: 技能作用域
-    name:
-      type: string
-      description: 技能目录名；list 以外的操作需要
-    content:
-      type: string
-      description: create/update 全文模式的完整 SKILL.md
-    title:
-      type: string
-      description: create/update 结构化模式的标题
-    description:
-      type: string
-      description: create/update 结构化模式的描述
-    instruction:
-      type: string
-      description: 结构化模式的指令正文，与 tool_schema 二选一
-    tool_schema:
-      type: object
-      description: 结构化模式的文档化 Tool JSON，与 instruction 二选一
-    source_memories:
-      type: array
-      items:
-        type: string
-      description: 自动生成 agent_create 技能必填：1–20 个现存来源记忆引用或文件名，用于溯源与失效核对
-  required:
-  - action
-  - scope
-  additionalProperties: false
+description: 技能管理工具族：skill_list/get/validate/create/update/delete。旧 skill_creater action 仅作为退役兼容入口保留。
 version: 1.2.0
 enabled: true
-entrypoint: tool.py:run
-permission: write
 origin: builtin
+permission: write
+execution_mode: process
+timeout_policy: argument_or_default
+tools:
+- name: skill_list
+  description: 列出指定作用域技能。
+  entrypoint: tool.py:skill_list
+  annotations: &id001
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
+  input_schema:
+    type: object
+    properties:
+      scope: &id002
+        type: string
+        enum:
+        - agent_create
+        - user_create
+        - shared
+    additionalProperties: false
+    required:
+    - scope
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - skill_error
+  tier: default
+- name: skill_get
+  description: 读取单个技能内容。
+  entrypoint: tool.py:skill_get
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      scope: *id002
+      name: &id003
+        type: string
+        description: 技能目录名
+        minLength: 1
+    additionalProperties: false
+    required:
+    - scope
+    - name
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - not_found
+  - skill_error
+  tier: default
+- name: skill_validate
+  description: 校验单个技能。
+  entrypoint: tool.py:skill_validate
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      scope: *id002
+      name: *id003
+    additionalProperties: false
+    required:
+    - scope
+    - name
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - not_found
+  - skill_error
+  tier: default
+- name: skill_create
+  description: 创建技能；全文 content 与结构化 title+description+instruction/tool_schema 二选一。
+  entrypoint: tool.py:skill_create
+  annotations: &id004
+    read_only: false
+    independent: false
+    destructive: false
+    dedup_policy: block
+  input_schema:
+    type: object
+    properties:
+      scope: *id002
+      name: *id003
+      content: &id005
+        type: string
+        description: 全文模式的完整 SKILL.md
+      title: &id006
+        type: string
+        description: 结构化模式标题
+        minLength: 1
+      description: &id007
+        type: string
+        description: 结构化模式描述
+        minLength: 1
+      instruction: &id008
+        type: string
+        description: 结构化模式指令正文
+        minLength: 1
+      tool_schema: &id009
+        type: object
+        description: 结构化模式 Tool JSON 文档
+      source_memories: &id010
+        type: array
+        minItems: 1
+        maxItems: 20
+        items:
+          type: string
+          minLength: 1
+        description: 自动生成 agent_create 技能必填的来源记忆引用
+    additionalProperties: false
+    required:
+    - scope
+    - name
+    allOf:
+    - &id011
+      oneOf:
+      - required:
+        - content
+        not:
+          anyOf:
+          - required:
+            - title
+          - required:
+            - description
+          - required:
+            - instruction
+          - required:
+            - tool_schema
+      - required:
+        - title
+        - description
+        - instruction
+        not:
+          anyOf:
+          - required:
+            - content
+          - required:
+            - tool_schema
+      - required:
+        - title
+        - description
+        - tool_schema
+        not:
+          anyOf:
+          - required:
+            - content
+          - required:
+            - instruction
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - skill_exists
+  - skill_error
+  tier: default
+- name: skill_update
+  description: 更新技能；全文 content 与结构化 title+description+instruction/tool_schema 二选一。
+  entrypoint: tool.py:skill_update
+  annotations: *id004
+  input_schema:
+    type: object
+    properties:
+      scope: *id002
+      name: *id003
+      content: *id005
+      title: *id006
+      description: *id007
+      instruction: *id008
+      tool_schema: *id009
+      source_memories: *id010
+    additionalProperties: false
+    required:
+    - scope
+    - name
+    allOf:
+    - *id011
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - not_found
+  - skill_error
+  tier: default
+- name: skill_delete
+  description: 删除技能目录。
+  entrypoint: tool.py:skill_delete
+  annotations:
+    read_only: false
+    independent: false
+    destructive: true
+    dedup_policy: block
+  input_schema:
+    type: object
+    properties:
+      scope: *id002
+      name: *id003
+    additionalProperties: false
+    required:
+    - scope
+    - name
+  error_codes:
+  - invalid_arguments
+  - permission_denied
+  - not_found
+  - skill_error
+  tier: default
+legacy:
+  name: skill_creater
+  description: 列出、读取、校验、创建、更新或删除用户技能及共享技能。支持全文 content 或 title+description+instruction/tool_schema 结构化写入；创建前必须执行四步确认流程。
+  input_schema:
+    type: object
+    properties:
+      action:
+        type: string
+        enum:
+        - list
+        - get
+        - validate
+        - create
+        - update
+        - delete
+        description: 要执行的技能管理操作
+      scope:
+        type: string
+        enum:
+        - agent_create
+        - user_create
+        - shared
+        description: 技能作用域
+      name:
+        type: string
+        description: 技能目录名；list 以外的操作需要
+      content:
+        type: string
+        description: create/update 全文模式的完整 SKILL.md
+      title:
+        type: string
+        description: create/update 结构化模式的标题
+      description:
+        type: string
+        description: create/update 结构化模式的描述
+      instruction:
+        type: string
+        description: 结构化模式的指令正文，与 tool_schema 二选一
+      tool_schema:
+        type: object
+        description: 结构化模式的文档化 Tool JSON，与 instruction 二选一
+      source_memories:
+        type: array
+        items:
+          type: string
+        description: 自动生成 agent_create 技能必填：1–20 个现存来源记忆引用或文件名，用于溯源与失效核对
+    required:
+    - action
+    - scope
+    additionalProperties: false
+  version: 1.2.0
+  enabled: true
+  entrypoint: tool.py:run
+  permission: write
+  origin: builtin
