@@ -1,61 +1,49 @@
 # task_plan
 
-管理当前用户已保存的任务计划及其步骤。创建计划用同名子智能体，本轮工作清单用 todo。
+管理当前用户已保存的任务计划及其步骤。创建计划用 `task_plan` 子智能体（经 `agent_spawn`），本轮工作清单用 `todo`。
+
+## 工具与职责
+
+| 工具 | 职责 |
+|---|---|
+| `plan_view` | 查看计划；省略 `plan_id` 时选择当前对话空间的活跃计划。 |
+| `plan_list` | 列出当前对话空间的计划。 |
+| `plan_edit` | 修改标题/描述/步骤补丁；必须带 `plan_id` 与 `revision`。 |
+| `plan_revise_remaining` | 运行中重排/插入/删除剩余步骤；必须带 `plan_id`、`revision`、`steps`。 |
+| `plan_step_done` | 手动维护步骤完成；必须带 `plan_id` 与 `step_id`，可附 `result`。 |
+| `plan_step_fail` | 手动维护步骤失败；必须带 `plan_id`、`step_id`、`error`。 |
+| `plan_step_retry` | 重试 failed/cancelled 步骤；必须带 `plan_id`、`step_id`、`revision`。 |
+| `plan_step_reset` | 只重置步骤状态，不激活计划；必须带 `plan_id`、`step_id`、`revision`。 |
+| `plan_step_skip` | 跳过 pending 的非关键步骤；必须带 `plan_id`、`step_id`、`revision`。 |
+| `plan_abort` | 中止计划；省略 `plan_id` 时选择活跃计划。 |
+| `plan_approve` | 批准待批准计划。 |
+| `plan_pause` | 暂停计划。 |
+| `plan_resume` | 恢复已暂停计划。 |
 
 ## 创建计划
 
-计划由 `PlanStore` 管理，位于 `users/<user>/task_plan/`。创建使用 `task_plan` 子智能体，不是本工具的 action。最小调用是：
+创建使用 `task_plan` 子智能体，不是本工具的动作：
 
 ```json
-{"action":"call","agent":"task_plan","input":{"action":"create","goal":"用户想完成的目标","context":"相关背景与验收要求"}}
+{"agent":"task_plan","input":{"action":"create","goal":"用户想完成的目标","context":"相关背景与验收要求"}}
 ```
 
-上例是 `subagent_dispatch` 的参数：外层 `action=call` 表示分派，内层 `input.action=create`
-表示创建计划，不能省略。收到 `queued` 或 `running` 只说明已提交，不重复派发。
-等待框架返回实际落库结果。计划为 `pending` 时停在审批点，获批后才按计划执行。
-工具权限、技能和是否自动批准由框架注入，不需要手填。
+上例是 `agent_spawn` 的参数。收到 `queued`/`running` 只说明已提交，等待框架返回实际落库结果；`pending` 时停在审批点，获批后才执行。工具权限、技能与自动批准由框架注入。
 
 ## 使用原则
 
-### 硬性规则
+- 控制提示声明步骤由框架执行器维护（executor-managed）时，不得调用 `plan_step_done` 或 `plan_step_fail`，避免重复写入。
+- 仅当主智能体手动维护步骤时，成功后立即用 `plan_step_done` 写入结果摘要并按 `next_step` 继续；失败用 `plan_step_fail` 记录并暂停。
+- `plan_edit`、`plan_revise_remaining`、`plan_step_retry`、`plan_step_reset`、`plan_step_skip` 必须携带最近一次读取的 `revision`；版本变化时重新 `plan_view` 后再操作。
+- 已完成步骤不得编辑、重置或删除。`plan_step_retry` 把 failed/cancelled 步骤恢复为 pending；只有计划 `auto_accept=true` 或用户配置 `task_plan.auto_retry_on_fix=true` 时，paused/failed 计划才自动恢复为 approved。`plan_step_reset` 不改变计划状态。
+- 计划运行中普通 `plan_edit` 会被拒绝；调整未开始步骤使用 `plan_revise_remaining`。删除 pending 步骤为物理删除；`plan_step_skip` 只允许跳过 pending 的非关键步骤，持久化为 `skipped` 并满足后续依赖。
+- `plan_*` 管理工具不能作为计划中的执行步骤。
 
-- 当控制提示明确声明步骤状态由框架执行器维护（executor-managed）时，不得调用 `step_done` 或 `step_fail`，避免重复写入。
-- 仅当主智能体负责手动维护步骤时，成功后立即用 `step_done` 写入结果摘要并按 `next_step` 继续；失败则用 `step_fail` 记录并暂停。
-- `create` 不属于本工具；复杂的自然语言重编排仍优先走 `task_plan` 子代理。`edit` 只用于带 revision 的确定性字段修正。
-- `edit`、`revise_remaining`、`retry_step`、`reset_step`、`skip_step` 必须携带最近一次读取到的 `revision`，版本变化时重新 `view` 后再操作。
-- 已完成步骤不得编辑、重置或删除。`retry_step` 会把 failed/cancelled 步骤恢复为 pending；只有计划自身 `auto_accept=true` 或用户配置 `task_plan.auto_retry_on_fix=true` 时，paused/failed 计划才自动恢复为 approved。`reset_step` 只重置步骤，永远不改变计划状态。
-- 普通 `edit` 在计划状态为 `running` 时会被拒绝；运行中需要调整未开始步骤时，使用 `revise_remaining`。
-- 计划运行中可以调用 `revise_remaining` 调整尚未开始的剩余步骤；已完成、运行中和失败步骤不能删除或改字段，删除 pending 步骤采用物理删除。修改成功后会继续执行；`retry_failed=true` 才会把 failed 步骤重置为 pending。
-- `skip_step` 只允许显式跳过 pending 的非关键步骤；它会持久化为 `skipped`，该状态满足后续步骤的依赖，但不会把步骤物理删除。关键步骤不得跳过；`revise_remaining` 删除 pending 步骤仍使用物理删除。
-- `task_plan` 是管理工具，不能被写成计划中的执行步骤。
+## 状态与结果
 
-### 必须调用的场景
+计划状态：`pending`、`approved`、`running`、`paused`、`completed`、`failed`、`cancelled`。步骤状态：`pending`、`running`、`completed`、`failed`、`skipped`、`cancelled`。
 
-| 场景 | action |
-|---|---|
-| 查看当前计划或某个计划的完整信息 | `view` |
-| 列出当前对话空间的计划 | `list` |
-| 修正计划标题、描述或未完成步骤的执行字段 | `edit` |
-| 在计划运行中重排、插入或删除剩余步骤 | `revise_remaining` |
-| 修正失败原因后重试 failed/cancelled 步骤 | `retry_step` |
-| 只重置 failed/cancelled 步骤但不激活计划 | `reset_step` |
-| 手动维护的步骤完成 | `step_done` |
-| 手动维护的步骤失败 | `step_fail` |
-| 用户批准计划 | `approve` |
-| 用户暂停计划 | `pause` |
-| 用户继续计划 | `resume` |
-| 用户取消计划 | `abort` |
-
-## 状态说明
-
-计划状态包括 `pending`、`approved`、`running`、`paused`、`completed`、`failed`、`cancelled`。步骤状态包括 `pending`、`running`、`completed`、`failed`、`skipped`、`cancelled`。旧数据中的步骤级 `paused` 在读取时归一为 `pending` 并清空旧执行结果。执行器取消或生成器关闭时，计划由 finally 收束为 paused，当前 running 步骤恢复为 pending；resume 会继续领取它。计划 abort 时当前和未开始步骤均为 cancelled。`skipped` 步骤视为依赖已满足。
-
-`resume` 将暂停计划恢复为 `approved`，再由后台调度器、CLI 或 Web/App 起跑入口中的唯一执行器原子领取为 `running`。`abort` 复用核心执行器的取消状态机：计划变为 `cancelled`，尚未执行的步骤也变为 `cancelled`。
-
-## 返回字段
-
-- 所有动作返回 `ok`。
-- `view` 和状态变更动作成功时返回完整 `plan`。
-- `list` 返回 `plans` 与 `total`。
-- `edit`、`retry_step`、`reset_step` 返回 `activated` 与 `reason`；`activated=true` 只表示计划已恢复为 approved，仍由执行器通过 approved→running 的原子领取开始执行。
-- 失败时返回 `error`，不会把普通计划状态错误抛给主智能体。
+- 所有工具返回 `ok`、`operation`；失败时 `error` 含 `code`/`category`/`message`/`repair_action`。
+- `plan_view` 与状态变更成功返回完整 `plan`；`plan_list` 返回 `plans`/`total`。
+- `plan_edit`/`plan_step_retry`/`plan_step_reset` 返回 `activated`/`reason`；`activated=true` 只表示计划恢复为 approved，仍由执行器原子领取为 running。
+- `plan_step_done`/`plan_step_fail`/`plan_step_retry`/`plan_step_reset`/`plan_step_skip` 返回进度字段（`completed_step`/`progress`/`next_step`/`remaining_steps`/`plan_status`）。

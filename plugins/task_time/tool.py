@@ -285,3 +285,156 @@ def run(
         return _result(True, task_id=task_id, deleted=True)
 
     raise ValueError("未知 action，可选: create / list / get / history / update / delete")
+
+
+# ── 新模型契约入口 ────────────────────────────────────────────────
+
+
+def _new_failure(operation: str, error: BaseException) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "operation": operation,
+        "error": {
+            "code": "invalid_arguments",
+            "category": "validation_error",
+            "message": str(error),
+            "repair_action": "correct_arguments",
+        },
+    }
+
+
+def _new_call(
+    operation: str, action: str, context: dict[str, Any], **kwargs: Any,
+) -> dict[str, Any]:
+    try:
+        result = run(action, context=context, **kwargs)
+    except ValueError as error:
+        return _new_failure(operation, error)
+    value = dict(result)
+    value.pop("action", None)
+    value["operation"] = operation
+    if value.get("ok") is False and isinstance(value.get("error"), str):
+        message = value["error"]
+        value["error"] = {
+            "code": "schedule_not_found" if "不存在" in message else "schedule_error",
+            "category": "not_found" if "不存在" in message else "tool_error",
+            "message": message,
+            "repair_action": "inspect_schedule_state",
+        }
+    return value
+
+
+def _retry_kwargs(retry: dict[str, Any] | None) -> dict[str, Any]:
+    if not retry:
+        return {}
+    mapping = {
+        "max_retries": "retry_max_retries",
+        "initial_seconds": "retry_initial_seconds",
+        "max_seconds": "retry_max_seconds",
+        "on_timeout": "retry_on_timeout",
+    }
+    return {target: retry[source] for source, target in mapping.items() if source in retry}
+
+
+def schedule_list(
+    *, context: dict[str, Any], query: str = "", **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call("schedule_list", "list", context, query=query)
+
+
+def schedule_get(
+    task_id: str,
+    *,
+    context: dict[str, Any],
+    history_limit: int = 0,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "schedule_get", "get", context, task_id=task_id, history_limit=history_limit,
+    )
+
+
+def schedule_history(
+    task_id: str,
+    *,
+    context: dict[str, Any],
+    history_limit: int = 10,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "schedule_history", "history", context,
+        task_id=task_id, history_limit=history_limit,
+    )
+
+
+def schedule_create(
+    title: str,
+    prompt: str,
+    *,
+    context: dict[str, Any],
+    type: str = "daily",
+    time: str = "",
+    times: list[str] | None = None,
+    weekdays: list[int] | None = None,
+    month_days: list[int] | None = None,
+    interval_seconds: int = 0,
+    next_run_at: str = "",
+    start_date: str | None = None,
+    end_date: str | None = None,
+    max_runs: int | None = None,
+    timeout: int | None = None,
+    no_timeout: bool = False,
+    retry: dict[str, Any] | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "schedule_create", "create", context,
+        title=title, prompt=prompt, type=type, time=time, times=times,
+        weekdays=weekdays, month_days=month_days,
+        interval_seconds=interval_seconds, next_run_at=next_run_at,
+        start_date=start_date, end_date=end_date, max_runs=max_runs,
+        timeout=timeout, no_timeout=no_timeout, clear_timeout=False,
+        **_retry_kwargs(retry),
+    )
+
+
+def schedule_update(
+    task_id: str,
+    *,
+    context: dict[str, Any],
+    title: str = "",
+    prompt: str = "",
+    type: str = "",
+    time: str = "",
+    times: list[str] | None = None,
+    weekdays: list[int] | None = None,
+    month_days: list[int] | None = None,
+    interval_seconds: int = 0,
+    next_run_at: str = "",
+    start_date: str | None = None,
+    end_date: str | None = None,
+    max_runs: int | None = None,
+    clear_max_runs: bool = False,
+    timeout: int | None = None,
+    no_timeout: bool = False,
+    clear_timeout: bool = False,
+    retry: dict[str, Any] | None = None,
+    status: str = "",
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "schedule_update", "update", context,
+        task_id=task_id, title=title, prompt=prompt, type=type,
+        time=time, times=times, weekdays=weekdays, month_days=month_days,
+        interval_seconds=interval_seconds, next_run_at=next_run_at,
+        start_date=start_date, end_date=end_date, max_runs=max_runs,
+        clear_max_runs=clear_max_runs, timeout=timeout,
+        no_timeout=no_timeout, clear_timeout=clear_timeout,
+        status=status, **_retry_kwargs(retry),
+    )
+
+
+def schedule_delete(
+    task_id: str, *, context: dict[str, Any], **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call("schedule_delete", "delete", context, task_id=task_id)

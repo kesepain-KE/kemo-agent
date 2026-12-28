@@ -17,7 +17,10 @@ export function reduceSubagentProgress(items: ChatItem[], event: RunEvent): Chat
     const status = envelope?.result?.status || envelope?.status || ''
     return liveStatuses.has(status) ? items : remove()
   }
-  const start = event.type === 'tool_call_start' && event.tool_name === 'subagent_dispatch' && event.arguments?.action === 'call'
+  const start = event.type === 'tool_call_start' && (
+    event.tool_name === 'agent_spawn'
+    || (event.tool_name === 'subagent_dispatch' && event.arguments?.action === 'call')
+  )
   if (!start && event.type !== 'subagent_progress') return items
   const status = start ? 'started' : String(event.metadata?.status || '')
   if (terminalStatuses.has(status) || status === 'cancel_requested') {

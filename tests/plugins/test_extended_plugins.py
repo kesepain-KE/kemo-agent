@@ -127,6 +127,21 @@ class PluginManifestTests(unittest.TestCase):
                 "generate_speech", "convert_speech", "analyze_video", "generate_video",
                 "analyze_file",
             ],
+            "subagent_dispatch": [
+                "agent_spawn", "agent_define", "agent_list", "agent_status",
+                "agent_result", "agent_guide", "agent_resume", "agent_cancel",
+                "agent_split",
+            ],
+            "task_plan": [
+                "plan_view", "plan_list", "plan_edit", "plan_revise_remaining",
+                "plan_step_done", "plan_step_fail", "plan_step_retry",
+                "plan_step_reset", "plan_step_skip", "plan_abort",
+                "plan_approve", "plan_pause", "plan_resume",
+            ],
+            "task_time": [
+                "schedule_list", "schedule_get", "schedule_history",
+                "schedule_create", "schedule_update", "schedule_delete",
+            ],
         }
         advertised = [tool.name for tool in registry.enabled_tools()]
         expected = [

@@ -1,7 +1,7 @@
 # 注册信息
 
 - **名称**: task_plan
-- **触发**: 创建需要保存或审批的计划，或重编已有草案时调用。本轮工作清单用 `todo`，管理已有计划用同名工具。
+- **触发**: 创建需要保存或审批的计划，或重编已有草案时调用。本轮工作清单用 `todo`，管理已有计划用 `plan_*` 工具。
 - **职责**: 根据上下文+目标+工具/技能注入，创建或编辑结构化任务计划草案
 - **模型**: reasoning
 - **工具**: 无；仅使用调用方注入的技能全文
@@ -11,13 +11,13 @@
 
 ## 调用方式
 
-主智能体通过 `subagent_dispatch` 调用，外层 `action=call` 与内层计划动作不同：
+主智能体通过 `agent_spawn(agent=task_plan)` 调用，外层只传任务数据：
 
 ```json
-{"action":"call","agent":"task_plan","input":{"action":"create","goal":"用户的任务目标","context":"相关背景"}}
+{"agent":"task_plan","input":{"action":"create","goal":"用户的任务目标","context":"相关背景"}}
 ```
 
-输入契约在同目录 `schema.json`，通过 `subagent_dispatch(action=list)` 也可读取。
+输入契约在同目录 `schema.json`，通过 `agent_list` 也可读取。
 缺少动作会在分派前返回 `invalid_input`，不启动子任务。内部服务由 `AgentRunner.run` 执行。
 
 ## 输入
@@ -46,8 +46,8 @@
 | `edit_request` | 编辑模式时的修改要求（可选） |
 | `completed_steps` | 编辑模式下不可修改的已完成步骤 ID 与标题 |
 
-通过 `subagent_dispatch` 调用时，框架会忽略调用方提交的同名权限字段，并根据当前用户配置强制注入真实的 `available_tools`、技能、`max_steps` 与 `auto_accept`。主智能体只需提供任务数据，不得手工伪造工具清单。等框架生成、校验并持久化后，以真实落库回执进入审批；提交回执不放行后续业务调用。
-`pending` 时等待审批，获批后才执行。已有计划由同名工具管理；框架执行器维护步骤时，不重复调用 `step_done` 或 `step_fail`。
+通过 `agent_spawn` 调用时，框架会忽略调用方提交的同名权限字段，并根据当前用户配置强制注入真实的 `available_tools`、技能、`max_steps` 与 `auto_accept`。主智能体只需提供任务数据，不得手工伪造工具清单。等框架生成、校验并持久化后，以真实落库回执进入审批；提交回执不放行后续业务调用。
+`pending` 时等待审批，获批后才执行。已有计划由 `plan_*` 工具管理；框架执行器维护步骤时，不重复调用 `plan_step_done` 或 `plan_step_fail`。
 
 ## 上下文隔离
 
@@ -60,8 +60,8 @@
 只能编辑以下状态的计划：`pending` / `approved` / `paused` / `failed`
 
 不能编辑：`running` / `completed` / `cancelled`。计划运行中若需要重排、
-插入或删除尚未开始的步骤，必须使用带 revision 的 `revise_remaining`，
-不得使用 `edit` 修改计划元数据或步骤字段。
+插入或删除尚未开始的步骤，必须使用带 revision 的 `plan_revise_remaining`，
+不得使用 `plan_edit` 修改计划元数据或步骤字段。
 
 已完成步骤（`status=completed`）不可修改。
 
@@ -94,7 +94,7 @@
 - 不直接执行工具或写文件
 - 不编造不存在的工具名
 - `depends_on` 不得形成循环
-- 禁止 `task_plan_` 前缀的工具名
+- 禁止 `plan_` 前缀的工具名
 - `critical=true` 的步骤失败时暂停计划
 - auto_accept=false 时追加提醒文本
 - reminder 随标准化计划持久化，后续读取仍可见

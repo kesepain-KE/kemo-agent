@@ -237,7 +237,7 @@ def execute_plan(
                     f"计划参数：{json.dumps(tool_arguments, ensure_ascii=False)}\n\n"
                     "完整活跃计划已注入系统提示词。只执行当前步骤，不要执行后续步骤，"
                     "不要创建或编辑任务计划。本次为 executor-managed 模式，步骤状态由框架维护，"
-                    "禁止调用 task_plan.step_done 或 task_plan.step_fail。可以根据实际环境修正工具或参数；"
+                    "禁止调用 plan_step_done 或 plan_step_fail。可以根据实际环境修正工具或参数；"
                     "完成当前步骤后简要报告结果。"
                 )
                 agent_request = {

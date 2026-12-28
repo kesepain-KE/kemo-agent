@@ -73,8 +73,8 @@ export const SubagentToolCard = memo(function SubagentToolCard({ item, user = ''
 }) {
   useLanguage()
   const args = dispatchArguments(item)
-  if (args?.action !== 'call') return <ToolCallCard item={item} user={user} sessionId={sessionId} />
-  return <DispatchCard item={item} args={args} user={user} sessionId={sessionId} />
+  if (item.name !== 'agent_spawn' && args?.action !== 'call') return <ToolCallCard item={item} user={user} sessionId={sessionId} />
+  return <DispatchCard item={item} args={args || {}} user={user} sessionId={sessionId} />
 })
 
 function DispatchCard({ item, args, user, sessionId }: {

@@ -1,7 +1,7 @@
 # 注册信息
 
 - **名称**: time_plan
-- **触发**: 用户明确要求用自然语言新建或修改定时任务时调用；仅讨论作息不调用。修改前先用 `task_time get` 读取原任务，核对草案后用 `task_time` 保存。
+- **触发**: 用户明确要求用自然语言新建或修改定时任务时调用；仅讨论作息不调用。修改前先用 `schedule_get` 读取原任务，核对草案后用 `schedule_create`/`schedule_update` 保存。
 - **职责**: 将自然语言定时要求解析为结构化定时任务草案（recurring / daily / weekly / monthly / once）
 - **模型**: default
 - **工具**: get_current_time（获取北京时间）
@@ -10,10 +10,10 @@
 
 ## 调用方式
 
-主对话通过 `subagent_dispatch` 调用，外层 `action=call, agent=time_plan`，只传必要的背景和约束。
+主对话通过 `agent_spawn(agent=time_plan)` 调用，只传必要的背景和约束。
 
-- 新建：传 `input.action=create` 和 `user_request`。核对返回的时间、时区和执行内容，再用 `task_time create` 保存。
-- 修改：先用 `task_time get` 确认唯一原任务，传 `input.action=edit`、`user_request`、`existing_task` 和 `edit_request`。核对草案，只更新获准的字段，再用 `task_time update` 保存。
+- 新建：传 `input.action=create` 和 `user_request`。核对返回的时间、时区和执行内容，再用 `schedule_create` 保存。
+- 修改：先用 `schedule_get` 确认唯一原任务，传 `input.action=edit`、`user_request`、`existing_task` 和 `edit_request`。核对草案，只更新获准的字段，再用 `schedule_update` 保存。
 
 入队不是草案，草案不是保存结果；等真实返回并核对保存回执。调度不可用或条件不明确时不猜参数。
 
@@ -98,7 +98,7 @@
 ## 注意事项
 
 - 所有时间使用北京时间（`Asia/Shanghai`）
-- `subagent_dispatch` 在运行时强制注入真实 `current_time_beijing`，不依赖主智能体先调用时间工具
+- `agent_spawn` 在运行时强制注入真实 `current_time_beijing`，不依赖主智能体先调用时间工具
 - 不直接执行、写文件或调用 CLI
 - 执行 prompt 必须自包含（cron 执行时无上下文）
 - `next_run_at` 由 `compute_next_run()` 确定性覆盖，子代理输出为参考
@@ -112,12 +112,12 @@
 
 ## 主智能体硬性调用规则
 
-`task_time` 插件与 `time_plan` 子代理遵循以下双向约定：
+`schedule_*` 工具与 `time_plan` 子代理遵循以下双向约定：
 
 - **time_plan 的职责**：接收自然语言，输出 `title`、自包含 `prompt`、`type` 及对应调度参数组成的结构化草案。
-- **task_time 的职责**：接收由 `time_plan` 解析或由程序确定的结构化参数，并持久化到 `CronStore`。
-- **主智能体的职责**：识别需求类型；用户自然语言创建或修改定时任务时先调用 `time_plan`，再把输出交给 `task_time`；只有程序已经确定完整参数时才可直接调用 `task_time`。
+- **schedule_create/schedule_update 的职责**：接收由 `time_plan` 解析或由程序确定的结构化参数，并持久化到 `CronStore`。
+- **主智能体的职责**：识别需求类型；用户自然语言创建或修改定时任务时先调用 `time_plan`，再把输出交给 `schedule_create`/`schedule_update`；只有程序已经确定完整参数时才可直接调用。
 
-编辑已有任务时，应先用 `task_time get` 读取当前任务，并把现有任务和修改要求交给 `time_plan`。主智能体不得绕过 `time_plan`，自行猜测 `type`、`time`、`interval_seconds` 或 `next_run_at`。
+编辑已有任务时，应先用 `schedule_get` 读取当前任务，并把现有任务和修改要求交给 `time_plan`。主智能体不得绕过 `time_plan`，自行猜测 `type`、`time`、`interval_seconds` 或 `next_run_at`。
 
-用户明确要求重新排期已结束的单次任务时，将草案中的新 `next_run_at` 和 `status: "enabled"` 一起传给 `task_time update`。若只修改内容、时限或重试，不自行附加启用状态。开启重试后请提示用户：这是新会话重新执行，可能重复产生副作用。
+用户明确要求重新排期已结束的单次任务时，将草案中的新 `next_run_at` 和 `status: "enabled"` 一起传给 `schedule_update`。若只修改内容、时限或重试，不自行附加启用状态。开启重试后请提示用户：这是新会话重新执行，可能重复产生副作用。

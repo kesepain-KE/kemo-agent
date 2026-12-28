@@ -153,7 +153,7 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
   if (item.kind === 'execution_marker') return null
   if (item.kind === 'tool') {
     return <>
-      {item.name === 'subagent_dispatch'
+      {item.name === 'subagent_dispatch' || item.name === 'agent_spawn'
         ? <SubagentToolCard item={item} user={user} sessionId={sessionId} />
         : <ToolCallCard item={item} user={user} sessionId={sessionId} />}
       {handoffs?.map((handoff) => <GuidanceHandoffNotice key={handoff.id} item={handoff} user={user} sessionId={sessionId}

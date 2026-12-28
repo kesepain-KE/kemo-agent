@@ -77,7 +77,7 @@
 - `depends_on` 表达依赖关系，不得形成循环
 - `critical=true` 的步骤失败时暂停整个计划
 - 步骤数不超过 `global_config.yaml → task_plan.max_steps`（默认 20）
-- 禁止使用 `task_plan_` 前缀的工具
+- 禁止使用 `plan_` 前缀的工具
 - 简单任务输出 `action=skip` 表示不创建计划；它不是步骤跳过。已创建计划中的步骤只能由运行时管理工具 `skip_step` 显式跳过，且仅限 `critical=false` 的 pending 步骤，写入状态为 `skipped` 并满足后续依赖。
 
 ---

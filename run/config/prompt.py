@@ -498,7 +498,8 @@ def build_prompt_bundle(
         name in available
         for name in (
             "subagent_dispatch", "agent_spawn", "agent_list", "agent_status",
-            "agent_define",
+            "agent_define", "agent_result", "agent_guide", "agent_resume",
+            "agent_cancel", "agent_split",
         )
     ):
         sections.extend(_public_subagent_sections(root, user))

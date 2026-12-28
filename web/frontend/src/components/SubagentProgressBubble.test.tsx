@@ -27,6 +27,14 @@ beforeEach(() => {
 })
 
 describe('dispatch card replaces floating subagent progress', () => {
+  it('renders new agent_spawn calls as dispatch cards', () => {
+    view(<SubagentToolCard item={{
+      ...item, name: 'agent_spawn',
+      arguments: { agent: 'worker', input: { task: 'test child' } },
+    }} user="alice" sessionId="s1" />)
+    expect(screen.getByText('worker')).toBeInTheDocument()
+    expect(screen.getByText('test child')).toBeInTheDocument()
+  })
   it('distinguishes unsubmitted calls from queued and running tasks', async () => {
     vi.mocked(getAgentTasks).mockResolvedValue({ tasks: [], total: 0, total_pages: 1 })
     const node = view(<SubagentToolCard item={{ ...item, status: 'running', result: undefined }} user="alice" sessionId="s1" />)

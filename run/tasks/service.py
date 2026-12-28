@@ -342,7 +342,7 @@ def generate_plan(
         _editable_plan(existing_plan)
     cfg = config if config is not None else load_config(user, root)
     registry = _runtime_tools(root, user, cfg, tool_registry)
-    tool_names = set(registry.tools)
+    tool_names = {tool.name for tool in registry.enabled_tools()}
     task_plan_config = cfg.get("task_plan") or {}
     max_steps = int(task_plan_config.get("max_steps", 20))
     auto_accept = (
@@ -461,7 +461,7 @@ def persist_agent_result(
         session_id=session_id,
         auto_accept=auto_accept,
         max_steps=max_steps,
-        tool_names=set(registry.tools),
+        tool_names={tool.name for tool in registry.enabled_tools()},
         existing_plan=existing,
     )
     store = PlanStore(root, user)

@@ -72,17 +72,20 @@ class TaskPlanPluginTests(unittest.TestCase):
         )
         self.assertEqual(manifest.tool["name"], "task_plan")
         self.assertEqual(manifest.tool["version"], "1.2.0")
-        actions = manifest.tool["input_schema"]["properties"]["action"]["enum"]
+        tools = {item["name"]: item["input_schema"] for item in manifest.tools}
         self.assertEqual(
-            set(actions),
+            set(tools),
             {
-                "view", "list", "edit", "retry_step", "reset_step",
-                "revise_remaining", "skip_step", "step_done", "step_fail", "abort",
-                "approve", "pause", "resume",
+                "plan_view", "plan_list", "plan_edit", "plan_revise_remaining",
+                "plan_step_done", "plan_step_fail", "plan_step_retry",
+                "plan_step_reset", "plan_step_skip", "plan_abort",
+                "plan_approve", "plan_pause", "plan_resume",
             },
         )
-        definition = discover_tools(PROJECT_ROOT, "kesepain").get("task_plan")
-        validate_arguments(definition.input_schema, {"action": "list"})
+        for schema in tools.values():
+            self.assertNotIn("action", schema["properties"])
+        validate_arguments(tools["plan_list"], {})
+        validate_arguments(tools["plan_edit"], {"plan_id": "plan_12345678", "revision": 1})
 
     def test_list_view_and_active_plan_fallback(self) -> None:
         plan = self.create_plan()

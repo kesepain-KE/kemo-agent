@@ -511,3 +511,179 @@ def run(
         return _result(False, error=str(exc), error_code=exc.code, plan=store.read(selected_plan_id))
     except Exception as exc:
         return _result(False, error=str(exc))
+
+
+# ── 新模型契约入口 ────────────────────────────────────────────────
+
+
+def _new_failure(operation: str, error: BaseException) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "operation": operation,
+        "error": {
+            "code": "plan_error",
+            "category": "tool_error",
+            "message": str(error),
+            "repair_action": "inspect_plan_state",
+        },
+    }
+
+
+def _new_call(
+    operation: str, action: str, context: dict[str, Any], **kwargs: Any,
+) -> dict[str, Any]:
+    try:
+        result = run(action=action, context=context, **kwargs)
+    except ValueError as error:
+        return _new_failure(operation, error)
+    value = dict(result)
+    value.pop("action", None)
+    value["operation"] = operation
+    if value.get("ok") is False and isinstance(value.get("error"), str):
+        error_code = str(value.get("error_code") or "plan_error")
+        value["error"] = {
+            "code": error_code,
+            "category": "precondition_failed" if error_code in {
+                "evidence_required", "execution_busy", "plan_conflict",
+            } else "tool_error",
+            "message": value["error"],
+            "repair_action": "inspect_plan_state",
+        }
+    return value
+
+
+def plan_view(
+    *, context: dict[str, Any], plan_id: str = "", **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call("plan_view", "view", context, plan_id=plan_id)
+
+
+def plan_list(*, context: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    return _new_call("plan_list", "list", context)
+
+
+def plan_edit(
+    plan_id: str,
+    revision: int,
+    *,
+    context: dict[str, Any],
+    title: str | None = None,
+    description: str | None = None,
+    steps: list[dict[str, Any]] | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "plan_edit", "edit", context,
+        plan_id=plan_id, revision=revision, title=title,
+        description=description, steps=steps,
+    )
+
+
+def plan_revise_remaining(
+    plan_id: str,
+    revision: int,
+    steps: list[dict[str, Any]],
+    *,
+    context: dict[str, Any],
+    retry_failed: bool = False,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "plan_revise_remaining", "revise_remaining", context,
+        plan_id=plan_id, revision=revision, steps=steps,
+        retry_failed=retry_failed,
+    )
+
+
+def plan_step_done(
+    plan_id: str,
+    step_id: str,
+    *,
+    context: dict[str, Any],
+    result: str = "",
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "plan_step_done", "step_done", context,
+        plan_id=plan_id, step_id=step_id, result=result,
+    )
+
+
+def plan_step_fail(
+    plan_id: str,
+    step_id: str,
+    error: str,
+    *,
+    context: dict[str, Any],
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "plan_step_fail", "step_fail", context,
+        plan_id=plan_id, step_id=step_id, error=error,
+    )
+
+
+def plan_step_retry(
+    plan_id: str,
+    step_id: str,
+    revision: int,
+    *,
+    context: dict[str, Any],
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "plan_step_retry", "retry_step", context,
+        plan_id=plan_id, step_id=step_id, revision=revision,
+    )
+
+
+def plan_step_reset(
+    plan_id: str,
+    step_id: str,
+    revision: int,
+    *,
+    context: dict[str, Any],
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "plan_step_reset", "reset_step", context,
+        plan_id=plan_id, step_id=step_id, revision=revision,
+    )
+
+
+def plan_step_skip(
+    plan_id: str,
+    step_id: str,
+    revision: int,
+    *,
+    context: dict[str, Any],
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "plan_step_skip", "skip_step", context,
+        plan_id=plan_id, step_id=step_id, revision=revision,
+    )
+
+
+def plan_abort(
+    *, context: dict[str, Any], plan_id: str = "", **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call("plan_abort", "abort", context, plan_id=plan_id)
+
+
+def plan_approve(
+    plan_id: str, *, context: dict[str, Any], **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call("plan_approve", "approve", context, plan_id=plan_id)
+
+
+def plan_pause(
+    plan_id: str, *, context: dict[str, Any], **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call("plan_pause", "pause", context, plan_id=plan_id)
+
+
+def plan_resume(
+    plan_id: str, *, context: dict[str, Any], **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call("plan_resume", "resume", context, plan_id=plan_id)

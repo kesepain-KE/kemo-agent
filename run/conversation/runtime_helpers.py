@@ -357,6 +357,15 @@ def call_is_explicitly_async(call) -> bool:
             and arguments.get("background") is True
             and arguments.get("completion_mode") == "detached"
         )
+    if call.name == "agent_spawn":
+        return (
+            arguments.get("wait") is not True
+            and arguments.get("agent") not in {"task_plan", "time_plan"}
+        )
+    if call.name == "agent_resume":
+        return arguments.get("wait") is not True
+    if call.name == "agent_split":
+        return True
     if call.name == "subagent_dispatch":
         action = arguments.get("action")
         # Legacy synchronous dispatches still need their real tool receipt.
@@ -485,7 +494,7 @@ def configure_tool_call(
             user_text=prompt, tool_records=copy.deepcopy(tool_records),
             allow_unlisted_media_paths=media.allow_unlisted_paths,
         )
-    if call.name == "subagent_dispatch":
+    if call.name == "subagent_dispatch" or getattr(definition, "plugin", "") == "subagent_dispatch":
         entry_allowed_tools = request_allowed_tools(request)
         if entry_allowed_tools is not None:
             context["allowed_tools"] = entry_allowed_tools
@@ -494,9 +503,9 @@ def configure_tool_call(
             context["event_callback"] = lambda event: callback(replace(
                 event, tool_call_id=call.call_id,
                 metadata={**event.metadata, "parent_run_id": run_id}))
-        if call.arguments.get("action") == "call":
+        if call.name == "agent_spawn" or call.arguments.get("action") == "call":
             context["task_ownership_factory"] = lambda: coordinator.ownership(call.call_id)
-        elif call.arguments.get("action") in {"resume", "guide", "split"}:
+        elif call.name in {"agent_resume", "agent_guide", "agent_split"} or call.arguments.get("action") in {"resume", "guide", "split"}:
             context["task_ownership"] = coordinator.ownership(call.call_id)
     if call.name == "attach_media":
         return lambda value: media.accept(

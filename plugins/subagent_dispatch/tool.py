@@ -363,3 +363,153 @@ def run(
             "cancelled": state.get("cancel_state") == "exited",
         }
     raise ValueError(f"未知 action：{action}")
+
+
+# ── 新模型契约入口 ────────────────────────────────────────────────
+
+
+def _new_failure(operation: str, error: BaseException) -> dict[str, Any]:
+    if isinstance(error, AgentTaskNotFoundError):
+        code, repair = "agent_task_not_found", "check_task_id_and_scope"
+    elif isinstance(error, ExternalAgentError):
+        code, repair = "external_agent_error", "check_external_binding"
+    elif isinstance(error, AgentQueueError):
+        code, repair = "agent_queue_error", "inspect_scheduler_state"
+    elif isinstance(error, PermissionError):
+        code, repair = "permission_denied", "use_allowed_agent_or_context"
+    elif isinstance(error, AgentError):
+        code, repair = "agent_error", "inspect_agent_and_input"
+    else:
+        code, repair = "invalid_arguments", "correct_arguments"
+    return {
+        "ok": False,
+        "operation": operation,
+        "error": {
+            "code": code,
+            "category": "agent_error" if code != "invalid_arguments" else "validation_error",
+            "message": str(error),
+            "repair_action": repair,
+        },
+    }
+
+
+def _new_call(
+    operation: str, action: str, context: dict[str, Any], **kwargs: Any,
+) -> dict[str, Any]:
+    try:
+        result = run(action, context=context, **kwargs)
+    except (
+        AgentError, AgentQueueError, ExternalAgentError,
+        ValueError, KeyError, PermissionError,
+    ) as error:
+        return _new_failure(operation, error)
+    value = dict(result)
+    value.pop("action", None)
+    value["operation"] = operation
+    return value
+
+
+def agent_list(*, context: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    return _new_call("agent_list", "list", context)
+
+
+def agent_define(
+    definition: dict[str, Any], *, context: dict[str, Any], **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call("agent_define", "create", context, definition=definition)
+
+
+def agent_spawn(
+    agent: str,
+    input: dict[str, Any],
+    *,
+    context: dict[str, Any],
+    wait: bool = False,
+    timeout: float | None = None,
+    max_tool_calls: int | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "agent_spawn", "call", context,
+        agent=agent, input=input, wait=wait, timeout=timeout,
+        max_tool_calls=max_tool_calls,
+    )
+
+
+def agent_status(
+    task_id: str,
+    *,
+    context: dict[str, Any],
+    wait: bool = False,
+    timeout: float | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "agent_status", "status", context,
+        task_id=task_id, wait=wait, timeout=timeout,
+    )
+
+
+def agent_result(
+    task_id: str,
+    *,
+    context: dict[str, Any],
+    result_pointer: str = "",
+    offset: int = 0,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "agent_result", "read_result", context,
+        task_id=task_id, result_pointer=result_pointer, offset=offset,
+    )
+
+
+def agent_guide(
+    task_id: str,
+    guidance: str,
+    *,
+    context: dict[str, Any],
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "agent_guide", "guide", context, task_id=task_id, guidance=guidance,
+    )
+
+
+def agent_resume(
+    task_id: str,
+    *,
+    context: dict[str, Any],
+    guidance: str = "",
+    wait: bool = False,
+    timeout: float | None = None,
+    max_tool_calls: int | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "agent_resume", "resume", context,
+        task_id=task_id, guidance=guidance, wait=wait,
+        timeout=timeout, max_tool_calls=max_tool_calls,
+    )
+
+
+def agent_cancel(
+    task_id: str, *, context: dict[str, Any], **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call("agent_cancel", "cancel", context, task_id=task_id)
+
+
+def agent_split(
+    task_id: str,
+    tasks: list[dict[str, Any]],
+    *,
+    context: dict[str, Any],
+    timeout: float | None = None,
+    max_tool_calls: int | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_call(
+        "agent_split", "split", context,
+        task_id=task_id, tasks=tasks, timeout=timeout,
+        max_tool_calls=max_tool_calls,
+    )

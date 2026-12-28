@@ -1,147 +1,460 @@
 name: subagent_dispatch
-description: 发现和调度当前用户可用的公开子代理。call/resume 成功入队即回执，仍是主任务的必要依赖；框架会自动续接真实结果，无需轮询。若本地子任务的结果预览截断，用 read_result 按原 task_id 回读。主对话所属的本地模型循环没有任务总时限；显式 cancel 请求中断，是否退出以状态为准。
-input_schema:
-  type: object
-  properties:
-    action:
-      type: string
-      enum:
-      - list
-      - create
-      - call
-      - resume
-      - guide
-      - split
-      - status
-      - read_result
-      - cancel
-    agent:
-      type: string
-      description: call 时使用的公开子代理名称；外部智能体使用 external:<scope>:<拓展名>:<代理名> 句柄
-    input:
-      type: object
-      description: call 时传给目标子代理的输入，字段以该代理的 input_schema 为准，可通过 list 获取。 general_worker 只需 task（非空任务描述）；context 为可选背景字符串， constraints、acceptance_criteria 均可选，接受字符串或字符串数组。 其他背景、范围和交付要求写入 task/context，不使用 goal、scope、deliverable 等额外字段。
-    definition:
-      type: object
-      description: create 时使用的数据型用户代理定义；建立可继续自由扩展的最小包合同
-      properties:
-        name:
-          type: string
-          pattern: ^[A-Za-z][A-Za-z0-9_-]{0,63}$
-        description:
-          type: string
-        instruction:
-          type: string
-          description: 写入 AGENT.md 的完整代理指令
-        trigger_condition:
-          type: string
-          description: 写入 trigger.md 注册信息的触发条件
-        version:
-          type: string
-          default: 1.0.0
-        input_schema:
-          type: object
-          description: 可选，仅作为 trigger.md 中的输入参考
-        output_schema:
-          type: object
-          description: 可选，仅作为 trigger.md 中的输出参考
-        agent_config:
-          type: object
-          description: 可选运行时授权；未提供时创建可由 main_agent 调用、无工具和知识权限的代理
-          properties:
-            schema_version:
-              type: integer
-              enum:
-              - 1
-            internal_mode:
-              type: boolean
-            allowed_callers:
-              type: array
-              items:
-                type: string
-            tools:
-              type: object
-              properties:
-                plugins:
-                  type: object
-                  properties:
-                    allow:
-                      type: array
-                      items:
-                        type: string
-                shared_skills:
-                  type: object
-                  properties:
-                    allow:
-                      type: array
-                      items:
-                        type: string
-                max_iterations:
-                  type: integer
-                  minimum: 0
-            global_knowledge:
-              type: boolean
-            shared_knowledge:
-              type: boolean
-            inherit_main_history:
-              type: boolean
-          required:
-          - schema_version
-          - internal_mode
-          - allowed_callers
-          - tools
-          - global_knowledge
-          - shared_knowledge
-          - inherit_main_history
-          additionalProperties: false
-      required:
-      - name
-      - description
-      - instruction
-      additionalProperties: false
-    wait:
-      type: boolean
-      default: false
-      description: status 的 true 等待任务终态，false 立即查询。call/resume 的 true 让主对话等提交回执再继续推理，不同步等待任务终态；其他 action 忽略它
-    timeout:
-      type:
-        - number
-        - "null"
-      minimum: 0
-      description: status 且 wait=true 时为本次查询等待上限（1..60 秒的整数，默认 30）；不改变任务期限。call/resume 沿用原非负有限秒数语义，托管本地模型循环忽略旧值，外部传输的 0 或省略采用绑定默认值
-    guidance:
-      type: string
-      maxLength: 8000
-      description: resume 时可选，guide 时必填；指导剩余工作，不新增权限，guide 在下一请求安全点交付。output_truncated 续跑时可提示从已有进度继续
-    max_tool_calls:
-      type: integer
-      minimum: 0
-      description: call/resume/split 的每段工具调用额度；正整数覆盖默认，0 显式不限工具次数（仍受取消和单次工具保护约束）。resume 省略沿用上一段有效额度。仅公开本地 LLM 非串行业务代理可覆盖
-    tasks:
-      type: array
-      minItems: 1
-      maxItems: 8
-      items:
-        type: object
-      description: split 时由主智能体明确给出的 1..8 个完整 input；原任务须已停止或失败且实际退出。只拆剩余工作，不重做已完成副作用
-    task_id:
-      type: string
-      description: resume/status/read_result/cancel 时使用的原任务 ID
-    result_pointer:
-      type: string
-      maxLength: 2048
-      description: read_result 可选的 JSON Pointer，例如 /candidates/80；省略读取完整结论
-    offset:
-      type: integer
-      minimum: 0
-      description: read_result 返回 json_chunk 时，用同一个 result_pointer 和 next_offset 续读；首次省略
-  required:
-  - action
-  additionalProperties: false
+description: 子代理调度工具族：agent_spawn/define/list/status/result/guide/resume/cancel/split。旧 subagent_dispatch action 仅作为退役兼容入口保留。
 version: 1.0.0
 enabled: true
-entrypoint: tool.py:run
-timeout_policy: submission
-execution_mode: thread
-permission: external
 origin: builtin
+permission: external
+execution_mode: thread
+timeout_policy: submission
+tools:
+- name: agent_spawn
+  description: 调用已公开的子代理；成功入队即返回 task_id，仍是主任务必要依赖，框架会续接真实结果。
+  entrypoint: tool.py:agent_spawn
+  annotations: &id001
+    read_only: false
+    independent: false
+    destructive: false
+    dedup_policy: block
+    live_thread_dependency: true
+    batch_coupled: true
+  input_schema:
+    type: object
+    properties:
+      agent:
+        type: string
+        description: 公开子代理名称；外部代理使用 external:<scope>:<拓展名>:<代理名>
+        minLength: 1
+      input:
+        type: object
+        description: 传给目标子代理的输入，字段以该代理 input_schema 为准
+      wait: &id002
+        type: boolean
+        description: 是否等待；status 的 wait 等终态，call/resume 仅等提交回执
+        default: false
+      timeout: &id003
+        type:
+        - number
+        - 'null'
+        minimum: 0
+        description: 非负有限秒数；status wait 时为 1..60 秒查询等待
+      max_tool_calls: &id006
+        type: integer
+        description: 每段工具调用额度；0 表示不限
+        minimum: 0
+        x-kemo-coerce-from-string: true
+    additionalProperties: false
+    required:
+    - agent
+    - input
+  error_codes:
+  - invalid_arguments
+  - agent_error
+  - agent_queue_error
+  - external_agent_error
+  tier: default
+- name: agent_define
+  description: 创建数据型用户子代理包。
+  entrypoint: tool.py:agent_define
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      definition:
+        type: object
+        description: create 时使用的数据型用户代理定义；建立可继续自由扩展的最小包合同
+        properties:
+          name:
+            type: string
+            pattern: ^[A-Za-z][A-Za-z0-9_-]{0,63}$
+          description:
+            type: string
+          instruction:
+            type: string
+            description: 写入 AGENT.md 的完整代理指令
+          trigger_condition:
+            type: string
+            description: 写入 trigger.md 注册信息的触发条件
+          version:
+            type: string
+            default: 1.0.0
+          input_schema:
+            type: object
+            description: 可选，仅作为 trigger.md 中的输入参考
+          output_schema:
+            type: object
+            description: 可选，仅作为 trigger.md 中的输出参考
+          agent_config:
+            type: object
+            description: 可选运行时授权；未提供时创建可由 main_agent 调用、无工具和知识权限的代理
+            properties:
+              schema_version:
+                type: integer
+                enum:
+                - 1
+              internal_mode:
+                type: boolean
+              allowed_callers:
+                type: array
+                items:
+                  type: string
+              tools:
+                type: object
+                properties:
+                  plugins:
+                    type: object
+                    properties:
+                      allow:
+                        type: array
+                        items:
+                          type: string
+                  shared_skills:
+                    type: object
+                    properties:
+                      allow:
+                        type: array
+                        items:
+                          type: string
+                  max_iterations:
+                    type: integer
+                    minimum: 0
+              global_knowledge:
+                type: boolean
+              shared_knowledge:
+                type: boolean
+              inherit_main_history:
+                type: boolean
+            required:
+            - schema_version
+            - internal_mode
+            - allowed_callers
+            - tools
+            - global_knowledge
+            - shared_knowledge
+            - inherit_main_history
+            additionalProperties: false
+        required:
+        - name
+        - description
+        - instruction
+        additionalProperties: false
+    additionalProperties: false
+    required:
+    - definition
+  error_codes:
+  - invalid_arguments
+  - agent_error
+  - permission_denied
+  tier: default
+- name: agent_list
+  description: 列出当前可用的公开子代理与外部代理。
+  entrypoint: tool.py:agent_list
+  annotations: &id004
+    read_only: true
+    independent: false
+    idempotent: true
+    dedup_policy: reexecute
+    live_thread_dependency: true
+    batch_coupled: true
+  input_schema:
+    type: object
+    properties: {}
+    additionalProperties: false
+  error_codes:
+  - agent_error
+  tier: default
+- name: agent_status
+  description: 查询子代理任务状态；wait=true 等待终态（查询等待 1..60 秒）。
+  entrypoint: tool.py:agent_status
+  annotations:
+    read_only: true
+    independent: false
+    idempotent: true
+    dedup_policy: reexecute
+    live_thread_dependency: true
+    batch_coupled: true
+    wait_query: true
+    wait_timeout_field: timeout
+    wait_timeout_unit: s
+    wait_default: 30
+    wait_max: 60
+  input_schema:
+    type: object
+    properties:
+      task_id: &id005
+        type: string
+        description: 子代理任务 ID
+        minLength: 1
+      wait: *id002
+      timeout: *id003
+    additionalProperties: false
+    required:
+    - task_id
+  error_codes:
+  - invalid_arguments
+  - agent_task_not_found
+  tier: default
+- name: agent_result
+  description: 回读已终止子代理的结果；结果预览截断时按 result_pointer/offset 续读。
+  entrypoint: tool.py:agent_result
+  annotations: *id004
+  input_schema:
+    type: object
+    properties:
+      task_id: *id005
+      result_pointer:
+        type: string
+        description: 可选 JSON Pointer，例如 /candidates/80
+        maxLength: 2048
+      offset:
+        type: integer
+        description: 续读偏移，首次省略
+        minimum: 0
+        default: 0
+        x-kemo-coerce-from-string: true
+    additionalProperties: false
+    required:
+    - task_id
+  error_codes:
+  - invalid_arguments
+  - agent_task_not_found
+  tier: default
+- name: agent_guide
+  description: 向运行中的子代理交付指导，不新增权限，在下一请求安全点生效。
+  entrypoint: tool.py:agent_guide
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      task_id: *id005
+      guidance:
+        type: string
+        description: 指导剩余工作
+        minLength: 1
+        maxLength: 8000
+    additionalProperties: false
+    required:
+    - task_id
+    - guidance
+  error_codes:
+  - invalid_arguments
+  - agent_task_not_found
+  tier: default
+- name: agent_resume
+  description: 续跑已停止/失败且实际退出的子代理任务。
+  entrypoint: tool.py:agent_resume
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      task_id: *id005
+      guidance:
+        type: string
+        description: 可选续跑指导
+        maxLength: 8000
+      wait: *id002
+      timeout: *id003
+      max_tool_calls: *id006
+    additionalProperties: false
+    required:
+    - task_id
+  error_codes:
+  - invalid_arguments
+  - agent_task_not_found
+  tier: default
+- name: agent_cancel
+  description: 请求取消子代理任务；是否退出以状态为准。
+  entrypoint: tool.py:agent_cancel
+  annotations:
+    read_only: false
+    independent: false
+    destructive: true
+    dedup_policy: block
+    live_thread_dependency: true
+    batch_coupled: true
+  input_schema:
+    type: object
+    properties:
+      task_id: *id005
+    additionalProperties: false
+    required:
+    - task_id
+  error_codes:
+  - invalid_arguments
+  - agent_task_not_found
+  tier: default
+- name: agent_split
+  description: 把已停止或失败任务的剩余工作拆成 1..8 个新子任务。
+  entrypoint: tool.py:agent_split
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      task_id: *id005
+      tasks:
+        type: array
+        minItems: 1
+        maxItems: 8
+        items:
+          type: object
+        description: 完整 input 列表；只拆剩余工作，不重做已完成副作用
+      timeout: *id003
+      max_tool_calls: *id006
+    additionalProperties: false
+    required:
+    - task_id
+    - tasks
+  error_codes:
+  - invalid_arguments
+  - agent_task_not_found
+  tier: default
+legacy:
+  name: subagent_dispatch
+  description: 发现和调度当前用户可用的公开子代理。call/resume 成功入队即回执，仍是主任务的必要依赖；框架会自动续接真实结果，无需轮询。若本地子任务的结果预览截断，用 read_result 按原 task_id 回读。主对话所属的本地模型循环没有任务总时限；显式
+    cancel 请求中断，是否退出以状态为准。
+  input_schema:
+    type: object
+    properties:
+      action:
+        type: string
+        enum:
+        - list
+        - create
+        - call
+        - resume
+        - guide
+        - split
+        - status
+        - read_result
+        - cancel
+      agent:
+        type: string
+        description: call 时使用的公开子代理名称；外部智能体使用 external:<scope>:<拓展名>:<代理名> 句柄
+      input:
+        type: object
+        description: call 时传给目标子代理的输入，字段以该代理的 input_schema 为准，可通过 list 获取。 general_worker 只需 task（非空任务描述）；context 为可选背景字符串，
+          constraints、acceptance_criteria 均可选，接受字符串或字符串数组。 其他背景、范围和交付要求写入 task/context，不使用 goal、scope、deliverable 等额外字段。
+      definition:
+        type: object
+        description: create 时使用的数据型用户代理定义；建立可继续自由扩展的最小包合同
+        properties:
+          name:
+            type: string
+            pattern: ^[A-Za-z][A-Za-z0-9_-]{0,63}$
+          description:
+            type: string
+          instruction:
+            type: string
+            description: 写入 AGENT.md 的完整代理指令
+          trigger_condition:
+            type: string
+            description: 写入 trigger.md 注册信息的触发条件
+          version:
+            type: string
+            default: 1.0.0
+          input_schema:
+            type: object
+            description: 可选，仅作为 trigger.md 中的输入参考
+          output_schema:
+            type: object
+            description: 可选，仅作为 trigger.md 中的输出参考
+          agent_config:
+            type: object
+            description: 可选运行时授权；未提供时创建可由 main_agent 调用、无工具和知识权限的代理
+            properties:
+              schema_version:
+                type: integer
+                enum:
+                - 1
+              internal_mode:
+                type: boolean
+              allowed_callers:
+                type: array
+                items:
+                  type: string
+              tools:
+                type: object
+                properties:
+                  plugins:
+                    type: object
+                    properties:
+                      allow:
+                        type: array
+                        items:
+                          type: string
+                  shared_skills:
+                    type: object
+                    properties:
+                      allow:
+                        type: array
+                        items:
+                          type: string
+                  max_iterations:
+                    type: integer
+                    minimum: 0
+              global_knowledge:
+                type: boolean
+              shared_knowledge:
+                type: boolean
+              inherit_main_history:
+                type: boolean
+            required:
+            - schema_version
+            - internal_mode
+            - allowed_callers
+            - tools
+            - global_knowledge
+            - shared_knowledge
+            - inherit_main_history
+            additionalProperties: false
+        required:
+        - name
+        - description
+        - instruction
+        additionalProperties: false
+      wait:
+        type: boolean
+        default: false
+        description: status 的 true 等待任务终态，false 立即查询。call/resume 的 true 让主对话等提交回执再继续推理，不同步等待任务终态；其他 action 忽略它
+      timeout:
+        type:
+        - number
+        - 'null'
+        minimum: 0
+        description: status 且 wait=true 时为本次查询等待上限（1..60 秒的整数，默认 30）；不改变任务期限。call/resume 沿用原非负有限秒数语义，托管本地模型循环忽略旧值，外部传输的 0
+          或省略采用绑定默认值
+      guidance:
+        type: string
+        maxLength: 8000
+        description: resume 时可选，guide 时必填；指导剩余工作，不新增权限，guide 在下一请求安全点交付。output_truncated 续跑时可提示从已有进度继续
+      max_tool_calls:
+        type: integer
+        minimum: 0
+        description: call/resume/split 的每段工具调用额度；正整数覆盖默认，0 显式不限工具次数（仍受取消和单次工具保护约束）。resume 省略沿用上一段有效额度。仅公开本地 LLM 非串行业务代理可覆盖
+      tasks:
+        type: array
+        minItems: 1
+        maxItems: 8
+        items:
+          type: object
+        description: split 时由主智能体明确给出的 1..8 个完整 input；原任务须已停止或失败且实际退出。只拆剩余工作，不重做已完成副作用
+      task_id:
+        type: string
+        description: resume/status/read_result/cancel 时使用的原任务 ID
+      result_pointer:
+        type: string
+        maxLength: 2048
+        description: read_result 可选的 JSON Pointer，例如 /candidates/80；省略读取完整结论
+      offset:
+        type: integer
+        minimum: 0
+        description: read_result 返回 json_chunk 时，用同一个 result_pointer 和 next_offset 续读；首次省略
+    required:
+    - action
+    additionalProperties: false
+  version: 1.0.0
+  enabled: true
+  entrypoint: tool.py:run
+  timeout_policy: submission
+  execution_mode: thread
+  permission: external
+  origin: builtin

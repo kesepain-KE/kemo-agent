@@ -648,13 +648,16 @@ class _Conversation:
                 async_execution_ids=self.async_execution_ids, live_signatures=self.live_signatures,
                 identical=self.identical, failures=self.failures, seen=self.seen, tool_records=self.tool_records,
             )
-            if event.tool_name == "subagent_dispatch" and isinstance(raw, dict):
+            if event.tool_name in {"subagent_dispatch", "agent_spawn"} and isinstance(raw, dict):
                 business_result = raw.get("result")
                 if isinstance(business_result, dict) and business_result.get("task_id"):
                     arguments = event.arguments
                     assert arguments is not None
                     if (business_result.get("detached") is True
-                            and arguments.get("action") == "call"
+                            and (
+                                event.tool_name == "agent_spawn"
+                                or arguments.get("action") == "call"
+                            )
                             and arguments.get("agent") == "task_plan"):
                         self.plan_call_id = event.tool_call_id
                     elif business_result.get("status") == "completed":
@@ -751,7 +754,12 @@ class _Conversation:
             child_calls = {child["id"]: child.get("tool_call_id") for child in children}
             # A child submission can still be registering its required task.
             waiting_calls = [tool["tool_call_id"] for tool in live_tools
-                             if tool["name"] == "subagent_dispatch"]
+                             if tool["name"] in {
+                                 "subagent_dispatch", "agent_spawn", "agent_resume",
+                                 "agent_guide", "agent_split", "agent_status",
+                                 "agent_result", "agent_cancel", "agent_list",
+                                 "agent_define",
+                             }]
             waiting_calls.extend(child_calls.values())
             waiting_calls.extend(child_calls.get(job.get("owner_task_id")) or job.get("tool_call_id")
                                  for job in jobs)

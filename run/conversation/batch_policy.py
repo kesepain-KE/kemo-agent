@@ -26,8 +26,6 @@ def is_independent_read_only_call(
         from run.tools.legacy import legacy_is_independent_read_only_call
 
         return legacy_is_independent_read_only_call(call, definition)
-    if getattr(call, "parse_error", None) is not None:
-        return False
     annotations = getattr(definition, "annotations", None)
     if annotations is None:
         return getattr(definition, "permission", None) == "read"
