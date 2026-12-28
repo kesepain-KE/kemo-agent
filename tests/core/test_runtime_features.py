@@ -892,11 +892,13 @@ def run(*, context):
             event.result["result"]
             for event in enabled_events
             if event.type == "tool_call_result"
+            and event.metadata.get("execution_live") is False
         )
         disabled_result = next(
             event.result["result"]
             for event in disabled_events
             if event.type == "tool_call_result"
+            and event.metadata.get("execution_live") is False
         )
         self.assertNotIn("knowledge_enabled", enabled_result)
         self.assertEqual(enabled_result["knowledge_scopes"], ["user", "global"])
@@ -1197,7 +1199,9 @@ def run(*, context):
             )
 
         result_event = next(
-            event for event in events if event.type == "tool_call_result"
+            event for event in events
+            if event.type == "tool_call_result"
+            and event.metadata.get("execution_live") is False
         )
         self.assertEqual(result_event.metadata["status"], "completed")
         self.assertTrue(result_event.result["ok"])
