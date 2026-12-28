@@ -8,7 +8,7 @@ execution_mode: process
 timeout_policy: argument_or_default
 tools:
 - name: analyze_image
-  description: 分析图片内容，返回文字分析。
+  description: 分析图片。
   entrypoint: tool.py:analyze_image
   annotations:
     read_only: true
@@ -25,7 +25,6 @@ tools:
         items:
           type: string
           pattern: ^asset_[A-Za-z0-9_.:-]+$
-        description: 当前 Run 已授权的稳定资产 ID
       paths:
         type: array
         maxItems: 8
@@ -33,10 +32,8 @@ tools:
           type: string
           minLength: 1
           maxLength: 4096
-        description: 本机文件或媒体路径（绝对路径或相对项目根）
       instruction:
         type: string
-        description: 分析、生成、编辑、转写或转换指令
         minLength: 1
         maxLength: 8000
       detail:
@@ -46,7 +43,6 @@ tools:
         - low
         - high
         default: auto
-        description: 输入细节等级
     additionalProperties: false
     required:
     - instruction
@@ -60,7 +56,7 @@ tools:
   - invalid_arguments
   tier: default
 - name: generate_image
-  description: 根据文字指令生成图片资产；不接受输入资产。
+  description: 生成图片资产。
   entrypoint: tool.py:generate_image
   annotations:
     read_only: false
@@ -73,16 +69,13 @@ tools:
     properties:
       instruction:
         type: string
-        description: 分析、生成、编辑、转写或转换指令
         minLength: 1
         maxLength: 8000
       output_format:
         type: string
-        description: 输出格式
         maxLength: 20
       size:
         type: string
-        description: 图片尺寸
         maxLength: 40
     additionalProperties: false
     required:
@@ -91,7 +84,7 @@ tools:
   - invalid_arguments
   tier: default
 - name: edit_image
-  description: 编辑图片资产，支持 source/mask/reference/style 角色。
+  description: 编辑图片资产。
   entrypoint: tool.py:edit_image
   annotations:
     read_only: false
@@ -108,7 +101,6 @@ tools:
         items:
           type: string
           pattern: ^asset_[A-Za-z0-9_.:-]+$
-        description: 当前 Run 已授权的稳定资产 ID
       paths:
         type: array
         maxItems: 8
@@ -116,10 +108,8 @@ tools:
           type: string
           minLength: 1
           maxLength: 4096
-        description: 本机文件或媒体路径（绝对路径或相对项目根）
       instruction:
         type: string
-        description: 分析、生成、编辑、转写或转换指令
         minLength: 1
         maxLength: 8000
       asset_roles:
@@ -132,14 +122,11 @@ tools:
           - mask
           - reference
           - style
-        description: 与输入资产一一对应的角色
       output_format:
         type: string
-        description: 输出格式
         maxLength: 20
       size:
         type: string
-        description: 图片尺寸
         maxLength: 40
     additionalProperties: false
     required:
@@ -154,7 +141,7 @@ tools:
   - invalid_arguments
   tier: default
 - name: transcribe_audio
-  description: 转写音频为文本。
+  description: 转写音频。
   entrypoint: tool.py:transcribe_audio
   annotations:
     read_only: true
@@ -171,7 +158,6 @@ tools:
         items:
           type: string
           pattern: ^asset_[A-Za-z0-9_.:-]+$
-        description: 当前 Run 已授权的稳定资产 ID
       paths:
         type: array
         maxItems: 8
@@ -179,15 +165,12 @@ tools:
           type: string
           minLength: 1
           maxLength: 4096
-        description: 本机文件或媒体路径（绝对路径或相对项目根）
       instruction:
         type: string
-        description: 分析、生成、编辑、转写或转换指令
         minLength: 1
         maxLength: 8000
       output_format:
         type: string
-        description: 输出格式
         maxLength: 20
     additionalProperties: false
     required:
@@ -202,7 +185,7 @@ tools:
   - invalid_arguments
   tier: default
 - name: generate_speech
-  description: 根据文字指令生成语音资产；不接受输入资产。
+  description: 生成语音资产。
   entrypoint: tool.py:generate_speech
   annotations:
     read_only: false
@@ -215,16 +198,13 @@ tools:
     properties:
       instruction:
         type: string
-        description: 分析、生成、编辑、转写或转换指令
         minLength: 1
         maxLength: 8000
       voice:
         type: string
-        description: 音色
         maxLength: 100
       output_format:
         type: string
-        description: 输出格式
         maxLength: 20
     additionalProperties: false
     required:
@@ -233,7 +213,7 @@ tools:
   - invalid_arguments
   tier: default
 - name: convert_speech
-  description: 转换已有音频资产（语音转语音）。
+  description: 转换音频语音。
   entrypoint: tool.py:convert_speech
   annotations:
     read_only: false
@@ -250,7 +230,6 @@ tools:
         items:
           type: string
           pattern: ^asset_[A-Za-z0-9_.:-]+$
-        description: 当前 Run 已授权的稳定资产 ID
       paths:
         type: array
         maxItems: 8
@@ -258,19 +237,15 @@ tools:
           type: string
           minLength: 1
           maxLength: 4096
-        description: 本机文件或媒体路径（绝对路径或相对项目根）
       instruction:
         type: string
-        description: 分析、生成、编辑、转写或转换指令
         minLength: 1
         maxLength: 8000
       voice:
         type: string
-        description: 音色
         maxLength: 100
       output_format:
         type: string
-        description: 输出格式
         maxLength: 20
     additionalProperties: false
     required:
@@ -285,7 +260,7 @@ tools:
   - invalid_arguments
   tier: default
 - name: analyze_video
-  description: 分析视频内容，返回文字分析。
+  description: 分析视频。
   entrypoint: tool.py:analyze_video
   annotations:
     read_only: true
@@ -302,7 +277,6 @@ tools:
         items:
           type: string
           pattern: ^asset_[A-Za-z0-9_.:-]+$
-        description: 当前 Run 已授权的稳定资产 ID
       paths:
         type: array
         maxItems: 8
@@ -310,10 +284,8 @@ tools:
           type: string
           minLength: 1
           maxLength: 4096
-        description: 本机文件或媒体路径（绝对路径或相对项目根）
       instruction:
         type: string
-        description: 分析、生成、编辑、转写或转换指令
         minLength: 1
         maxLength: 8000
       detail:
@@ -323,7 +295,6 @@ tools:
         - low
         - high
         default: auto
-        description: 输入细节等级
     additionalProperties: false
     required:
     - instruction
@@ -337,7 +308,7 @@ tools:
   - invalid_arguments
   tier: default
 - name: generate_video
-  description: 根据文字指令生成视频资产；不接受输入资产与角色参数。
+  description: 生成视频资产。
   entrypoint: tool.py:generate_video
   annotations:
     read_only: false
@@ -350,18 +321,15 @@ tools:
     properties:
       instruction:
         type: string
-        description: 分析、生成、编辑、转写或转换指令
         minLength: 1
         maxLength: 8000
       output_format:
         type: string
-        description: 输出格式
         maxLength: 20
       duration_seconds:
         type: number
         exclusiveMinimum: 0
         maximum: 3600
-        description: 视频时长秒
         x-kemo-coerce-from-string: true
     additionalProperties: false
     required:
@@ -370,7 +338,7 @@ tools:
   - invalid_arguments
   tier: default
 - name: analyze_file
-  description: 使用文件理解专用模型分析文件资产。
+  description: 分析文件资产。
   entrypoint: tool.py:analyze_file
   annotations:
     read_only: true
@@ -387,7 +355,6 @@ tools:
         items:
           type: string
           pattern: ^asset_[A-Za-z0-9_.:-]+$
-        description: 当前 Run 已授权的稳定资产 ID
       paths:
         type: array
         maxItems: 8
@@ -395,10 +362,8 @@ tools:
           type: string
           minLength: 1
           maxLength: 4096
-        description: 本机文件或媒体路径（绝对路径或相对项目根）
       instruction:
         type: string
-        description: 分析、生成、编辑、转写或转换指令
         minLength: 1
         maxLength: 8000
     additionalProperties: false

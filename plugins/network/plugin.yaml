@@ -8,7 +8,7 @@ execution_mode: process
 timeout_policy: argument_or_default
 tools:
 - name: http_request
-  description: 发送 HTTP 请求（GET/POST/PUT/PATCH/DELETE），返回 status/headers/body 或结构化错误；GET/DELETE 不接受 body。
+  description: 发送 HTTP 请求。
   entrypoint: tool.py:http_request
   annotations:
     read_only: false
@@ -27,28 +27,22 @@ tools:
         - PUT
         - PATCH
         - DELETE
-        description: HTTP 方法
       url:
         type: string
-        description: 请求 URL，仅支持 http/https
         minLength: 1
       headers:
         type: object
-        description: 请求头，键值均为字符串
         additionalProperties:
           type: string
       body:
         type: string
-        description: 请求体（仅 POST/PUT/PATCH）
       timeout_ms:
         type: integer
-        description: 请求超时毫秒，默认来自 tools.timeout
         minimum: 1000
         maximum: 3600000
         x-kemo-coerce-from-string: true
       max_bytes:
         type: integer
-        description: 响应最大字节数，默认 2000000
         minimum: 1000
         maximum: 10000000
         default: 2000000
@@ -75,7 +69,7 @@ tools:
   - http_status
   tier: default
 - name: read_url
-  description: 读取网页正文；direct 本地解析或 jina/markdown_new/defuddle reader 提取。自动 reader 只转发可确认的公网 URL，不携带凭据、查询参数或片段。
+  description: 读取网页正文。
   entrypoint: tool.py:read_url
   annotations:
     read_only: true
@@ -88,7 +82,6 @@ tools:
     properties:
       url:
         type: string
-        description: 网页 URL，仅支持 http/https
         minLength: 1
       format:
         type: string
@@ -96,7 +89,6 @@ tools:
         - text
         - markdown
         default: text
-        description: 返回正文格式
       strategy:
         type: string
         enum:
@@ -104,7 +96,6 @@ tools:
         - direct
         - reader
         default: auto
-        description: 读取策略
       reader_service:
         type: string
         enum:
@@ -113,16 +104,13 @@ tools:
         - markdown_new
         - defuddle
         default: auto
-        description: 第三方 reader 服务
       timeout_ms:
         type: integer
-        description: 读取总超时毫秒，默认来自 tools.timeout
         minimum: 1000
         maximum: 3600000
         x-kemo-coerce-from-string: true
       max_chars:
         type: integer
-        description: 返回正文最大字符数，默认 20000
         minimum: 1000
         maximum: 100000
         default: 20000

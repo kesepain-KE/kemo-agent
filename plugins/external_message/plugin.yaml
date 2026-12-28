@@ -8,7 +8,7 @@ execution_mode: process
 timeout_policy: argument_or_default
 tools:
 - name: send_message
-  description: 向已绑定的外部平台发送文本消息。
+  description: 向已绑定平台发送文本。
   entrypoint: tool.py:send_message
   annotations:
     read_only: false
@@ -21,11 +21,9 @@ tools:
     properties:
       platform:
         type: string
-        description: 目标平台名
         minLength: 1
       target:
         type: string
-        description: 目标用户/群聊/会话 ID
         minLength: 1
       chat_type:
         type: string
@@ -34,7 +32,6 @@ tools:
         - group
       message:
         type: string
-        description: 要发送的非空文本
         minLength: 1
     additionalProperties: false
     required:
@@ -48,7 +45,7 @@ tools:
   - external_message_error
   tier: default
 - name: send_file
-  description: 向已绑定的外部平台发送文件；只允许当前用户 download/file_upload 或项目 tmp 内普通文件。
+  description: 向已绑定平台发送允许范围内的文件。
   entrypoint: tool.py:send_file
   annotations:
     read_only: false
@@ -61,11 +58,9 @@ tools:
     properties:
       platform:
         type: string
-        description: 目标平台名
         minLength: 1
       target:
         type: string
-        description: 目标用户/群聊/会话 ID
         minLength: 1
       chat_type:
         type: string
@@ -74,7 +69,6 @@ tools:
         - group
       file_path:
         type: string
-        description: 允许范围内的普通文件绝对路径
         minLength: 1
     additionalProperties: false
     required:

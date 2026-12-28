@@ -8,7 +8,7 @@ execution_mode: process
 timeout_policy: argument_or_default
 tools:
 - name: history_search
-  description: 按关键词/全文检索当前用户历史归档，返回匹配片段、分页与截断信息。
+  description: 全文检索当前用户历史归档。
   entrypoint: tool.py:history_search
   annotations:
     read_only: true
@@ -20,22 +20,20 @@ tools:
     properties:
       query:
         type: string
-        description: 搜索关键词；regex=true 时为正则表达式
       limit:
         type: integer
-        description: 本页匹配数上限
         minimum: 1
         maximum: 100
         default: 10
         x-kemo-coerce-from-string: true
       since:
         type: string
-        description: 包含当天（YYYY-MM-DD）
         pattern: ^\d{4}-\d{2}-\d{2}$
+        description: YYYY-MM-DD
       until:
         type: string
-        description: 包含当天（YYYY-MM-DD）
         pattern: ^\d{4}-\d{2}-\d{2}$
+        description: YYYY-MM-DD
       role:
         type: string
         enum:
@@ -53,50 +51,42 @@ tools:
         default: substring
       regex:
         type: boolean
-        description: query 按正则处理
         default: false
       max_snippet:
         type: integer
-        description: 匹配片段最大字符数
         minimum: 1
         maximum: 5000
         default: 500
         x-kemo-coerce-from-string: true
       context_messages:
         type: integer
-        description: 匹配正文前后各取 N 条
         minimum: 0
         maximum: 20
         default: 0
         x-kemo-coerce-from-string: true
       max_context_chars:
         type: integer
-        description: 每条上下文最大字符数
         minimum: 50
         maximum: 5000
         default: 1000
         x-kemo-coerce-from-string: true
       offset:
         type: integer
-        description: 分页偏移
         minimum: 0
         maximum: 1000000
         default: 0
         x-kemo-coerce-from-string: true
       page_char_limit:
         type: integer
-        description: 单页字符预算
         minimum: 1000
         maximum: 90000
         default: 80000
         x-kemo-coerce-from-string: true
       source:
         type: string
-        description: 精确过滤对话来源
         maxLength: 200
       session_id:
         type: string
-        description: 精确过滤逻辑会话 ID
         maxLength: 200
     additionalProperties: false
     required:
@@ -105,7 +95,7 @@ tools:
   - invalid_arguments
   tier: default
 - name: history_list
-  description: 列出历史归档或按上海自然日汇总日期目录。
+  description: 列出历史归档或按日期汇总。
   entrypoint: tool.py:history_list
   annotations:
     read_only: true
@@ -121,47 +111,41 @@ tools:
         - list
         - dates
         default: list
-        description: list=列出归档，dates=日期目录
       date:
         type: string
-        description: 仅 list：按归档最后更新时间的上海自然日筛选
         pattern: ^\d{4}-\d{2}-\d{2}$
+        description: YYYY-MM-DD
       since:
         type: string
-        description: 包含当天（YYYY-MM-DD）
         pattern: ^\d{4}-\d{2}-\d{2}$
+        description: YYYY-MM-DD
       until:
         type: string
-        description: 包含当天（YYYY-MM-DD）
         pattern: ^\d{4}-\d{2}-\d{2}$
+        description: YYYY-MM-DD
       limit:
         type: integer
-        description: 本页条目上限
         minimum: 1
         maximum: 100
         default: 10
         x-kemo-coerce-from-string: true
       offset:
         type: integer
-        description: 分页偏移
         minimum: 0
         maximum: 1000000
         default: 0
         x-kemo-coerce-from-string: true
       page_char_limit:
         type: integer
-        description: 单页字符预算
         minimum: 1000
         maximum: 90000
         default: 80000
         x-kemo-coerce-from-string: true
       source:
         type: string
-        description: 精确过滤对话来源
         maxLength: 200
       session_id:
         type: string
-        description: 精确过滤逻辑会话 ID
         maxLength: 200
     additionalProperties: false
     allOf:
@@ -179,7 +163,7 @@ tools:
   - invalid_arguments
   tier: default
 - name: history_read
-  description: 读取归档：archive_id+cursor 分页续读，或 anchor_card_id 预览上下文（可含工具卡预览）。
+  description: 读取归档内容或预览锚点上下文。
   entrypoint: tool.py:history_read
   annotations:
     read_only: true
@@ -191,33 +175,30 @@ tools:
     properties:
       archive_id:
         type: string
-        description: 归档 ID；游标分页必填，锚点读取可省略
         maxLength: 4096
+        description: history_list 返回的归档 ID
       cursor:
         type: string
-        description: 续页游标，原样使用上次 next_cursor
         maxLength: 8192
+        description: 上次 next_cursor
       anchor_card_id:
         type: string
-        description: 锚点正文 card_id
         maxLength: 200
+        description: 上下文锚点卡 ID
       before:
         type: integer
-        description: 锚点前最多读取条数
         minimum: 0
         maximum: 20
         default: 5
         x-kemo-coerce-from-string: true
       after:
         type: integer
-        description: 锚点后最多读取条数
         minimum: 0
         maximum: 20
         default: 5
         x-kemo-coerce-from-string: true
       include_tools:
         type: boolean
-        description: 锚点读取时插入工具卡预览
         default: false
       max_tool_chars:
         type: integer
@@ -226,7 +207,6 @@ tools:
         anyOf:
         - const: 0
         - minimum: 200
-        description: 仅在 include_tools=true 时允许；工具参数与结果预览字符上限
         x-kemo-coerce-from-string: true
       role:
         type: string
@@ -237,14 +217,12 @@ tools:
         default: any
       limit:
         type: integer
-        description: 本页消息片段上限
         minimum: 1
         maximum: 100
         default: 10
         x-kemo-coerce-from-string: true
       page_char_limit:
         type: integer
-        description: 单页字符预算
         minimum: 1000
         maximum: 90000
         default: 80000

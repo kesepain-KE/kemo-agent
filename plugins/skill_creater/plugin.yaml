@@ -8,7 +8,7 @@ execution_mode: process
 timeout_policy: argument_or_default
 tools:
 - name: skill_list
-  description: 列出指定作用域技能。
+  description: 列出作用域内技能。
   entrypoint: tool.py:skill_list
   annotations:
     read_only: true
@@ -33,7 +33,7 @@ tools:
   - skill_error
   tier: default
 - name: skill_get
-  description: 读取单个技能内容。
+  description: 读取技能内容。
   entrypoint: tool.py:skill_get
   annotations:
     read_only: true
@@ -51,7 +51,6 @@ tools:
         - shared
       name:
         type: string
-        description: 技能目录名
         minLength: 1
     additionalProperties: false
     required:
@@ -64,7 +63,7 @@ tools:
   - skill_error
   tier: default
 - name: skill_validate
-  description: 校验单个技能。
+  description: 校验技能。
   entrypoint: tool.py:skill_validate
   annotations:
     read_only: true
@@ -82,7 +81,6 @@ tools:
         - shared
       name:
         type: string
-        description: 技能目录名
         minLength: 1
     additionalProperties: false
     required:
@@ -95,7 +93,7 @@ tools:
   - skill_error
   tier: default
 - name: skill_create
-  description: 创建技能；全文 content 与结构化 title+description+instruction/tool_schema 二选一。
+  description: 创建技能。
   entrypoint: tool.py:skill_create
   annotations:
     read_only: false
@@ -113,26 +111,20 @@ tools:
         - shared
       name:
         type: string
-        description: 技能目录名
         minLength: 1
       content:
         type: string
-        description: 全文模式的完整 SKILL.md
       title:
         type: string
-        description: 结构化模式标题
         minLength: 1
       description:
         type: string
-        description: 结构化模式描述
         minLength: 1
       instruction:
         type: string
-        description: 结构化模式指令正文
         minLength: 1
       tool_schema:
         type: object
-        description: 结构化模式 Tool JSON 文档
       source_memories:
         type: array
         minItems: 1
@@ -140,7 +132,6 @@ tools:
         items:
           type: string
           minLength: 1
-        description: 自动生成 agent_create 技能必填的来源记忆引用
     additionalProperties: false
     required:
     - scope
@@ -186,7 +177,7 @@ tools:
   - skill_error
   tier: default
 - name: skill_update
-  description: 更新技能；全文 content 与结构化 title+description+instruction/tool_schema 二选一。
+  description: 更新技能。
   entrypoint: tool.py:skill_update
   annotations:
     read_only: false
@@ -204,26 +195,20 @@ tools:
         - shared
       name:
         type: string
-        description: 技能目录名
         minLength: 1
       content:
         type: string
-        description: 全文模式的完整 SKILL.md
       title:
         type: string
-        description: 结构化模式标题
         minLength: 1
       description:
         type: string
-        description: 结构化模式描述
         minLength: 1
       instruction:
         type: string
-        description: 结构化模式指令正文
         minLength: 1
       tool_schema:
         type: object
-        description: 结构化模式 Tool JSON 文档
       source_memories:
         type: array
         minItems: 1
@@ -231,7 +216,6 @@ tools:
         items:
           type: string
           minLength: 1
-        description: 自动生成 agent_create 技能必填的来源记忆引用
     additionalProperties: false
     required:
     - scope
@@ -295,7 +279,6 @@ tools:
         - shared
       name:
         type: string
-        description: 技能目录名
         minLength: 1
     additionalProperties: false
     required:

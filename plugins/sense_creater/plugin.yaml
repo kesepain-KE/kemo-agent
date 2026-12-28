@@ -25,7 +25,7 @@ tools:
   - sense_error
   tier: default
 - name: sense_create
-  description: 创建全局感知模块；需先完成必要性、名称、采集目标与冲突确认。
+  description: 创建全局感知模块；需先完成四步确认。
   entrypoint: tool.py:sense_create
   annotations:
     read_only: false
@@ -37,21 +37,17 @@ tools:
     properties:
       name:
         type: string
-        description: 模块目录名
         pattern: ^[A-Za-z][A-Za-z0-9_-]{0,63}$
       explain:
         type: string
-        description: 一句话功能说明
         minLength: 1
         maxLength: 2000
       sense_content:
         type: string
-        description: 初始 sense.md 数据模板
         minLength: 1
         maxLength: 100000
       data_update:
         type: string
-        description: 可选自定义 data_update.py
         maxLength: 500000
     additionalProperties: false
     required:
@@ -77,7 +73,6 @@ tools:
     properties:
       name:
         type: string
-        description: 模块目录名
         pattern: ^[A-Za-z][A-Za-z0-9_-]{0,63}$
     additionalProperties: false
     required:

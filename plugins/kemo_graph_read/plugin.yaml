@@ -8,7 +8,7 @@ execution_mode: process
 timeout_policy: argument_or_default
 tools:
 - name: graph_status
-  description: 读取图谱注册表/配置、库列表、总览、服务状态或作业状态。
+  description: 读取图谱配置、库、总览或服务/作业状态。
   entrypoint: tool.py:graph_status
   annotations:
     read_only: true
@@ -33,13 +33,10 @@ tools:
           type: string
           minLength: 1
         maxItems: 100
-        description: 图谱库 ID 列表
       job_id:
         type: string
-        description: 作业 ID
       limit:
         type: integer
-        description: 最大返回条数
         minimum: 1
         maximum: 10000
         x-kemo-coerce-from-string: true
@@ -60,7 +57,7 @@ tools:
   - graph_error
   tier: default
 - name: graph_query
-  description: 生成图谱查询（graph/rag/hybrid/answer/global）的受限 expand_call 参数。
+  description: 生成图谱查询的 expand_call 参数。
   entrypoint: tool.py:graph_query
   annotations:
     read_only: true
@@ -72,7 +69,6 @@ tools:
     properties:
       query:
         type: string
-        description: 查询内容
         minLength: 1
       mode:
         type: string
@@ -89,7 +85,6 @@ tools:
           type: string
           minLength: 1
         maxItems: 100
-        description: 图谱库 ID 列表
     additionalProperties: false
     required:
     - query
@@ -99,7 +94,7 @@ tools:
   - graph_error
   tier: default
 - name: graph_documents
-  description: 列出图谱文档或读取单个文档内容；list 只接受列表参数，content 必须带 source_id。
+  description: 列出图谱文档或读取正文。
   entrypoint: tool.py:graph_documents
   annotations:
     read_only: true
@@ -116,7 +111,6 @@ tools:
           minLength: 1
         minItems: 1
         maxItems: 1
-        description: 必须且只能选择一个图谱库 ID
       document_action:
         type: string
         enum:
@@ -125,37 +119,29 @@ tools:
         default: list
       source_id:
         type: string
-        description: 文档 source_id
       page:
         type: integer
-        description: 分页页码
         minimum: 1
         x-kemo-coerce-from-string: true
       page_size:
         type: integer
-        description: 每页数量
         minimum: 1
         maximum: 100
         x-kemo-coerce-from-string: true
       project:
         type: string
-        description: 项目过滤
         maxLength: 160
       search:
         type: string
-        description: 标题/内容搜索
         maxLength: 200
       graph_status:
         type: string
-        description: 图状态过滤
         maxLength: 20
       rag_status:
         type: string
-        description: RAG 状态过滤
         maxLength: 20
       include_summary:
         type: boolean
-        description: 包含摘要
         default: false
     additionalProperties: false
     required:
@@ -176,7 +162,7 @@ tools:
   - graph_error
   tier: default
 - name: graph_view
-  description: 读取图谱全量、可视化节点/边元数据或邻域视图。
+  description: 读取图谱全量、可视化或邻域视图。
   entrypoint: tool.py:graph_view
   annotations:
     read_only: true
@@ -193,7 +179,6 @@ tools:
           minLength: 1
         minItems: 1
         maxItems: 1
-        description: 必须且只能选择一个图谱库 ID
       graph_action:
         type: string
         enum:
@@ -205,38 +190,31 @@ tools:
         default: full
       page:
         type: integer
-        description: 分页页码
         minimum: 1
         x-kemo-coerce-from-string: true
       page_size:
         type: integer
-        description: 每页数量
         minimum: 1
         maximum: 10000
         x-kemo-coerce-from-string: true
       expected_revision:
         type: string
-        description: 期望图版本 SHA256
         pattern: ^[0-9a-fA-F]{64}$
       nodes_page:
         type: integer
-        description: 节点页
         minimum: 1
         x-kemo-coerce-from-string: true
       nodes_page_size:
         type: integer
-        description: 节点页大小
         minimum: 1
         maximum: 1000
         default: 100
         x-kemo-coerce-from-string: true
       node_id:
         type: string
-        description: 邻域起点节点 ID
         maxLength: 255
       depth:
         type: integer
-        description: 邻域深度
         minimum: 1
         maximum: 10
         default: 2
@@ -250,7 +228,6 @@ tools:
         default: both
       edge_limit:
         type: integer
-        description: 边数量上限
         minimum: 1
         maximum: 50000
         default: 10000
@@ -291,7 +268,6 @@ tools:
           minLength: 1
         minItems: 1
         maxItems: 1
-        description: 必须且只能选择一个图谱库 ID
       entity_kind:
         type: string
         enum:
@@ -304,11 +280,9 @@ tools:
         default: get
       node_id:
         type: string
-        description: 节点 ID
         maxLength: 255
       edge_id:
         type: string
-        description: 关系 ID
         maxLength: 255
     additionalProperties: false
     required:
@@ -339,7 +313,7 @@ tools:
   - graph_error
   tier: default
 - name: graph_cache
-  description: 列出或查看图谱检索缓存；show 必须带 cache_key。
+  description: 查看图谱检索缓存。
   entrypoint: tool.py:graph_cache
   annotations:
     read_only: true
@@ -356,7 +330,6 @@ tools:
           minLength: 1
         minItems: 1
         maxItems: 1
-        description: 必须且只能选择一个图谱库 ID
       cache_action:
         type: string
         enum:
@@ -365,15 +338,12 @@ tools:
         default: list
       cache_key:
         type: string
-        description: 缓存键
       page:
         type: integer
-        description: 分页页码
         minimum: 1
         x-kemo-coerce-from-string: true
       page_size:
         type: integer
-        description: 每页数量
         minimum: 1
         maximum: 10000
         x-kemo-coerce-from-string: true
@@ -396,7 +366,7 @@ tools:
   - graph_error
   tier: default
 - name: graph_logs
-  description: 读取图谱服务运行日志（仅管理员）。
+  description: 读取图谱运行日志（管理员）。
   entrypoint: tool.py:graph_logs
   annotations:
     read_only: true
@@ -415,11 +385,9 @@ tools:
         default: internal
       log_date:
         type: string
-        description: 日志日期 YYYY-MM-DD
         pattern: ^\d{4}-\d{2}-\d{2}$
       limit:
         type: integer
-        description: 最大条数
         minimum: 1
         maximum: 500
         default: 200
@@ -430,7 +398,6 @@ tools:
           type: string
           minLength: 1
         maxItems: 100
-        description: 图谱库 ID 列表
     additionalProperties: false
   error_codes:
   - invalid_arguments
@@ -455,7 +422,6 @@ tools:
           minLength: 1
         minItems: 1
         maxItems: 1
-        description: 必须且只能选择一个图谱库 ID
       project_action:
         type: string
         enum:

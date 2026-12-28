@@ -8,7 +8,7 @@ execution_mode: thread
 timeout_policy: submission
 tools:
 - name: agent_spawn
-  description: 调用已公开的子代理；成功入队即返回 task_id，仍是主任务必要依赖，框架会续接真实结果。
+  description: 调用公开子代理；入队即返回 task_id。
   entrypoint: tool.py:agent_spawn
   annotations:
     read_only: false
@@ -22,24 +22,22 @@ tools:
     properties:
       agent:
         type: string
-        description: 公开子代理名称；外部代理使用 external:<scope>:<拓展名>:<代理名>
         minLength: 1
+        description: 公开名或 external:<scope>:<ext>:<name>
       input:
         type: object
-        description: 传给目标子代理的输入，字段以该代理 input_schema 为准
       wait:
         type: boolean
-        description: 是否等待；status 的 wait 等终态，call/resume 仅等提交回执
         default: false
+        description: status 等终态；call/resume 仅等提交回执
       timeout:
         type:
         - number
         - 'null'
         minimum: 0
-        description: 非负有限秒数；status wait 时为 1..60 秒查询等待
+        description: status wait 1..60 秒；其他为任务超时
       max_tool_calls:
         type: integer
-        description: 每段工具调用额度；0 表示不限
         minimum: 0
         x-kemo-coerce-from-string: true
     additionalProperties: false
@@ -53,7 +51,7 @@ tools:
   - external_agent_error
   tier: default
 - name: agent_define
-  description: 创建数据型用户子代理包。
+  description: 创建数据型用户子代理。
   entrypoint: tool.py:agent_define
   annotations:
     read_only: false
@@ -67,7 +65,6 @@ tools:
     properties:
       definition:
         type: object
-        description: create 时使用的数据型用户代理定义；建立可继续自由扩展的最小包合同
         properties:
           name:
             type: string
@@ -76,22 +73,17 @@ tools:
             type: string
           instruction:
             type: string
-            description: 写入 AGENT.md 的完整代理指令
           trigger_condition:
             type: string
-            description: 写入 trigger.md 注册信息的触发条件
           version:
             type: string
             default: 1.0.0
           input_schema:
             type: object
-            description: 可选，仅作为 trigger.md 中的输入参考
           output_schema:
             type: object
-            description: 可选，仅作为 trigger.md 中的输出参考
           agent_config:
             type: object
-            description: 可选运行时授权；未提供时创建可由 main_agent 调用、无工具和知识权限的代理
             properties:
               schema_version:
                 type: integer
@@ -152,7 +144,7 @@ tools:
   - permission_denied
   tier: default
 - name: agent_list
-  description: 列出当前可用的公开子代理与外部代理。
+  description: 列出可用公开与外部子代理。
   entrypoint: tool.py:agent_list
   annotations:
     read_only: true
@@ -169,7 +161,7 @@ tools:
   - agent_error
   tier: default
 - name: agent_status
-  description: 查询子代理任务状态；wait=true 等待终态（查询等待 1..60 秒）。
+  description: 查询子代理任务状态。
   entrypoint: tool.py:agent_status
   annotations:
     read_only: true
@@ -188,18 +180,16 @@ tools:
     properties:
       task_id:
         type: string
-        description: 子代理任务 ID
         minLength: 1
       wait:
         type: boolean
-        description: 是否等待；status 的 wait 等终态，call/resume 仅等提交回执
         default: false
       timeout:
         type:
         - number
         - 'null'
         minimum: 0
-        description: 非负有限秒数；status wait 时为 1..60 秒查询等待
+        description: 查询等待秒数 1..60
     additionalProperties: false
     required:
     - task_id
@@ -208,7 +198,7 @@ tools:
   - agent_task_not_found
   tier: default
 - name: agent_result
-  description: 回读已终止子代理的结果；结果预览截断时按 result_pointer/offset 续读。
+  description: 回读已终止子代理结果。
   entrypoint: tool.py:agent_result
   annotations:
     read_only: true
@@ -222,15 +212,13 @@ tools:
     properties:
       task_id:
         type: string
-        description: 子代理任务 ID
         minLength: 1
       result_pointer:
         type: string
-        description: 可选 JSON Pointer，例如 /candidates/80
         maxLength: 2048
+        description: JSON Pointer
       offset:
         type: integer
-        description: 续读偏移，首次省略
         minimum: 0
         default: 0
         x-kemo-coerce-from-string: true
@@ -242,7 +230,7 @@ tools:
   - agent_task_not_found
   tier: default
 - name: agent_guide
-  description: 向运行中的子代理交付指导，不新增权限，在下一请求安全点生效。
+  description: 向运行中子代理投递指导。
   entrypoint: tool.py:agent_guide
   annotations:
     read_only: false
@@ -256,13 +244,12 @@ tools:
     properties:
       task_id:
         type: string
-        description: 子代理任务 ID
         minLength: 1
       guidance:
         type: string
-        description: 指导剩余工作
         minLength: 1
         maxLength: 8000
+        description: 不新增权限
     additionalProperties: false
     required:
     - task_id
@@ -272,7 +259,7 @@ tools:
   - agent_task_not_found
   tier: default
 - name: agent_resume
-  description: 续跑已停止/失败且实际退出的子代理任务。
+  description: 续跑已退出的子代理任务。
   entrypoint: tool.py:agent_resume
   annotations:
     read_only: false
@@ -286,25 +273,22 @@ tools:
     properties:
       task_id:
         type: string
-        description: 子代理任务 ID
         minLength: 1
       guidance:
         type: string
-        description: 可选续跑指导
         maxLength: 8000
+        description: 不新增权限
       wait:
         type: boolean
-        description: 是否等待；status 的 wait 等终态，call/resume 仅等提交回执
         default: false
       timeout:
         type:
         - number
         - 'null'
         minimum: 0
-        description: 非负有限秒数；status wait 时为 1..60 秒查询等待
+        description: 任务超时秒数
       max_tool_calls:
         type: integer
-        description: 每段工具调用额度；0 表示不限
         minimum: 0
         x-kemo-coerce-from-string: true
     additionalProperties: false
@@ -315,7 +299,7 @@ tools:
   - agent_task_not_found
   tier: default
 - name: agent_cancel
-  description: 请求取消子代理任务；是否退出以状态为准。
+  description: 请求取消子代理任务。
   entrypoint: tool.py:agent_cancel
   annotations:
     read_only: false
@@ -329,7 +313,6 @@ tools:
     properties:
       task_id:
         type: string
-        description: 子代理任务 ID
         minLength: 1
     additionalProperties: false
     required:
@@ -339,7 +322,7 @@ tools:
   - agent_task_not_found
   tier: default
 - name: agent_split
-  description: 把已停止或失败任务的剩余工作拆成 1..8 个新子任务。
+  description: 拆分失败/停止任务的剩余工作。
   entrypoint: tool.py:agent_split
   annotations:
     read_only: false
@@ -353,7 +336,6 @@ tools:
     properties:
       task_id:
         type: string
-        description: 子代理任务 ID
         minLength: 1
       tasks:
         type: array
@@ -361,16 +343,14 @@ tools:
         maxItems: 8
         items:
           type: object
-        description: 完整 input 列表；只拆剩余工作，不重做已完成副作用
       timeout:
         type:
         - number
         - 'null'
         minimum: 0
-        description: 非负有限秒数；status wait 时为 1..60 秒查询等待
+        description: 任务超时秒数
       max_tool_calls:
         type: integer
-        description: 每段工具调用额度；0 表示不限
         minimum: 0
         x-kemo-coerce-from-string: true
     additionalProperties: false

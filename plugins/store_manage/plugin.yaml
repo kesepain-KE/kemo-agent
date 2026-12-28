@@ -1,5 +1,5 @@
 name: store_manage
-description: 查看或应用已由当前用户在能力市场确认的受限安装事务。
+description: 查看或应用市场已确认的安装事务。
 input_schema:
   type: object
   properties:

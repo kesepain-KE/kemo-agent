@@ -1,11 +1,11 @@
 name: get_current_time
-description: 获取当前时间，默认返回北京时间（Asia/Shanghai），同时保留 UTC；支持任意 IANA 时区以及 ISO、Unix、日期和时刻格式。结果统一包含 timezone、format、value，涉及当前时间判断时应先调用本工具。
+description: 获取当前时间，默认北京时间。
 input_schema:
   type: object
   properties:
     target_timezone:
       type: string
-      description: 额外查询的 IANA 时区名，如 Asia/Tokyo、America/New_York；省略或空值默认返回北京时间（同时保留 UTC）
+      description: IANA 时区名；省略返回北京时间
     format:
       type: string
       enum:
@@ -14,7 +14,6 @@ input_schema:
       - date
       - time
       default: iso
-      description: 输出格式：iso=ISO 8601、unix=秒级时间戳、date=当地日期 YYYY-MM-DD、time=当地时刻 HH:MM:SS
   additionalProperties: false
 version: 1.1.0
 enabled: true

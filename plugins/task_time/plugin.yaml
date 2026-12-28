@@ -8,7 +8,7 @@ execution_mode: process
 timeout_policy: submission
 tools:
 - name: schedule_list
-  description: 列出当前用户的定时任务；可按标题子串过滤。
+  description: 列出定时任务。
   entrypoint: tool.py:schedule_list
   annotations:
     read_only: true
@@ -20,14 +20,13 @@ tools:
     properties:
       query:
         type: string
-        description: 标题子串过滤，大小写不敏感
         default: ''
     additionalProperties: false
   error_codes:
   - invalid_arguments
   tier: default
 - name: schedule_get
-  description: 查询单个定时任务详情，可附带最近执行记录。
+  description: 查询定时任务详情。
   entrypoint: tool.py:schedule_get
   annotations:
     read_only: true
@@ -39,11 +38,9 @@ tools:
     properties:
       task_id:
         type: string
-        description: 任务 ID
         minLength: 1
       history_limit:
         type: integer
-        description: 最近执行记录数 0..50
         minimum: 0
         maximum: 50
         default: 0
@@ -68,11 +65,9 @@ tools:
     properties:
       task_id:
         type: string
-        description: 任务 ID
         minLength: 1
       history_limit:
         type: integer
-        description: 最近执行记录数 0..50
         minimum: 0
         maximum: 50
         default: 10
@@ -85,7 +80,7 @@ tools:
   - schedule_not_found
   tier: default
 - name: schedule_create
-  description: 创建北京时间定时任务；自然语言时间必须先经 time_plan 解析。
+  description: 创建北京时间定时任务；自然语言需先经 time_plan。
   entrypoint: tool.py:schedule_create
   annotations:
     read_only: false
@@ -99,11 +94,9 @@ tools:
     properties:
       title:
         type: string
-        description: 任务标题
         minLength: 1
       prompt:
         type: string
-        description: 自包含执行提示词
         minLength: 1
       type:
         type: string
@@ -113,87 +106,77 @@ tools:
         - monthly
         - once
         - recurring
-        description: 任务类型
         default: daily
       time:
         type: string
-        description: daily/weekly/monthly 的北京时间 HH:MM
+        description: 北京时间 HH:MM
       times:
         type: array
         items:
           type: string
         maxItems: 24
-        description: 多个北京时间 HH:MM
+        description: 北京时间数组
       weekdays:
         type: array
         items:
           type: integer
           minimum: 1
           maximum: 7
-        description: ISO 星期，1=周一、7=周日
+        description: 1=周一..7=周日
       month_days:
         type: array
         items:
           type: integer
           minimum: 1
           maximum: 31
-        description: 每月日期；不存在的日期跳过
+        description: 不存在则跳过
       interval_seconds:
         type: integer
-        description: recurring 间隔秒数，>=60
         minimum: 60
         x-kemo-coerce-from-string: true
       next_run_at:
         type: string
-        description: once 的北京时间 ISO 8601
+        description: 北京时间 ISO 8601
       start_date:
         type: string
-        description: 生效开始日期 YYYY-MM-DD
+        description: YYYY-MM-DD（含）
       end_date:
         type: string
-        description: 生效结束日期 YYYY-MM-DD，首尾包含
+        description: YYYY-MM-DD（含）
       max_runs:
         type: integer
-        description: 最大成功执行次数
         minimum: 1
         x-kemo-coerce-from-string: true
       retry:
         type: object
-        description: 执行失败重试配置；仅按用户明确要求开启，重试会重新执行任务
         properties:
           max_retries:
             type: integer
-            description: 额外执行次数 0..10
             minimum: 0
             maximum: 10
           initial_seconds:
             type: integer
-            description: 首次重试等待秒数
             minimum: 1
             maximum: 3600
           max_seconds:
             type: integer
-            description: 指数退避封顶秒数
             minimum: 1
             maximum: 86400
           on_timeout:
             type: boolean
-            description: 超时且确认退出后是否重试
         additionalProperties: false
+        description: 仅明确要求时开启
       timeout:
         type: object
-        description: 执行超时设置：seconds 与 no_timeout 二选一；省略时继承默认。clear_timeout 仅用于更新
         properties:
           seconds:
             type: integer
             minimum: 1
             maximum: 86400
             x-kemo-coerce-from-string: true
-            description: 单次执行总时限（秒）1..86400
           no_timeout:
             type: boolean
             const: true
-            description: 取消 Cron 总时限
         additionalProperties: false
         oneOf:
         - required:
@@ -206,6 +189,7 @@ tools:
           not:
             required:
             - seconds
+        description: 省略时新建继承默认
     additionalProperties: false
     required:
     - title
@@ -215,7 +199,7 @@ tools:
   - schedule_error
   tier: default
 - name: schedule_update
-  description: 修改定时任务字段、状态或重试/超时配置；clear_* 与正值互斥。
+  description: 修改定时任务。
   entrypoint: tool.py:schedule_update
   annotations:
     read_only: false
@@ -229,15 +213,12 @@ tools:
     properties:
       task_id:
         type: string
-        description: 任务 ID
         minLength: 1
       title:
         type: string
-        description: 新标题
         minLength: 1
       prompt:
         type: string
-        description: 新执行提示词
         minLength: 1
       type:
         type: string
@@ -247,100 +228,87 @@ tools:
         - monthly
         - once
         - recurring
-        description: 任务类型
       time:
         type: string
-        description: daily/weekly/monthly 的北京时间 HH:MM
+        description: 北京时间 HH:MM
       times:
         type: array
         items:
           type: string
         maxItems: 24
-        description: 多个北京时间 HH:MM
+        description: 北京时间数组
       weekdays:
         type: array
         items:
           type: integer
           minimum: 1
           maximum: 7
-        description: ISO 星期，1=周一、7=周日
+        description: 1=周一..7=周日
       month_days:
         type: array
         items:
           type: integer
           minimum: 1
           maximum: 31
-        description: 每月日期；不存在的日期跳过
+        description: 不存在则跳过
       interval_seconds:
         type: integer
-        description: recurring 间隔秒数，>=60
         minimum: 60
         x-kemo-coerce-from-string: true
       next_run_at:
         type: string
-        description: once 的北京时间 ISO 8601
+        description: 北京时间 ISO 8601
       start_date:
         type: string
-        description: 生效开始日期 YYYY-MM-DD
+        description: YYYY-MM-DD（含）
       end_date:
         type: string
-        description: 生效结束日期 YYYY-MM-DD，首尾包含
+        description: YYYY-MM-DD（含）
       max_runs:
         type: integer
-        description: 最大成功执行次数
         minimum: 1
         x-kemo-coerce-from-string: true
       retry:
         type: object
-        description: 执行失败重试配置；仅按用户明确要求开启，重试会重新执行任务
         properties:
           max_retries:
             type: integer
-            description: 额外执行次数 0..10
             minimum: 0
             maximum: 10
           initial_seconds:
             type: integer
-            description: 首次重试等待秒数
             minimum: 1
             maximum: 3600
           max_seconds:
             type: integer
-            description: 指数退避封顶秒数
             minimum: 1
             maximum: 86400
           on_timeout:
             type: boolean
-            description: 超时且确认退出后是否重试
         additionalProperties: false
+        description: 仅明确要求时开启
       clear_max_runs:
         type: boolean
-        description: 清除最大成功次数限制
       status:
         type: string
         enum:
         - enabled
         - paused
         - cancelled
-        description: 任务状态
       timeout:
         type: object
-        description: 执行超时设置：seconds、no_timeout、clear_timeout 三选一；省略时保留原设置
         properties:
           seconds:
             type: integer
             minimum: 1
             maximum: 86400
             x-kemo-coerce-from-string: true
-            description: 单次执行总时限（秒）1..86400
           no_timeout:
             type: boolean
             const: true
-            description: 取消 Cron 总时限
           clear_timeout:
             type: boolean
             const: true
-            description: 清除任务级超时，恢复继承全局默认
         additionalProperties: false
         oneOf:
         - required:
@@ -367,6 +335,7 @@ tools:
               - seconds
             - required:
               - no_timeout
+        description: 省略时保留原设置
     additionalProperties: false
     required:
     - task_id
@@ -395,7 +364,6 @@ tools:
     properties:
       task_id:
         type: string
-        description: 任务 ID
         minLength: 1
     additionalProperties: false
     required:

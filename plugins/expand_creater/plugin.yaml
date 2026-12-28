@@ -8,7 +8,7 @@ execution_mode: process
 timeout_policy: argument_or_default
 tools:
 - name: expand_list
-  description: 列出指定作用域的拓展模块。
+  description: 列出作用域内拓展模块。
   entrypoint: tool.py:expand_list
   annotations:
     read_only: true
@@ -32,7 +32,7 @@ tools:
   - expand_error
   tier: default
 - name: expand_create
-  description: 创建用户或共享拓展模块；需先完成必要性、名称、注入层/操作层和冲突确认。
+  description: 创建拓展模块；需先完成四步确认。
   entrypoint: tool.py:expand_create
   annotations:
     read_only: false
@@ -49,34 +49,27 @@ tools:
         - shared
       name:
         type: string
-        description: 模块目录名
         pattern: ^[A-Za-z][A-Za-z0-9_-]{0,63}$
       explain:
         type: string
-        description: 一句话功能说明
         minLength: 1
         maxLength: 2000
       injection:
         type: string
-        description: 注入层正文
         minLength: 1
         maxLength: 100000
       operations:
         type: string
-        description: 操作层正文
         minLength: 1
         maxLength: 100000
       open_input:
         type: boolean
-        description: 是否开启健康数据注入
         default: true
       start_expand:
         type: string
-        description: 可选自定义 start_expand.py
         maxLength: 500000
       data_update:
         type: string
-        description: 可选自定义 data_update.py
         maxLength: 500000
     additionalProperties: false
     required:
@@ -92,7 +85,7 @@ tools:
   - expand_error
   tier: default
 - name: expand_validate
-  description: 校验指定作用域的拓展模块。
+  description: 校验拓展模块。
   entrypoint: tool.py:expand_validate
   annotations:
     read_only: true
@@ -109,7 +102,6 @@ tools:
         - shared
       name:
         type: string
-        description: 模块目录名
         pattern: ^[A-Za-z][A-Za-z0-9_-]{0,63}$
     additionalProperties: false
     required:

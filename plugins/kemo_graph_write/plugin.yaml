@@ -8,7 +8,7 @@ execution_mode: process
 timeout_policy: argument_or_default
 tools:
 - name: graph_activate
-  description: 激活、初始化或停用图谱拓展本地配置。
+  description: 激活、初始化或停用图谱本地配置。
   entrypoint: tool.py:graph_activate
   annotations:
     read_only: false
@@ -31,7 +31,6 @@ tools:
           type: string
           minLength: 1
         maxItems: 100
-        description: 图谱库 ID 列表
     additionalProperties: false
   error_codes:
   - invalid_arguments
@@ -39,7 +38,7 @@ tools:
   - graph_error
   tier: default
 - name: graph_sync
-  description: 同步已注册 source_roots 的变化；默认不传播删除，需显式 confirm_deletions。
+  description: 同步图谱来源变化；删除传播需确认。
   entrypoint: tool.py:graph_sync
   annotations:
     read_only: false
@@ -55,10 +54,8 @@ tools:
           type: string
           minLength: 1
         maxItems: 100
-        description: 图谱库 ID 列表
       confirm_deletions:
         type: boolean
-        description: 确认传播删除
         default: false
     additionalProperties: false
   error_codes:
@@ -67,7 +64,7 @@ tools:
   - graph_error
   tier: default
 - name: graph_ingest
-  description: 为单个图谱库生成 ingest 操作参数；可指定精确 Markdown 路径。
+  description: 生成单个图谱库的 ingest 参数。
   entrypoint: tool.py:graph_ingest
   annotations:
     read_only: false
@@ -84,7 +81,6 @@ tools:
           minLength: 1
         minItems: 1
         maxItems: 1
-        description: 必须且只能选择一个图谱库 ID
       paths:
         type: array
         minItems: 1
@@ -93,6 +89,7 @@ tools:
           type: string
           minLength: 1
           maxLength: 4096
+        description: Markdown 路径
       mode:
         type: string
         enum:
@@ -109,7 +106,7 @@ tools:
   - graph_error
   tier: default
 - name: graph_import
-  description: 导入本地文件（path）或上传内联内容（filename+content）到单个图谱库；二者只能提供一组。
+  description: 导入本地文件或上传内联内容到图谱库。
   entrypoint: tool.py:graph_import
   annotations:
     read_only: false
@@ -126,23 +123,19 @@ tools:
           minLength: 1
         minItems: 1
         maxItems: 1
-        description: 必须且只能选择一个图谱库 ID
       path:
         type: string
-        description: 本地文件绝对路径
         minLength: 1
         maxLength: 4096
+        description: 本地文件绝对路径
       filename:
         type: string
-        description: 上传文件名
         minLength: 1
       content:
         type: string
-        description: 上传内容
         minLength: 1
       ingest_after_import:
         type: boolean
-        description: 导入后立即 ingest
         default: false
     additionalProperties: false
     required:
@@ -170,7 +163,7 @@ tools:
   - graph_error
   tier: default
 - name: graph_documents_write
-  description: 更新、删除或移动图谱文档；move 支持单篇或批量且二选一。
+  description: 更新、删除或移动图谱文档。
   entrypoint: tool.py:graph_documents_write
   annotations:
     read_only: false
@@ -187,7 +180,6 @@ tools:
           minLength: 1
         minItems: 1
         maxItems: 1
-        description: 必须且只能选择一个图谱库 ID
       document_action:
         type: string
         enum:
@@ -196,7 +188,6 @@ tools:
         - move
       source_id:
         type: string
-        description: 文档 source_id
       source_ids:
         type: array
         minItems: 1
@@ -206,20 +197,15 @@ tools:
           minLength: 1
       content:
         type: string
-        description: 更新后的正文
       expected_content_hash:
         type: string
-        description: 期望内容哈希
       filename:
         type: string
-        description: 移动目标文件名
       project:
         type: string
-        description: 移动目标项目
         maxLength: 160
       expected_relative_path:
         type: string
-        description: 期望相对路径
     additionalProperties: false
     required:
     - library_ids
@@ -289,7 +275,6 @@ tools:
           minLength: 1
         minItems: 1
         maxItems: 1
-        description: 必须且只能选择一个图谱库 ID
       cache_action:
         type: string
         enum:
@@ -297,7 +282,6 @@ tools:
         default: clear
       stale_only:
         type: boolean
-        description: 只清理陈旧缓存
         default: false
     additionalProperties: false
     required:
@@ -308,7 +292,7 @@ tools:
   - graph_error
   tier: default
 - name: graph_maintenance
-  description: 图谱维护：summarize/organize_graph/cleanup_recycle，或副作用操作 refresh/scan。
+  description: 执行图谱维护、刷新或扫描。
   entrypoint: tool.py:graph_maintenance
   annotations:
     read_only: false
@@ -325,7 +309,6 @@ tools:
           minLength: 1
         minItems: 1
         maxItems: 1
-        description: 必须且只能选择一个图谱库 ID
       maintenance_action:
         type: string
         enum:
@@ -337,16 +320,14 @@ tools:
         default: summarize
       use_llm:
         type: boolean
-        description: 是否使用 LLM
         default: true
       summarize:
         type: boolean
-        description: 是否生成摘要
         default: true
       force:
         type: boolean
-        description: 强制执行（cleanup_recycle 需再次确认）
         default: false
+        description: cleanup_recycle 需再次确认
     additionalProperties: false
     required:
     - library_ids
@@ -356,7 +337,7 @@ tools:
   - graph_error
   tier: default
 - name: graph_projects_write
-  description: 在所选图谱库创建项目。
+  description: 创建图谱项目。
   entrypoint: tool.py:graph_projects_write
   annotations:
     read_only: false
@@ -373,7 +354,6 @@ tools:
           minLength: 1
         minItems: 1
         maxItems: 1
-        description: 必须且只能选择一个图谱库 ID
       project_action:
         type: string
         enum:
@@ -381,7 +361,6 @@ tools:
         default: create
       name:
         type: string
-        description: 项目名称
         minLength: 1
         maxLength: 160
     additionalProperties: false
@@ -394,7 +373,7 @@ tools:
   - graph_error
   tier: default
 - name: graph_entity_write
-  description: 删除图谱节点或关系（高级写操作，需用户明确确认）。
+  description: 删除图谱节点或关系。
   entrypoint: tool.py:graph_entity_write
   annotations:
     read_only: false
@@ -411,7 +390,6 @@ tools:
           minLength: 1
         minItems: 1
         maxItems: 1
-        description: 必须且只能选择一个图谱库 ID
       entity_kind:
         type: string
         enum:
@@ -424,11 +402,9 @@ tools:
         default: delete
       node_id:
         type: string
-        description: 节点 ID
         maxLength: 255
       edge_id:
         type: string
-        description: 关系 ID
         maxLength: 255
     additionalProperties: false
     required:

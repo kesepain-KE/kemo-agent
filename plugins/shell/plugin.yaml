@@ -8,7 +8,7 @@ execution_mode: process
 timeout_policy: argument_or_default
 tools:
 - name: exec
-  description: 执行本地系统命令。前台同步返回输出与退出码；background=true 返回稳定 process_id，再用 process_status/read/cancel 管理。interactive=true 需同时 background=true 启动 PTY。
+  description: 执行本地命令；支持前台、后台与 PTY。
   entrypoint: tool.py:exec
   timeout_policy: argument_or_default
   annotations:
@@ -23,25 +23,21 @@ tools:
     properties:
       command:
         type: string
-        description: 要执行的命令，支持 &&、||、; 命令链
         minLength: 1
       workdir:
         type: string
-        description: 工作目录；默认继承会话 cwd 或项目根
       timeout_ms:
         type: integer
-        description: 执行超时毫秒；前台最多 3600000，后台最多 86400000
         minimum: 1000
         maximum: 86400000
         multipleOf: 1000
         x-kemo-coerce-from-string: true
+        description: 1000 整数倍
       background:
         type: boolean
-        description: 是否后台运行；默认 false
         default: false
       label:
         type: string
-        description: 后台任务简短标题
         maxLength: 160
       shell_type:
         type: string
@@ -60,10 +56,8 @@ tools:
         - fish
         - fish_login
         default: auto
-        description: 解释器选择；默认 auto
       env:
         type: object
-        description: 附加环境变量
         additionalProperties:
           type:
           - string
@@ -72,11 +66,10 @@ tools:
           - boolean
       interactive:
         type: boolean
-        description: 后台 PTY 交互终端；需 background=true，默认 false
         default: false
+        description: 需 background=true
       stdin:
         type: string
-        description: 前台标准输入；后台模式不接受
     additionalProperties: false
     required:
     - command
@@ -107,7 +100,7 @@ tools:
   - process_failed
   tier: default
 - name: process_read
-  description: 增量读取后台进程/PTY 输出；cursor 来自上次 next_cursor，wait=true 等待新输出或终态。
+  description: 读取后台进程/PTY 增量输出。
   entrypoint: tool.py:process_read
   timeout_policy: submission
   annotations:
@@ -125,21 +118,18 @@ tools:
     properties:
       process_id:
         type: string
-        description: exec 返回的 process_id
         minLength: 1
       cursor:
         type: integer
-        description: 从该游标读取，初始 0，随后使用上次 next_cursor
         minimum: 0
         default: 0
         x-kemo-coerce-from-string: true
+        description: 上次 next_cursor
       wait:
         type: boolean
-        description: 等待新输出或终态；默认 false
         default: false
       timeout_ms:
         type: integer
-        description: wait 时本次查询等待毫秒（1000..60000）
         minimum: 1000
         maximum: 60000
         multipleOf: 1000
@@ -152,7 +142,7 @@ tools:
   - process_failed
   tier: default
 - name: process_write
-  description: 向 PTY 后台进程写入按键文本（不自动回车，提交一行请以 \r 结尾）。
+  description: 向 PTY 写入按键文本。
   entrypoint: tool.py:process_write
   timeout_policy: submission
   annotations:
@@ -165,15 +155,13 @@ tools:
     properties:
       process_id:
         type: string
-        description: exec 返回的 process_id
         minLength: 1
       chars:
         type: string
-        description: 原样写入终端的文本，1..8192 字节 UTF-8
         minLength: 1
+        description: 不自动回车
       sequence:
         type: integer
-        description: 推荐传上次回执的 next_sequence 防止重复输入；省略时使用当前序号
         minimum: 1
         x-kemo-coerce-from-string: true
     additionalProperties: false
@@ -184,7 +172,7 @@ tools:
   - process_failed
   tier: default
 - name: process_status
-  description: 查询后台进程状态；wait=true 等待终态，返回 exit_code、terminal、timed_out、cancelled 等。
+  description: 查询后台进程状态。
   entrypoint: tool.py:process_status
   timeout_policy: submission
   annotations:
@@ -202,15 +190,12 @@ tools:
     properties:
       process_id:
         type: string
-        description: exec 返回的 process_id
         minLength: 1
       wait:
         type: boolean
-        description: 等待终态；默认 false
         default: false
       timeout_ms:
         type: integer
-        description: wait 时本次查询等待毫秒（1000..60000）
         minimum: 1000
         maximum: 60000
         multipleOf: 1000
@@ -223,7 +208,7 @@ tools:
   - process_failed
   tier: default
 - name: process_cancel
-  description: 取消后台进程及其进程树。
+  description: 取消后台进程树。
   entrypoint: tool.py:process_cancel
   timeout_policy: submission
   annotations:
@@ -236,7 +221,6 @@ tools:
     properties:
       process_id:
         type: string
-        description: exec 返回的 process_id
         minLength: 1
     additionalProperties: false
     required:
@@ -245,7 +229,7 @@ tools:
   - process_failed
   tier: default
 - name: process_resize
-  description: 调整 PTY 终端尺寸（cols=10..400，rows=2..150）。
+  description: 调整 PTY 终端尺寸。
   entrypoint: tool.py:process_resize
   timeout_policy: submission
   annotations:
@@ -258,23 +242,19 @@ tools:
     properties:
       process_id:
         type: string
-        description: exec 返回的 process_id
         minLength: 1
       cols:
         type: integer
-        description: 终端列数
         minimum: 10
         maximum: 400
         x-kemo-coerce-from-string: true
       rows:
         type: integer
-        description: 终端行数
         minimum: 2
         maximum: 150
         x-kemo-coerce-from-string: true
       sequence:
         type: integer
-        description: 推荐传上次回执的 next_sequence；省略时使用当前序号
         minimum: 1
         x-kemo-coerce-from-string: true
     additionalProperties: false

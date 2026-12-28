@@ -8,7 +8,7 @@ execution_mode: process
 timeout_policy: argument_or_default
 tools:
 - name: memory_search
-  description: 检索或筛选记忆：单条文本搜索（fields=all/title/content）、批量 queries、或按 tiers/domains/tags/validity/importance 等结构化筛选。
+  description: 检索、批量查询或结构化筛选记忆。
   entrypoint: tool.py:memory_search
   annotations:
     read_only: true
@@ -20,7 +20,6 @@ tools:
     properties:
       query:
         type: string
-        description: 单条搜索词；正则或 match_mode 语义与记忆检索一致
       queries:
         type: array
         minItems: 1
@@ -33,7 +32,6 @@ tools:
             content:
               type: string
           additionalProperties: false
-        description: 批量标题/正文查询（search_many 语义）
       fields:
         type: string
         enum:
@@ -41,7 +39,6 @@ tools:
         - title
         - content
         default: all
-        description: 单条 query 搜索字段
       tier:
         type: string
         enum:
@@ -52,24 +49,20 @@ tools:
         - important
         - all
         default: all
-        description: 检索层级，all 表示四个碎片层
       limit:
         type: integer
-        description: 最大返回条数，默认 50
         minimum: 1
         maximum: 500
         default: 50
         x-kemo-coerce-from-string: true
       context_chars:
         type: integer
-        description: 正文片段最大字符数
         minimum: 60
         maximum: 6000
         default: 240
         x-kemo-coerce-from-string: true
       include_content:
         type: boolean
-        description: 附带完整正文
         default: false
       match_mode:
         type: string
@@ -82,11 +75,9 @@ tools:
         default: keywords
       regex:
         type: boolean
-        description: query 按正则处理
         default: false
       case_sensitive:
         type: boolean
-        description: 区分大小写
         default: false
       tiers:
         type: array
@@ -186,7 +177,7 @@ tools:
   - memory_not_found
   tier: default
 - name: memory_list
-  description: 按层级列出记忆条目，支持分页、紧凑输出与附带正文。
+  description: 按层级分页列出记忆。
   entrypoint: tool.py:memory_list
   annotations:
     read_only: true
@@ -205,32 +196,26 @@ tools:
         - permanent
         - important
         - all
-        description: 记忆层级
       limit:
         type: integer
-        description: 最大返回条数
         minimum: 1
         maximum: 500
         default: 50
         x-kemo-coerce-from-string: true
       offset:
         type: integer
-        description: 分页偏移
         minimum: 0
         maximum: 1000000
         default: 0
         x-kemo-coerce-from-string: true
       compact:
         type: boolean
-        description: 省略时间与到期元数据
         default: false
       include_content:
         type: boolean
-        description: 附带完整正文
         default: false
       page_char_limit:
         type: integer
-        description: 单页字符预算
         minimum: 1000
         maximum: 90000
         default: 80000
@@ -243,7 +228,7 @@ tools:
   - permission_denied
   tier: default
 - name: memory_get
-  description: 读取单条记忆；relation=sources 查历史坐标，relation=neighbors 查关联。支持 canonical memory_ref 或 tier+filename。
+  description: 读取记忆内容、来源或关联。
   entrypoint: tool.py:memory_get
   annotations:
     read_only: true
@@ -255,8 +240,8 @@ tools:
     properties:
       memory_ref:
         type: string
-        description: 精确引用 tier:filename，例如 seven_days:示例.md
         maxLength: 180
+        description: canonical tier:filename
       tier:
         type: string
         enum:
@@ -268,19 +253,15 @@ tools:
         - all
       filename:
         type: string
-        description: 记忆文件名
       relation:
         type: string
         enum:
         - sources
         - neighbors
-        description: 高级读取关系
       id:
         type: string
-        description: neighbors 起点或精确目标 id
       depth:
         type: integer
-        description: 关联深度 1..2
         minimum: 1
         maximum: 2
         default: 1
@@ -295,18 +276,15 @@ tools:
           - supersedes
       archive_id:
         type: string
-        description: sources 使用的归档 ID
         maxLength: 4096
       limit:
         type: integer
-        description: 最大返回条数
         minimum: 1
         maximum: 50
         default: 50
         x-kemo-coerce-from-string: true
       offset:
         type: integer
-        description: 分页偏移
         minimum: 0
         maximum: 1000000
         default: 0
@@ -352,7 +330,7 @@ tools:
   - memory_not_found
   tier: default
 - name: memory_add
-  description: 新增记忆片段；临时记忆从 seven_days 开始，长期约定写入 permanent。
+  description: 新增记忆片段。
   entrypoint: tool.py:memory_add
   annotations:
     read_only: false
@@ -364,8 +342,8 @@ tools:
     properties:
       memory_ref:
         type: string
-        description: 精确引用 tier:filename，例如 seven_days:示例.md
         maxLength: 180
+        description: canonical tier:filename
       tier:
         type: string
         enum:
@@ -373,17 +351,14 @@ tools:
         - permanent
       filename:
         type: string
-        description: 记忆文件名
       content:
         type: string
-        description: Markdown 正文
         minLength: 1
       memory_type:
         type: string
         enum:
         - A
         - B
-        description: 主题记忆类型
     additionalProperties: false
     required:
     - content
@@ -399,7 +374,7 @@ tools:
   - permission_denied
   tier: default
 - name: memory_update
-  description: 修改已有记忆正文/文件名/类型；需要读取版本快照或 id+revision 防止陈旧写入。
+  description: 更新已有记忆。
   entrypoint: tool.py:memory_update
   annotations:
     read_only: false
@@ -411,8 +386,8 @@ tools:
     properties:
       memory_ref:
         type: string
-        description: 精确引用 tier:filename，例如 seven_days:示例.md
         maxLength: 180
+        description: canonical tier:filename
       tier:
         type: string
         enum:
@@ -422,14 +397,11 @@ tools:
         - permanent
       filename:
         type: string
-        description: 记忆文件名
       content:
         type: string
-        description: 新的 Markdown 正文
         minLength: 1
       new_filename:
         type: string
-        description: 重命名目标文件名
         minLength: 1
       memory_type:
         type: string
@@ -438,12 +410,11 @@ tools:
         - B
       id:
         type: string
-        description: 读取回执中的 id
       revision:
         type: integer
-        description: 读取回执中的 revision
         minimum: 1
         x-kemo-coerce-from-string: true
+        description: 读取回执版本
     additionalProperties: false
     required:
     - content
@@ -460,7 +431,7 @@ tools:
   - memory_not_found
   tier: default
 - name: memory_archive
-  description: 可恢复归档记忆片段（不等同于正式遗忘）。
+  description: 可恢复归档记忆。
   entrypoint: tool.py:memory_archive
   annotations:
     read_only: false
@@ -472,8 +443,8 @@ tools:
     properties:
       memory_ref:
         type: string
-        description: 精确引用 tier:filename，例如 seven_days:示例.md
         maxLength: 180
+        description: canonical tier:filename
       tier:
         type: string
         enum:
@@ -483,15 +454,13 @@ tools:
         - permanent
       filename:
         type: string
-        description: 记忆文件名
       id:
         type: string
-        description: 读取回执中的 id
       revision:
         type: integer
-        description: 读取回执中的 revision
         minimum: 1
         x-kemo-coerce-from-string: true
+        description: 读取回执版本
     additionalProperties: false
     allOf:
     - anyOf:
@@ -506,7 +475,7 @@ tools:
   - memory_not_found
   tier: default
 - name: memory_forget
-  description: 正式遗忘记忆片段（用户明确要求遗忘时使用）；不可与可恢复归档混用。
+  description: 正式遗忘记忆。
   entrypoint: tool.py:memory_forget
   annotations:
     read_only: false
@@ -518,8 +487,8 @@ tools:
     properties:
       memory_ref:
         type: string
-        description: 精确引用 tier:filename，例如 seven_days:示例.md
         maxLength: 180
+        description: canonical tier:filename
       tier:
         type: string
         enum:
@@ -529,15 +498,13 @@ tools:
         - permanent
       filename:
         type: string
-        description: 记忆文件名
       id:
         type: string
-        description: 读取回执中的 id
       revision:
         type: integer
-        description: 读取回执中的 revision
         minimum: 1
         x-kemo-coerce-from-string: true
+        description: 读取回执版本
     additionalProperties: false
     allOf:
     - anyOf:
@@ -552,7 +519,7 @@ tools:
   - memory_not_found
   tier: default
 - name: memory_maintain
-  description: 批量整理记忆：按精确引用合并、拆分、精简、归档、分类和关联；不传顶层定位参数。
+  description: 按精确引用批量整理记忆。
   entrypoint: tool.py:memory_maintain
   annotations:
     read_only: false
@@ -566,7 +533,6 @@ tools:
         type: array
         minItems: 1
         maxItems: 20
-        description: 按精确引用整理。四层均可分类、关联与同层同域整理，跨层只允许关联；state 仅分类与关联。repair 仅限临时层。各项独立回执，冲突项跳过；自动校验已有读取版本。
         items:
           type: object
           required:
@@ -588,14 +554,11 @@ tools:
             memory_ref:
               type: string
               maxLength: 180
-              description: 精确引用，如 seven_days:项目甲.md
             new_filename:
               type: string
               minLength: 1
-              description: 仅 repair：按已有正文修复错配标题，不改正文。需本轮读取回执或配对的 id、revision。
             id:
               type: string
-              description: 可与 revision 成对传入，不猜测
             revision:
               type: integer
               minimum: 1
@@ -606,7 +569,6 @@ tools:
               items:
                 type: string
                 maxLength: 180
-              description: merge 的其余 1～5 条 memory_ref；link、unlink 仅 1 条。保留主片由框架选定。
             cuts:
               type: array
               minItems: 1
@@ -614,7 +576,6 @@ tools:
               items:
                 type: integer
                 minimum: 1
-              description: split 在第几句之后切开，递增
             tags:
               type: array
               minItems: 6
@@ -622,7 +583,6 @@ tools:
               items:
                 type: string
                 maxLength: 48
-              description: classify 提供完整标签及 importance
             importance:
               type: string
               enum:
@@ -634,7 +594,6 @@ tools:
               enum:
               - related
               - supplements
-              description: link 或 unlink 的自动关联类型
           allOf:
           - if:
               properties:
@@ -647,6 +606,7 @@ tools:
               not:
                 required:
                 - new_filename
+        description: 精确引用变更
     additionalProperties: false
     required:
     - changes
