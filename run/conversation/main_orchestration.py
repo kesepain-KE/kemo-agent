@@ -13,6 +13,7 @@ from pathlib import Path
 import threading
 import time
 from dataclasses import dataclass, replace
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -252,6 +253,7 @@ class _Conversation:
         self.guidance_seqs: dict[str, int] = {}
         self.usage_total = new_usage_total()
         self.all_text, self.all_reasoning, self.tool_records = [], [], []
+        self.last_acknowledged_seq = 0
         self.observed_text, self.observed_reasoning = [], []
         self.request_diagnostics = []
         self.context_stats: dict[str, Any] = {
@@ -780,15 +782,16 @@ class _Conversation:
         # A dependency can finish between the pending snapshot and notice
         # delivery; its delivered notice covers it for this request.
         if self.child_notice is not None:
-            delivered_children = set(self.coordinator.delivered)
+            delivered_children = set(self.child_notice.get("result_ids") or ())
             children = [child for child in children if child["id"] not in delivered_children]
         if self.shell_notice is not None:
             delivered_jobs = set(self.shell.delivered)
             jobs = [job for job in jobs if job.get("job_id") not in delivered_jobs]
         dependencies_pending = bool(live or pending_handoffs or children or jobs or plan_waiting)
+        unseen_async_dispatch = bool(children and unseen) and self._unseen_only_async_dispatch()
         needs_request = allow_notices and bool(
             self.continuation or self.pending_guidance or self.child_notice or self.shell_notice
-            or (unseen and not (self.status_wait and children))
+            or (unseen and not unseen_async_dispatch and not (self.status_wait and children))
             or (self.final_payload is None and not dependencies_pending)
         )
         if plan_waiting:
@@ -801,6 +804,18 @@ class _Conversation:
         yield from self.wait_or_finish(dependencies_pending, jobs, pending_handoffs,
                                        allow_notifications, end_request, time_plan_pending)
         return None
+
+    def _unseen_only_async_dispatch(self):
+        records = [
+            record for record in self.tool_records
+            if (record.get("card_seq") or 0) > self.last_acknowledged_seq
+        ]
+        return bool(records) and all(
+            _call_is_explicitly_async(SimpleNamespace(
+                name=record.get("name", ""), arguments=record.get("arguments"),
+            ))
+            for record in records
+        )
 
     def wait_or_finish(self, dependencies_pending, jobs, pending_handoffs,
                        allow_notifications, end_request, time_plan_pending):
@@ -1192,6 +1207,7 @@ class _Conversation:
             self._retry_after_native_capacity(str(error))
             return
         self.request_inflight = False
+        self.last_acknowledged_seq = barrier.snapshot.history.last_seq
         self.coordinator.acknowledge()
         self.shell.acknowledge()
         if self.time_plan_calls.keys() - self.ready_time_writes:

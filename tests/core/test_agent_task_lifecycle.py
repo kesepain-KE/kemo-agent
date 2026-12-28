@@ -378,6 +378,116 @@ def test_multiple_success_and_failure_results_are_delivered_once(setup):
     assert len(children) == 2 and all(c['handled'] for c in children)
 
 
+def test_slow_dispatch_receipt_does_not_force_extra_parent_request(setup, monkeypatch):
+    root, _ = setup
+    release_submit = threading.Event()
+    release_two = threading.Event()
+    release_one = threading.Event()
+    executed, submitted = [], []
+
+    JOBS['one'] = lambda cancel: (
+        executed.append('one'), release_one.wait(30) and {'answer': 'one-output'}
+    )[1]
+
+    def fail(cancel):
+        executed.append('two')
+        assert release_two.wait(30)
+        raise ValueError('child failed')
+
+    JOBS['two'] = fail
+    original_submit = AgentScheduler.submit_callable
+
+    def submit_callable(self, agent, input_data, job, *args, **kwargs):
+        assert release_submit.wait(30)
+        value = original_submit(self, agent, input_data, job, *args, **kwargs)
+        submitted.append(agent)
+        return value
+
+    monkeypatch.setattr(AgentScheduler, 'submit_callable', submit_callable)
+
+    def live_tools():
+        with CardStore(root, 'alice').db() as db:
+            return db.execute(
+                'SELECT count(*) FROM card_tool_executions WHERE execution_live=1'
+            ).fetchone()[0]
+
+    class Provider(MediaProvider):
+        def create(self, request):
+            result = super().create(request)
+            count = len(self.requests)
+            if count == 2:
+                release_submit.set()
+                eventually(lambda: len(submitted) == 2 and live_tools() == 0, timeout=5)
+            elif count == 3:
+                release_two.set()
+            return result
+
+    provider = Provider([
+        ChatResponse(text='', tool_calls=[
+            ToolCall(id='call_one', name='subagent_dispatch',
+                     arguments={'action': 'call', 'agent': 'one', 'wait': False}),
+            ToolCall(id='call_two', name='subagent_dispatch',
+                     arguments={'action': 'call', 'agent': 'two', 'wait': False}),
+        ]),
+        ChatResponse(text='draft response'),
+        ChatResponse(text='merged final'),
+    ])
+    thread, _, _, errors, _ = launch(root, provider=provider)
+    try:
+        eventually(lambda: root_record(root).get('status') == 'waiting_children')
+    finally:
+        release_submit.set()
+        release_two.set()
+        release_one.set()
+    thread.join(8)
+    assert not thread.is_alive() and not errors
+    assert 3 <= len(provider.requests) <= 4
+    assert 'one-output' in provider.requests[-1].model_dump_json()
+    assert 'child failed' in provider.requests[-1].model_dump_json()
+    assert sorted(executed) == ['one', 'two']
+    children, _ = TaskLedger(root, 'alice').records(parent=root_record(root)['id'])
+    assert len(children) == 2 and all(child['handled'] for child in children)
+    assert root_record(root)['status'] == 'completed'
+
+
+def test_ordinary_tool_result_still_wakes_parent_while_child_runs(timer_setup):
+    root, _ = timer_setup
+    release = threading.Event()
+    ordinary_processed = threading.Event()
+    JOBS['worker'] = lambda cancel: release.wait(30) and {'answer': 'child-result'}
+
+    class Provider(MediaProvider):
+        def create(self, request):
+            result = super().create(request)
+            if len(self.requests) == 3:
+                ordinary_processed.set()
+            return result
+
+    provider = Provider([
+        ChatResponse(text='', tool_calls=[ToolCall(
+            id='call_dispatch', name='subagent_dispatch',
+            arguments={'action': 'call', 'agent': 'worker', 'wait': False},
+        )]),
+        ChatResponse(text='', tool_calls=[ToolCall(
+            id='call_time', name='task_time', arguments={'action': 'list'},
+        )]),
+        ChatResponse(text='after ordinary tool'),
+        ChatResponse(text='final'),
+    ])
+    thread, _, _, errors, _ = launch(root, provider=provider)
+    try:
+        assert ordinary_processed.wait(5)
+        assert thread.is_alive()
+    finally:
+        release.set()
+    thread.join(8)
+    assert not thread.is_alive() and not errors
+    assert 'task_time' in provider.requests[2].model_dump_json()
+    assert root_record(root)['status'] == 'completed'
+    children, _ = TaskLedger(root, 'alice').records(parent=root_record(root)['id'])
+    assert len(children) == 1 and children[0]['handled']
+
+
 def test_sync_result_does_not_create_a_duplicate_notification(setup, monkeypatch):
     root, _ = setup
     waiting = threading.Event()

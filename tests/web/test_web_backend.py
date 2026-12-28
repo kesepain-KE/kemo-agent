@@ -5458,21 +5458,34 @@ class WebBackendTests(unittest.TestCase):
             },
         )
         self.assertEqual(cron.status_code, 200, cron.text)
-        weekly = self.request(
-            app,
-            "POST",
-            "/api/users/alice/tasks/crons",
-            json={
-                "title": "Weekly",
-                "prompt": "run weekly",
-                "type": "weekly",
-                "weekdays": [1, 5],
-                "times": ["09:00", "20:00"],
-                "start_date": "2026-10-01",
-                "end_date": "2026-12-31",
-                "max_runs": 4,
-            },
-        )
+        from datetime import datetime
+        from cron import schedule as cron_schedule
+
+        fixed = datetime.fromisoformat("2026-12-28T08:00:00+08:00")
+        original_as_beijing = cron_schedule._as_beijing
+
+        def fixed_as_beijing(value=None):
+            return fixed if value is None else original_as_beijing(value)
+
+        with (
+            patch("run.scheduler.cron_store.now_beijing", return_value=fixed.isoformat()),
+            patch.object(cron_schedule, "_as_beijing", side_effect=fixed_as_beijing),
+        ):
+            weekly = self.request(
+                app,
+                "POST",
+                "/api/users/alice/tasks/crons",
+                json={
+                    "title": "Weekly",
+                    "prompt": "run weekly",
+                    "type": "weekly",
+                    "weekdays": [1, 5],
+                    "times": ["09:00", "20:00"],
+                    "start_date": "2026-10-01",
+                    "end_date": "2026-12-31",
+                    "max_runs": 4,
+                },
+            )
         self.assertEqual(weekly.status_code, 200, weekly.text)
         self.assertEqual(weekly.json()["cron_task"]["weekdays"], [1, 5])
         self.assertEqual(weekly.json()["cron_task"]["times"], ["09:00", "20:00"])
@@ -5496,15 +5509,19 @@ class WebBackendTests(unittest.TestCase):
         self.assertNotIn("start_date", single_summary)
         self.assertNotIn("end_date", single_summary)
         self.assertNotIn("max_runs", single_summary)
-        once = self.request(
-            app,
-            "PUT",
-            f"/api/users/alice/tasks/crons/{weekly_id}",
-            json={
-                "type": "once",
-                "next_run_at": "2026-12-30T09:00:00+08:00",
-            },
-        )
+        with (
+            patch("run.scheduler.cron_store.now_beijing", return_value=fixed.isoformat()),
+            patch.object(cron_schedule, "_as_beijing", side_effect=fixed_as_beijing),
+        ):
+            once = self.request(
+                app,
+                "PUT",
+                f"/api/users/alice/tasks/crons/{weekly_id}",
+                json={
+                    "type": "once",
+                    "next_run_at": "2026-12-30T09:00:00+08:00",
+                },
+            )
         self.assertEqual(once.status_code, 200, once.text)
         self.assertEqual(once.json()["cron_task"]["type"], "once")
         stored_once = CronStore(root, "alice").read(weekly_id)

@@ -112,15 +112,27 @@ class TaskTimePluginOptimizationTests(unittest.TestCase):
             self.assertFalse(run("get", task_id=task_id, context=context)["ok"])
 
     def test_weekly_range_count_and_execution_history(self) -> None:
+        from cron import schedule as cron_schedule
+
+        fixed = datetime.fromisoformat("2026-12-28T08:00:00+08:00")
+        original_as_beijing = cron_schedule._as_beijing
+
+        def fixed_as_beijing(value=None):
+            return fixed if value is None else original_as_beijing(value)
+
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             context = self.context(root)
-            created = run(
-                "create", title="weekly", prompt="检查状态", type="weekly",
-                weekdays=[1, 5], times=["09:00", "20:00"],
-                start_date="2026-10-01", end_date="2026-12-31", max_runs=3,
-                context=context,
-            )["task"]
+            with (
+                patch("run.scheduler.cron_store.now_beijing", return_value=fixed.isoformat()),
+                patch.object(cron_schedule, "_as_beijing", side_effect=fixed_as_beijing),
+            ):
+                created = run(
+                    "create", title="weekly", prompt="检查状态", type="weekly",
+                    weekdays=[1, 5], times=["09:00", "20:00"],
+                    start_date="2026-10-01", end_date="2026-12-31", max_runs=3,
+                    context=context,
+                )["task"]
             self.assertEqual(created["weekdays"], [1, 5])
             self.assertEqual(created["times"], ["09:00", "20:00"])
             self.assertEqual(created["max_runs"], 3)
@@ -134,15 +146,19 @@ class TaskTimePluginOptimizationTests(unittest.TestCase):
             self.assertEqual(history["runs"][0]["status"], "failed")
             self.assertEqual(history["runs"][0]["error"]["message"], "boom")
 
-            updated = run(
-                "update",
-                task_id=created["task_id"],
-                time="12:30",
-                start_date="",
-                end_date="",
-                clear_max_runs=True,
-                context=context,
-            )["task"]
+            with (
+                patch("run.scheduler.cron_store.now_beijing", return_value=fixed.isoformat()),
+                patch.object(cron_schedule, "_as_beijing", side_effect=fixed_as_beijing),
+            ):
+                updated = run(
+                    "update",
+                    task_id=created["task_id"],
+                    time="12:30",
+                    start_date="",
+                    end_date="",
+                    clear_max_runs=True,
+                    context=context,
+                )["task"]
             self.assertEqual(updated["time"], "12:30")
             self.assertNotIn("times", updated)
             self.assertNotIn("start_date", updated)
