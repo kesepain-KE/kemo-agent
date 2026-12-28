@@ -7,6 +7,18 @@ import logging
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from run.tools.batch_policy import (
+        batch_admission as batch_admission,
+        batch_can_admit_independently as batch_can_admit_independently,
+        is_independent_read_only_call as is_independent_read_only_call,
+    )
+    from run.tools.contracts import ToolAnnotations as ToolAnnotations
+    from run.tools.legacy import (
+        legacy_coerce_control as legacy_coerce_control,
+        legacy_dedup_policy as legacy_dedup_policy,
+        legacy_is_independent_read_only_call as legacy_is_independent_read_only_call,
+    )
+    from run.tools.normalize import normalize_call_arguments as normalize_call_arguments
     from run.tools.runtime import ToolRuntime as ToolRuntime, _ToolExecution
     from run.tools.foreground_handoff import ShellHandoffUncertain as ShellHandoffUncertain
     from run.tools.background_notifications import ShellInbox as ShellInbox
