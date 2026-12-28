@@ -171,12 +171,12 @@ def test_initial_document_input_uses_actual_delivery_route(documents, route):
     if route == "main":
         assert len(native_blocks(request)) == 1
         assert isinstance(native_blocks(request)[0], FileContent)
-        assert "已直接提供给主模型" in text and "action=analyze_file" not in text
+        assert "已直接提供给主模型" in text and "analyze_file" not in text
     else:
         assert not native_blocks(request) and not provider.uploads
-        assert ("action=analyze_file" in text) == (route == "dedicated")
+        assert ("analyze_file" in text) == (route == "dedicated")
         if route == "file":
-            assert "需要读取内容时使用 file 工具" in text
+            assert "需要读取内容时使用 read_file 工具" in text
 
 
 def test_guidance_document_exposes_dedicated_action_without_native_upload(documents):
@@ -189,5 +189,5 @@ def test_guidance_document_exposes_dedicated_action_without_native_upload(docume
     )
     content = prepared.messages[0]["content"]
     assert isinstance(content, str)
-    assert "action=analyze_file" in content and descriptor["asset_id"] in content
+    assert "analyze_file" in content and descriptor["asset_id"] in content
     assert not provider.uploads and not prepared.direct_asset_ids

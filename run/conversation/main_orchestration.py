@@ -608,7 +608,7 @@ class _Conversation:
                         and self.request.get("_task_plan_mode") != "executor_managed"
                     )
                 context["memory_snapshots"] = memory_snapshots(self.tool_records, call.arguments)
-            if call.name == "multimodal":
+            if call.name == "multimodal" or definition.plugin == "multimodal":
                 context["usage_scope"] = self.integration.usage_scope.for_tool(call.name, call.call_id)
             if call.name == "todo" and todo_request is not None:
                 context["todo_apply"] = todo_request

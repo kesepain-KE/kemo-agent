@@ -1,168 +1,506 @@
 name: web_search
-description: Tavily 网络搜索 — search/extract/crawl/map/research 五个子操作。当需要搜索最新信息、提取网页正文、爬取网站、发现站点 URL、深度研究时使用。通过 action 参数选择。需要 TAVILY_API_KEY 环境变量。
-input_schema:
-  type: object
-  properties:
-    action:
-      type: string
-      enum:
-      - search
-      - extract
-      - crawl
-      - map
-      - research
-      description: '操作: search=网络搜索(日常查询), extract=正文提取(已知URL), crawl=深度爬取(全站), map=站点地图(URL发现), research=深度研究(复杂课题报告)'
-    query:
-      type: string
-      description: 搜索关键词(search) 或聚焦查询(extract)
-    input:
-      type: string
-      description: research 的研究课题
-    urls:
-      type: string
-      description: extract/crawl/map 的 URL，多个地址用逗号分隔
-    search_depth:
-      type: string
-      enum:
-      - basic
-      - advanced
-      - fast
-      - ultra-fast
-      description: 搜索深度，默认 basic。fast=快速，basic=日常，advanced=严格查证
-    topic:
-      type: string
-      enum:
-      - general
-      - news
-      - finance
-      description: 话题分类，默认 general
-    time_range:
-      type: string
-      enum:
-      - day
-      - week
-      - month
-      - year
-      description: search 相对时间范围
-    start_date:
-      type: string
-      description: search 起始日期 YYYY-MM-DD
-    end_date:
-      type: string
-      description: search 结束日期 YYYY-MM-DD
-    days:
-      type: integer
-      minimum: 0
-      description: search 最近 N 天
-    max_results:
-      type: integer
-      minimum: 1
-      maximum: 20
-      description: search 最多返回条数，默认 5
-    answer:
-      type: string
-      enum:
-      - none
-      - basic
-      - advanced
-      description: search AI 摘要：none=关闭，basic=简短，advanced=深度；默认 basic
-    raw_content:
-      type: string
-      enum:
-      - none
-      - markdown
-      - text
-      description: search 原文格式；none=不返回，默认 none
-    include_images:
-      type: boolean
-      description: search/extract/crawl 是否返回图片
-    include_image_descriptions:
-      type: boolean
-      description: search 是否返回图片描述
-    include_favicon:
-      type: boolean
-      description: 是否返回站点图标
-    auto_parameters:
-      type: boolean
-      description: search 是否允许 Tavily 自动调参
-    country:
-      type: string
-      description: search 国家/地区代码
-    include_domains:
-      type: string
-      description: search 限定来源域名，逗号分隔
-    exclude_domains:
-      type: string
-      description: search/crawl/map 排除域名，逗号分隔
-    extract_depth:
-      type: string
-      enum:
-      - basic
-      - advanced
-      description: extract/crawl 提取深度
-    format:
-      type: string
-      enum:
-      - markdown
-      - text
-      description: extract/crawl 输出格式，默认 markdown
-    chunks_per_source:
-      type: integer
-      minimum: 0
-      description: search/extract/crawl 每个来源的内容块数
-    max_depth:
-      type: integer
-      minimum: 0
-      description: crawl/map 最大爬取或扫描深度
-    max_breadth:
-      type: integer
-      minimum: 0
-      description: crawl/map 每层最大广度
-    limit:
-      type: integer
-      minimum: 0
-      description: crawl/map 最大页面数或 URL 数
-    instructions:
-      type: string
-      description: crawl/map 自然语言筛选指令
-    select_paths:
-      type: string
-      description: crawl/map 路径 glob 白名单，逗号分隔
-    exclude_paths:
-      type: string
-      description: crawl/map 路径 glob 黑名单，逗号分隔
-    select_domains:
-      type: string
-      description: crawl/map 域名白名单，逗号分隔
-    allow_external:
-      type: boolean
-      description: crawl/map 是否允许外部域名
-    model:
-      type: string
-      enum:
-      - mini
-      - pro
-      - auto
-      description: research 模型：mini=快速, pro=深度, auto=自动
-    citation_format:
-      type: string
-      enum:
-      - numbered
-      - mla
-      - apa
-      - chicago
-      description: research 引用格式，默认 numbered
-    output_schema:
-      type: string
-      description: research 结构化输出 JSON Schema 字符串
-    stream:
-      type: boolean
-      description: research 是否消费流式结果
-  required:
-  - action
-  additionalProperties: false
+description: Tavily 网络工具族：web_search 搜索、web_extract 正文提取、web_crawl 爬取、web_map 站点地图、web_research 深度研究。旧 web_search action 仅作为退役兼容入口保留。
 version: 1.1.0
 enabled: true
-entrypoint: tool.py:run
-permission: external
 origin: builtin
+permission: external
+execution_mode: process
+timeout_policy: argument_or_default
+tools:
+- name: web_search
+  description: 网络搜索，返回结果、可选 AI 摘要与原文内容。
+  entrypoint: tool.py:web_search
+  annotations: &id001
+    read_only: true
+    independent: false
+    idempotent: false
+    open_world: true
+    dedup_policy: reexecute
+  input_schema:
+    type: object
+    properties:
+      query:
+        type: string
+        description: 搜索关键词
+        minLength: 1
+      search_depth:
+        type: string
+        enum:
+        - basic
+        - advanced
+        - fast
+        - ultra-fast
+        default: basic
+      topic:
+        type: string
+        enum:
+        - general
+        - news
+        - finance
+        default: general
+      time_range:
+        type: string
+        enum:
+        - day
+        - week
+        - month
+        - year
+      start_date:
+        type: string
+        description: 起始日期 YYYY-MM-DD
+      end_date:
+        type: string
+        description: 结束日期 YYYY-MM-DD
+      days:
+        type: integer
+        description: 最近 N 天
+        minimum: 0
+        x-kemo-coerce-from-string: true
+      max_results:
+        type: integer
+        description: 最多返回条数
+        minimum: 1
+        maximum: 20
+        default: 5
+        x-kemo-coerce-from-string: true
+      answer:
+        type: string
+        enum:
+        - none
+        - basic
+        - advanced
+        default: basic
+      raw_content:
+        type: string
+        enum:
+        - none
+        - markdown
+        - text
+        default: none
+      include_images:
+        type: boolean
+        description: 返回图片
+        default: false
+      include_image_descriptions:
+        type: boolean
+        description: 返回图片描述
+        default: false
+      include_favicon:
+        type: boolean
+        description: 返回站点图标
+        default: false
+      auto_parameters:
+        type: boolean
+        description: 允许自动调参
+        default: false
+      country:
+        type: string
+        description: 国家/地区代码
+      include_domains:
+        type: string
+        description: 限定来源域名，逗号分隔
+      exclude_domains:
+        type: string
+        description: 排除域名，逗号分隔
+      chunks_per_source:
+        type: integer
+        description: 每个来源的内容块数
+        minimum: 0
+        x-kemo-coerce-from-string: true
+    additionalProperties: false
+    required:
+    - query
+  error_codes:
+  - invalid_arguments
+  - web_search_failed
+  tier: default
+- name: web_extract
+  description: 从已知 URL 提取正文内容，支持聚焦查询、提取深度与格式。
+  entrypoint: tool.py:web_extract
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      urls: &id002
+        description: URL；单个字符串或字符串数组
+        anyOf:
+        - type: string
+          minLength: 1
+        - type: array
+          minItems: 1
+          maxItems: 10
+          items:
+            type: string
+            minLength: 1
+      query:
+        type: string
+        description: 聚焦查询
+      extract_depth:
+        type: string
+        enum:
+        - basic
+        - advanced
+        default: basic
+      format:
+        type: string
+        enum:
+        - markdown
+        - text
+        default: markdown
+      include_images:
+        type: boolean
+        description: 返回图片
+        default: false
+      include_favicon:
+        type: boolean
+        description: 返回站点图标
+        default: false
+      chunks_per_source:
+        type: integer
+        description: 每个来源的内容块数
+        minimum: 0
+        x-kemo-coerce-from-string: true
+    additionalProperties: false
+    required:
+    - urls
+  error_codes:
+  - invalid_arguments
+  - web_search_failed
+  tier: default
+- name: web_crawl
+  description: 从入口 URL 深度爬取站点页面，支持路径/域名过滤与深度广度限制。
+  entrypoint: tool.py:web_crawl
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      urls: *id002
+      extract_depth:
+        type: string
+        enum:
+        - basic
+        - advanced
+        default: basic
+      format:
+        type: string
+        enum:
+        - markdown
+        - text
+        default: markdown
+      chunks_per_source:
+        type: integer
+        description: 每个来源的内容块数
+        minimum: 0
+        x-kemo-coerce-from-string: true
+      max_depth:
+        type: integer
+        description: 最大爬取深度
+        minimum: 0
+        x-kemo-coerce-from-string: true
+      max_breadth:
+        type: integer
+        description: 每层最大广度
+        minimum: 0
+        x-kemo-coerce-from-string: true
+      limit:
+        type: integer
+        description: 最大页面数
+        minimum: 0
+        x-kemo-coerce-from-string: true
+      instructions:
+        type: string
+        description: 自然语言筛选指令
+      select_paths:
+        type: string
+        description: 路径白名单，逗号分隔
+      exclude_paths:
+        type: string
+        description: 路径黑名单，逗号分隔
+      select_domains:
+        type: string
+        description: 域名白名单，逗号分隔
+      exclude_domains:
+        type: string
+        description: 域名黑名单，逗号分隔
+      allow_external:
+        type: boolean
+        description: 允许外部域名
+        default: false
+      include_images:
+        type: boolean
+        description: 返回图片
+        default: false
+      include_favicon:
+        type: boolean
+        description: 返回站点图标
+        default: false
+    additionalProperties: false
+    required:
+    - urls
+  error_codes:
+  - invalid_arguments
+  - web_search_failed
+  tier: default
+- name: web_map
+  description: 发现站点 URL 列表（站点地图）。
+  entrypoint: tool.py:web_map
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      urls: *id002
+      max_depth:
+        type: integer
+        description: 最大扫描深度
+        minimum: 0
+        x-kemo-coerce-from-string: true
+      max_breadth:
+        type: integer
+        description: 每层最大广度
+        minimum: 0
+        x-kemo-coerce-from-string: true
+      limit:
+        type: integer
+        description: 最大 URL 数
+        minimum: 0
+        x-kemo-coerce-from-string: true
+      instructions:
+        type: string
+        description: 自然语言筛选指令
+      select_paths:
+        type: string
+        description: 路径白名单，逗号分隔
+      exclude_paths:
+        type: string
+        description: 路径黑名单，逗号分隔
+      select_domains:
+        type: string
+        description: 域名白名单，逗号分隔
+      exclude_domains:
+        type: string
+        description: 域名黑名单，逗号分隔
+      allow_external:
+        type: boolean
+        description: 允许外部域名
+        default: false
+      include_favicon:
+        type: boolean
+        description: 返回站点图标
+        default: false
+    additionalProperties: false
+    required:
+    - urls
+  error_codes:
+  - invalid_arguments
+  - web_search_failed
+  tier: default
+- name: web_research
+  description: 深度研究并生成带引用的报告；返回真实终态，失败或超时返回明确错误。
+  entrypoint: tool.py:web_research
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      input:
+        type: string
+        description: 研究课题
+        minLength: 1
+      model:
+        type: string
+        enum:
+        - mini
+        - pro
+        - auto
+        default: auto
+      citation_format:
+        type: string
+        enum:
+        - numbered
+        - mla
+        - apa
+        - chicago
+        default: numbered
+      output_schema:
+        type: string
+        description: 结构化输出 JSON Schema 字符串
+      stream:
+        type: boolean
+        description: 消费流式结果
+        default: false
+    additionalProperties: false
+    required:
+    - input
+  error_codes:
+  - invalid_arguments
+  - web_search_failed
+  tier: default
+legacy:
+  name: web_search
+  description: Tavily 网络搜索 — search/extract/crawl/map/research 五个子操作。当需要搜索最新信息、提取网页正文、爬取网站、发现站点 URL、深度研究时使用。通过 action 参数选择。需要
+    TAVILY_API_KEY 环境变量。
+  input_schema:
+    type: object
+    properties:
+      action:
+        type: string
+        enum:
+        - search
+        - extract
+        - crawl
+        - map
+        - research
+        description: '操作: search=网络搜索(日常查询), extract=正文提取(已知URL), crawl=深度爬取(全站), map=站点地图(URL发现), research=深度研究(复杂课题报告)'
+      query:
+        type: string
+        description: 搜索关键词(search) 或聚焦查询(extract)
+      input:
+        type: string
+        description: research 的研究课题
+      urls:
+        type: string
+        description: extract/crawl/map 的 URL，多个地址用逗号分隔
+      search_depth:
+        type: string
+        enum:
+        - basic
+        - advanced
+        - fast
+        - ultra-fast
+        description: 搜索深度，默认 basic。fast=快速，basic=日常，advanced=严格查证
+      topic:
+        type: string
+        enum:
+        - general
+        - news
+        - finance
+        description: 话题分类，默认 general
+      time_range:
+        type: string
+        enum:
+        - day
+        - week
+        - month
+        - year
+        description: search 相对时间范围
+      start_date:
+        type: string
+        description: search 起始日期 YYYY-MM-DD
+      end_date:
+        type: string
+        description: search 结束日期 YYYY-MM-DD
+      days:
+        type: integer
+        minimum: 0
+        description: search 最近 N 天
+      max_results:
+        type: integer
+        minimum: 1
+        maximum: 20
+        description: search 最多返回条数，默认 5
+      answer:
+        type: string
+        enum:
+        - none
+        - basic
+        - advanced
+        description: search AI 摘要：none=关闭，basic=简短，advanced=深度；默认 basic
+      raw_content:
+        type: string
+        enum:
+        - none
+        - markdown
+        - text
+        description: search 原文格式；none=不返回，默认 none
+      include_images:
+        type: boolean
+        description: search/extract/crawl 是否返回图片
+      include_image_descriptions:
+        type: boolean
+        description: search 是否返回图片描述
+      include_favicon:
+        type: boolean
+        description: 是否返回站点图标
+      auto_parameters:
+        type: boolean
+        description: search 是否允许 Tavily 自动调参
+      country:
+        type: string
+        description: search 国家/地区代码
+      include_domains:
+        type: string
+        description: search 限定来源域名，逗号分隔
+      exclude_domains:
+        type: string
+        description: search/crawl/map 排除域名，逗号分隔
+      extract_depth:
+        type: string
+        enum:
+        - basic
+        - advanced
+        description: extract/crawl 提取深度
+      format:
+        type: string
+        enum:
+        - markdown
+        - text
+        description: extract/crawl 输出格式，默认 markdown
+      chunks_per_source:
+        type: integer
+        minimum: 0
+        description: search/extract/crawl 每个来源的内容块数
+      max_depth:
+        type: integer
+        minimum: 0
+        description: crawl/map 最大爬取或扫描深度
+      max_breadth:
+        type: integer
+        minimum: 0
+        description: crawl/map 每层最大广度
+      limit:
+        type: integer
+        minimum: 0
+        description: crawl/map 最大页面数或 URL 数
+      instructions:
+        type: string
+        description: crawl/map 自然语言筛选指令
+      select_paths:
+        type: string
+        description: crawl/map 路径 glob 白名单，逗号分隔
+      exclude_paths:
+        type: string
+        description: crawl/map 路径 glob 黑名单，逗号分隔
+      select_domains:
+        type: string
+        description: crawl/map 域名白名单，逗号分隔
+      allow_external:
+        type: boolean
+        description: crawl/map 是否允许外部域名
+      model:
+        type: string
+        enum:
+        - mini
+        - pro
+        - auto
+        description: research 模型：mini=快速, pro=深度, auto=自动
+      citation_format:
+        type: string
+        enum:
+        - numbered
+        - mla
+        - apa
+        - chicago
+        description: research 引用格式，默认 numbered
+      output_schema:
+        type: string
+        description: research 结构化输出 JSON Schema 字符串
+      stream:
+        type: boolean
+        description: research 是否消费流式结果
+    required:
+    - action
+    additionalProperties: false
+  version: 1.1.0
+  enabled: true
+  entrypoint: tool.py:run
+  permission: external
+  origin: builtin

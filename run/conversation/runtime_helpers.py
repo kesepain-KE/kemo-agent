@@ -480,7 +480,7 @@ def configure_tool_call(
         integration.checkpoint_decisions(request)
     if call.name == "shell" or getattr(definition, "plugin", "") == "shell":
         coordinator.ensure_started()
-    if call.name == "multimodal":
+    if call.name == "multimodal" or getattr(definition, "plugin", "") == "multimodal":
         context.update(
             user_text=prompt, tool_records=copy.deepcopy(tool_records),
             allow_unlisted_media_paths=media.allow_unlisted_paths,

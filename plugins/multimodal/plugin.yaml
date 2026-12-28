@@ -1,78 +1,321 @@
 name: multimodal
-description: 使用主 Run 明确授权的资产调用专用多模态模型，支持文件理解、图片理解/生成/编辑、音频转写/生成/转换以及视频理解/生成。Chat 模式只支持图片理解，完整能力要求 Kemo 模式。
-input_schema:
-  type: object
-  properties:
-    action:
-      type: string
-      enum:
-      - analyze_image
-      - generate_image
-      - edit_image
-      - transcribe_audio
-      - generate_speech
-      - convert_speech
-      - analyze_video
-      - generate_video
-      - analyze_file
-    asset_ids:
-      type: array
-      items:
-        type: string
-        pattern: ^asset_[A-Za-z0-9_.:-]+$
-      maxItems: 8
-      description: 当前 Run 附件说明中的稳定资产标识或当前网关已授权的 Asset 标识；纯生成动作可省略
-    paths:
-      type: array
-      items:
-        type: string
-        minLength: 1
-        maxLength: 4096
-      maxItems: 8
-      description: 当前任务所需的本机文件或媒体路径，支持绝对路径或相对项目根目录路径，与 asset_ids 合计最多 8 项
-    instruction:
-      type: string
-      minLength: 1
-      maxLength: 8000
-      description: 分析、生成、编辑、转写或转换指令
-    detail:
-      type: string
-      enum:
-      - auto
-      - low
-      - high
-      description: 图片输入细节等级，Chat 与 Kemo 均保留该值
-    output_format:
-      type: string
-      maxLength: 20
-    voice:
-      type: string
-      maxLength: 100
-    size:
-      type: string
-      maxLength: 40
-    duration_seconds:
-      type: number
-      exclusiveMinimum: 0
-      maximum: 3600
-    asset_roles:
-      type: array
-      items:
-        type: string
-        enum:
-        - source
-        - mask
-        - reference
-        - style
-        - first_frame
-        - last_frame
-      maxItems: 8
-  required:
-  - action
-  - instruction
-  additionalProperties: false
+description: 多模态工具族：图片/视频/文件理解、图片生成与编辑、音频转写/生成/转换、视频生成。每个工具只承担一个动作；旧 multimodal action 仅作为退役兼容入口保留。
 version: 2.2.0
 enabled: true
-entrypoint: tool.py:run
-permission: external
 origin: builtin
+permission: external
+execution_mode: process
+timeout_policy: argument_or_default
+tools:
+- name: analyze_image
+  description: 分析图片内容，返回文字分析。
+  entrypoint: tool.py:analyze_image
+  annotations: &id007
+    read_only: true
+    independent: false
+    idempotent: false
+    open_world: true
+    dedup_policy: reexecute
+  input_schema:
+    type: object
+    properties:
+      asset_ids: &id003
+        type: array
+        maxItems: 8
+        items:
+          type: string
+          pattern: ^asset_[A-Za-z0-9_.:-]+$
+        description: 当前 Run 已授权的稳定资产 ID
+      paths: &id004
+        type: array
+        maxItems: 8
+        items:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        description: 本机文件或媒体路径（绝对路径或相对项目根）
+      instruction: &id001
+        type: string
+        description: 分析、生成、编辑、转写或转换指令
+        minLength: 1
+        maxLength: 8000
+      detail: &id008
+        type: string
+        enum:
+        - auto
+        - low
+        - high
+        default: auto
+        description: 输入细节等级
+    additionalProperties: false
+    required:
+    - instruction
+    allOf:
+    - &id006
+      anyOf:
+      - required:
+        - asset_ids
+      - required:
+        - paths
+  error_codes:
+  - invalid_arguments
+  tier: default
+- name: generate_image
+  description: 根据文字指令生成图片资产；不接受输入资产。
+  entrypoint: tool.py:generate_image
+  annotations: &id002
+    read_only: false
+    independent: false
+    destructive: false
+    open_world: true
+    dedup_policy: block
+  input_schema:
+    type: object
+    properties:
+      instruction: *id001
+      output_format: &id005
+        type: string
+        description: 输出格式
+        maxLength: 20
+      size:
+        type: string
+        description: 图片尺寸
+        maxLength: 40
+    additionalProperties: false
+    required:
+    - instruction
+  error_codes:
+  - invalid_arguments
+  tier: default
+- name: edit_image
+  description: 编辑图片资产，支持 source/mask/reference/style 角色。
+  entrypoint: tool.py:edit_image
+  annotations: *id002
+  input_schema:
+    type: object
+    properties:
+      asset_ids: *id003
+      paths: *id004
+      instruction: *id001
+      asset_roles:
+        type: array
+        maxItems: 8
+        items:
+          type: string
+          enum:
+          - source
+          - mask
+          - reference
+          - style
+        description: 与输入资产一一对应的角色
+      output_format: *id005
+      size:
+        type: string
+        description: 图片尺寸
+        maxLength: 40
+    additionalProperties: false
+    required:
+    - instruction
+    allOf:
+    - *id006
+  error_codes:
+  - invalid_arguments
+  tier: default
+- name: transcribe_audio
+  description: 转写音频为文本。
+  entrypoint: tool.py:transcribe_audio
+  annotations: *id007
+  input_schema:
+    type: object
+    properties:
+      asset_ids: *id003
+      paths: *id004
+      instruction: *id001
+      output_format: *id005
+    additionalProperties: false
+    required:
+    - instruction
+    allOf:
+    - *id006
+  error_codes:
+  - invalid_arguments
+  tier: default
+- name: generate_speech
+  description: 根据文字指令生成语音资产；不接受输入资产。
+  entrypoint: tool.py:generate_speech
+  annotations: *id002
+  input_schema:
+    type: object
+    properties:
+      instruction: *id001
+      voice:
+        type: string
+        description: 音色
+        maxLength: 100
+      output_format: *id005
+    additionalProperties: false
+    required:
+    - instruction
+  error_codes:
+  - invalid_arguments
+  tier: default
+- name: convert_speech
+  description: 转换已有音频资产（语音转语音）。
+  entrypoint: tool.py:convert_speech
+  annotations: *id002
+  input_schema:
+    type: object
+    properties:
+      asset_ids: *id003
+      paths: *id004
+      instruction: *id001
+      voice:
+        type: string
+        description: 音色
+        maxLength: 100
+      output_format: *id005
+    additionalProperties: false
+    required:
+    - instruction
+    allOf:
+    - *id006
+  error_codes:
+  - invalid_arguments
+  tier: default
+- name: analyze_video
+  description: 分析视频内容，返回文字分析。
+  entrypoint: tool.py:analyze_video
+  annotations: *id007
+  input_schema:
+    type: object
+    properties:
+      asset_ids: *id003
+      paths: *id004
+      instruction: *id001
+      detail: *id008
+    additionalProperties: false
+    required:
+    - instruction
+    allOf:
+    - *id006
+  error_codes:
+  - invalid_arguments
+  tier: default
+- name: generate_video
+  description: 根据文字指令生成视频资产；不接受输入资产与角色参数。
+  entrypoint: tool.py:generate_video
+  annotations: *id002
+  input_schema:
+    type: object
+    properties:
+      instruction: *id001
+      output_format: *id005
+      duration_seconds:
+        type: number
+        exclusiveMinimum: 0
+        maximum: 3600
+        description: 视频时长秒
+        x-kemo-coerce-from-string: true
+    additionalProperties: false
+    required:
+    - instruction
+  error_codes:
+  - invalid_arguments
+  tier: default
+- name: analyze_file
+  description: 使用文件理解专用模型分析文件资产。
+  entrypoint: tool.py:analyze_file
+  annotations: *id007
+  input_schema:
+    type: object
+    properties:
+      asset_ids: *id003
+      paths: *id004
+      instruction: *id001
+    additionalProperties: false
+    required:
+    - instruction
+    allOf:
+    - *id006
+  error_codes:
+  - invalid_arguments
+  tier: default
+legacy:
+  name: multimodal
+  description: 使用主 Run 明确授权的资产调用专用多模态模型，支持文件理解、图片理解/生成/编辑、音频转写/生成/转换以及视频理解/生成。Chat 模式只支持图片理解，完整能力要求 Kemo 模式。
+  input_schema:
+    type: object
+    properties:
+      action:
+        type: string
+        enum:
+        - analyze_image
+        - generate_image
+        - edit_image
+        - transcribe_audio
+        - generate_speech
+        - convert_speech
+        - analyze_video
+        - generate_video
+        - analyze_file
+      asset_ids:
+        type: array
+        items:
+          type: string
+          pattern: ^asset_[A-Za-z0-9_.:-]+$
+        maxItems: 8
+        description: 当前 Run 附件说明中的稳定资产标识或当前网关已授权的 Asset 标识；纯生成动作可省略
+      paths:
+        type: array
+        items:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        maxItems: 8
+        description: 当前任务所需的本机文件或媒体路径，支持绝对路径或相对项目根目录路径，与 asset_ids 合计最多 8 项
+      instruction:
+        type: string
+        minLength: 1
+        maxLength: 8000
+        description: 分析、生成、编辑、转写或转换指令
+      detail:
+        type: string
+        enum:
+        - auto
+        - low
+        - high
+        description: 图片输入细节等级，Chat 与 Kemo 均保留该值
+      output_format:
+        type: string
+        maxLength: 20
+      voice:
+        type: string
+        maxLength: 100
+      size:
+        type: string
+        maxLength: 40
+      duration_seconds:
+        type: number
+        exclusiveMinimum: 0
+        maximum: 3600
+      asset_roles:
+        type: array
+        items:
+          type: string
+          enum:
+          - source
+          - mask
+          - reference
+          - style
+          - first_frame
+          - last_frame
+        maxItems: 8
+    required:
+    - action
+    - instruction
+    additionalProperties: false
+  version: 2.2.0
+  enabled: true
+  entrypoint: tool.py:run
+  permission: external
+  origin: builtin

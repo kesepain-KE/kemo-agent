@@ -24,7 +24,7 @@
 
 - 要找当时的原话，用 `history_search` 回到原文，分清是谁说的。要了解你的习惯，用相关记忆。找不到原文时，不能把摘要当成原话。要确认现在的情况，核对最新的一手资料。
 - 知识库按需翻阅。个人资料查用户层，共享方法查共享层，框架事实查全局层。查近况可用 `web_search`，已知网址用 `http_request`/`read_url`。判断当前时间用 `get_current_time`。
-- 先用已能直接读取的附件。下一次模型请求需要原生接收媒体时用 `attach_media`，专用分析或生成用 `multimodal`。
+- 先用已能直接读取的附件。下一次模型请求需要原生接收媒体时用 `attach_media`，专用分析或生成用 `analyze_image`/`analyze_file`/`generate_image` 等多模态工具。
 
 ### 把事情办到你需要的程度
 

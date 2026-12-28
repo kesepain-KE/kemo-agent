@@ -100,7 +100,7 @@ def prepare_provider_request(
         if vision_route == "dedicated" and inline_images:
             raise EngineError(
                 "主模型未声明图片输入能力，inline content 图片不能直接发送；"
-                "请将图片登记为运行资产，或把本地路径交给 multimodal 工具"
+                "请将图片登记为运行资产，或把本地路径交给 multimodal 专用工具（analyze_image 等）"
             )
         if vision_route == "main":
             try:
@@ -136,7 +136,7 @@ def prepare_provider_request(
         ):
             raise EngineError(
                 f"主模型未声明 {media_kind} 输入能力，不能直接接收 inline content；"
-                "请将媒体登记为运行资产后调用 multimodal 工具"
+                "请将媒体登记为运行资产后调用 multimodal 专用工具（analyze_image/analyze_video/analyze_file 等）"
             )
     if uploaded_descriptors and str(runtime_provider.get("type") or "") == "kemo":
         upload_asset = getattr(provider, "upload_asset", None)

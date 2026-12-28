@@ -747,7 +747,7 @@ class _ModelAttempt:
                         "usage_scope": self.stream.usage_scope.for_tool(call.name, call.call_id, execution_id=exec_id),
                         "user_text": self.media_inputs.user_text,
                         "tool_records": copy.deepcopy(self.tool_records),
-                    } if call.name == "multimodal" else {}),
+                    } if call.name == "multimodal" or tool.plugin == "multimodal" else {}),
                 },
                 timeout=self.tool_timeout,
                 cancel_event=self.context.cancel_event,

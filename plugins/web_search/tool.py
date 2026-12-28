@@ -324,3 +324,176 @@ def run(action: str, *, context: dict[str, Any], **kwargs: Any) -> dict[str, Any
     else:
         timeout = max(1.0, min(timeout, 3600.0))
     return handler(_get_client(), timeout, **kwargs)
+
+
+# ── 新模型契约入口 ────────────────────────────────────────────────
+
+
+def _new_failure(operation: str, error: BaseException) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "operation": operation,
+        "error": {
+            "code": "invalid_arguments",
+            "category": "validation_error",
+            "message": str(error),
+            "repair_action": "correct_arguments",
+        },
+    }
+
+
+def _new_web_call(
+    operation: str, action: str, context: dict[str, Any], **kwargs: Any,
+) -> dict[str, Any]:
+    try:
+        result = run(action, context=context, **kwargs)
+    except ValueError as error:
+        return _new_failure(operation, error)
+    value = dict(result)
+    value.pop("action", None)
+    value["operation"] = operation
+    if not value.get("ok") and isinstance(value.get("error"), str):
+        value["error"] = {
+            "code": "web_search_failed",
+            "message": value["error"],
+            "retryable": True,
+            "repair_action": "inspect_status_before_retry",
+        }
+    return value
+
+
+def _urls_text(urls: Any) -> str:
+    if isinstance(urls, list):
+        return ",".join(str(item).strip() for item in urls if str(item).strip())
+    return str(urls or "").strip()
+
+
+def web_search(
+    query: str,
+    *,
+    context: dict[str, Any],
+    search_depth: str = "basic",
+    topic: str = "general",
+    time_range: str = "",
+    start_date: str = "",
+    end_date: str = "",
+    days: int = 0,
+    max_results: int = 5,
+    answer: str = "basic",
+    raw_content: str = "none",
+    include_images: bool = False,
+    include_image_descriptions: bool = False,
+    include_favicon: bool = False,
+    auto_parameters: bool = False,
+    country: str = "",
+    include_domains: str = "",
+    exclude_domains: str = "",
+    chunks_per_source: int = 0,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_web_call(
+        "web_search", "search", context,
+        query=query, search_depth=search_depth, topic=topic,
+        time_range=time_range, start_date=start_date, end_date=end_date,
+        days=days, max_results=max_results, answer=answer,
+        raw_content=raw_content, include_images=include_images,
+        include_image_descriptions=include_image_descriptions,
+        include_favicon=include_favicon, auto_parameters=auto_parameters,
+        country=country, include_domains=include_domains,
+        exclude_domains=exclude_domains, chunks_per_source=chunks_per_source,
+    )
+
+
+def web_extract(
+    urls: Any,
+    *,
+    context: dict[str, Any],
+    query: str = "",
+    extract_depth: str = "basic",
+    format: str = "markdown",
+    include_images: bool = False,
+    include_favicon: bool = False,
+    chunks_per_source: int = 0,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_web_call(
+        "web_extract", "extract", context,
+        urls=_urls_text(urls), query=query, extract_depth=extract_depth,
+        format=format, include_images=include_images,
+        include_favicon=include_favicon, chunks_per_source=chunks_per_source,
+    )
+
+
+def web_crawl(
+    urls: Any,
+    *,
+    context: dict[str, Any],
+    extract_depth: str = "basic",
+    format: str = "markdown",
+    chunks_per_source: int = 0,
+    max_depth: int = 0,
+    max_breadth: int = 0,
+    limit: int = 0,
+    instructions: str = "",
+    select_paths: str = "",
+    exclude_paths: str = "",
+    select_domains: str = "",
+    exclude_domains: str = "",
+    allow_external: bool = False,
+    include_images: bool = False,
+    include_favicon: bool = False,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_web_call(
+        "web_crawl", "crawl", context,
+        urls=_urls_text(urls), extract_depth=extract_depth, format=format,
+        chunks_per_source=chunks_per_source, max_depth=max_depth,
+        max_breadth=max_breadth, limit=limit, instructions=instructions,
+        select_paths=select_paths, exclude_paths=exclude_paths,
+        select_domains=select_domains, exclude_domains=exclude_domains,
+        allow_external=allow_external, include_images=include_images,
+        include_favicon=include_favicon,
+    )
+
+
+def web_map(
+    urls: Any,
+    *,
+    context: dict[str, Any],
+    max_depth: int = 0,
+    max_breadth: int = 0,
+    limit: int = 0,
+    instructions: str = "",
+    select_paths: str = "",
+    exclude_paths: str = "",
+    select_domains: str = "",
+    exclude_domains: str = "",
+    allow_external: bool = False,
+    include_favicon: bool = False,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_web_call(
+        "web_map", "map", context,
+        urls=_urls_text(urls), max_depth=max_depth, max_breadth=max_breadth,
+        limit=limit, instructions=instructions, select_paths=select_paths,
+        exclude_paths=exclude_paths, select_domains=select_domains,
+        exclude_domains=exclude_domains, allow_external=allow_external,
+        include_favicon=include_favicon,
+    )
+
+
+def web_research(
+    input: str,
+    *,
+    context: dict[str, Any],
+    model: str = "auto",
+    citation_format: str = "numbered",
+    output_schema: str = "",
+    stream: bool = False,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return _new_web_call(
+        "web_research", "research", context,
+        input=input, model=model, citation_format=citation_format,
+        output_schema=output_schema, stream=stream,
+    )

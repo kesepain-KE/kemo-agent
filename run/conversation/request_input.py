@@ -86,30 +86,30 @@ def uploaded_file_context(
             suffix = (
                 f"；图片资产 {asset_id} 已直接提供给主模型"
                 if direct or vision_route == "main"
-                else f"；图片资产 {asset_id}，需要查看时调用 multimodal 工具"
+                else f"；图片资产 {asset_id}，需要查看时调用 multimodal 专用工具（analyze_image）"
             )
         elif media_kind == "audio" and asset_id:
             suffix = (
                 f"；音频资产 {asset_id} 已直接提供给主模型"
                 if direct
-                else f"；音频资产 {asset_id}，需要处理时调用 multimodal 工具"
+                else f"；音频资产 {asset_id}，需要处理时调用 multimodal 专用工具（transcribe_audio/generate_speech 等）"
             )
         elif media_kind == "video" and asset_id:
             suffix = (
                 f"；视频资产 {asset_id} 已直接提供给主模型"
                 if direct
-                else f"；视频资产 {asset_id}，需要分析时调用 multimodal 工具"
+                else f"；视频资产 {asset_id}，需要分析时调用 multimodal 专用工具（analyze_video/generate_video 等）"
             )
         elif media_kind == "file" and asset_id:
             if direct:
                 suffix = f"；文件资产 {asset_id} 已直接提供给主模型"
             elif file_understanding:
                 suffix = (
-                    f"；文件资产 {asset_id}，需要理解内容时调用 multimodal 工具"
-                    "（action=analyze_file），使用已配置的文件理解专用模型"
+                    f"；文件资产 {asset_id}，需要理解内容时调用 multimodal 专用工具"
+                    "（analyze_file），使用已配置的文件理解专用模型"
                 )
             else:
-                suffix = f"；文件资产 {asset_id}，需要读取内容时使用 file 工具"
+                suffix = f"；文件资产 {asset_id}，需要读取内容时使用 read_file 工具"
         if item.get("reference_expires_at"):
             suffix += f"；短期 ID 引用到期时间 {item['reference_expires_at']}"
         lines.append(
@@ -120,7 +120,7 @@ def uploaded_file_context(
     return (
         "\n\n[本轮输入资产]\n"
         "以下文件已经由 Web、外部消息或运行工具登记；"
-        "请严格按每项资产说明选择主模型、multimodal 或 file 工具：\n"
+        "请严格按每项资产说明选择主模型、multimodal 或 read_file 工具：\n"
         + "\n".join(lines)
     )
 

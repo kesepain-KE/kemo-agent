@@ -74,7 +74,7 @@ class NativeMediaTransport:
         ) != "main":
             raise AttachmentError(
                 "当前视觉路由不允许主模型原生看图；请配置主模型图片能力，"
-                "或明确选择 multimodal 专用模型工具"
+                "或明确选择 multimodal 专用模型工具（analyze_image 等）"
             )
         for kind in kinds - {"image"}:
             if not main_model_supports_input(

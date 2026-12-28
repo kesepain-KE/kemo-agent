@@ -119,6 +119,14 @@ class PluginManifestTests(unittest.TestCase):
                 "memory_update", "memory_archive", "memory_forget", "memory_maintain",
             ],
             "history_search": ["history_search", "history_list", "history_read"],
+            "web_search": [
+                "web_search", "web_extract", "web_crawl", "web_map", "web_research",
+            ],
+            "multimodal": [
+                "analyze_image", "generate_image", "edit_image", "transcribe_audio",
+                "generate_speech", "convert_speech", "analyze_video", "generate_video",
+                "analyze_file",
+            ],
         }
         advertised = [tool.name for tool in registry.enabled_tools()]
         expected = [
