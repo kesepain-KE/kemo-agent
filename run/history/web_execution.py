@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import datetime, timezone
+import json
 import time
 
 from run.cards import CardStore, IntegrationStore, card_read_connection, session_key
@@ -15,7 +16,9 @@ def integration_scope(db, key, generation):
     # updated_at follows record_json in the row. Even reading that timestamp can
     # traverse overflow pages for an entire long run; retirement only needs IDs.
     return db.execute(
-        "SELECT rowid,integration_id,response_closed FROM card_integrations "
+        "SELECT rowid,integration_id,response_closed,owner_pid,owner_token,"
+        "json_extract(record_json,'$.owner_identity') AS owner_identity "
+        "FROM card_integrations "
         "WHERE session_key=? AND generation=? ORDER BY rowid DESC",
         (key, generation),
     ).fetchall()
@@ -27,6 +30,20 @@ def integration_marker(db, key, generation):
         "ORDER BY rowid DESC LIMIT 1", (key, generation),
     ).fetchone()
     return tuple(row) if row else None
+
+
+def _owner_lost(row):
+    from run.cards import IntegrationStore
+
+    try:
+        identity = json.loads(row["owner_identity"]) if row["owner_identity"] else {}
+    except (TypeError, ValueError):
+        identity = {}
+    return IntegrationStore._owner_lost({
+        "owner_pid": row["owner_pid"],
+        "owner_token": row["owner_token"],
+        "record_json": json.dumps({"owner_identity": identity}),
+    })
 
 
 def web_dependencies(root, user, sid, generation, integrations):
@@ -103,6 +120,10 @@ def _execution_snapshot(root, user, sid, now):
         if not integrations:
             return None
         reasons = Counter({"integration_open": sum(not i["response_closed"] for i in integrations)})
+        reasons["owner_lost"] = sum(
+            1 for integration in integrations
+            if not integration["response_closed"] and _owner_lost(integration)
+        )
         reasons["tool_live"] = db.execute(
             "SELECT count(*) FROM card_tool_executions t JOIN card_integrations i USING(integration_id) "
             "WHERE i.session_key=? AND i.generation=? AND t.execution_live=1 AND NOT "
@@ -202,8 +223,18 @@ def web_execution_state(root, user, sid):
     _, _, reasons, blocks, latest, no_progress = snapshot
     reasons.update(reason for reason, _, _ in blocks)
     if any(reasons.values()):
-        status = ("owner_unknown" if reasons["owner_unknown"] else
-                  "result_pending" if reasons["result_pending"] else "active")
+        if reasons["owner_unknown"]:
+            status = "owner_unknown"
+        elif reasons["result_pending"]:
+            status = "result_pending"
+        elif reasons["owner_lost"] and any(
+            reasons[key] for key in ("tool_live", "child_live", "required_shell")
+        ):
+            status = "owner_unknown"
+        elif reasons["owner_lost"]:
+            status = "interrupted"
+        else:
+            status = "active"
         return {"status": status, "blockers": dict(+reasons),
                 "no_visible_progress": no_progress}
     if latest["recovery_reason"] == "owner_lost":

@@ -51,7 +51,9 @@ export async function restoreRunSnapshot(
   restore: ShellOutletContext['restoreChatRun'],
   signal?: AbortSignal,
 ) {
-  const before = snapshot.finished ? undefined : snapshot.history_seq + 1
+  const before = snapshot.finished || snapshot.history_seq === 0
+    ? undefined
+    : snapshot.history_seq + 1
   const history = await getHistory(snapshot.user, snapshot.session_id, historyHeadOptions(before), signal)
   signal?.throwIfAborted()
   client.setQueryData(chatHistoryKey(snapshot.user, snapshot.session_id, before), {
@@ -69,7 +71,7 @@ export async function restoreRunSnapshot(
   restore(snapshot.user, snapshot.session_id, {
     runId: snapshot.run_id, items, phase: 'streaming', nextTurnQueue: [],
     historyUserMessages: Math.max(0, (history.pagination?.integration_count || 0) - 1),
-    recovered: true, historyBefore: before,
+    recovered: true, ...(before === undefined ? {} : { historyBefore: before }),
     connectionNotice: snapshot.snapshot_incomplete
       ? '部分实时内容超过恢复缓冲，完整结果将在本轮保存后显示。' : '',
   })

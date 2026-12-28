@@ -207,6 +207,14 @@ class RunControlServiceMixin:
         normalized_run_id = self.require_run_id(run_id)
         with self._active_runs_lock:
             active = self._active_runs.get(normalized_run_id)
+            if active is None:
+                active = self._finished_runs.get(normalized_run_id)
+                if active is not None and (
+                    active.journal.closed
+                    and time.monotonic() - active.journal.finished_at > 120
+                ):
+                    self._finished_runs.pop(normalized_run_id, None)
+                    active = None
             if (
                 active is None
                 or active.user != name
@@ -214,16 +222,32 @@ class RunControlServiceMixin:
                 or active.session_id != normalized_session
             ):
                 raise NotFoundError(f"运行不存在或已结束：{normalized_run_id}")
-            active.cancel_event.set()
-            active.guidance.close()
-        if stop_owned := active.stop_owned:
+            closed = active.journal.closed
+            terminal = active.journal.terminal
+            stop_owned = None
+            if not closed:
+                first_request = not active.cancel_event.is_set()
+                active.cancel_event.set()
+                active.guidance.close()
+                if first_request:
+                    stop_owned = active.stop_owned
+        if stop_owned is not None:
             stop_owned()
-        return {
+        result = {
             "run_id": normalized_run_id,
             "user": name,
             "session_id": active.session_id,
-            "status": "stopping",
+            "requested": True,
+            "confirmed": closed,
         }
+        if closed:
+            metadata = (terminal or {}).get("metadata") or {}
+            return {
+                **result,
+                "status": "stopped",
+                "terminal_status": str(metadata.get("status") or "") or None,
+            }
+        return {**result, "status": "stopping"}
 
 
 

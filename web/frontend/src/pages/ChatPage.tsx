@@ -246,6 +246,36 @@ export function ChatPage() {
   const liveRun = liveSessionId ? chatRuns[chatRunKey(user, liveSessionId)] : undefined
   const effectiveRunId = activeRunId || liveRun?.runId || ''
   const liveItems = liveRun?.items ?? EMPTY_CHAT_ITEMS
+  const stopScope = `${user}\u0000${liveSessionId}`
+  const [stopNotice, setStopNotice] = useState<{
+    key: string
+    phase: 'requesting' | 'requested' | 'stopped' | 'unknown'
+    text: string
+  } | null>(null)
+  useEffect(() => {
+    setStopNotice(current => current && current.key !== stopScope ? null : current)
+  }, [stopScope])
+  useEffect(() => {
+    if (!stopScope) return
+    setStopNotice(current => {
+      if (running) {
+        if (stopping) {
+          if (current?.key === stopScope
+            && (current.phase === 'requesting' || current.phase === 'requested')) return current
+          return { key: stopScope, phase: 'requested', text: '已请求停止，等待后台确认…' }
+        }
+        if (current?.key === stopScope && current.phase === 'stopped') {
+          return null
+        }
+        return current
+      }
+      if (current?.key === stopScope
+        && (current.phase === 'requesting' || current.phase === 'requested' || current.phase === 'unknown')) {
+        return { key: stopScope, phase: 'stopped', text: '已停止（后台已确认）' }
+      }
+      return current
+    })
+  }, [running, stopping, stopScope])
   const currentUserRef = useRef(user)
   const currentLiveSessionRef = useRef(liveSessionId)
   currentUserRef.current = user
@@ -520,7 +550,11 @@ export function ChatPage() {
     refreshSessions, isCurrentConversation, moveDraft, setSessionId,
     refreshOverview, finishChatRun, setStopping, createNewSession, creatingSendSessionRef,
   })
-  const send = (...args: Parameters<typeof sendTurn>) => sessionWritable ? sendTurn(...args) : Promise.resolve(false)
+  const send = (...args: Parameters<typeof sendTurn>) => {
+    if (!sessionWritable) return Promise.resolve(false)
+    setStopNotice(current => current?.key === stopScope ? null : current)
+    return sendTurn(...args)
+  }
 
   const scratchSendRef = useRef<(text: string) => Promise<boolean>>(async () => false)
   const scratchScopeRef = useRef(draftKey)
@@ -1029,15 +1063,29 @@ export function ChatPage() {
     const targetSession = liveSessionId
     const targetRunId = effectiveRunId
     if (!targetUser || !targetSession || !targetRunId || stopping) return
+    const scopeKey = `${targetUser}\u0000${targetSession}`
     setStopping(true, targetUser, targetSession, targetRunId, chatRunToken)
+    setStopNotice({ key: scopeKey, phase: 'requesting', text: '停止请求中…' })
     const accepted = await executeStopRequest(
       () => cancelRun(targetUser, targetRunId, targetSession),
       (error) => {
         const message = error instanceof Error
           ? `紧急停止请求失败：${error.message}`
           : '紧急停止请求失败，运行可能仍在继续，请重试停止。'
+        setStopNotice(current => current?.key === scopeKey && current.phase !== 'stopped'
+          ? { key: scopeKey, phase: 'unknown', text: `停止状态未知：${message}` } : current)
         if (!isCurrentConversation(targetUser, targetSession)) return
         setRunErrorNotice({ id: eventId('stop-error'), message })
+      },
+      (result) => {
+        const phase = result.status === 'stopping' ? 'requested' : 'stopped'
+        setStopNotice(current => {
+          if (current?.key !== scopeKey || current.phase === 'stopped') return current
+          return {
+            key: scopeKey, phase,
+            text: phase === 'requested' ? '已请求停止，等待后台确认…' : '已停止（后台已确认）',
+          }
+        })
       },
     )
     if (!accepted) setStopping(false, targetUser, targetSession, targetRunId, chatRunToken)
@@ -1307,6 +1355,7 @@ export function ChatPage() {
     resolvePlan, revealPlan, showFollowOutput: !followLatest, handleScrollIntent, resumeFollowingOutput, userMessageMarkers, totalRounds,
     navigatingMessage: Boolean(navigationTarget), jumpToUserMessage, runRetryNotice, setRunErrorNotice, runErrorNotice,
     connectionNotice: liveRun?.connectionNotice,
+    stopNotice: stopNotice?.key === stopScope ? stopNotice : null,
     taskPlanDockRef, collapsedPlans, todoBoard, todoError,
     planActions, guidancePreviewItem, followUpQueue, queueFollowUp, guideDraft, reorderNextTurnMessages, liveSessionId, removeNextTurnMessage,
     setNextTurnMessageStatus, draft, stopping, pendingUploads, uploading,

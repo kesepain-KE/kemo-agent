@@ -25,12 +25,14 @@ export function createDeltaEventBatcher(apply: (events: RunEvent[]) => void) {
   return { push, flush, dispose }
 }
 
-export async function executeStopRequest(
-  request: () => Promise<unknown>,
+export async function executeStopRequest<T>(
+  request: () => Promise<T>,
   onFailure: (error: unknown) => void,
+  onAccepted?: (value: T) => void,
 ) {
   try {
-    await request()
+    const value = await request()
+    onAccepted?.(value)
     return true
   } catch (error) {
     onFailure(error)

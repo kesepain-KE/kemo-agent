@@ -18,6 +18,22 @@ interface ChatRunControl {
   controller: AbortController | null
 }
 
+function replaceChatRunControl(
+  controls: Map<string, ChatRunControl>,
+  key: string,
+  next: ChatRunControl,
+) {
+  const previous = controls.get(key)
+  if (
+    previous?.controller
+    && previous.controller !== next.controller
+    && (previous.runId !== next.runId || Boolean(next.controller))
+  ) {
+    previous.controller.abort()
+  }
+  controls.set(key, next)
+}
+
 export function useChatRunRegistry(user: string, sessionId: string) {
   const queryClient = useQueryClient()
   const [, setChatControlRevision] = useState(0)
@@ -55,6 +71,7 @@ export function useChatRunRegistry(user: string, sessionId: string) {
   const beginChatRun = useCallback((runUser: string, runSessionId: string, runId: string, historyUserMessages: number) => {
     const key = chatRunKey(runUser, runSessionId)
     const current = chatRunControlsRef.current.get(key)
+    const sameRun = Boolean(current?.running && current.runId === runId)
     setChatRuns((current) => ({
       ...current,
       [key]: {
@@ -65,11 +82,11 @@ export function useChatRunRegistry(user: string, sessionId: string) {
         nextTurnQueue: current[key]?.nextTurnQueue ?? [],
       },
     }))
-    const logicalRunId = current?.running ? current.logicalRunId : runId
-    chatRunControlsRef.current.set(key, {
+    const logicalRunId = sameRun ? current!.logicalRunId : runId
+    replaceChatRunControl(chatRunControlsRef.current, key, {
       user: runUser, sessionId: runSessionId, runId, logicalRunId,
-      running: true, stopping: current?.running ? current.stopping : false,
-      controller: current?.running ? current.controller : null,
+      running: true, stopping: sameRun ? current!.stopping : false,
+      controller: sameRun ? current!.controller : null,
     })
     if (!sessionIdRef.current && userRef.current === runUser) chatDraftRunKeysRef.current.set(runUser, key)
     bumpChatControlRevision()
@@ -178,6 +195,10 @@ export function useChatRunRegistry(user: string, sessionId: string) {
     let ownedRunId = ''
     let discovering = false
     let lastStatus: PersistedRunStatus | undefined
+    const ownsRecoveredRun = () => {
+      const control = chatRunControlsRef.current.get(key)
+      return Boolean(ownedRunId && control?.runId === ownedRunId && control.controller === controller)
+    }
     const notice = (message: string) => setChatRuns(current => current[key] ? {
       ...current, [key]: { ...current[key], connectionNotice: message },
     } : current)
@@ -208,16 +229,22 @@ export function useChatRunRegistry(user: string, sessionId: string) {
         if (!snapshot) return
         if (snapshot.finished && observedFinishedRunsRef.current.get(key) === snapshot.run_id) return
         ownedRunId = snapshot.run_id
-        chatRunControlsRef.current.set(key, {
+        replaceChatRunControl(chatRunControlsRef.current, key, {
           user, sessionId, runId: ownedRunId, logicalRunId: ownedRunId,
           running: true, stopping: snapshot.stopping, controller,
         })
         bumpChatControlRevision()
         await followRun({
           user, sessionId, runId: ownedRunId, signal: controller.signal,
-          onReset: value => restoreRunSnapshot(queryClient, value, restoreChatRun, controller.signal),
-          onConnectionChange: connected => notice(connected ? '' : '连接已断开，正在恢复后台运行进度…'),
+          onReset: async value => {
+            if (!ownsRecoveredRun()) return
+            await restoreRunSnapshot(queryClient, value, restoreChatRun, controller.signal)
+          },
+          onConnectionChange: connected => {
+            if (ownsRecoveredRun()) notice(connected ? '' : '连接已断开，正在恢复后台运行进度…')
+          },
           onEvent: event => {
+            if (!ownsRecoveredRun()) return
             if (event.type === 'context_window') updateContextWindow(queryClient, user, sessionId, event)
             if ((event.type === 'context_compression' && event.metadata?.status === 'ready')
               || ((event.type === 'done' || event.type === 'error') && event.metadata?.committed !== false)) {
@@ -294,11 +321,11 @@ export function useChatRunRegistry(user: string, sessionId: string) {
       return
     }
     const sameRun = Boolean(current && (!scope.runId || current.runId === scope.runId))
-    chatRunControlsRef.current.set(key, {
+    replaceChatRunControl(chatRunControlsRef.current, key, {
       user: scope.user,
       sessionId: scope.sessionId,
       runId: scope.runId || current?.runId || '',
-      logicalRunId: current?.logicalRunId || scope.runId,
+      logicalRunId: sameRun ? current?.logicalRunId || scope.runId : scope.runId,
       running: true,
       stopping: sameRun ? current?.stopping ?? false : false,
       controller: sameRun ? current?.controller || null : null,
@@ -321,11 +348,12 @@ export function useChatRunRegistry(user: string, sessionId: string) {
       return
     }
     if (expectedRunId && (!current || current.runId !== expectedRunId)) return
-    chatRunControlsRef.current.set(key, {
+    const sameRun = Boolean(current && current.runId === runId)
+    replaceChatRunControl(chatRunControlsRef.current, key, {
       user: scope.user,
       sessionId: scope.sessionId,
       runId,
-      logicalRunId: current?.logicalRunId || runId,
+      logicalRunId: sameRun ? current?.logicalRunId || runId : runId,
       running: current?.running ?? true,
       stopping: current?.stopping ?? false,
       controller: current?.controller || null,
@@ -344,11 +372,12 @@ export function useChatRunRegistry(user: string, sessionId: string) {
     const key = chatRunKey(scope.user, scope.sessionId)
     const current = chatRunControlsRef.current.get(key)
     if (controller) {
-      chatRunControlsRef.current.set(key, {
+      const sameRun = Boolean(current && (!runId || current.runId === runId))
+      replaceChatRunControl(chatRunControlsRef.current, key, {
         user: scope.user,
         sessionId: scope.sessionId,
         runId: runId || current?.runId || '',
-        logicalRunId: current?.logicalRunId || runId,
+        logicalRunId: sameRun ? current?.logicalRunId || runId : runId,
         running: current?.running ?? true,
         stopping: current?.stopping ?? false,
         controller,

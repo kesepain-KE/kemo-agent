@@ -779,6 +779,331 @@ it('离开恢复中的会话后释放实时快照，超过后台恢复保留期�
   } finally { release() }
 })
 
+it('恢复后台运行时保留已保存的思考、工具进展与错误，并可继续提交本轮引导', async () => {
+  let guidanceBody: Record<string, unknown> | undefined
+  let releaseLive!: () => void
+  const liveGate = new Promise<void>(resolve => { releaseLive = resolve })
+  const snapshot = {
+    run_id: 'run_recovery_flow', user: 'kesepain', source: 'web', session_id: 's1',
+    cursor: 6, history_seq: 5, finished: false, stopping: false, snapshot_incomplete: false,
+    events: [{ type: 'text_delta', content: '恢复后的实时正文', metadata: { web_event_seq: 6 } }],
+    terminal: null,
+  }
+  const recoveryHistory = cardHistory({
+    user: 'kesepain', source: 'web', session_id: 's1',
+    messages: [
+      { role: 'user', content: '原始任务' },
+      { role: 'assistant', content: '', level: 'interim' },
+    ],
+    integrations: [{ integration_number: 1, response_closed: false, last_seq: 5 }],
+    integration_traces: [{
+      integration_number: 1,
+      reasoning: '已保存的思考',
+      tools: [
+        { call_id: 'call_error', name: 'shell', status: 'error', elapsed_ms: 12,
+          arguments_text: '{"command":"bad"}', arguments_truncated: false,
+          result_text: '{"ok":false,"error":{"message":"命令失败"}}', result_truncated: false },
+        { call_id: 'call_live', name: 'file', status: 'running', elapsed_ms: 3,
+          arguments_text: '{"path":"notes.md"}', arguments_truncated: false,
+          result_text: '', result_truncated: false },
+      ],
+    }],
+  })
+  server.use(
+    http.get('/api/users/kesepain/sessions/s1/run', () => HttpResponse.json({ run: snapshot })),
+    http.get('/api/users/kesepain/sessions/s1/history', ({ request }) => {
+      const query = new URL(request.url).searchParams
+      if (query.get('before') === '6') return HttpResponse.json(recoveryHistory)
+      return HttpResponse.json(cardHistory({
+        user: 'kesepain', source: 'web', session_id: 's1',
+        messages: [], integrations: [], integration_traces: [],
+      }))
+    }),
+    http.get('/api/runs/run_recovery_flow/events', async () => {
+      await liveGate
+      return HttpResponse.json({ reset: false, events: [], cursor: 6, finished: false })
+    }),
+    http.post('/api/runs/run_recovery_flow/guidance', async ({ request }) => {
+      guidanceBody = await request.json() as Record<string, unknown>
+      return HttpResponse.json({ run_id: 'run_recovery_flow', status: 'accepted_current_run', queued: 1 })
+    }),
+  )
+  const app = renderApp('/chat?user=kesepain&session=s1')
+  try {
+    expect(await screen.findByText('原始任务')).toBeInTheDocument()
+    expect(await screen.findByText(reasoningText('已保存的思考'))).toBeInTheDocument()
+    expect(await screen.findByText('shell')).toBeInTheDocument()
+    expect(screen.getByText('file')).toBeInTheDocument()
+    expect(screen.getByLabelText('失败')).toBeInTheDocument()
+    expect(screen.getByLabelText('运行中')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('shell').closest('button')!)
+    expect(await screen.findByText(/命令失败/)).toBeInTheDocument()
+    expect(await screen.findByText(assistantText('恢复后的实时正文'))).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '停止生成' })).toBeInTheDocument()
+    const input = screen.getByRole('textbox', { name: '消息内容' })
+    fireEvent.change(input, { target: { value: '恢复后补充引导' } })
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(guidanceBody).toMatchObject({
+      user: 'kesepain', source: 'web', session_id: 's1', guidance: '恢复后补充引导',
+    }))
+  } finally {
+    app.unmount()
+    releaseLive()
+  }
+})
+
+it('恢复快照历史水位为 0 时仍读取正常历史与处理流程', async () => {
+  let releaseLive!: () => void
+  const liveGate = new Promise<void>(resolve => { releaseLive = resolve })
+  const snapshot = {
+    run_id: 'run_zero_history', user: 'kesepain', source: 'web', session_id: 's1',
+    cursor: 0, history_seq: 0, finished: false, stopping: false, snapshot_incomplete: false,
+    events: [], terminal: null,
+  }
+  const saved = cardHistory({
+    user: 'kesepain', source: 'web', session_id: 's1',
+    messages: [
+      { role: 'user', content: '零水位原始任务' },
+      { role: 'assistant', content: '', level: 'interim' },
+    ],
+    integrations: [{ integration_number: 1, response_closed: false, last_seq: 2 }],
+    integration_traces: [{
+      integration_number: 1,
+      reasoning: '零水位思考',
+      tools: [{ call_id: 'c1', name: 'shell', status: 'running' }],
+    }],
+  })
+  server.use(
+    http.get('/api/users/kesepain/sessions/s1/run', () => HttpResponse.json({ run: snapshot })),
+    http.get('/api/users/kesepain/sessions/s1/history', ({ request }) => {
+      const query = new URL(request.url).searchParams
+      if (query.get('before') === '1') {
+        return HttpResponse.json(cardHistory({
+          user: 'kesepain', source: 'web', session_id: 's1',
+          messages: [], integrations: [], integration_traces: [],
+        }))
+      }
+      return HttpResponse.json(saved)
+    }),
+    http.get('/api/runs/run_zero_history/events', async () => {
+      await liveGate
+      return HttpResponse.json({ reset: false, events: [], cursor: 0, finished: false })
+    }),
+  )
+  const app = renderApp('/chat?user=kesepain&session=s1')
+  try {
+    expect(await screen.findByText('零水位原始任务')).toBeInTheDocument()
+    expect(await screen.findByText(reasoningText('零水位思考'))).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '停止生成' })).toBeInTheDocument()
+  } finally {
+    app.unmount()
+    releaseLive()
+  }
+})
+
+it('停止恢复中的运行区分请求中、已请求、已停止和状态未知，且不靠中止 SSE 停止', async () => {
+  let cancelAttempts = 0
+  let releaseCancel: (() => void) | undefined
+  let releaseLive!: () => void
+  const liveGate = new Promise<void>(resolve => { releaseLive = resolve })
+  let eventsSignal: AbortSignal | undefined
+  const snapshot = {
+    run_id: 'run_stop_states', user: 'kesepain', source: 'web', session_id: 's1',
+    cursor: 1, history_seq: 0, finished: false, stopping: false, snapshot_incomplete: false,
+    events: [{ type: 'text_delta', content: '等待停止的运行', metadata: { web_event_seq: 1 } }],
+    terminal: null,
+  }
+  server.use(
+    http.get('/api/users/kesepain/sessions/s1/run', () => HttpResponse.json({ run: snapshot })),
+    http.get('/api/runs/run_stop_states/events', async ({ request }) => {
+      eventsSignal = request.signal
+      await liveGate
+      return HttpResponse.json({
+        reset: false, cursor: 2, finished: true,
+        events: [{
+          type: 'done',
+          metadata: { status: 'cancelled', cancelled: true, committed: true, web_event_seq: 2 },
+        }],
+      })
+    }),
+    http.post('/api/runs/run_stop_states/cancel', async () => {
+      cancelAttempts += 1
+      if (cancelAttempts === 1) {
+        return HttpResponse.json({ error: { message: '临时故障' } }, { status: 503 })
+      }
+      await new Promise<void>(resolve => { releaseCancel = resolve })
+      return HttpResponse.json({
+        run_id: 'run_stop_states', user: 'kesepain', session_id: 's1',
+        status: 'stopping', requested: true, confirmed: false,
+      })
+    }),
+  )
+  const app = renderApp('/chat?user=kesepain&session=s1')
+  try {
+    expect(await screen.findByText(assistantText('等待停止的运行'))).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: '停止生成' }))
+    expect(await screen.findByText('停止请求中…')).toBeInTheDocument()
+    expect(await screen.findByText(/停止状态未知/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '停止生成' })).toBeEnabled()
+    expect(cancelAttempts).toBe(1)
+    expect(eventsSignal?.aborted).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: '停止生成' }))
+    await waitFor(() => expect(cancelAttempts).toBe(2))
+    expect(await screen.findByText('停止请求中…')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '正在停止' })).toBeDisabled()
+    expect(eventsSignal?.aborted).toBe(false)
+    await waitFor(() => expect(releaseCancel).toBeDefined())
+    releaseCancel!()
+    expect(await screen.findByText('已请求停止，等待后台确认…')).toBeInTheDocument()
+    expect(eventsSignal?.aborted).toBe(false)
+    releaseLive()
+    expect(await screen.findByText(/已停止/)).toBeInTheDocument()
+    await screen.findByRole('button', { name: '发送' })
+    expect(eventsSignal?.aborted).toBe(false)
+  } finally {
+    app.unmount()
+    releaseLive()
+    releaseCancel?.()
+  }
+})
+
+it('恢复后的旧 Run 迟到事件不会污染同一会话的新 Run', async () => {
+  let releaseOld!: () => void
+  const oldGate = new Promise<void>(resolve => { releaseOld = resolve })
+  let context: ShellOutletContext | undefined
+  function Harness() {
+    context = useOutletContext<ShellOutletContext>()
+    return <ChatPage />
+  }
+  server.use(
+    http.get('/api/users/kesepain/sessions/s1/run', () => HttpResponse.json({ run: {
+      run_id: 'run_old', user: 'kesepain', source: 'web', session_id: 's1',
+      cursor: 0, history_seq: 0, finished: false, stopping: false, snapshot_incomplete: false,
+      events: [], terminal: null,
+    } })),
+    http.get('/api/runs/run_old/events', async () => {
+      await oldGate
+      return HttpResponse.json({
+        reset: false, cursor: 2, finished: true,
+        events: [
+          {
+            type: 'text_delta', content: '旧 Run 污染',
+            metadata: { web_event_seq: 1 },
+          },
+          { type: 'done', metadata: { status: 'completed', committed: true, web_event_seq: 2 } },
+        ],
+      })
+    }),
+  )
+  const app = renderApp('/chat?user=kesepain&session=s1', <Harness />)
+  try {
+    await screen.findByRole('button', { name: '停止生成' })
+    await waitFor(() => expect(context?.chatRunId).toBe('run_old'))
+    act(() => {
+      context!.clearChatRun('kesepain', 's1')
+      context!.setChatRunning(true, 'kesepain', 's1', 'run_new')
+      context!.setChatRunId('run_new', 'kesepain', 's1')
+      context!.setChatAbortController(new AbortController(), 'kesepain', 's1', 'run_new')
+    })
+    await waitFor(() => expect(context?.chatRunId).toBe('run_new'))
+    releaseOld()
+    await act(async () => { await delay(50) })
+    expect(screen.queryByText('旧 Run 污染')).not.toBeInTheDocument()
+    expect(Object.values(context!.chatRuns).flatMap(run => run.items)
+      .some(item => item.kind === 'message' && item.content.includes('旧 Run 污染'))).toBe(false)
+  } finally {
+    app.unmount()
+    releaseOld()
+  }
+})
+
+it('恢复快照已标记 stopping 时显示已请求停止，终态到达后确认停止', async () => {
+  let releaseLive!: () => void
+  const liveGate = new Promise<void>(resolve => { releaseLive = resolve })
+  let cancelRequests = 0
+  const snapshot = {
+    run_id: 'run_already_stopping', user: 'kesepain', source: 'web', session_id: 's1',
+    cursor: 1, history_seq: 0, finished: false, stopping: true, snapshot_incomplete: false,
+    events: [{ type: 'text_delta', content: '停止确认中', metadata: { web_event_seq: 1 } }],
+    terminal: null,
+  }
+  server.use(
+    http.get('/api/users/kesepain/sessions/s1/run', () => HttpResponse.json({ run: snapshot })),
+    http.get('/api/runs/run_already_stopping/events', async () => {
+      await liveGate
+      return HttpResponse.json({
+        reset: false, cursor: 2, finished: true,
+        events: [{
+          type: 'done',
+          metadata: { status: 'cancelled', cancelled: true, committed: true, web_event_seq: 2 },
+        }],
+      })
+    }),
+    http.post('/api/runs/run_already_stopping/cancel', () => {
+      cancelRequests += 1
+      return HttpResponse.json({ status: 'stopping' })
+    }),
+  )
+  const app = renderApp('/chat?user=kesepain&session=s1')
+  try {
+    expect(await screen.findByText('已请求停止，等待后台确认…')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '正在停止' })).toBeDisabled()
+    releaseLive()
+    expect(await screen.findByText(/已停止/)).toBeInTheDocument()
+    await screen.findByRole('button', { name: '发送' })
+    expect(cancelRequests).toBe(0)
+  } finally {
+    app.unmount()
+    releaseLive()
+  }
+})
+
+it('已结束的恢复快照不显示停止或引导控制', async () => {
+  const snapshot = {
+    run_id: 'run_finished_snapshot', user: 'kesepain', source: 'web', session_id: 's1',
+    cursor: 2, history_seq: 1, finished: true, stopping: false, snapshot_incomplete: false,
+    events: [],
+    terminal: { type: 'done', metadata: { status: 'completed', committed: true, web_event_seq: 2 } },
+  }
+  server.use(
+    http.get('/api/users/kesepain/sessions/s1/run', () => HttpResponse.json({ run: snapshot })),
+    http.get('/api/users/kesepain/sessions/s1/history', () => HttpResponse.json(cardHistory({
+      user: 'kesepain', source: 'web', session_id: 's1',
+      messages: [{ role: 'user', content: '已结束任务' }, { role: 'assistant', content: '已保存结果' }],
+      integrations: [], integration_traces: [],
+    }))),
+  )
+  const app = renderApp('/chat?user=kesepain&session=s1')
+  try {
+    expect(await screen.findByText('已结束任务')).toBeInTheDocument()
+    expect(screen.getByText('已保存结果')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '停止生成' })).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: '消息内容' })).toBeEnabled()
+  } finally {
+    app.unmount()
+  }
+})
+
+it.each([
+  ['owner_unknown', '后台执行状态待核对。', false],
+  ['interrupted', '上一次后台执行已中断，已保存的历史仍可查看。', true],
+] as const)('持久执行状态 %s 不显示停止或引导控制', async (status, message, enabled) => {
+  server.use(
+    http.get('/api/users/kesepain/sessions/s1/run', () =>
+      HttpResponse.json({ run: null, execution: { status } })),
+  )
+  const app = renderApp('/chat?user=kesepain&session=s1')
+  try {
+    expect(await screen.findByText(message)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '停止生成' })).not.toBeInTheDocument()
+    if (enabled) expect(screen.getByRole('textbox', { name: '消息内容' })).toBeEnabled()
+    else expect(screen.getByRole('textbox', { name: '消息内容' })).toBeDisabled()
+  } finally {
+    app.unmount()
+  }
+})
+
 function runConversationCommand(name: RegExp) {
   fireEvent.click(conversationCommand(name))
 }

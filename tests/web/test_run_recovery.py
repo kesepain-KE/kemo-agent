@@ -20,7 +20,7 @@ from tests.cards.test_runtime import call, definition, response, root
 from tests.cards.test_runtime_completion import eventually
 from web.app import create_app
 from web.errors import NotFoundError, TooManyChatsError
-from web.service import WebRunService
+from web.service import ActiveRun, WebRunService
 from web.services.run_events import RunEventJournal
 
 
@@ -286,3 +286,297 @@ def test_disconnect_preserves_run_guidance_quota_and_scoped_recovery(tmp_path):
         assert result["finished"] and seen == ["continue carefully"]
     finally:
         release.set()
+
+
+def test_reconnected_http_run_supports_follow_guidance_and_cancel(root):
+    guidance_seen = threading.Event()
+    seen = []
+
+    def source(request, *, cancel_event, **_):
+        yield RunEvent(type="text_delta", content="saved before reconnect")
+        seen.append(request["_guidance_queue"].get(timeout=5))
+        guidance_seen.set()
+        assert cancel_event.wait(5)
+        yield RunEvent(type="done", metadata={
+            "status": "cancelled", "cancelled": True, "committed": True,
+            "stop_reason": "user_emergency_stop",
+        })
+
+    service = WebRunService(root, event_source=source)
+    stream = service.stream_chat(
+        "alice", "s1", "go", run_id="run_reconnect_http", cancel_event=threading.Event(),
+    )
+    try:
+        first = next(stream)
+        stream.close()
+        assert "run_reconnect_http" in service._active_runs
+        app = create_app(service=service)
+
+        async def check():
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://localhost",
+            ) as client:
+                current = (await client.get("/api/users/alice/sessions/s1/run")).json()
+                snapshot = require_present(current["run"])
+                assert snapshot["run_id"] == "run_reconnect_http"
+                assert snapshot["finished"] is False
+                assert snapshot["events"][0]["content"] == "saved before reconnect"
+
+                accepted = await client.post(
+                    "/api/runs/run_reconnect_http/guidance",
+                    json={
+                        "user": "alice", "source": "web", "session_id": "s1",
+                        "guidance": "continue carefully", "guidance_id": "guide_reconnect",
+                    },
+                )
+                assert accepted.status_code == 200, accepted.text
+                assert accepted.json()["status"] == "accepted_current_run"
+                assert await asyncio.to_thread(guidance_seen.wait, 5)
+
+                denied = await client.post(
+                    "/api/runs/run_reconnect_http/guidance",
+                    json={
+                        "user": "bob", "source": "web", "session_id": "s1",
+                        "guidance": "cross user",
+                    },
+                )
+                assert denied.status_code == 404
+
+                cancelled = await client.post(
+                    "/api/runs/run_reconnect_http/cancel",
+                    json={"user": "alice", "source": "web", "session_id": "s1"},
+                )
+                assert cancelled.status_code == 200, cancelled.text
+                assert cancelled.json()["status"] == "stopping"
+                assert cancelled.json()["confirmed"] is False
+                await asyncio.to_thread(
+                    eventually, lambda: "run_reconnect_http" not in service._active_runs,
+                )
+
+                finished = (await client.get(
+                    "/api/runs/run_reconnect_http",
+                    params={"user": "alice", "session_id": "s1"},
+                )).json()
+                assert finished["finished"] is True
+                assert finished["terminal"]["metadata"]["status"] == "cancelled"
+                events = (await client.get(
+                    "/api/runs/run_reconnect_http/events",
+                    params={
+                        "user": "alice", "session_id": "s1",
+                        "after": first.metadata["web_event_seq"], "history_seq": 0,
+                    },
+                )).json()
+                assert any(event["type"] == "done" for event in events["events"])
+
+        asyncio.run(check())
+        assert [(item.id, item.text) for item in seen] == [
+            ("guide_reconnect", "continue carefully"),
+        ]
+    finally:
+        for active in list(service._active_runs.values()):
+            active.cancel_event.set()
+
+
+def test_process_restart_recovers_decision_run_history_guidance_and_cancel(root):
+    from run.cards import session_key
+    from tests.cards.test_user_decisions import registry as decision_registry, stored_question
+
+    store, integration, _decision_id = stored_question(root)
+    store.append("web", "s1", integration.id, "user_text", {"text": "原始任务"}, level="initial")
+    store.append(
+        "web", "s1", integration.id, "agent_text",
+        {"text": "", "reasoning": "已保存的思考"}, level="interim",
+    )
+    with store.db(write=True) as db:
+        db.execute(
+            "UPDATE card_integrations SET owner_pid=2147483647,owner_token='lost' "
+            "WHERE integration_id=?", (integration.id,),
+        )
+        last_seq = db.execute(
+            "SELECT last_seq FROM card_sessions WHERE session_key=?",
+            (session_key("web", "s1"),),
+        ).fetchone()[0]
+    provider_calls = []
+
+    class Provider:
+        def create(self, request):
+            provider_calls.append(request)
+            return response(request, "should not run")
+
+    service = WebRunService(
+        root,
+        event_source=functools.partial(
+            iter_request_events,
+            provider_factory=lambda _: Provider(),
+            tool_registry_factory=lambda *_: decision_registry(root),
+        ),
+    )
+    service.recover_decision_runs()
+    try:
+        assert "run_decision_test" in service._active_runs
+        eventually(
+            lambda: service._active_runs["run_decision_test"].stop_owned is not None,
+        )
+        current = service.current_run("alice", "s1")
+        snapshot = require_present(current["run"])
+        assert snapshot["run_id"] == "run_decision_test"
+        assert snapshot["finished"] is False
+        assert snapshot["history_seq"] == last_seq
+
+        history = service.history(
+            "alice", "s1", view="recovery", before=last_seq + 1, limit=100,
+        )
+        assert any(
+            message.get("role") == "user" and message.get("content") == "原始任务"
+            for message in history["messages"]
+        )
+        assert any(
+            message.get("role") == "assistant"
+            and message.get("reasoning") == "已保存的思考"
+            for message in history["messages"]
+        )
+
+        accepted = service.submit_guidance(
+            "alice", "run_decision_test", "继续前先核对",
+            session_id="s1", guidance_id="guide_restart",
+        )
+        assert accepted["status"] == "accepted_current_run"
+        cancelled = service.cancel_run(
+            "alice", "run_decision_test", session_id="s1",
+        )
+        assert cancelled["status"] == "stopping"
+        assert cancelled["confirmed"] is False
+        eventually(lambda: "run_decision_test" not in service._active_runs)
+        assert provider_calls == []
+
+        batch = service.run_events(
+            "alice", "run_decision_test", session_id="s1",
+            after=0, history_seq=last_seq,
+        )
+        terminal = (
+            batch["snapshot"]["terminal"] if batch.get("reset")
+            else next(
+                (event for event in reversed(batch["events"])
+                 if event["type"] in {"done", "error"}),
+                None,
+            )
+        )
+        assert terminal is not None and terminal["metadata"]["status"] == "cancelled"
+        details = terminal["metadata"].get("guidance_details") or []
+        assert any(
+            detail.get("id") == "guide_restart" and detail.get("status") == "not_applied"
+            for detail in details
+        )
+    finally:
+        for active in list(service._active_runs.values()):
+            active.cancel_event.set()
+
+
+def test_cancel_run_is_scoped_idempotent_and_reports_confirmed_terminal(root):
+    from web.services.run_events import retire_run
+
+    service = WebRunService(root)
+    active = ActiveRun("run_cancel_idem", "alice", "s1")
+    calls = []
+    active.stop_owned = lambda: calls.append("stop")
+    service._active_runs[active.run_id] = active
+    app = create_app(service=service)
+
+    async def check():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://localhost",
+        ) as client:
+            for body in (
+                {"user": "bob", "source": "web", "session_id": "s1"},
+                {"user": "alice", "source": "web", "session_id": "s2"},
+                {"user": "alice", "source": "app", "session_id": "s1"},
+            ):
+                denied = await client.post("/api/runs/run_cancel_idem/cancel", json=body)
+                assert denied.status_code == 404
+            assert not active.cancel_event.is_set() and calls == []
+
+            first = await client.post(
+                "/api/runs/run_cancel_idem/cancel",
+                json={"user": "alice", "source": "web", "session_id": "s1"},
+            )
+            assert first.status_code == 200, first.text
+            assert first.json()["status"] == "stopping"
+            assert first.json()["requested"] is True
+            assert first.json()["confirmed"] is False
+            assert active.cancel_event.is_set() and calls == ["stop"]
+            assert not active.guidance.accepting
+
+            repeated = await client.post(
+                "/api/runs/run_cancel_idem/cancel",
+                json={"user": "alice", "source": "web", "session_id": "s1"},
+            )
+            assert repeated.status_code == 200
+            assert repeated.json()["status"] == "stopping"
+            assert calls == ["stop"]
+
+            active.journal.publish(RunEvent(
+                type="done",
+                metadata={"status": "cancelled", "cancelled": True, "committed": True},
+            ))
+            stopped = await client.post(
+                "/api/runs/run_cancel_idem/cancel",
+                json={"user": "alice", "source": "web", "session_id": "s1"},
+            )
+            assert stopped.status_code == 200
+            assert stopped.json()["status"] == "stopped"
+            assert stopped.json()["confirmed"] is True
+            assert stopped.json()["terminal_status"] == "cancelled"
+            assert calls == ["stop"]
+
+            retire_run(service, active)
+            finished = await client.post(
+                "/api/runs/run_cancel_idem/cancel",
+                json={"user": "alice", "source": "web", "session_id": "s1"},
+            )
+            assert finished.status_code == 200
+            assert finished.json()["status"] == "stopped"
+            assert finished.json()["terminal_status"] == "cancelled"
+            denied = await client.post(
+                "/api/runs/run_cancel_idem/cancel",
+                json={"user": "bob", "source": "web", "session_id": "s1"},
+            )
+            assert denied.status_code == 404
+
+            completed = ActiveRun("run_cancel_completed", "alice", "s1")
+            service._active_runs[completed.run_id] = completed
+            completed.journal.publish(RunEvent(
+                type="done", metadata={"status": "completed", "committed": True},
+            ))
+            retire_run(service, completed)
+            ended = await client.post(
+                "/api/runs/run_cancel_completed/cancel",
+                json={"user": "alice", "source": "web", "session_id": "s1"},
+            )
+            assert ended.status_code == 200
+            assert ended.json()["status"] == "stopped"
+            assert ended.json()["confirmed"] is True
+            assert ended.json()["terminal_status"] == "completed"
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    ("live_tool", "expected"),
+    [(False, "interrupted"), (True, "owner_unknown")],
+)
+def test_lost_owner_durable_execution_is_not_reported_active(root, live_tool, expected):
+    store = CardStore(root, "alice")
+    integration = IntegrationStore(store, "web", "s1", "lost-integration")
+    integration.start()
+    if live_tool:
+        integration.register_tool("call-live", {"name": "shell", "arguments": {}})
+    with store.db(write=True) as db:
+        db.execute(
+            "UPDATE card_integrations SET owner_pid=2147483647,owner_token='lost' "
+            "WHERE integration_id=?", (integration.id,),
+        )
+    state = WebRunService(root).current_run("alice", "s1")
+    assert state["run"] is None
+    execution = require_present(state["execution"])
+    assert execution["status"] == expected
+    assert execution["blockers"]["owner_lost"] >= 1

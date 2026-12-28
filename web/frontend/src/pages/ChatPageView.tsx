@@ -444,7 +444,7 @@ export function ChatPageView(props: ChatPageViewProps) {
   useLanguage()
   const {
     firstVisit, isMember, showWelcome, scrollRef, handleChatScroll, handleHistoryWheel, handleChatContentClick, sessionId, historyQuery,
-    sessionWritable = true, persistedRunStatus, effectiveRunId,
+    sessionWritable = true, persistedRunStatus, effectiveRunId, stopNotice,
     user, overview, reasoningControl, activePlan, dockedPlan, activeTaskOpen, setActiveTaskOpen, navigate, setDraft,
     recentTasks, welcomeTokens, liveItems, items, historyData, conversationBlocks, userAvatarUrl, revealItems, followReveal,
     editedSources, running, lastUserMessage, editAndResend, conversationBusy, conversationFeedback, setConversationFeedback, copyMessage, copiedItem,
@@ -648,6 +648,7 @@ return (
             : persistedRunStatus === 'owner_unknown' ? tr('后台执行状态待核对。')
               : tr('上一次后台执行已中断，已保存的历史仍可查看。')
       }</span></div>}
+      {stopNotice && <div className={`run-retry-bubble stop-status ${stopNotice.phase}`} role="status"><span>{stopNotice.text}</span></div>}
       {connectionNotice ? <div className="run-retry-bubble" role="status"><span>{connectionNotice}</span></div> : null}
       {conversationFeedback?.tone === 'error' ? (
         <div className="run-error-bubble" role="alert">

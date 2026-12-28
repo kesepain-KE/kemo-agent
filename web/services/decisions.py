@@ -92,7 +92,8 @@ class DecisionServiceMixin:
                 continue
             with store.db() as db:
                 rows = db.execute(
-                    "SELECT i.*,s.source,s.session_id FROM card_integrations i "
+                    "SELECT i.*,s.source,s.session_id,s.last_seq AS session_last_seq "
+                    "FROM card_integrations i "
                     "JOIN card_sessions s USING(session_key) WHERE i.response_closed=0 "
                     "AND s.lifecycle='open' AND s.generation=i.generation "
                     "AND s.source IN ('web','app') "
@@ -104,6 +105,10 @@ class DecisionServiceMixin:
                 checkpoint = json.loads(row["record_json"])["decision_checkpoint"]
                 run_id = checkpoint.get("run_id") or "run_" + uuid4().hex
                 active = ActiveRun(run_id, user, row["session_id"], source=row["source"])
+                # The recovered journal starts after the durable history that
+                # already belongs to this integration; otherwise a reopened
+                # page would request an empty prefix and lose the saved flow.
+                active.journal.history_seq = int(row["session_last_seq"] or 0)
                 with self._active_runs_lock:
                     if run_id in self._active_runs:
                         continue

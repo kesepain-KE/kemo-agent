@@ -200,7 +200,15 @@ export async function cancelRun(
   runId: string,
   sessionId: string,
   source: 'web' | 'app' = 'web',
-): Promise<{ run_id: string; user: string; session_id: string; status: 'stopping' }> {
+): Promise<{
+  run_id: string
+  user: string
+  session_id: string
+  status: 'stopping' | 'stopped'
+  requested?: boolean
+  confirmed?: boolean
+  terminal_status?: string | null
+}> {
   return requestJson(`/api/runs/${encodeURIComponent(runId)}/cancel`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
