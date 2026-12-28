@@ -289,8 +289,11 @@ class SSEHeartbeatTests(unittest.IsolatedAsyncioTestCase):
                     if message.get("body") == HEARTBEAT_FRAME:
                         disconnected.set()
 
+                # Caller deadline covers startup/scheduling plus the probe
+                # heartbeat and cleanup; the heartbeat interval itself is
+                # unchanged and checked separately.
                 await asyncio.wait_for(
-                    invoke_chat(app, send, disconnected=disconnected, spec=spec), 1,
+                    invoke_chat(app, send, disconnected=disconnected, spec=spec), 3,
                 )
                 await wait_until(lambda: not app.state.web_stream_cleanup.tasks)
                 self.assertEqual(service.chat_gate_status()["alice"]["active_chats"], 1)
@@ -505,9 +508,13 @@ class SSEHeartbeatTests(unittest.IsolatedAsyncioTestCase):
             if message.get("body") == HEARTBEAT_FRAME:
                 disconnected.set()
 
+        # Caller deadline covers ASGI startup, the probe heartbeat and cleanup.
+        # The configured 1s heartbeat value and production cleanup wait remain
+        # unchanged; test_effective_config_and_provenance_follow_global_then_user
+        # still asserts the configured heartbeat value.
         await asyncio.wait_for(invoke_chat(
             app, send, disconnected=disconnected, headers=[(b"cookie", cookie.encode())],
-        ), 1)
+        ), 3)
         self.assertEqual(starts, [200])
         await wait_until(lambda: not app.state.web_stream_cleanup.tasks)
         self.assertEqual(service.chat_gate_status()["alice"]["active_chats"], 1)

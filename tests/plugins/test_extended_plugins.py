@@ -1587,13 +1587,14 @@ class ShellPluginTests(unittest.TestCase):
                 session_id="timeout-space",
                 cancel_event=threading.Event(),
             )
-            started_at = time.monotonic()
             started = run_shell(
                 self._python_command("import time; time.sleep(4)"),
                 background=True,
                 timeout=1,
                 context=context,
             )
+            self.assertEqual(started["timeout_seconds"], 1)
+            self.assertIsNotNone(started["deadline_at"])
             waited = run_wait_for_condition(
                 "job_exit",
                 8,
@@ -1606,7 +1607,14 @@ class ShellPluginTests(unittest.TestCase):
                 waited["observation"]["stop_reason"],
                 "background_timeout",
             )
-            self.assertLess(time.monotonic() - started_at, 3)
+            # The 4s command cannot have completed naturally under a 1s timeout:
+            # timeout fields prove the deadline path rather than a wall-clock
+            # bound that also counts Windows process startup and teardown.
+            self.assertEqual(
+                waited["observation"]["error"]["code"], "background_timeout",
+            )
+            self.assertEqual(waited["observation"]["timeout_seconds"], 1)
+            self.assertEqual(waited["observation"]["deadline_at"], started["deadline_at"])
             self.assertFalse(waited["observation"].get("working_dir", "").startswith("/"))
             self.assertNotIn(":\\", waited["observation"].get("stdout_path", ""))
 
@@ -2131,7 +2139,6 @@ class ShellPluginTests(unittest.TestCase):
         cancel = threading.Event()
         timer = threading.Timer(0.1, cancel.set)
         timer.start()
-        started = time.monotonic()
         try:
             result = run_shell(
                 f'"{sys.executable}" -c "import time;time.sleep(10)"',
@@ -2141,7 +2148,11 @@ class ShellPluginTests(unittest.TestCase):
             timer.cancel()
         self.assertFalse(result["ok"], result)
         self.assertTrue(result.get("cancelled"), result)
-        self.assertLess(time.monotonic() - started, 3)
+        # A natural 10s completion would be ok/exit_code 0 without cancelled;
+        # assert the cancellation result fields instead of a wall-clock bound
+        # that also includes Windows process startup.
+        self.assertIs(result.get("timed_out"), False)
+        self.assertEqual(result.get("exit_code"), -1)
 
     def test_session_state_is_isolated_by_user_and_source(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
