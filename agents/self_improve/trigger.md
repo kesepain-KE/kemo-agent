@@ -3,7 +3,7 @@
 - **名称**: self_improve
 - **职责**: 前线提取安全原话和完整主题候选。不是写入权限来源。
 - **触发**: 引擎 context_compression；主智能体仅能发起 manual_review。
-- **工具**: memory_manage 只读搜索。
+- **工具**: memory_search 等只读记忆查询。
 
 # 操作信息
 

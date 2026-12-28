@@ -114,6 +114,11 @@ class PluginManifestTests(unittest.TestCase):
                 "process_cancel", "process_resize",
             ],
             "network": ["http_request", "read_url"],
+            "memory_manage": [
+                "memory_search", "memory_list", "memory_get", "memory_add",
+                "memory_update", "memory_archive", "memory_forget", "memory_maintain",
+            ],
+            "history_search": ["history_search", "history_list", "history_read"],
         }
         advertised = [tool.name for tool in registry.enabled_tools()]
         expected = [
@@ -123,7 +128,11 @@ class PluginManifestTests(unittest.TestCase):
         self.assertEqual(len(advertised), len(expected))
         for legacy in new_tools:
             self.assertIn(legacy, registry.tools)
-            self.assertFalse(registry.tools[legacy].advertised)
+            if registry.tools[legacy].advertised:
+                self.assertIn(f"__legacy__{legacy}", registry.tools)
+                self.assertFalse(registry.tools[f"__legacy__{legacy}"].advertised)
+            else:
+                self.assertFalse(registry.tools[legacy].advertised)
         for definition in registry.tools.values():
             Draft202012Validator.check_schema(definition.input_schema)
         for name, default, modes in (

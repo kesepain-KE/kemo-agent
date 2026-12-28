@@ -41,7 +41,7 @@ from run.context import auto_threshold_bounds, decision_observation, decide_thre
 from run.extensions import MediaInputHost, model_output_token_limit
 from run.infra import EngineError, new_usage_total, record_provider_request, usage_from_dict
 from run.memory import (
-    MEMORY_WRITE_ACTIONS, MemoryStore, memory_extraction_mode, memory_snapshots,
+    MEMORY_WRITE_ACTIONS, MEMORY_WRITE_TOOLS, MemoryStore, memory_extraction_mode, memory_snapshots,
 )
 from run.tasks import (
     PlanStore, delivered_time_plan_writes, detect_task_plan_creation_boundary,
@@ -594,7 +594,13 @@ class _Conversation:
                 "task_plan_step_id": self.request.get("_task_plan_step_id"),
                 "task_plan_mode": self.request.get("_task_plan_mode"),
             }
-            if call.name == "memory_manage" and call.arguments.get("action") in MEMORY_WRITE_ACTIONS:
+            if (
+                call.name in MEMORY_WRITE_TOOLS
+                or (
+                    call.name == "memory_manage"
+                    and call.arguments.get("action") in MEMORY_WRITE_ACTIONS
+                )
+            ):
                 # 用户意图由主智能体理解。宿主只核对调用来源、引导水位和读取版本，不传用户原文。
                 with self.guidance_source.guard_delivery(len(self.consumed_guidance)) as current:
                     context["memory_intent_current"] = (

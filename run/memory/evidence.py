@@ -193,18 +193,28 @@ def search_receipts(metadata: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Only successful tool results with full content authorize an old reference."""
     found = {}
     for call in metadata.get("tool_calls") or []:
-        if not isinstance(call, dict) or call.get("name") != "memory_manage":
+        if not isinstance(call, dict) or call.get("name") not in {
+            "memory_manage", "memory_search",
+        }:
             continue
         payload = call.get("result") or {}
         if not isinstance(payload, dict) or payload.get("ok") is not True:
             continue
         data = payload.get("result")
-        if not isinstance(data, dict) or data.get("action") != "search_many":
+        if not isinstance(data, dict):
             continue
-        for group in data.get("results") or []:
+        search_many = (
+            data.get("action") == "search_many"
+            or (
+                data.get("operation") == "memory_search"
+                and isinstance(data.get("results"), list)
+            )
+        )
+        groups = data.get("results") or [] if search_many else [data]
+        for group in groups:
             if not isinstance(group, dict):
                 continue
-            for hit in group.get("matches") or []:
+            for hit in group.get("matches") or group.get("entries") or []:
                 if (isinstance(hit, dict) and isinstance(hit.get("content"), str)
                         and isinstance(hit.get("memory_ref"), str)
                         and isinstance(hit.get("filename"), str)):

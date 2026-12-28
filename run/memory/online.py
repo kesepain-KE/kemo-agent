@@ -19,6 +19,9 @@ from run.memory.validation import MemoryInputError, contains_sensitive_credentia
 
 
 MEMORY_WRITE_ACTIONS = frozenset({"add", "edit", "delete", "forget", "maintain"})
+MEMORY_WRITE_TOOLS = frozenset({
+    "memory_add", "memory_update", "memory_archive", "memory_forget", "memory_maintain",
+})
 
 
 def memory_snapshots(records, arguments):
@@ -30,6 +33,14 @@ def memory_snapshots(records, arguments):
             wanted.add(f"{arguments.get('tier')}:{normalize_memory_filename(filename)}".casefold())
         except rules.MemoryError:
             pass  # Invalid names belong in the tool's error receipt, not the host loop.
+    memory_ref = arguments.get("memory_ref")
+    if isinstance(memory_ref, str) and memory_ref.strip():
+        try:
+            tier, name = _reference(memory_ref)
+        except (rules.MemoryError, ValueError):
+            pass
+        else:
+            wanted.add(f"{tier}:{name}".casefold())
     changes = arguments.get("changes")
     for change in changes if isinstance(changes, list) and len(changes) <= 20 else []:
         if isinstance(change, dict):
@@ -44,7 +55,9 @@ def memory_snapshots(records, arguments):
     for call in reversed(records):
         if not wanted:
             break
-        if call.get("name") != "memory_manage":
+        if call.get("name") not in {
+            "memory_manage", "memory_search", "memory_get", "memory_list",
+        }:
             continue
         payload = call.get("result")
         if not isinstance(payload, dict) or payload.get("ok") is not True:
@@ -52,8 +65,17 @@ def memory_snapshots(records, arguments):
         result = payload.get("result")
         if not isinstance(result, dict):
             continue
-        groups = result.get("results", []) if result.get("action") == "search_many" else [result]
+        search_many = (
+            result.get("action") == "search_many"
+            or (
+                result.get("operation") == "memory_search"
+                and isinstance(result.get("results"), list)
+            )
+        )
+        groups = result.get("results", []) if search_many else [result]
         for group in groups:
+            if not isinstance(group, dict):
+                continue
             items = group.get("entries") or group.get("matches") or [group]
             for item in items:
                 ref = item.get("memory_ref", "").casefold()

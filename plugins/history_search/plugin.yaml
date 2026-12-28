@@ -1,139 +1,421 @@
 name: history_search
-description: 查询当前用户历史归档：dates 查看日期目录，list 列出归档，read 通过 archive_id/cursor 分页或通过 anchor_card_id 预览上下文，search（默认）按关键词搜索；相关正文优先显式选 match_mode=fulltext，使用 simple 中文分词和 BM25。默认只读正文；仅锚点读取可显式开启工具卡预览，不含思考。
-input_schema:
-  type: object
-  properties:
-    action:
-      type: string
-      enum:
-      - search
-      - dates
-      - list
-      - read
-      default: search
-      description: 省略时兼容旧关键词搜索；dates/list 无需 query
-    date:
-      type: string
-      pattern: ^\d{4}-\d{2}-\d{2}$
-      description: 仅用于 list；按归档最后更新时间的上海自然日筛选
-    archive_id:
-      type: string
-      maxLength: 4096
-      description: 仅用于 read；游标分页必填，锚点读取可省略，提供时必须与锚点属于同一归档代际
-    cursor:
-      type: string
-      maxLength: 8192
-      description: read 续页时原样使用 next_cursor；需保持相同 archive_id/role，与 anchor_card_id 互斥
-    anchor_card_id:
-      type: string
-      maxLength: 200
-      default: ''
-      description: 仅用于 read；直接使用 search 返回的正文 card_id，预览其前后正文，不生成续读游标
-    before:
-      type: integer
-      minimum: 0
-      maximum: 20
-      default: 5
-      description: 锚点前最多读取多少条正文，跳过工具卡
-    after:
-      type: integer
-      minimum: 0
-      maximum: 20
-      default: 5
-      description: 锚点后最多读取多少条正文，跳过工具卡
-    include_tools:
-      type: boolean
-      default: false
-      description: 仅用于锚点读取；开启时在正文窗口内插入工具调用与回执预览，不改变窗口边界
-    max_tool_chars:
-      type: integer
-      minimum: 0
-      maximum: 20000
-      anyOf:
-        - {"const": 0}
-        - {"minimum": 200}
-      default: 2000
-      description: 仅用于锚点读取；工具参数与结果预览各自的字符上限。0 为不截断探头，超整页预算或十万字符上限时报错
-    query:
-      type: string
-      description: 仅用于 search 的关键词；regex=true 时为正则表达式；空白返回空匹配
-    limit:
-      type: integer
-      description: 本页匹配数/日期数/归档数/消息片段数上限；锚点读取由 before/after 控制
-      minimum: 1
-      maximum: 100
-      default: 10
-    since:
-      type: string
-      pattern: ^\d{4}-\d{2}-\d{2}$
-      description: 包含当天；search 按创建日期，dates/list 按最后更新日期（上海自然日）
-    until:
-      type: string
-      pattern: ^\d{4}-\d{2}-\d{2}$
-      description: 包含当天；search 按创建日期，dates/list 按最后更新日期（上海自然日）
-    role:
-      type: string
-      enum:
-      - any
-      - user
-      - assistant
-      default: any
-      description: 正文角色过滤；user 包含引导，assistant 包含阶段与最终正文；锚点读取不按角色过滤
-    match_mode:
-      type: string
-      enum:
-      - substring
-      - word
-      - exact
-      - fulltext
-      default: substring
-      description: 建议相关正文查询显式选 fulltext（中文分词+BM25）；substring/word/exact 保留原义；regex=true 时忽略
-    regex:
-      type: boolean
-      default: false
-      description: 是否将 query 作为正则表达式
-    max_snippet:
-      type: integer
-      minimum: 1
-      maximum: 5000
-      default: 500
-      description: 每条匹配片段的最大字符数，包含省略号
-    context_messages:
-      type: integer
-      minimum: 0
-      maximum: 20
-      default: 0
-      description: 匹配正文前后各取 N 条正文上下文，跳过工具卡片
-    max_context_chars:
-      type: integer
-      minimum: 50
-      maximum: 5000
-      default: 1000
-      description: 每条正文上下文的最大字符数，超出时截断
-    offset:
-      type: integer
-      minimum: 0
-      maximum: 1000000
-      default: 0
-      description: search/dates/list 分页偏移，续页使用 next_offset；read 请用 cursor
-    page_char_limit:
-      type: integer
-      minimum: 1000
-      maximum: 90000
-      default: 80000
-      description: 单页预算；锚点预览计量整个紧凑 JSON 的 UTF-8 字节数，游标 read 的长消息可分片续读
-    source:
-      type: string
-      maxLength: 200
-      description: 精确过滤对话来源
-    session_id:
-      type: string
-      maxLength: 200
-      description: 精确过滤逻辑会话 ID
-  required: []
-  additionalProperties: false
+description: 历史检索工具族：history_search 关键词检索、history_list 目录/归档列表、history_read 归档与锚点读取。旧 history_search action 仅作为退役兼容入口保留。
 version: 1.3.0
 enabled: true
-entrypoint: tool.py:run
-permission: read
 origin: builtin
+permission: read
+execution_mode: process
+timeout_policy: argument_or_default
+tools:
+- name: history_search
+  description: 按关键词/全文检索当前用户历史归档，返回匹配片段、分页与截断信息。
+  entrypoint: tool.py:history_search
+  annotations: &id001
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
+  input_schema:
+    type: object
+    properties:
+      query:
+        type: string
+        description: 搜索关键词；regex=true 时为正则表达式
+      limit:
+        type: integer
+        description: 本页匹配数上限
+        minimum: 1
+        maximum: 100
+        default: 10
+        x-kemo-coerce-from-string: true
+      since:
+        type: string
+        description: 包含当天（YYYY-MM-DD）
+        pattern: ^\d{4}-\d{2}-\d{2}$
+      until:
+        type: string
+        description: 包含当天（YYYY-MM-DD）
+        pattern: ^\d{4}-\d{2}-\d{2}$
+      role:
+        type: string
+        enum:
+        - any
+        - user
+        - assistant
+        default: any
+      match_mode:
+        type: string
+        enum:
+        - substring
+        - word
+        - exact
+        - fulltext
+        default: substring
+      regex:
+        type: boolean
+        description: query 按正则处理
+        default: false
+      max_snippet:
+        type: integer
+        description: 匹配片段最大字符数
+        minimum: 1
+        maximum: 5000
+        default: 500
+        x-kemo-coerce-from-string: true
+      context_messages:
+        type: integer
+        description: 匹配正文前后各取 N 条
+        minimum: 0
+        maximum: 20
+        default: 0
+        x-kemo-coerce-from-string: true
+      max_context_chars:
+        type: integer
+        description: 每条上下文最大字符数
+        minimum: 50
+        maximum: 5000
+        default: 1000
+        x-kemo-coerce-from-string: true
+      offset:
+        type: integer
+        description: 分页偏移
+        minimum: 0
+        maximum: 1000000
+        default: 0
+        x-kemo-coerce-from-string: true
+      page_char_limit:
+        type: integer
+        description: 单页字符预算
+        minimum: 1000
+        maximum: 90000
+        default: 80000
+        x-kemo-coerce-from-string: true
+      source:
+        type: string
+        description: 精确过滤对话来源
+        maxLength: 200
+      session_id:
+        type: string
+        description: 精确过滤逻辑会话 ID
+        maxLength: 200
+    additionalProperties: false
+    required:
+    - query
+  error_codes:
+  - invalid_arguments
+  tier: default
+- name: history_list
+  description: 列出历史归档或按上海自然日汇总日期目录。
+  entrypoint: tool.py:history_list
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      mode:
+        type: string
+        enum:
+        - list
+        - dates
+        default: list
+        description: list=列出归档，dates=日期目录
+      date:
+        type: string
+        description: 仅 list：按归档最后更新时间的上海自然日筛选
+        pattern: ^\d{4}-\d{2}-\d{2}$
+      since:
+        type: string
+        description: 包含当天（YYYY-MM-DD）
+        pattern: ^\d{4}-\d{2}-\d{2}$
+      until:
+        type: string
+        description: 包含当天（YYYY-MM-DD）
+        pattern: ^\d{4}-\d{2}-\d{2}$
+      limit:
+        type: integer
+        description: 本页条目上限
+        minimum: 1
+        maximum: 100
+        default: 10
+        x-kemo-coerce-from-string: true
+      offset:
+        type: integer
+        description: 分页偏移
+        minimum: 0
+        maximum: 1000000
+        default: 0
+        x-kemo-coerce-from-string: true
+      page_char_limit:
+        type: integer
+        description: 单页字符预算
+        minimum: 1000
+        maximum: 90000
+        default: 80000
+        x-kemo-coerce-from-string: true
+      source:
+        type: string
+        description: 精确过滤对话来源
+        maxLength: 200
+      session_id:
+        type: string
+        description: 精确过滤逻辑会话 ID
+        maxLength: 200
+    additionalProperties: false
+    allOf:
+    - if:
+        properties:
+          mode:
+            const: dates
+        required:
+        - mode
+      then:
+        not:
+          required:
+          - date
+  error_codes:
+  - invalid_arguments
+  tier: default
+- name: history_read
+  description: 读取归档：archive_id+cursor 分页续读，或 anchor_card_id 预览上下文（可含工具卡预览）。
+  entrypoint: tool.py:history_read
+  annotations: *id001
+  input_schema:
+    type: object
+    properties:
+      archive_id:
+        type: string
+        description: 归档 ID；游标分页必填，锚点读取可省略
+        maxLength: 4096
+      cursor:
+        type: string
+        description: 续页游标，原样使用上次 next_cursor
+        maxLength: 8192
+      anchor_card_id:
+        type: string
+        description: 锚点正文 card_id
+        maxLength: 200
+      before:
+        type: integer
+        description: 锚点前最多读取条数
+        minimum: 0
+        maximum: 20
+        default: 5
+        x-kemo-coerce-from-string: true
+      after:
+        type: integer
+        description: 锚点后最多读取条数
+        minimum: 0
+        maximum: 20
+        default: 5
+        x-kemo-coerce-from-string: true
+      include_tools:
+        type: boolean
+        description: 锚点读取时插入工具卡预览
+        default: false
+      max_tool_chars:
+        type: integer
+        minimum: 0
+        maximum: 20000
+        anyOf:
+        - const: 0
+        - minimum: 200
+        description: 仅在 include_tools=true 时允许；工具参数与结果预览字符上限
+        x-kemo-coerce-from-string: true
+      role:
+        type: string
+        enum:
+        - any
+        - user
+        - assistant
+        default: any
+      limit:
+        type: integer
+        description: 本页消息片段上限
+        minimum: 1
+        maximum: 100
+        default: 10
+        x-kemo-coerce-from-string: true
+      page_char_limit:
+        type: integer
+        description: 单页字符预算
+        minimum: 1000
+        maximum: 90000
+        default: 80000
+        x-kemo-coerce-from-string: true
+    additionalProperties: false
+    allOf:
+    - anyOf:
+      - required:
+        - archive_id
+      - required:
+        - anchor_card_id
+    - if:
+        required:
+        - cursor
+      then:
+        required:
+        - archive_id
+        not:
+          required:
+          - anchor_card_id
+    - if:
+        properties:
+          include_tools:
+            const: true
+        required:
+        - include_tools
+      then:
+        required:
+        - anchor_card_id
+    - if:
+        required:
+        - max_tool_chars
+      then:
+        required:
+        - include_tools
+        properties:
+          include_tools:
+            const: true
+  error_codes:
+  - invalid_arguments
+  tier: default
+legacy:
+  name: history_search
+  description: 查询当前用户历史归档：dates 查看日期目录，list 列出归档，read 通过 archive_id/cursor 分页或通过 anchor_card_id 预览上下文，search（默认）按关键词搜索；相关正文优先显式选
+    match_mode=fulltext，使用 simple 中文分词和 BM25。默认只读正文；仅锚点读取可显式开启工具卡预览，不含思考。
+  input_schema:
+    type: object
+    properties:
+      action:
+        type: string
+        enum:
+        - search
+        - dates
+        - list
+        - read
+        default: search
+        description: 省略时兼容旧关键词搜索；dates/list 无需 query
+      date:
+        type: string
+        pattern: ^\d{4}-\d{2}-\d{2}$
+        description: 仅用于 list；按归档最后更新时间的上海自然日筛选
+      archive_id:
+        type: string
+        maxLength: 4096
+        description: 仅用于 read；游标分页必填，锚点读取可省略，提供时必须与锚点属于同一归档代际
+      cursor:
+        type: string
+        maxLength: 8192
+        description: read 续页时原样使用 next_cursor；需保持相同 archive_id/role，与 anchor_card_id 互斥
+      anchor_card_id:
+        type: string
+        maxLength: 200
+        default: ''
+        description: 仅用于 read；直接使用 search 返回的正文 card_id，预览其前后正文，不生成续读游标
+      before:
+        type: integer
+        minimum: 0
+        maximum: 20
+        default: 5
+        description: 锚点前最多读取多少条正文，跳过工具卡
+      after:
+        type: integer
+        minimum: 0
+        maximum: 20
+        default: 5
+        description: 锚点后最多读取多少条正文，跳过工具卡
+      include_tools:
+        type: boolean
+        default: false
+        description: 仅用于锚点读取；开启时在正文窗口内插入工具调用与回执预览，不改变窗口边界
+      max_tool_chars:
+        type: integer
+        minimum: 0
+        maximum: 20000
+        anyOf:
+        - const: 0
+        - minimum: 200
+        default: 2000
+        description: 仅用于锚点读取；工具参数与结果预览各自的字符上限。0 为不截断探头，超整页预算或十万字符上限时报错
+      query:
+        type: string
+        description: 仅用于 search 的关键词；regex=true 时为正则表达式；空白返回空匹配
+      limit:
+        type: integer
+        description: 本页匹配数/日期数/归档数/消息片段数上限；锚点读取由 before/after 控制
+        minimum: 1
+        maximum: 100
+        default: 10
+      since:
+        type: string
+        pattern: ^\d{4}-\d{2}-\d{2}$
+        description: 包含当天；search 按创建日期，dates/list 按最后更新日期（上海自然日）
+      until:
+        type: string
+        pattern: ^\d{4}-\d{2}-\d{2}$
+        description: 包含当天；search 按创建日期，dates/list 按最后更新日期（上海自然日）
+      role:
+        type: string
+        enum:
+        - any
+        - user
+        - assistant
+        default: any
+        description: 正文角色过滤；user 包含引导，assistant 包含阶段与最终正文；锚点读取不按角色过滤
+      match_mode:
+        type: string
+        enum:
+        - substring
+        - word
+        - exact
+        - fulltext
+        default: substring
+        description: 建议相关正文查询显式选 fulltext（中文分词+BM25）；substring/word/exact 保留原义；regex=true 时忽略
+      regex:
+        type: boolean
+        default: false
+        description: 是否将 query 作为正则表达式
+      max_snippet:
+        type: integer
+        minimum: 1
+        maximum: 5000
+        default: 500
+        description: 每条匹配片段的最大字符数，包含省略号
+      context_messages:
+        type: integer
+        minimum: 0
+        maximum: 20
+        default: 0
+        description: 匹配正文前后各取 N 条正文上下文，跳过工具卡片
+      max_context_chars:
+        type: integer
+        minimum: 50
+        maximum: 5000
+        default: 1000
+        description: 每条正文上下文的最大字符数，超出时截断
+      offset:
+        type: integer
+        minimum: 0
+        maximum: 1000000
+        default: 0
+        description: search/dates/list 分页偏移，续页使用 next_offset；read 请用 cursor
+      page_char_limit:
+        type: integer
+        minimum: 1000
+        maximum: 90000
+        default: 80000
+        description: 单页预算；锚点预览计量整个紧凑 JSON 的 UTF-8 字节数，游标 read 的长消息可分片续读
+      source:
+        type: string
+        maxLength: 200
+        description: 精确过滤对话来源
+      session_id:
+        type: string
+        maxLength: 200
+        description: 精确过滤逻辑会话 ID
+    required: []
+    additionalProperties: false
+  version: 1.3.0
+  enabled: true
+  entrypoint: tool.py:run
+  permission: read
+  origin: builtin
