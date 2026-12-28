@@ -379,6 +379,17 @@ SSE 终态时不得重新标记已经结束的 Run，也不得影响同一会话
 `committed=false`。前端仍保留断流兜底，但正常取消不应依赖
 “缺少终态”错误来恢复按钮。
 
+### Web 持久 Shell 强制停止
+
+服务重启后没有进程内 Run 句柄时，`POST /api/users/{user}/sessions/{session_id}/execution/stop?source=web`
+只处理当前用户、会话、来源明确绑定的持久后台 Shell，复用
+`cancel_background_job(request_only=False, run_stop=True)` 与既有 reconciler；不自行杀 PID、不按进程名结束、
+不自动重放命令、不启动新 Run。响应按作业返回 `requested/confirmed/status`；身份不明、
+`execution_exit_unverified` 或归属不明的记录不得谎报已停止，未确认项保留并继续锁定会话。
+前端仅在持久执行状态存在且确有可停止 Shell 依赖时显示“强制停止后台执行”；停止已确认后刷新状态并允许
+用户继续发新消息，仍有未知依赖时保持锁定并显示原因。失主 Run 不提供运行中引导，活动 Run 继续使用原有
+`/api/runs/{run_id}/cancel` 路径。
+
 ### 10. 提交终态
 
 成功、限制、取消和失败都会生成明确终态。RAW 用户/助手/工具事件追加到 CardStream，

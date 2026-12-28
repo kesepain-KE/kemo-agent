@@ -445,6 +445,7 @@ export function ChatPageView(props: ChatPageViewProps) {
   const {
     firstVisit, isMember, showWelcome, scrollRef, handleChatScroll, handleHistoryWheel, handleChatContentClick, sessionId, historyQuery,
     sessionWritable = true, persistedRunStatus, effectiveRunId, stopNotice,
+    durableShellReason, forceStopNotice, forceStopRequesting, canForceStop, stopPersistedExecution,
     user, overview, reasoningControl, activePlan, dockedPlan, activeTaskOpen, setActiveTaskOpen, navigate, setDraft,
     recentTasks, welcomeTokens, liveItems, items, historyData, conversationBlocks, userAvatarUrl, revealItems, followReveal,
     editedSources, running, lastUserMessage, editAndResend, conversationBusy, conversationFeedback, setConversationFeedback, copyMessage, copiedItem,
@@ -643,11 +644,19 @@ return (
     <div className="composer-dock composer-zone">
       <div className="composer-auxiliary">
       {persistedRunStatus && <div className="run-retry-bubble" role="status"><span>{
-        persistedRunStatus === 'active' ? tr('此对话仍在后台执行。')
+        persistedRunStatus === 'active' ? (canForceStop
+          ? tr('后台仍有遗留 Shell 作业在运行，可强制停止后再继续。')
+          : tr('此对话仍在后台执行。'))
           : persistedRunStatus === 'result_pending' ? tr('后台执行结果待提交。')
-            : persistedRunStatus === 'owner_unknown' ? tr('后台执行状态待核对。')
+            : persistedRunStatus === 'owner_unknown' ? (canForceStop
+              ? tr('原执行已失联，停止遗留作业后可继续。')
+              : tr('后台执行状态待核对。'))
               : tr('上一次后台执行已中断，已保存的历史仍可查看。')
       }</span></div>}
+      {durableShellReason ? <div className="run-retry-bubble" role="status"><span>{durableShellReason}</span></div> : null}
+      {forceStopNotice ? <div className={`run-retry-bubble stop-status ${forceStopNotice.phase}`} role="status"><span>{forceStopNotice.text}</span></div> : null}
+      {canForceStop ? <div className="run-retry-bubble"><button type="button" className="btn btn-ghost btn-sm"
+        disabled={forceStopRequesting} onClick={stopPersistedExecution}>{tr('强制停止后台执行')}</button></div> : null}
       {stopNotice && <div className={`run-retry-bubble stop-status ${stopNotice.phase}`} role="status"><span>{stopNotice.text}</span></div>}
       {connectionNotice ? <div className="run-retry-bubble" role="status"><span>{connectionNotice}</span></div> : null}
       {conversationFeedback?.tone === 'error' ? (

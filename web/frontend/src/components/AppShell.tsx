@@ -308,7 +308,7 @@ export function AppShell() {
   locationRef.current = location
   const {
     userRef, sessionIdRef, chatRuns, chatRunning, chatStopping, chatRunId, chatRunSessionId, chatRunToken,
-    refreshChatRun, persistedRunStatus, runStatusChecking,
+    refreshChatRun, persistedRunStatus, persistedExecution, runStatusChecking,
     beginChatRun, updateChatRunItems, queueNextTurnMessage, setNextTurnMessageStatus,
     removeNextTurnMessage, finishChatRun, reorderNextTurnMessages, clearChatRun, restoreChatRun,
     setChatRunning, setChatRunId, setChatAbortController, setChatStopping, abortChatRun,
@@ -1015,7 +1015,7 @@ export function AppShell() {
             && (activeSessionQuery.isPending || activeSessionQuery.isFetching || activeSessionQuery.isError
               || Boolean(activeSessionQuery.data?.session?.session_id))) ? <div className={lifecycleStyles.pending} role={activeSessionQuery.isError ? 'alert' : 'status'}>
             {activeSessionQuery.isError ? <>{newUserTab ? tr('创建独立对话失败，请重试。') : tr('恢复对话失败，请重试。')}<button onClick={() => { void activeSessionQuery.refetch() }}>{newUserTab ? tr('重试创建对话') : tr('重试恢复对话')}</button></> : newUserTab ? tr('正在为此用户创建独立对话…') : tr('正在恢复最近的对话…')}
-          </div> : <Outlet context={{ isMember, followLatest: layout.followLatest, setFollowLatest: followLatest => changeLayout({ followLatest }), firstVisit: sessionsQuery.isSuccess && !webSessions.length, user, userAvatarUrl: user ? getUserAvatarUrl(user, avatarRevision) : undefined, sessionId, sessionReady, sessionReadable, persistedRunStatus, runStatusChecking, clientId, chatRunning, chatStopping, setChatRunning, setChatStopping, chatRunId, chatRunSessionId, chatRunToken, setChatRunId, setChatAbortController, abortChatRun, chatRuns, beginChatRun, updateChatRunItems, queueNextTurnMessage, setNextTurnMessageStatus, removeNextTurnMessage, reorderNextTurnMessages, finishChatRun, clearChatRun, restoreChatRun, setSessionId, detachSession, notifySessionDeleted, sessions: webSessions, refreshSessions, createNewSession, overview, reasoningControl, refreshOverview } satisfies ShellOutletContext} />}
+          </div> : <Outlet context={{ isMember, followLatest: layout.followLatest, setFollowLatest: followLatest => changeLayout({ followLatest }), firstVisit: sessionsQuery.isSuccess && !webSessions.length, user, userAvatarUrl: user ? getUserAvatarUrl(user, avatarRevision) : undefined, sessionId, sessionReady, sessionReadable, persistedRunStatus, persistedExecution, refreshChatRun, runStatusChecking, clientId, chatRunning, chatStopping, setChatRunning, setChatStopping, chatRunId, chatRunSessionId, chatRunToken, setChatRunId, setChatAbortController, abortChatRun, chatRuns, beginChatRun, updateChatRunItems, queueNextTurnMessage, setNextTurnMessageStatus, removeNextTurnMessage, reorderNextTurnMessages, finishChatRun, clearChatRun, restoreChatRun, setSessionId, detachSession, notifySessionDeleted, sessions: webSessions, refreshSessions, createNewSession, overview, reasoningControl, refreshOverview } satisfies ShellOutletContext} />}
         </main></WorkspaceLayout>
       </div>
 

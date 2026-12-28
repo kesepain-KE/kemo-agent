@@ -55,7 +55,8 @@ def test_profile_is_bound_to_login_across_web_operations(backend):
                 assert result.status_code == 403, (path, result.text)
             for path, extra in [("/api/chat", {"prompt": "hello"}), ("/api/runs/r/cancel", {}),
                                 ("/api/runs/r/guidance", {"guidance": "hello"}),
-                                ("/api/runs/r/guidance/handoff", {"guidance_id": "g", "execution_id": "e", "action": "wait"})]:
+                                ("/api/runs/r/guidance/handoff", {"guidance_id": "g", "execution_id": "e", "action": "wait"}),
+                                ("/api/users/bob/sessions/s/execution/stop", {})]:
                 result = await client.post(path, json={"user": "bob", "session_id": "s", **extra})
                 assert result.status_code == 403, (path, result.text)
             assert (await client.post("/api/system/restart", json={"port": 1457})).status_code == 403

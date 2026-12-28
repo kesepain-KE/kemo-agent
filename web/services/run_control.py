@@ -249,6 +249,84 @@ class RunControlServiceMixin:
             }
         return {**result, "status": "stopping"}
 
+    def stop_session_execution(self, user, session_id, *, source="web"):
+        from run.history import (
+            reconcile_web_execution, shell_dependency_view,
+            web_execution_state, web_shell_dependencies,
+        )
+        from run.tools import (
+            JOB_ACTIVE_STATUSES, cancel_background_job, read_background_job,
+            reconcile_background_job,
+        )
+
+        name = self.require_user(user)
+        normalized_source = self.require_source(source)
+        normalized_session = self.require_session_id(session_id)
+        if normalized_source != "web":
+            raise InvalidRequestError("仅支持停止 Web 会话的持久后台 Shell 依赖")
+        if find_index_record(self.root, name, normalized_source, normalized_session) is None:
+            raise NotFoundError(f"会话不存在：{normalized_session}")
+        with self._active_runs_lock:
+            if any(
+                active.user == name
+                and active.source == normalized_source
+                and active.session_id == normalized_session
+                for active in self._active_runs.values()
+            ):
+                raise ConflictError("当前会话仍有活动运行，请使用运行停止")
+        dependencies = web_shell_dependencies(self.root, name, normalized_session)
+        if not dependencies:
+            raise ConflictError("当前会话没有可停止的持久后台 Shell 依赖")
+        jobs = []
+        for entry in dependencies:
+            original = entry["record"]
+            current = original
+            if entry["binding"] == "bound":
+                try:
+                    if original.get("status") in JOB_ACTIVE_STATUSES:
+                        current = cancel_background_job(
+                            self.root, name, original["job_id"],
+                            request_only=False, run_stop=True,
+                        )
+                    if (original.get("status") in JOB_ACTIVE_STATUSES
+                            or current.get("status") in JOB_ACTIVE_STATUSES):
+                        current = reconcile_background_job(
+                            self.root, name, original["job_id"],
+                        )
+                except (FileNotFoundError, KeyError):
+                    current = original
+            jobs.append(shell_dependency_view({**entry, "record": current}))
+        reconcile_web_execution(self.root, name, normalized_session, now=time.time())
+        refreshed = []
+        for job in jobs:
+            entry = next(
+                (item for item in dependencies
+                 if item["record"].get("job_id") == job["job_id"]),
+                None,
+            )
+            try:
+                current = read_background_job(self.root, name, job["job_id"])
+            except (FileNotFoundError, KeyError):
+                refreshed.append(job)
+                continue
+            refreshed.append(
+                shell_dependency_view({**entry, "record": current})
+                if entry is not None else job
+            )
+        jobs = refreshed
+        requested = any(job["requested"] for job in jobs)
+        confirmed = bool(jobs) and all(job["confirmed"] for job in jobs)
+        return {
+            "user": name,
+            "source": "web",
+            "session_id": normalized_session,
+            "status": "stopped" if confirmed else ("stopping" if requested else "unknown"),
+            "requested": requested,
+            "confirmed": confirmed,
+            "jobs": jobs,
+            "execution": web_execution_state(self.root, name, normalized_session),
+        }
+
 
 
 

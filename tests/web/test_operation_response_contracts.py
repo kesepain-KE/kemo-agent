@@ -22,6 +22,10 @@ from tests.web.test_audit_api_contracts import backend as backend
     ("DELETE", "/api/users/alice/sessions/s", "delete_session", {
         "user": "alice", "source": "web", "session_id": "s", "deleted": "yes",
     }),
+    ("POST", "/api/users/alice/sessions/s/execution/stop", "stop_session_execution", {
+        "user": "alice", "source": "web", "session_id": "s", "status": "stopped",
+        "requested": "yes", "confirmed": True, "jobs": [],
+    }),
 ])
 def test_operation_response_contracts_run_at_http_boundary(backend, monkeypatch, method, path, target, value):
     monkeypatch.setattr(backend, target, Mock(return_value=value))
@@ -67,6 +71,7 @@ def test_critical_route_registration_requires_field_level_models(backend):
         ("POST", "/api/auth/login"), ("POST", "/api/auth/logout"),
         ("DELETE", "/api/users/{user}/sessions"),
         ("DELETE", "/api/users/{user}/sessions/{session_id}"),
+        ("POST", "/api/users/{user}/sessions/{session_id}/execution/stop"),
         ("GET", "/api/users/{user}/workspace/agents"),
         ("GET", "/api/users/{user}/workspace/agents/{task_id}"),
         ("POST", "/api/users/{user}/workspace/agents/{task_id}/guide"),

@@ -6,7 +6,9 @@ from web.api_contracts import (
     DeleteHistoryTagResponse, HistoryTagAssignmentResponse, HistoryTagResponse,
     HistoryTagsResponse, RuntimeResponse, SessionTagsResponse, TokenReport,
 )
-from web.operation_contracts import DeleteSessionResponse, DeleteSessionsResponse
+from web.operation_contracts import (
+    DeleteSessionResponse, DeleteSessionsResponse, SessionExecutionStopResponse,
+)
 
 import asyncio
 from typing import Annotated, Any, Literal
@@ -238,6 +240,22 @@ def register_session_routes(app: FastAPI, backend: WebRunService) -> None:
     ) -> dict[str, Any]:
         return await asyncio.to_thread(
             backend.compress_session,
+            user,
+            session_id,
+            source=source,
+        )
+
+    @app.post(
+        "/api/users/{user}/sessions/{session_id}/execution/stop",
+        response_model=SessionExecutionStopResponse,
+    )
+    async def stop_session_execution(
+        user: str,
+        session_id: str,
+        source: str = Query(default="web"),
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            backend.stop_session_execution,
             user,
             session_id,
             source=source,

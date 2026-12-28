@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { followRun, getCurrentRun, type PersistedRunStatus } from '../api/streamClient'
+import {
+  followRun, getCurrentRun, type PersistedExecution, type PersistedRunStatus,
+} from '../api/streamClient'
 import { refreshSessionSummary } from '../api/sessionSummary'
 import { reduceRecoveredRunEvent, restoreRunSnapshot, updateContextWindow } from '../pages/runRecovery'
 
@@ -41,9 +43,16 @@ export function useChatRunRegistry(user: string, sessionId: string) {
   const chatDraftRunKeysRef = useRef(new Map<string, string>())
   const observedFinishedRunsRef = useRef(new Map<string, string>())
   const discoverRef = useRef<(() => void) | null>(null)
-  const refreshChatRun = useCallback(() => discoverRef.current?.(), [])
   const runStatusRevision = useRef(0)
-  const [persistedRun, setPersistedRun] = useState<{ key: string; status?: PersistedRunStatus }>()
+  const refreshChatRun = useCallback(() => {
+    runStatusRevision.current += 1
+    discoverRef.current?.()
+  }, [])
+  const [persistedRun, setPersistedRun] = useState<{
+    key: string
+    status?: PersistedRunStatus
+    execution?: PersistedExecution
+  }>()
   const [chatRuns, setChatRuns] = useState<Record<string, ChatRunSnapshot>>({})
   const userRef = useRef(user)
   const sessionIdRef = useRef(sessionId)
@@ -67,6 +76,7 @@ export function useChatRunRegistry(user: string, sessionId: string) {
   const currentPersistedRun = persistedRun?.key === chatRunKey(user, sessionId) ? persistedRun : undefined
   const runStatusChecking = Boolean(sessionId && !currentPersistedRun)
   const persistedRunStatus = !chatRunning ? currentPersistedRun?.status : undefined
+  const persistedExecution = !chatRunning ? currentPersistedRun?.execution : undefined
 
   const beginChatRun = useCallback((runUser: string, runSessionId: string, runId: string, historyUserMessages: number) => {
     const key = chatRunKey(runUser, runSessionId)
@@ -210,7 +220,7 @@ export function useChatRunRegistry(user: string, sessionId: string) {
       try {
         if (chatRunControlsRef.current.get(key)?.running) return
         const revision = runStatusRevision.current
-        const { run: snapshot, status } = await getCurrentRun(user, sessionId, controller.signal)
+        const { run: snapshot, status, execution } = await getCurrentRun(user, sessionId, controller.signal)
         if (controller.signal.aborted || chatRunControlsRef.current.get(key)?.running) return
         if (revision !== runStatusRevision.current) {
           delay = 0
@@ -218,9 +228,14 @@ export function useChatRunRegistry(user: string, sessionId: string) {
         }
         const streaming = snapshot?.finished === false
         const nextStatus = streaming ? undefined : status
+        const nextExecution = streaming ? undefined : execution
         setPersistedRun(current => {
           if (streaming) return current?.key === key ? undefined : current
-          return current?.key === key && current.status === nextStatus ? current : { key, status: nextStatus }
+          return current?.key === key
+            && current.status === nextStatus
+            && JSON.stringify(current.execution ?? null) === JSON.stringify(nextExecution ?? null)
+            ? current
+            : { key, status: nextStatus, execution: nextExecution }
         })
         if (lastStatus && lastStatus !== nextStatus) {
           void queryClient.invalidateQueries({ queryKey: ['history', user, sessionId] })
@@ -417,7 +432,7 @@ export function useChatRunRegistry(user: string, sessionId: string) {
 
   return {
     userRef, sessionIdRef, chatRuns, chatRunning, chatStopping, chatRunId, chatRunSessionId, chatRunToken,
-    refreshChatRun, persistedRunStatus, runStatusChecking,
+    refreshChatRun, persistedRunStatus, persistedExecution, runStatusChecking,
     beginChatRun, updateChatRunItems, queueNextTurnMessage, setNextTurnMessageStatus,
     removeNextTurnMessage, finishChatRun, reorderNextTurnMessages, clearChatRun, restoreChatRun,
     setChatRunning, setChatRunId, setChatAbortController, setChatStopping, abortChatRun,

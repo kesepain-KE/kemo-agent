@@ -46,6 +46,119 @@ def _owner_lost(row):
     })
 
 
+def _dependency_binding(record, generation, ids, roots):
+    own_generation = record.get("cardstream_generation")
+    if own_generation and own_generation != generation:
+        return ""
+    iid = record.get("cardstream_integration_id")
+    if not iid:
+        parent = roots.get(record.get("root_task_id"), {})
+        if not record.get("attempt_id") or record["attempt_id"] == parent.get("attempt_id"):
+            iid = parent.get("cardstream_integration_id")
+    if iid in ids:
+        return "bound" if own_generation and record.get("cardstream_integration_id") else "unknown"
+    return "unknown" if iid and own_generation == generation else ""
+
+
+def _shell_exit_unverified(record):
+    from run.tools import required_shell_state
+
+    if record.get("execution_exit_unverified") is True:
+        return True
+    error = record.get("error")
+    code = str((error or {}).get("code") or record.get("stop_reason") or "")
+    if code in {"background_identity_unknown", "background_timeout_identity_unknown"}:
+        return True
+    return (
+        record.get("status") not in {"starting", "running", "cancelling"}
+        and required_shell_state(record) == "owner_unknown"
+    )
+
+
+def _shell_view(entry):
+    from run.tools import JOB_ACTIVE_STATUSES, JOB_TERMINAL_STATUSES, required_shell_state
+
+    record = entry["record"]
+    binding = entry["binding"]
+    status = str(record.get("status") or "")
+    requested = bool(record.get("cancel_requested") or record.get("run_stop_requested"))
+    unverified = _shell_exit_unverified(record)
+    confirmed = bool(
+        binding == "bound"
+        and status in JOB_TERMINAL_STATUSES
+        and requested
+        and not unverified
+    )
+    error = record.get("error")
+    code = str((error or {}).get("code") or record.get("stop_reason") or "")
+    if binding != "bound":
+        reason = "owner_unknown"
+    elif unverified:
+        reason = "identity_unknown" if code in {
+            "background_identity_unknown", "background_timeout_identity_unknown",
+        } else "execution_exit_unverified"
+    elif status in JOB_ACTIVE_STATUSES:
+        reason = "stopping" if requested else "required_shell"
+    elif status in JOB_TERMINAL_STATUSES:
+        if required_shell_state(record) == "result_pending":
+            reason = "result_pending"
+        elif confirmed:
+            reason = "stopped"
+        else:
+            reason = "terminal"
+    else:
+        reason = "owner_unknown"
+    return {
+        "job_id": str(record.get("job_id") or ""),
+        "status": status,
+        "stoppable": bool(binding == "bound" and status in JOB_ACTIVE_STATUSES),
+        "requested": requested,
+        "confirmed": confirmed,
+        "reason": reason,
+    }
+
+
+def shell_dependency_view(entry):
+    return _shell_view(entry)
+
+
+def web_shell_dependencies(root, user, sid):
+    """Read only the session's durable Shell dependencies without mutating them."""
+    from run.agents import TaskLedger
+    from run.tools import ShellInbox, required_shell_state
+
+    key = session_key("web", sid)
+    with card_read_connection(root, user) as db:
+        if db is None:
+            return []
+        row = db.execute(
+            "SELECT generation FROM card_sessions WHERE session_key=? AND lifecycle!='deleted'",
+            (key,),
+        ).fetchone()
+        if row is None:
+            return []
+        integrations = integration_scope(db, key, row["generation"])
+    if not integrations:
+        return []
+    ids = {integration["integration_id"] for integration in integrations}
+    ledger = TaskLedger(root, user)
+    tasks = ledger.execution_records("web", sid, include_events=False)
+    roots = {task["id"]: task for task in tasks if not task.get("root_task_id")}
+    entries = []
+    for job in ShellInbox(root, user, "web", sid).records():
+        binding = _dependency_binding(job, row["generation"], ids, roots)
+        reason = required_shell_state(job, expects_receipt=bool(binding))
+        if reason and binding:
+            entries.append({"record": job, "binding": binding, "reason": reason})
+    return sorted(
+        entries,
+        key=lambda entry: (
+            str(entry["record"].get("started_at") or ""),
+            str(entry["record"].get("job_id") or ""),
+        ),
+    )
+
+
 def web_dependencies(root, user, sid, generation, integrations):
     """Read task and Shell facts without settling, publishing or signalling jobs."""
     from run.agents import FINAL_TASK_STATUSES, TaskLedger
@@ -59,30 +172,17 @@ def web_dependencies(root, user, sid, generation, integrations):
     roots = {task["id"]: task for task in tasks if not task.get("root_task_id")}
     blocks = []
 
-    def binding(record):
-        own_generation = record.get("cardstream_generation")
-        if own_generation and own_generation != generation:
-            return ""
-        iid = record.get("cardstream_integration_id")
-        if not iid:
-            parent = roots.get(record.get("root_task_id"), {})
-            if not record.get("attempt_id") or record["attempt_id"] == parent.get("attempt_id"):
-                iid = parent.get("cardstream_integration_id")
-        if iid in ids:
-            return "bound" if own_generation and record.get("cardstream_integration_id") else "unknown"
-        return "unknown" if iid and own_generation == generation else ""
-
     for task in tasks:
         if not task.get("root_task_id") or not task.get("required", True):
             continue
-        owner = binding(task)
+        owner = _dependency_binding(task, generation, ids, roots)
         live = task.get("execution_live") or task["status"] not in FINAL_TASK_STATUSES
         if owner and (live or not task.get("card_result_seq")):
             reason = ("owner_unknown" if owner == "unknown" or task.get("reconcile_unverified") else
                       "child_live" if live else "result_pending")
             blocks.append((reason, "child", task))
     for job in ShellInbox(root, user, "web", sid).records():
-        owner = binding(job)
+        owner = _dependency_binding(job, generation, ids, roots)
         reason = required_shell_state(job, expects_receipt=bool(owner))
         if reason and owner:
             blocks.append((reason if owner == "bound" else "owner_unknown", "shell", job))
@@ -141,8 +241,9 @@ def _execution_snapshot(root, user, sid, now):
             "WHERE i.integration_id=?", (integrations[0]["integration_id"],),
         ).fetchone()
     _, blocks = web_dependencies(root, user, sid, row["generation"], integrations)
+    shells = web_shell_dependencies(root, user, sid)
     if not blocks and not any(reasons.values()):
-        return row, integrations, reasons, blocks, latest, False
+        return row, integrations, reasons, blocks, latest, False, shells
     progress = [latest["updated_at"], card["created_at"] if card else ""]
     for _, _, record in blocks:
         progress.extend(record.get(k) for k in ("created_at", "started_at", "finished_at", "_last_event_at"))
@@ -156,7 +257,7 @@ def _execution_snapshot(root, user, sid, now):
             progress.extend(r[0] for r in db.execute(
                 "SELECT updated_at FROM card_integrations WHERE session_key=? AND generation=?",
                 (key, row["generation"])))
-    return row, integrations, reasons, blocks, latest, _no_progress(now, progress)
+    return row, integrations, reasons, blocks, latest, _no_progress(now, progress), shells
 
 
 def _no_progress(now, progress):
@@ -176,7 +277,7 @@ def reconcile_web_execution(root, user, sid, *, now):
     snapshot = _execution_snapshot(root, user, sid, now)
     if not snapshot or snapshot[0]["lifecycle"] != "open":
         return recovered
-    row, integrations, reasons, blocks, latest, no_progress = snapshot
+    row, integrations, reasons, blocks, latest, no_progress, _shells = snapshot
     ledger = TaskLedger(root, user)
     receipts = []
     for reason, kind, record in blocks:
@@ -220,7 +321,8 @@ def web_execution_state(root, user, sid):
     snapshot = _execution_snapshot(root, user, sid, time.time())
     if snapshot is None:
         return None
-    _, _, reasons, blocks, latest, no_progress = snapshot
+    _, _, reasons, blocks, latest, no_progress, shells = snapshot
+    shell_views = [shell_dependency_view(entry) for entry in shells]
     reasons.update(reason for reason, _, _ in blocks)
     if any(reasons.values()):
         if reasons["owner_unknown"]:
@@ -236,7 +338,11 @@ def web_execution_state(root, user, sid):
         else:
             status = "active"
         return {"status": status, "blockers": dict(+reasons),
-                "no_visible_progress": no_progress}
+                "no_visible_progress": no_progress, "shells": shell_views}
     if latest["recovery_reason"] == "owner_lost":
-        return {"status": "interrupted", "unknown_tool_count": latest["unknown_executions"] or 0}
+        return {
+            "status": "interrupted",
+            "unknown_tool_count": latest["unknown_executions"] or 0,
+            "shells": shell_views,
+        }
     return None

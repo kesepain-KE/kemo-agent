@@ -43,6 +43,26 @@ class DeleteSessionsResponse(ResponseObject):
     raw_preserved: bool
 
 
+class SessionExecutionStopJob(ResponseObject):
+    job_id: str
+    status: str
+    stoppable: bool
+    requested: bool
+    confirmed: bool
+    reason: str
+
+
+class SessionExecutionStopResponse(ResponseObject):
+    user: str
+    source: Literal["web"]
+    session_id: str
+    status: Literal["stopped", "stopping", "unknown"]
+    requested: bool
+    confirmed: bool
+    jobs: list[SessionExecutionStopJob]
+    execution: dict[str, Any] | None = None
+
+
 class PlanMutationResponse(ResponseObject):
     user: str
     plan: PlanResponse

@@ -22,7 +22,7 @@ import {
   X,
 } from 'lucide-react'
 import { useNavigate, useOutletContext, useSearchParams } from 'react-router-dom'
-import { ApiError, cancelRun, closeSession, commandPlan, compressSession, deleteSession, getExpands, getKnowledge, getRuntimeStatus, getSkills, getTasks, getUserArtifactUrl, getUserAttachmentThumbnailUrl, getUserFileDownloadUrl, getUserFilePreviewUrl, retryPlanStep, streamChat, submitGuidance } from '../api/client'
+import { ApiError, cancelRun, closeSession, commandPlan, compressSession, deleteSession, getExpands, getKnowledge, getRuntimeStatus, getSkills, getTasks, getUserArtifactUrl, getUserAttachmentThumbnailUrl, getUserFileDownloadUrl, getUserFilePreviewUrl, retryPlanStep, stopSessionExecution, streamChat, submitGuidance } from '../api/client'
 import { uploadBatch } from './chatUploads'
 import { AgentComposer } from '../components/AgentComposer'
 import { GlobalConfirmDialog } from '../components/GlobalConfirmDialog'
@@ -146,7 +146,7 @@ function captureHistoryScroll(element: HTMLDivElement) {
 
 export function ChatPage() {
   useLanguage()
-  const { firstVisit, isMember, followLatest = true, setFollowLatest, reasoningControl, sessionReady, sessionReadable, persistedRunStatus, runStatusChecking } = useOutletContext<ShellOutletContext>()
+  const { firstVisit, isMember, followLatest = true, setFollowLatest, reasoningControl, sessionReady, sessionReadable, persistedRunStatus, persistedExecution, refreshChatRun, runStatusChecking } = useOutletContext<ShellOutletContext>()
   const { user, userAvatarUrl, sessionId, clientId, chatRunning: chatRunningForSession, chatStopping: stopping, setChatRunning: setRunning, setChatStopping: setStopping, chatRunId: activeRunId, chatRunSessionId, chatRunToken, setChatRunId: setActiveRunId, setChatAbortController, abortChatRun, chatRuns, beginChatRun, updateChatRunItems, queueNextTurnMessage, setNextTurnMessageStatus, removeNextTurnMessage, finishChatRun, clearChatRun, restoreChatRun, setSessionId, detachSession, notifySessionDeleted, sessions, refreshSessions, createNewSession, overview, refreshOverview } = useOutletContext<ShellOutletContext>()
   // AppShell resolves controls for the displayed conversation.  Keep the
   // session check as a defensive guard for an in-flight route transition.
@@ -276,6 +276,31 @@ export function ChatPage() {
       return current
     })
   }, [running, stopping, stopScope])
+  const durableScope = `${user}\u0000${sessionId || liveSessionId}`
+  const durableShells = persistedExecution?.shells ?? []
+  const canForceStop = !running && Boolean(persistedExecution) && persistedRunStatus !== 'interrupted'
+    && durableShells.some((shell) => shell.stoppable)
+  const persistedShellRequested = durableShells.some((shell) => shell.requested && !shell.confirmed)
+  const durableShellReason = durableShells.some((shell) => !shell.confirmed && shell.reason === 'owner_unknown')
+    ? '仍有归属不明的后台 Shell 依赖，暂时不能继续发送消息。'
+    : durableShells.some((shell) => !shell.confirmed
+      && (shell.reason === 'identity_unknown' || shell.reason === 'execution_exit_unverified'))
+      ? '后台 Shell 退出尚未确认，暂时不能继续发送消息。'
+      : ''
+  const [forceStop, setForceStop] = useState<{
+    key: string
+    phase: 'requesting' | 'requested' | 'stopped' | 'unknown'
+    text: string
+  } | null>(null)
+  const forceStopPendingRef = useRef('')
+  useEffect(() => {
+    setForceStop(current => current && current.key !== durableScope ? null : current)
+  }, [durableScope])
+  const forceStopNotice = forceStop?.key === durableScope
+    ? forceStop
+    : persistedShellRequested
+      ? { key: durableScope, phase: 'requested' as const, text: '已请求停止，等待后台确认…' }
+      : null
   const currentUserRef = useRef(user)
   const currentLiveSessionRef = useRef(liveSessionId)
   currentUserRef.current = user
@@ -553,6 +578,7 @@ export function ChatPage() {
   const send = (...args: Parameters<typeof sendTurn>) => {
     if (!sessionWritable) return Promise.resolve(false)
     setStopNotice(current => current?.key === stopScope ? null : current)
+    setForceStop(current => current?.key === durableScope ? null : current)
     return sendTurn(...args)
   }
 
@@ -1090,6 +1116,35 @@ export function ChatPage() {
     )
     if (!accepted) setStopping(false, targetUser, targetSession, targetRunId, chatRunToken)
   }
+  const stopPersistedExecution = async () => {
+    if (!user || !sessionId || !canForceStop || forceStopPendingRef.current === durableScope) return
+    const targetUser = user
+    const targetSession = sessionId
+    const key = durableScope
+    forceStopPendingRef.current = key
+    setForceStop({ key, phase: 'requesting', text: '正在请求停止后台执行…' })
+    try {
+      const result = await stopSessionExecution(targetUser, targetSession)
+      setForceStop(current => current?.key !== key ? current : {
+        key,
+        phase: result.confirmed ? 'stopped' : result.requested ? 'requested' : 'unknown',
+        text: result.confirmed
+          ? '后台执行已停止，可继续发送消息。'
+          : result.requested
+            ? '已请求停止，等待后台确认…'
+            : '后台执行停止尚未确认，请核对遗留依赖。',
+      })
+    } catch (error) {
+      setForceStop(current => current?.key !== key ? current : {
+        key,
+        phase: 'unknown',
+        text: `后台执行停止状态未知：${error instanceof Error ? error.message : '请求失败'}`,
+      })
+    } finally {
+      forceStopPendingRef.current = ''
+      refreshChatRun()
+    }
+  }
   const revealPlan = (plan: PlanSummary) => {
     if (plan.plan_id !== dockedPlan?.plan_id) {
       navigate(`/tasks?user=${encodeURIComponent(user)}`)
@@ -1355,6 +1410,12 @@ export function ChatPage() {
     resolvePlan, revealPlan, showFollowOutput: !followLatest, handleScrollIntent, resumeFollowingOutput, userMessageMarkers, totalRounds,
     navigatingMessage: Boolean(navigationTarget), jumpToUserMessage, runRetryNotice, setRunErrorNotice, runErrorNotice,
     connectionNotice: liveRun?.connectionNotice,
+    persistedExecution,
+    durableShellReason,
+    forceStopNotice,
+    forceStopRequesting: forceStop?.key === durableScope && forceStop.phase === 'requesting',
+    canForceStop,
+    stopPersistedExecution,
     stopNotice: stopNotice?.key === stopScope ? stopNotice : null,
     taskPlanDockRef, collapsedPlans, todoBoard, todoError,
     planActions, guidancePreviewItem, followUpQueue, queueFollowUp, guideDraft, reorderNextTurnMessages, liveSessionId, removeNextTurnMessage,

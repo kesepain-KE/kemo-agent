@@ -1,7 +1,7 @@
 import type { OverviewResponse, ChatItem, GuidanceMode, SessionsResponse } from '../types/api'
 import type { DraftPackageReference, PendingUploadedFile } from '../store/chatDrafts'
 import type { ReasoningEffort, ReasoningEffortOption } from '../reasoningEffort'
-import type { PersistedRunStatus } from '../api/streamClient'
+import type { PersistedExecution, PersistedRunStatus } from '../api/streamClient'
 
 export interface ProviderReasoningControl {
   value: ReasoningEffort
@@ -24,6 +24,8 @@ export interface ShellOutletContext {
   sessionReady?: boolean
   sessionReadable?: boolean
   persistedRunStatus?: PersistedRunStatus
+  persistedExecution?: PersistedExecution
+  refreshChatRun: () => void
   runStatusChecking: boolean
   clientId: string
   chatRunning: boolean

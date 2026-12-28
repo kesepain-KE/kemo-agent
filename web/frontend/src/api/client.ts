@@ -79,6 +79,7 @@ export { ApiError, AUTH_REQUIRED_EVENT, AVATAR_UPDATED_EVENT } from './transport
 import {
   streamChat as streamChatImpl,
 } from './streamClient'
+import type { PersistedExecution } from './streamClient'
 export { cancelRun, ChatRequestError, parseSseFrames, submitGuidance } from './streamClient'
 
 export async function streamChat(...args: Parameters<typeof streamChatImpl>): ReturnType<typeof streamChatImpl> {
@@ -270,6 +271,37 @@ export async function deleteAllSessions(user: string, clientId = ''): Promise<Se
   return requestJson(
     `/api/users/${encodeURIComponent(user)}/sessions?${params.toString()}`,
     { method: 'DELETE' },
+  )
+}
+
+export interface SessionExecutionStopJob {
+  job_id: string
+  status: string
+  stoppable: boolean
+  requested: boolean
+  confirmed: boolean
+  reason: string
+}
+export interface SessionExecutionStopResponse {
+  user: string
+  source: 'web'
+  session_id: string
+  status: 'stopped' | 'stopping' | 'unknown'
+  requested: boolean
+  confirmed: boolean
+  jobs: SessionExecutionStopJob[]
+  execution?: PersistedExecution | null
+}
+
+export async function stopSessionExecution(
+  user: string,
+  sessionId: string,
+  source = 'web',
+): Promise<SessionExecutionStopResponse> {
+  const query = new URLSearchParams({ source })
+  return requestJson(
+    `/api/users/${encodeURIComponent(user)}/sessions/${encodeURIComponent(sessionId)}/execution/stop?${query.toString()}`,
+    { method: 'POST' },
   )
 }
 

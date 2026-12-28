@@ -1104,6 +1104,186 @@ it.each([
   }
 })
 
+it('owner_unknown 有明确绑定的 Shell 时可强制停止，期间防重复并在确认后解锁', async () => {
+  let stopCalls = 0
+  let stopped = false
+  let releaseStop!: () => void
+  const stopGate = new Promise<void>(resolve => { releaseStop = resolve })
+  const initialShell = {
+    job_id: 'job_stop_1', status: 'running', stoppable: true,
+    requested: false, confirmed: false, reason: 'required_shell',
+  }
+  server.use(
+    http.get('/api/users/kesepain/sessions/s1/run', () => HttpResponse.json({
+      run: null,
+      execution: stopped
+        ? { status: 'interrupted', shells: [] }
+        : { status: 'owner_unknown', blockers: { owner_unknown: 1, required_shell: 1 }, shells: [initialShell] },
+    })),
+    http.post('/api/users/kesepain/sessions/s1/execution/stop', async ({ request }) => {
+      stopCalls += 1
+      expect(new URL(request.url).searchParams.get('source')).toBe('web')
+      await stopGate
+      stopped = true
+      return HttpResponse.json({
+        user: 'kesepain', source: 'web', session_id: 's1',
+        status: 'stopped', requested: true, confirmed: true,
+        jobs: [{
+          job_id: 'job_stop_1', status: 'cancelled', requested: true,
+          confirmed: true, stoppable: false, reason: 'stopped',
+        }],
+        execution: { status: 'interrupted', shells: [] },
+      })
+    }),
+  )
+  const app = renderApp('/chat?user=kesepain&session=s1')
+  try {
+    expect(await screen.findByText('原执行已失联，停止遗留作业后可继续。')).toBeInTheDocument()
+    const stop = await screen.findByRole('button', { name: '强制停止后台执行' })
+    expect(screen.getByRole('textbox', { name: '消息内容' })).toBeDisabled()
+    fireEvent.click(stop)
+    expect(await screen.findByText('正在请求停止后台执行…')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '强制停止后台执行' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: '强制停止后台执行' }))
+    expect(stopCalls).toBe(1)
+    releaseStop()
+    expect(await screen.findByText('后台执行已停止，可继续发送消息。')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('textbox', { name: '消息内容' })).toBeEnabled())
+    expect(screen.queryByRole('button', { name: '强制停止后台执行' })).not.toBeInTheDocument()
+  } finally {
+    releaseStop()
+    app.unmount()
+  }
+})
+
+it('owner_unknown 有归属不明 Shell 时不伪造强制停止按钮并说明锁定原因', async () => {
+  server.use(
+    http.get('/api/users/kesepain/sessions/s1/run', () => HttpResponse.json({
+      run: null,
+      execution: {
+        status: 'owner_unknown', blockers: { owner_unknown: 1 },
+        shells: [{
+          job_id: 'job_unknown', status: 'running', stoppable: false,
+          requested: false, confirmed: false, reason: 'owner_unknown',
+        }],
+      },
+    })),
+  )
+  const app = renderApp('/chat?user=kesepain&session=s1')
+  try {
+    expect(await screen.findByText('仍有归属不明的后台 Shell 依赖，暂时不能继续发送消息。')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '强制停止后台执行' })).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: '消息内容' })).toBeDisabled()
+  } finally {
+    app.unmount()
+  }
+})
+
+it('强制停止失败显示状态未知，未确认终态保持锁定并保留原因', async () => {
+  let stopCalls = 0
+  let releaseStop!: () => void
+  let stopGate: Promise<void> | undefined
+  let unverified = false
+  const shell = () => unverified ? {
+    job_id: 'job_stop_unknown', status: 'cancelled', stoppable: false,
+    requested: true, confirmed: false, reason: 'execution_exit_unverified',
+  } : {
+    job_id: 'job_stop_unknown', status: 'running', stoppable: true,
+    requested: false, confirmed: false, reason: 'required_shell',
+  }
+  server.use(
+    http.get('/api/users/kesepain/sessions/s1/run', () => HttpResponse.json({
+      run: null,
+      execution: {
+        status: 'owner_unknown', blockers: { owner_unknown: 1 },
+        shells: [shell()],
+      },
+    })),
+    http.post('/api/users/kesepain/sessions/s1/execution/stop', async () => {
+      stopCalls += 1
+      if (stopCalls === 1) {
+        return HttpResponse.json({ error: { message: '临时故障' } }, { status: 503 })
+      }
+      await stopGate
+      unverified = true
+      return HttpResponse.json({
+        user: 'kesepain', source: 'web', session_id: 's1',
+        status: 'stopping', requested: true, confirmed: false,
+        jobs: [{
+          job_id: 'job_stop_unknown', status: 'cancelled', requested: true,
+          confirmed: false, stoppable: false, reason: 'identity_unknown',
+        }],
+        execution: { status: 'owner_unknown', shells: [shell()] },
+      })
+    }),
+  )
+  const app = renderApp('/chat?user=kesepain&session=s1')
+  try {
+    fireEvent.click(await screen.findByRole('button', { name: '强制停止后台执行' }))
+    expect(await screen.findByText(/后台执行停止状态未知/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '强制停止后台执行' })).toBeEnabled()
+    expect(screen.getByRole('textbox', { name: '消息内容' })).toBeDisabled()
+
+    stopGate = new Promise<void>(resolve => { releaseStop = resolve })
+    fireEvent.click(screen.getByRole('button', { name: '强制停止后台执行' }))
+    expect(await screen.findByText('正在请求停止后台执行…')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '强制停止后台执行' })).toBeDisabled()
+    releaseStop()
+    expect(await screen.findByText('已请求停止，等待后台确认…')).toBeInTheDocument()
+    expect(await screen.findByText('后台 Shell 退出尚未确认，暂时不能继续发送消息。')).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: '消息内容' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: '强制停止后台执行' })).not.toBeInTheDocument()
+  } finally {
+    releaseStop?.()
+    app.unmount()
+  }
+})
+
+it('刷新后仍显示已请求停止的后台执行状态', async () => {
+  server.use(
+    http.get('/api/users/kesepain/sessions/s1/run', () => HttpResponse.json({
+      run: null,
+      execution: {
+        status: 'owner_unknown', blockers: { owner_unknown: 1 },
+        shells: [{
+          job_id: 'job_requested', status: 'cancelling', stoppable: true,
+          requested: true, confirmed: false, reason: 'required_shell',
+        }],
+      },
+    })),
+  )
+  const app = renderApp('/chat?user=kesepain&session=s1')
+  try {
+    expect(await screen.findByText('已请求停止，等待后台确认…')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '强制停止后台执行' })).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: '消息内容' })).toBeDisabled()
+  } finally {
+    app.unmount()
+  }
+})
+
+it('interrupted 状态不伪造强制停止按钮', async () => {
+  server.use(
+    http.get('/api/users/kesepain/sessions/s1/run', () => HttpResponse.json({
+      run: null,
+      execution: {
+        status: 'interrupted', shells: [{
+          job_id: 'job_interrupted', status: 'running', stoppable: true,
+          requested: false, confirmed: false, reason: 'required_shell',
+        }],
+      },
+    })),
+  )
+  const app = renderApp('/chat?user=kesepain&session=s1')
+  try {
+    expect(await screen.findByText('上一次后台执行已中断，已保存的历史仍可查看。')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '强制停止后台执行' })).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: '消息内容' })).toBeEnabled()
+  } finally {
+    app.unmount()
+  }
+})
+
 function runConversationCommand(name: RegExp) {
   fireEvent.click(conversationCommand(name))
 }

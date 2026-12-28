@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from run.tools.provider_tool_recovery import tool_argument_repair_hint as tool_argument_repair_hint
     from run.tools.background_jobs import (
         FOREGROUND_HANDOFF as FOREGROUND_HANDOFF,
+        JOB_ACTIVE_STATUSES as JOB_ACTIVE_STATUSES,
         JOB_SCHEMA_VERSION as JOB_SCHEMA_VERSION,
         MAX_BACKGROUND_JOB_RECORD_BYTES as MAX_BACKGROUND_JOB_RECORD_BYTES,
         background_job_visible as background_job_visible,
@@ -340,6 +341,7 @@ _LAZY_EXPORTS = {
     "BACKGROUND_JOB_RECONCILE_GRACE_SECONDS": "background_jobs",
     "FOREGROUND_HANDOFF": "background_jobs",
     "HEARTBEAT_LOST": "background_jobs",
+    "JOB_ACTIVE_STATUSES": "background_jobs",
     "JOB_SCHEMA_VERSION": "background_jobs",
     "JOB_TERMINAL_STATUSES": "background_jobs",
     "MAX_ACTIVE_BACKGROUND_JOBS_PER_USER": "background_jobs",

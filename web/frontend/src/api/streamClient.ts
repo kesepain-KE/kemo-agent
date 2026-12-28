@@ -47,13 +47,34 @@ export type RunSnapshot = z.infer<typeof runSnapshotSchema>
 const persistedRunStatusSchema = z.enum(['active', 'result_pending', 'owner_unknown', 'interrupted'])
 export type PersistedRunStatus = z.infer<typeof persistedRunStatusSchema>
 
+const persistedShellSchema = z.object({
+  job_id: z.string(),
+  status: z.string(),
+  stoppable: z.boolean(),
+  requested: z.boolean(),
+  confirmed: z.boolean(),
+  reason: z.string(),
+})
+const persistedExecutionSchema = z.object({
+  status: persistedRunStatusSchema,
+  shells: z.array(persistedShellSchema).default([]),
+  blockers: z.record(z.string(), z.number()).optional(),
+  unknown_tool_count: z.number().int().nonnegative().optional(),
+})
+export type PersistedExecutionShell = z.infer<typeof persistedShellSchema>
+export type PersistedExecution = z.infer<typeof persistedExecutionSchema>
+
 export async function getCurrentRun(user: string, sessionId: string, signal?: AbortSignal) {
-  const value = await requestJson<{ run: unknown; execution?: { status?: unknown } }>(
+  const value = await requestJson<{ run: unknown; execution?: unknown }>(
     `/api/users/${encodeURIComponent(user)}/sessions/${encodeURIComponent(sessionId)}/run`, { signal },
   )
+  const execution = value.execution === undefined
+    ? undefined
+    : persistedExecutionSchema.safeParse(value.execution).data
   return {
     run: value.run ? runSnapshotSchema.parse(value.run) : null,
-    status: persistedRunStatusSchema.safeParse(value.execution?.status).data,
+    status: execution?.status,
+    execution,
   }
 }
 

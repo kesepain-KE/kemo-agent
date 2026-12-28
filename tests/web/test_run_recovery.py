@@ -1,8 +1,10 @@
 import asyncio
 import functools
 import json
+import sys
 import threading
 import time
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -15,7 +17,10 @@ from provider.protocol.models import IncompleteDetails, KemoResponse, ReasoningI
 from provider.protocol.streaming import ProviderStreamEvent, iter_sse_payloads
 from run.cards import CardConflictError, CardStore, IntegrationStore
 from run.engine import iter_request_events
-from run.tools import ToolRegistry
+from run.tools import (
+    ToolRegistry, cancel_background_job, prepare_background_job,
+    read_background_job, update_background_job,
+)
 from tests.cards.test_runtime import call, definition, response, root
 from tests.cards.test_runtime_completion import eventually
 from web.app import create_app
@@ -580,3 +585,243 @@ def test_lost_owner_durable_execution_is_not_reported_active(root, live_tool, ex
     execution = require_present(state["execution"])
     assert execution["status"] == expected
     assert execution["blockers"]["owner_lost"] >= 1
+
+
+def _bound_web_shell(root, integration, *, session="s1", completion_mode="required",
+                     ownership_extra=None):
+    store = CardStore(root, "alice")
+    ownership = {
+        "root_task_id": "root-stop",
+        "cardstream_integration_id": integration.id,
+        "cardstream_generation": integration.generation,
+        "cardstream_meter_key": store.meter.key,
+        **(ownership_extra or {}),
+    }
+    record, _ = prepare_background_job(
+        root, "alice", source="web", session_id=session,
+        working_dir=str(root), shell_type="auto", command_digest="digest",
+        ownership=ownership, completion_mode=completion_mode, label="stop fixture",
+    )
+    return record
+
+
+def test_session_execution_stop_requires_scoped_web_session_and_confirms_real_shell(root):
+    from plugins.shell.tool import run as run_shell
+    from run.history import reserve_session
+
+    (root / "users/bob").mkdir()
+    store = CardStore(root, "alice")
+    integration = IntegrationStore(store, "web", "s1", "stop-real-integration")
+    integration.start()
+    context = {
+        "root": str(root), "user": "alice", "source": "web", "session_id": "s1",
+        "tool_timeout": 30,
+        "shell_ownership": {
+            "root_task_id": "root-stop", "owner_task_id": "",
+            "cardstream_integration_id": integration.id,
+            "cardstream_generation": integration.generation,
+            "cardstream_meter_key": store.meter.key,
+            "original_call": {
+                "name": "shell", "arguments": {"command": "sleep", "background": True},
+            },
+            "tool_call_id": "call-stop-real",
+            "original_execution_id": "exec-stop-real",
+        },
+    }
+    started = run_shell(
+        f'"{sys.executable}" -c "import time; time.sleep(30)"',
+        background=True, timeout=30, context=context,
+    )
+    assert started["ok"], started
+    job_id = started["job_id"]
+    try:
+        with store.db(write=True) as db:
+            db.execute(
+                "UPDATE card_integrations SET owner_pid=2147483647,owner_token='lost' "
+                "WHERE integration_id=?", (integration.id,),
+            )
+        reserve_session(root, "alice", "web", "s2")
+        service = WebRunService(root)
+        app = create_app(service=service)
+
+        async def check():
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://localhost",
+            ) as client:
+                current = (await client.get("/api/users/alice/sessions/s1/run")).json()
+                execution = require_present(current["execution"])
+                assert execution["status"] == "owner_unknown"
+                shell = require_present(execution["shells"][0])
+                assert shell["job_id"] == job_id
+                assert shell["stoppable"] is True
+                assert shell["requested"] is False
+                assert shell["confirmed"] is False
+
+                denied = await client.post(
+                    "/api/users/bob/sessions/s1/execution/stop?source=web",
+                )
+                assert denied.status_code == 404
+                wrong_session = await client.post(
+                    "/api/users/alice/sessions/s2/execution/stop?source=web",
+                )
+                assert wrong_session.status_code == 409
+                wrong_source = await client.post(
+                    "/api/users/alice/sessions/s1/execution/stop?source=app",
+                )
+                assert wrong_source.status_code == 400
+                assert read_background_job(root, "alice", job_id)["status"] in {
+                    "starting", "running",
+                }
+
+                first = await client.post(
+                    "/api/users/alice/sessions/s1/execution/stop?source=web",
+                )
+                assert first.status_code == 200, first.text
+                data = first.json()
+                assert data["requested"] is True
+                job = require_present(data["jobs"][0])
+                assert job["job_id"] == job_id and job["requested"] is True
+                deadline = time.monotonic() + 12
+                while not data["confirmed"] and time.monotonic() < deadline:
+                    await asyncio.sleep(0.05)
+                    repeated = await client.post(
+                        "/api/users/alice/sessions/s1/execution/stop?source=web",
+                    )
+                    assert repeated.status_code == 200, repeated.text
+                    data = repeated.json()
+                assert data["status"] == "stopped" and data["confirmed"] is True
+                job = require_present(data["jobs"][0])
+                assert job["confirmed"] is True and job["requested"] is True
+                assert job["status"] in {"cancelled", "failed"}
+                assert read_background_job(root, "alice", job_id)["status"] in {
+                    "cancelled", "failed",
+                }
+
+                settled = (await client.get("/api/users/alice/sessions/s1/run")).json()
+                assert settled["run"] is None
+                assert settled.get("execution") is None or settled["execution"]["status"] == "interrupted"
+                assert not service._active_runs
+                IntegrationStore(store, "web", "s1", "after-stop-integration").start()
+
+        asyncio.run(check())
+    finally:
+        try:
+            cancel_background_job(root, "alice", job_id, run_stop=True)
+        except (FileNotFoundError, KeyError):
+            pass
+
+
+def test_session_execution_stop_rejects_missing_dependencies_and_active_runs(root):
+    store = CardStore(root, "alice")
+    IntegrationStore(store, "web", "s1", "no-shell-integration").start()
+    service = WebRunService(root)
+    app = create_app(service=service)
+
+    async def check():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://localhost",
+        ) as client:
+            missing = await client.post(
+                "/api/users/alice/sessions/s1/execution/stop?source=web",
+            )
+            assert missing.status_code == 409
+            assert "没有可停止" in missing.json()["error"]["message"]
+
+            active = ActiveRun("run_stop_guard", "alice", "s1")
+            service._active_runs[active.run_id] = active
+            try:
+                conflict = await client.post(
+                    "/api/users/alice/sessions/s1/execution/stop?source=web",
+                )
+                assert conflict.status_code == 409
+                assert not active.cancel_event.is_set()
+            finally:
+                service._active_runs.pop(active.run_id, None)
+
+    asyncio.run(check())
+
+
+def test_session_execution_stop_does_not_kill_unknown_identity_and_preserves_unknown(root):
+    store = CardStore(root, "alice")
+    integration = IntegrationStore(store, "web", "s1", "unknown-identity-integration")
+    integration.start()
+    record = _bound_web_shell(root, integration)
+    job_id = record["job_id"]
+    update_background_job(root, "alice", job_id, lambda current: {
+        **current, "status": "running", "pid": 12345,
+        "process_started_at": "expected-start", "process_name": "python.exe",
+    })
+    app = create_app(service=WebRunService(root))
+
+    async def check():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://localhost",
+        ) as client:
+            with (
+                patch("run.tools.background_jobs.process_snapshot", return_value={
+                    "pid": 12345, "exists": True, "query_status": "access_denied",
+                    "identity_available": False,
+                }),
+                patch("run.tools.background_jobs.terminate_pid_tree") as terminate,
+            ):
+                result = await client.post(
+                    "/api/users/alice/sessions/s1/execution/stop?source=web",
+                )
+            terminate.assert_not_called()
+            assert result.status_code == 200, result.text
+            data = result.json()
+            assert data["requested"] is True and data["confirmed"] is False
+            job = require_present(data["jobs"][0])
+            assert job["job_id"] == job_id and job["requested"] is True
+            assert job["confirmed"] is False
+            assert job["reason"] in {"identity_unknown", "execution_exit_unverified"}
+            current = (await client.get("/api/users/alice/sessions/s1/run")).json()
+            execution = require_present(current["execution"])
+            assert execution["status"] == "owner_unknown"
+            shell = require_present(execution["shells"][0])
+            assert shell["requested"] is True and shell["confirmed"] is False
+            assert shell["stoppable"] is False
+            with patch("run.tools.background_jobs.terminate_pid_tree") as terminate:
+                repeated = await client.post(
+                    "/api/users/alice/sessions/s1/execution/stop?source=web",
+                )
+            terminate.assert_not_called()
+            assert repeated.status_code == 200
+            assert repeated.json()["requested"] is True
+            assert repeated.json()["confirmed"] is False
+
+    asyncio.run(check())
+
+
+def test_session_execution_stop_preserves_owner_unknown_jobs_without_requesting_them(root):
+    store = CardStore(root, "alice")
+    integration = IntegrationStore(store, "web", "s1", "owner-unknown-integration")
+    integration.start()
+    record = _bound_web_shell(root, integration)
+    job_id = record["job_id"]
+    update_background_job(root, "alice", job_id, lambda current: {
+        **current, "status": "running", "cardstream_generation": "",
+        "pid": 12345, "process_started_at": "expected-start",
+    })
+    app = create_app(service=WebRunService(root))
+
+    async def check():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://localhost",
+        ) as client:
+            with patch("run.tools.background_jobs.terminate_pid_tree") as terminate:
+                result = await client.post(
+                    "/api/users/alice/sessions/s1/execution/stop?source=web",
+                )
+            terminate.assert_not_called()
+            assert result.status_code == 200, result.text
+            data = result.json()
+            assert data["requested"] is False and data["confirmed"] is False
+            assert data["status"] == "unknown"
+            job = require_present(data["jobs"][0])
+            assert job["job_id"] == job_id
+            assert job["requested"] is False and job["confirmed"] is False
+            assert job["reason"] == "owner_unknown"
+            assert read_background_job(root, "alice", job_id)["status"] == "running"
+
+    asyncio.run(check())
