@@ -24,7 +24,7 @@ description: 在复杂的当前对话 Run 内维护 Todo 工作清单，依据�
 可在同一批中标明上一目标已不再适用的条目。
 
 步骤变更放在 `changes`，不用 `steps`；`changes` 只允许在 `create`/`apply`，`get`/`end` 不接受目标或步骤变更。`end` 必须提供非空 `reason`。
-已做完的步骤用 `{"id":"verify","op":"request_complete"}` 
+已做完的步骤用 `{"id":"verify","op":"request_complete"}`
 申请完成，不传 `status`。`update` 只能设为 `pending` 或 `in_progress`，也可用来重开步骤。
 辅助模式不承诺客观验收；
 严格模式依据宿主提供的 Shell 验收配置运行对应命令，再使用真实通过的 `check_ids`。
