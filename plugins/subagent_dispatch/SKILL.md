@@ -41,5 +41,5 @@
 
 - 通用：`ok`、`operation`、`error`（含 `code`/`message`/`repair_action`）。
 - 提交：`status=queued/running`、`agent`、`task_id`、`detached`、`run_count`、`status_at=submission`、`budget`。
-- 查询/回读：`task_id`、`status`/`task_status`、`wait_outcome`、`budget`、`result`/`data`、`result_integrity`、`omissions`、`next_offset`。
+- 查询/回读：`task_id`、`status`/`task_status`、`terminal`、`result_ready`、`process_terminated`、`stop_reason`、`wait_outcome`、`budget`、`result`/`data`、`result_integrity`、`omissions`、`next_offset`；入队回执 `terminal=false` 与最终结果严格区分。
 - 取消：`task_id`、`status`、`cancel_requested`、`cancelled`、`cancel_state`。

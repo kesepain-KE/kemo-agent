@@ -10,7 +10,7 @@ tools:
 - name: sense_list
   description: 列出全局感知模块。
   entrypoint: tool.py:sense_list
-  annotations: &id001
+  annotations:
     read_only: true
     independent: true
     idempotent: true
@@ -67,7 +67,11 @@ tools:
 - name: sense_validate
   description: 校验全局感知模块。
   entrypoint: tool.py:sense_validate
-  annotations: *id001
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:

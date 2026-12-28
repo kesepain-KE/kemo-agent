@@ -10,7 +10,7 @@ tools:
 - name: schedule_list
   description: 列出当前用户的定时任务；可按标题子串过滤。
   entrypoint: tool.py:schedule_list
-  annotations: &id001
+  annotations:
     read_only: true
     independent: true
     idempotent: true
@@ -29,7 +29,11 @@ tools:
 - name: schedule_get
   description: 查询单个定时任务详情，可附带最近执行记录。
   entrypoint: tool.py:schedule_get
-  annotations: *id001
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:
@@ -54,7 +58,11 @@ tools:
 - name: schedule_history
   description: 查询定时任务执行历史。
   entrypoint: tool.py:schedule_history
-  annotations: *id001
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:
@@ -99,7 +107,7 @@ tools:
         minLength: 1
       type:
         type: string
-        enum: &id002
+        enum:
         - daily
         - weekly
         - monthly
@@ -107,58 +115,49 @@ tools:
         - recurring
         description: 任务类型
         default: daily
-      time: &id003
+      time:
         type: string
         description: daily/weekly/monthly 的北京时间 HH:MM
-      times: &id004
+      times:
         type: array
         items:
           type: string
         maxItems: 24
         description: 多个北京时间 HH:MM
-      weekdays: &id005
+      weekdays:
         type: array
         items:
           type: integer
           minimum: 1
           maximum: 7
         description: ISO 星期，1=周一、7=周日
-      month_days: &id006
+      month_days:
         type: array
         items:
           type: integer
           minimum: 1
           maximum: 31
         description: 每月日期；不存在的日期跳过
-      interval_seconds: &id007
+      interval_seconds:
         type: integer
         description: recurring 间隔秒数，>=60
         minimum: 60
         x-kemo-coerce-from-string: true
-      next_run_at: &id008
+      next_run_at:
         type: string
         description: once 的北京时间 ISO 8601
-      start_date: &id009
+      start_date:
         type: string
         description: 生效开始日期 YYYY-MM-DD
-      end_date: &id010
+      end_date:
         type: string
         description: 生效结束日期 YYYY-MM-DD，首尾包含
-      max_runs: &id011
+      max_runs:
         type: integer
         description: 最大成功执行次数
         minimum: 1
         x-kemo-coerce-from-string: true
-      timeout: &id012
-        type: integer
-        description: 单次执行总时限（秒）1..86400
-        minimum: 1
-        maximum: 86400
-        x-kemo-coerce-from-string: true
-      no_timeout: &id013
-        type: boolean
-        description: 取消 Cron 总时限；不能与 timeout/clear_timeout 同时使用
-      retry: &id014
+      retry:
         type: object
         description: 执行失败重试配置；仅按用户明确要求开启，重试会重新执行任务
         properties:
@@ -181,15 +180,36 @@ tools:
             type: boolean
             description: 超时且确认退出后是否重试
         additionalProperties: false
+      timeout:
+        type: object
+        description: 执行超时设置：seconds 与 no_timeout 二选一；省略时继承默认。clear_timeout 仅用于更新
+        properties:
+          seconds:
+            type: integer
+            minimum: 1
+            maximum: 86400
+            x-kemo-coerce-from-string: true
+            description: 单次执行总时限（秒）1..86400
+          no_timeout:
+            type: boolean
+            const: true
+            description: 取消 Cron 总时限
+        additionalProperties: false
+        oneOf:
+        - required:
+          - seconds
+          not:
+            required:
+            - no_timeout
+        - required:
+          - no_timeout
+          not:
+            required:
+            - seconds
     additionalProperties: false
     required:
     - title
     - prompt
-    allOf:
-    - not:
-        required:
-        - timeout
-        - no_timeout
   error_codes:
   - invalid_arguments
   - schedule_error
@@ -221,26 +241,81 @@ tools:
         minLength: 1
       type:
         type: string
-        enum: *id002
+        enum:
+        - daily
+        - weekly
+        - monthly
+        - once
+        - recurring
         description: 任务类型
-      time: *id003
-      times: *id004
-      weekdays: *id005
-      month_days: *id006
-      interval_seconds: *id007
-      next_run_at: *id008
-      start_date: *id009
-      end_date: *id010
-      max_runs: *id011
-      timeout: *id012
-      no_timeout: *id013
-      retry: *id014
+      time:
+        type: string
+        description: daily/weekly/monthly 的北京时间 HH:MM
+      times:
+        type: array
+        items:
+          type: string
+        maxItems: 24
+        description: 多个北京时间 HH:MM
+      weekdays:
+        type: array
+        items:
+          type: integer
+          minimum: 1
+          maximum: 7
+        description: ISO 星期，1=周一、7=周日
+      month_days:
+        type: array
+        items:
+          type: integer
+          minimum: 1
+          maximum: 31
+        description: 每月日期；不存在的日期跳过
+      interval_seconds:
+        type: integer
+        description: recurring 间隔秒数，>=60
+        minimum: 60
+        x-kemo-coerce-from-string: true
+      next_run_at:
+        type: string
+        description: once 的北京时间 ISO 8601
+      start_date:
+        type: string
+        description: 生效开始日期 YYYY-MM-DD
+      end_date:
+        type: string
+        description: 生效结束日期 YYYY-MM-DD，首尾包含
+      max_runs:
+        type: integer
+        description: 最大成功执行次数
+        minimum: 1
+        x-kemo-coerce-from-string: true
+      retry:
+        type: object
+        description: 执行失败重试配置；仅按用户明确要求开启，重试会重新执行任务
+        properties:
+          max_retries:
+            type: integer
+            description: 额外执行次数 0..10
+            minimum: 0
+            maximum: 10
+          initial_seconds:
+            type: integer
+            description: 首次重试等待秒数
+            minimum: 1
+            maximum: 3600
+          max_seconds:
+            type: integer
+            description: 指数退避封顶秒数
+            minimum: 1
+            maximum: 86400
+          on_timeout:
+            type: boolean
+            description: 超时且确认退出后是否重试
+        additionalProperties: false
       clear_max_runs:
         type: boolean
         description: 清除最大成功次数限制
-      clear_timeout:
-        type: boolean
-        description: 清除任务级超时，恢复继承全局默认
       status:
         type: string
         enum:
@@ -248,22 +323,54 @@ tools:
         - paused
         - cancelled
         description: 任务状态
+      timeout:
+        type: object
+        description: 执行超时设置：seconds、no_timeout、clear_timeout 三选一；省略时保留原设置
+        properties:
+          seconds:
+            type: integer
+            minimum: 1
+            maximum: 86400
+            x-kemo-coerce-from-string: true
+            description: 单次执行总时限（秒）1..86400
+          no_timeout:
+            type: boolean
+            const: true
+            description: 取消 Cron 总时限
+          clear_timeout:
+            type: boolean
+            const: true
+            description: 清除任务级超时，恢复继承全局默认
+        additionalProperties: false
+        oneOf:
+        - required:
+          - seconds
+          not:
+            anyOf:
+            - required:
+              - no_timeout
+            - required:
+              - clear_timeout
+        - required:
+          - no_timeout
+          not:
+            anyOf:
+            - required:
+              - seconds
+            - required:
+              - clear_timeout
+        - required:
+          - clear_timeout
+          not:
+            anyOf:
+            - required:
+              - seconds
+            - required:
+              - no_timeout
     additionalProperties: false
     required:
     - task_id
     allOf:
-    - not:
-        required:
-        - timeout
-        - no_timeout
-    - not:
-        required:
-        - timeout
-        - clear_timeout
-    - not:
-        required:
-        - no_timeout
-        - clear_timeout
     - not:
         required:
         - max_runs

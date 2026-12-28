@@ -55,6 +55,8 @@ def test_agent_list_and_status_real_handler_paths(tmp_path):
     status = subagent_tool.agent_status("0012", context=context)
     assert status["ok"] is False and status["operation"] == "agent_status"
     assert status["error"]["code"] == "agent_task_not_found"
+    assert status["terminal"] is False and status["result_ready"] is False
+    assert "stop_reason" in status and "process_terminated" in status
 
 
 def test_agent_cancel_unknown_task_returns_structured_failure(tmp_path):

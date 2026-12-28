@@ -10,7 +10,7 @@ tools:
 - name: analyze_image
   description: 分析图片内容，返回文字分析。
   entrypoint: tool.py:analyze_image
-  annotations: &id007
+  annotations:
     read_only: true
     independent: false
     idempotent: false
@@ -19,14 +19,14 @@ tools:
   input_schema:
     type: object
     properties:
-      asset_ids: &id003
+      asset_ids:
         type: array
         maxItems: 8
         items:
           type: string
           pattern: ^asset_[A-Za-z0-9_.:-]+$
         description: 当前 Run 已授权的稳定资产 ID
-      paths: &id004
+      paths:
         type: array
         maxItems: 8
         items:
@@ -34,12 +34,12 @@ tools:
           minLength: 1
           maxLength: 4096
         description: 本机文件或媒体路径（绝对路径或相对项目根）
-      instruction: &id001
+      instruction:
         type: string
         description: 分析、生成、编辑、转写或转换指令
         minLength: 1
         maxLength: 8000
-      detail: &id008
+      detail:
         type: string
         enum:
         - auto
@@ -51,8 +51,7 @@ tools:
     required:
     - instruction
     allOf:
-    - &id006
-      anyOf:
+    - anyOf:
       - required:
         - asset_ids
       - required:
@@ -63,7 +62,7 @@ tools:
 - name: generate_image
   description: 根据文字指令生成图片资产；不接受输入资产。
   entrypoint: tool.py:generate_image
-  annotations: &id002
+  annotations:
     read_only: false
     independent: false
     destructive: false
@@ -72,8 +71,12 @@ tools:
   input_schema:
     type: object
     properties:
-      instruction: *id001
-      output_format: &id005
+      instruction:
+        type: string
+        description: 分析、生成、编辑、转写或转换指令
+        minLength: 1
+        maxLength: 8000
+      output_format:
         type: string
         description: 输出格式
         maxLength: 20
@@ -90,13 +93,35 @@ tools:
 - name: edit_image
   description: 编辑图片资产，支持 source/mask/reference/style 角色。
   entrypoint: tool.py:edit_image
-  annotations: *id002
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    open_world: true
+    dedup_policy: block
   input_schema:
     type: object
     properties:
-      asset_ids: *id003
-      paths: *id004
-      instruction: *id001
+      asset_ids:
+        type: array
+        maxItems: 8
+        items:
+          type: string
+          pattern: ^asset_[A-Za-z0-9_.:-]+$
+        description: 当前 Run 已授权的稳定资产 ID
+      paths:
+        type: array
+        maxItems: 8
+        items:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        description: 本机文件或媒体路径（绝对路径或相对项目根）
+      instruction:
+        type: string
+        description: 分析、生成、编辑、转写或转换指令
+        minLength: 1
+        maxLength: 8000
       asset_roles:
         type: array
         maxItems: 8
@@ -108,7 +133,10 @@ tools:
           - reference
           - style
         description: 与输入资产一一对应的角色
-      output_format: *id005
+      output_format:
+        type: string
+        description: 输出格式
+        maxLength: 20
       size:
         type: string
         description: 图片尺寸
@@ -117,42 +145,87 @@ tools:
     required:
     - instruction
     allOf:
-    - *id006
+    - anyOf:
+      - required:
+        - asset_ids
+      - required:
+        - paths
   error_codes:
   - invalid_arguments
   tier: default
 - name: transcribe_audio
   description: 转写音频为文本。
   entrypoint: tool.py:transcribe_audio
-  annotations: *id007
+  annotations:
+    read_only: true
+    independent: false
+    idempotent: false
+    open_world: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:
-      asset_ids: *id003
-      paths: *id004
-      instruction: *id001
-      output_format: *id005
+      asset_ids:
+        type: array
+        maxItems: 8
+        items:
+          type: string
+          pattern: ^asset_[A-Za-z0-9_.:-]+$
+        description: 当前 Run 已授权的稳定资产 ID
+      paths:
+        type: array
+        maxItems: 8
+        items:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        description: 本机文件或媒体路径（绝对路径或相对项目根）
+      instruction:
+        type: string
+        description: 分析、生成、编辑、转写或转换指令
+        minLength: 1
+        maxLength: 8000
+      output_format:
+        type: string
+        description: 输出格式
+        maxLength: 20
     additionalProperties: false
     required:
     - instruction
     allOf:
-    - *id006
+    - anyOf:
+      - required:
+        - asset_ids
+      - required:
+        - paths
   error_codes:
   - invalid_arguments
   tier: default
 - name: generate_speech
   description: 根据文字指令生成语音资产；不接受输入资产。
   entrypoint: tool.py:generate_speech
-  annotations: *id002
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    open_world: true
+    dedup_policy: block
   input_schema:
     type: object
     properties:
-      instruction: *id001
+      instruction:
+        type: string
+        description: 分析、生成、编辑、转写或转换指令
+        minLength: 1
+        maxLength: 8000
       voice:
         type: string
         description: 音色
         maxLength: 100
-      output_format: *id005
+      output_format:
+        type: string
+        description: 输出格式
+        maxLength: 20
     additionalProperties: false
     required:
     - instruction
@@ -162,54 +235,128 @@ tools:
 - name: convert_speech
   description: 转换已有音频资产（语音转语音）。
   entrypoint: tool.py:convert_speech
-  annotations: *id002
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    open_world: true
+    dedup_policy: block
   input_schema:
     type: object
     properties:
-      asset_ids: *id003
-      paths: *id004
-      instruction: *id001
+      asset_ids:
+        type: array
+        maxItems: 8
+        items:
+          type: string
+          pattern: ^asset_[A-Za-z0-9_.:-]+$
+        description: 当前 Run 已授权的稳定资产 ID
+      paths:
+        type: array
+        maxItems: 8
+        items:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        description: 本机文件或媒体路径（绝对路径或相对项目根）
+      instruction:
+        type: string
+        description: 分析、生成、编辑、转写或转换指令
+        minLength: 1
+        maxLength: 8000
       voice:
         type: string
         description: 音色
         maxLength: 100
-      output_format: *id005
+      output_format:
+        type: string
+        description: 输出格式
+        maxLength: 20
     additionalProperties: false
     required:
     - instruction
     allOf:
-    - *id006
+    - anyOf:
+      - required:
+        - asset_ids
+      - required:
+        - paths
   error_codes:
   - invalid_arguments
   tier: default
 - name: analyze_video
   description: 分析视频内容，返回文字分析。
   entrypoint: tool.py:analyze_video
-  annotations: *id007
+  annotations:
+    read_only: true
+    independent: false
+    idempotent: false
+    open_world: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:
-      asset_ids: *id003
-      paths: *id004
-      instruction: *id001
-      detail: *id008
+      asset_ids:
+        type: array
+        maxItems: 8
+        items:
+          type: string
+          pattern: ^asset_[A-Za-z0-9_.:-]+$
+        description: 当前 Run 已授权的稳定资产 ID
+      paths:
+        type: array
+        maxItems: 8
+        items:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        description: 本机文件或媒体路径（绝对路径或相对项目根）
+      instruction:
+        type: string
+        description: 分析、生成、编辑、转写或转换指令
+        minLength: 1
+        maxLength: 8000
+      detail:
+        type: string
+        enum:
+        - auto
+        - low
+        - high
+        default: auto
+        description: 输入细节等级
     additionalProperties: false
     required:
     - instruction
     allOf:
-    - *id006
+    - anyOf:
+      - required:
+        - asset_ids
+      - required:
+        - paths
   error_codes:
   - invalid_arguments
   tier: default
 - name: generate_video
   description: 根据文字指令生成视频资产；不接受输入资产与角色参数。
   entrypoint: tool.py:generate_video
-  annotations: *id002
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    open_world: true
+    dedup_policy: block
   input_schema:
     type: object
     properties:
-      instruction: *id001
-      output_format: *id005
+      instruction:
+        type: string
+        description: 分析、生成、编辑、转写或转换指令
+        minLength: 1
+        maxLength: 8000
+      output_format:
+        type: string
+        description: 输出格式
+        maxLength: 20
       duration_seconds:
         type: number
         exclusiveMinimum: 0
@@ -225,18 +372,44 @@ tools:
 - name: analyze_file
   description: 使用文件理解专用模型分析文件资产。
   entrypoint: tool.py:analyze_file
-  annotations: *id007
+  annotations:
+    read_only: true
+    independent: false
+    idempotent: false
+    open_world: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:
-      asset_ids: *id003
-      paths: *id004
-      instruction: *id001
+      asset_ids:
+        type: array
+        maxItems: 8
+        items:
+          type: string
+          pattern: ^asset_[A-Za-z0-9_.:-]+$
+        description: 当前 Run 已授权的稳定资产 ID
+      paths:
+        type: array
+        maxItems: 8
+        items:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        description: 本机文件或媒体路径（绝对路径或相对项目根）
+      instruction:
+        type: string
+        description: 分析、生成、编辑、转写或转换指令
+        minLength: 1
+        maxLength: 8000
     additionalProperties: false
     required:
     - instruction
     allOf:
-    - *id006
+    - anyOf:
+      - required:
+        - asset_ids
+      - required:
+        - paths
   error_codes:
   - invalid_arguments
   tier: default

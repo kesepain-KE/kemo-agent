@@ -68,6 +68,8 @@ def test_plan_tools_real_state_transitions(tmp_path):
     done = plan_tool.plan_step_done(plan_id, "step_1", result="完成第一步", context=context)
     assert done["ok"] is True and done["operation"] == "plan_step_done"
     assert done["plan"]["steps"][0]["status"] == "completed"
+    assert done["completed"] == 1 and done["total"] == 2 and done["percent"] == 50.0
+    assert done["current_step"]["step_id"] == "step_2" and done["blocked_reason"] == ""
     failed = plan_tool.plan_step_fail(plan_id, "step_2", "模拟失败", context=context)
     assert failed["ok"] is True and failed["plan"]["steps"][1]["status"] == "failed"
     edited = plan_tool.plan_edit(
@@ -76,3 +78,4 @@ def test_plan_tools_real_state_transitions(tmp_path):
     assert edited["ok"] is True and edited["plan"]["title"] == "新标题"
     missing = plan_tool.plan_edit(plan_id, 999, title="过期版本", context=context)
     assert missing["ok"] is False and isinstance(missing["error"], dict)
+    assert missing["suggested_action"] == "reload_plan_and_retry"

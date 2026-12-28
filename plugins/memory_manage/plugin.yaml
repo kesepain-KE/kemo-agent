@@ -10,7 +10,7 @@ tools:
 - name: memory_search
   description: 检索或筛选记忆：单条文本搜索（fields=all/title/content）、批量 queries、或按 tiers/domains/tags/validity/importance 等结构化筛选。
   entrypoint: tool.py:memory_search
-  annotations: &id001
+  annotations:
     read_only: true
     independent: true
     idempotent: true
@@ -44,7 +44,7 @@ tools:
         description: 单条 query 搜索字段
       tier:
         type: string
-        enum: &id002
+        enum:
         - seven_days
         - one_month
         - half_year
@@ -188,13 +188,23 @@ tools:
 - name: memory_list
   description: 按层级列出记忆条目，支持分页、紧凑输出与附带正文。
   entrypoint: tool.py:memory_list
-  annotations: *id001
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:
       tier:
         type: string
-        enum: *id002
+        enum:
+        - seven_days
+        - one_month
+        - half_year
+        - permanent
+        - important
+        - all
         description: 记忆层级
       limit:
         type: integer
@@ -235,17 +245,27 @@ tools:
 - name: memory_get
   description: 读取单条记忆；relation=sources 查历史坐标，relation=neighbors 查关联。支持 canonical memory_ref 或 tier+filename。
   entrypoint: tool.py:memory_get
-  annotations: *id001
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:
-      memory_ref: &id004
+      memory_ref:
         type: string
         description: 精确引用 tier:filename，例如 seven_days:示例.md
         maxLength: 180
       tier:
         type: string
-        enum: *id002
+        enum:
+        - seven_days
+        - one_month
+        - half_year
+        - permanent
+        - important
+        - all
       filename:
         type: string
         description: 记忆文件名
@@ -308,7 +328,7 @@ tools:
             const: sources
         required:
         - relation
-      then: &id003
+      then:
         anyOf:
         - required:
           - memory_ref
@@ -319,7 +339,13 @@ tools:
         not:
           required:
           - relation
-      then: *id003
+      then:
+        anyOf:
+        - required:
+          - memory_ref
+        - required:
+          - tier
+          - filename
   error_codes:
   - invalid_arguments
   - permission_denied
@@ -328,7 +354,7 @@ tools:
 - name: memory_add
   description: 新增记忆片段；临时记忆从 seven_days 开始，长期约定写入 permanent。
   entrypoint: tool.py:memory_add
-  annotations: &id005
+  annotations:
     read_only: false
     independent: false
     destructive: false
@@ -336,7 +362,10 @@ tools:
   input_schema:
     type: object
     properties:
-      memory_ref: *id004
+      memory_ref:
+        type: string
+        description: 精确引用 tier:filename，例如 seven_days:示例.md
+        maxLength: 180
       tier:
         type: string
         enum:
@@ -359,7 +388,12 @@ tools:
     required:
     - content
     allOf:
-    - *id003
+    - anyOf:
+      - required:
+        - memory_ref
+      - required:
+        - tier
+        - filename
   error_codes:
   - invalid_arguments
   - permission_denied
@@ -367,14 +401,21 @@ tools:
 - name: memory_update
   description: 修改已有记忆正文/文件名/类型；需要读取版本快照或 id+revision 防止陈旧写入。
   entrypoint: tool.py:memory_update
-  annotations: *id005
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    dedup_policy: block
   input_schema:
     type: object
     properties:
-      memory_ref: *id004
+      memory_ref:
+        type: string
+        description: 精确引用 tier:filename，例如 seven_days:示例.md
+        maxLength: 180
       tier:
         type: string
-        enum: &id006
+        enum:
         - seven_days
         - one_month
         - half_year
@@ -407,7 +448,12 @@ tools:
     required:
     - content
     allOf:
-    - *id003
+    - anyOf:
+      - required:
+        - memory_ref
+      - required:
+        - tier
+        - filename
   error_codes:
   - invalid_arguments
   - permission_denied
@@ -416,7 +462,7 @@ tools:
 - name: memory_archive
   description: 可恢复归档记忆片段（不等同于正式遗忘）。
   entrypoint: tool.py:memory_archive
-  annotations: &id007
+  annotations:
     read_only: false
     independent: false
     destructive: true
@@ -424,10 +470,17 @@ tools:
   input_schema:
     type: object
     properties:
-      memory_ref: *id004
+      memory_ref:
+        type: string
+        description: 精确引用 tier:filename，例如 seven_days:示例.md
+        maxLength: 180
       tier:
         type: string
-        enum: *id006
+        enum:
+        - seven_days
+        - one_month
+        - half_year
+        - permanent
       filename:
         type: string
         description: 记忆文件名
@@ -441,7 +494,12 @@ tools:
         x-kemo-coerce-from-string: true
     additionalProperties: false
     allOf:
-    - *id003
+    - anyOf:
+      - required:
+        - memory_ref
+      - required:
+        - tier
+        - filename
   error_codes:
   - invalid_arguments
   - permission_denied
@@ -450,14 +508,25 @@ tools:
 - name: memory_forget
   description: 正式遗忘记忆片段（用户明确要求遗忘时使用）；不可与可恢复归档混用。
   entrypoint: tool.py:memory_forget
-  annotations: *id007
+  annotations:
+    read_only: false
+    independent: false
+    destructive: true
+    dedup_policy: block
   input_schema:
     type: object
     properties:
-      memory_ref: *id004
+      memory_ref:
+        type: string
+        description: 精确引用 tier:filename，例如 seven_days:示例.md
+        maxLength: 180
       tier:
         type: string
-        enum: *id006
+        enum:
+        - seven_days
+        - one_month
+        - half_year
+        - permanent
       filename:
         type: string
         description: 记忆文件名
@@ -471,7 +540,12 @@ tools:
         x-kemo-coerce-from-string: true
     additionalProperties: false
     allOf:
-    - *id003
+    - anyOf:
+      - required:
+        - memory_ref
+      - required:
+        - tier
+        - filename
   error_codes:
   - invalid_arguments
   - permission_denied
@@ -480,7 +554,11 @@ tools:
 - name: memory_maintain
   description: 批量整理记忆：按精确引用合并、拆分、精简、归档、分类和关联；不传顶层定位参数。
   entrypoint: tool.py:memory_maintain
-  annotations: *id007
+  annotations:
+    read_only: false
+    independent: false
+    destructive: true
+    dedup_policy: block
   input_schema:
     type: object
     properties:
@@ -579,8 +657,7 @@ tools:
   tier: default
 legacy:
   name: memory_manage
-  description: 查询、增改与自主整理当前档案记忆。主智能体可直接用 maintain 批量合并、拆分、精简、归档、分类和关联四层碎片。repair 只修复临时层标题；永久改名用带版本的 edit。delete 仅做可恢复归档；本人明确要求遗忘时使用独立的
-    forget。query 按标签、重要度与时效查询，neighbors 查关联，sources 查历史坐标。search_many 批量检索四层，match_mode=fulltext 使用中文分词和 BM25。关闭注入不关闭工具。
+  description: 查询、增改与自主整理当前档案记忆。主智能体可直接用 maintain 批量合并、拆分、精简、归档、分类和关联四层碎片。repair 只修复临时层标题；永久改名用带版本的 edit。delete 仅做可恢复归档；本人明确要求遗忘时使用独立的 forget。query 按标签、重要度与时效查询，neighbors 查关联，sources 查历史坐标。search_many 批量检索四层，match_mode=fulltext 使用中文分词和 BM25。关闭注入不关闭工具。
   input_schema:
     type: object
     properties:
@@ -695,8 +772,7 @@ legacy:
         - permanent
         - important
         - all
-        description: 记忆层级；临时新增只允许 seven_days，长期约定用 permanent；all 用于 list 和搜索，统一读取 seven_days、one_month、half_year、permanent
-          四层，不含 important
+        description: 记忆层级；临时新增只允许 seven_days，长期约定用 permanent；all 用于 list 和搜索，统一读取 seven_days、one_month、half_year、permanent 四层，不含 important
       query:
         type: string
         minLength: 1

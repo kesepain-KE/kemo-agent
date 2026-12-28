@@ -306,6 +306,9 @@ def test_isolated_outbound_failure_retries_only_if_delivery_did_not_start(root, 
     registered = registry.register(transport, transport.config.policy())
     plugin_dir = Path(__file__).resolve().parents[2] / "plugins" / "external_message"
     tool = definition(plugin_dir, None, name="external_message")
+    from run.tools.contracts import ToolAnnotations
+    tool.execution_mode = "process"
+    tool.annotations = ToolAnnotations(outbound=True)
     stopped = TimeoutEvent()
     requests = []
 

@@ -1,6 +1,5 @@
 name: kemo_graph_write
-description: Kemo Graph 写入工具族：graph_activate/sync/ingest/import/documents_write/cache_write/maintenance/projects_write/entity_write，生成
-  global:kemo_graph 的受限写操作参数。
+description: Kemo Graph 写入工具族：graph_activate/sync/ingest/import/documents_write/cache_write/maintenance/projects_write/entity_write，生成 global:kemo_graph 的受限写操作参数。
 version: 1.0.0
 enabled: true
 origin: builtin
@@ -11,7 +10,7 @@ tools:
 - name: graph_activate
   description: 激活、初始化或停用图谱拓展本地配置。
   entrypoint: tool.py:graph_activate
-  annotations: &id001
+  annotations:
     read_only: false
     independent: false
     destructive: true
@@ -26,7 +25,7 @@ tools:
         - initialize
         - deactivate
         default: activate
-      library_ids: &id002
+      library_ids:
         type: array
         items:
           type: string
@@ -42,11 +41,21 @@ tools:
 - name: graph_sync
   description: 同步已注册 source_roots 的变化；默认不传播删除，需显式 confirm_deletions。
   entrypoint: tool.py:graph_sync
-  annotations: *id001
+  annotations:
+    read_only: false
+    independent: false
+    destructive: true
+    dedup_policy: block
   input_schema:
     type: object
     properties:
-      library_ids: *id002
+      library_ids:
+        type: array
+        items:
+          type: string
+          minLength: 1
+        maxItems: 100
+        description: 图谱库 ID 列表
       confirm_deletions:
         type: boolean
         description: 确认传播删除
@@ -60,11 +69,15 @@ tools:
 - name: graph_ingest
   description: 为单个图谱库生成 ingest 操作参数；可指定精确 Markdown 路径。
   entrypoint: tool.py:graph_ingest
-  annotations: *id001
+  annotations:
+    read_only: false
+    independent: false
+    destructive: true
+    dedup_policy: block
   input_schema:
     type: object
     properties:
-      library_ids: &id003
+      library_ids:
         type: array
         items:
           type: string
@@ -98,11 +111,22 @@ tools:
 - name: graph_import
   description: 导入本地文件（path）或上传内联内容（filename+content）到单个图谱库；二者只能提供一组。
   entrypoint: tool.py:graph_import
-  annotations: *id001
+  annotations:
+    read_only: false
+    independent: false
+    destructive: true
+    dedup_policy: block
   input_schema:
     type: object
     properties:
-      library_ids: *id003
+      library_ids:
+        type: array
+        items:
+          type: string
+          minLength: 1
+        minItems: 1
+        maxItems: 1
+        description: 必须且只能选择一个图谱库 ID
       path:
         type: string
         description: 本地文件绝对路径
@@ -148,11 +172,22 @@ tools:
 - name: graph_documents_write
   description: 更新、删除或移动图谱文档；move 支持单篇或批量且二选一。
   entrypoint: tool.py:graph_documents_write
-  annotations: *id001
+  annotations:
+    read_only: false
+    independent: false
+    destructive: true
+    dedup_policy: block
   input_schema:
     type: object
     properties:
-      library_ids: *id003
+      library_ids:
+        type: array
+        items:
+          type: string
+          minLength: 1
+        minItems: 1
+        maxItems: 1
+        description: 必须且只能选择一个图谱库 ID
       document_action:
         type: string
         enum:
@@ -239,11 +274,22 @@ tools:
 - name: graph_cache_write
   description: 清理图谱检索缓存。
   entrypoint: tool.py:graph_cache_write
-  annotations: *id001
+  annotations:
+    read_only: false
+    independent: false
+    destructive: true
+    dedup_policy: block
   input_schema:
     type: object
     properties:
-      library_ids: *id003
+      library_ids:
+        type: array
+        items:
+          type: string
+          minLength: 1
+        minItems: 1
+        maxItems: 1
+        description: 必须且只能选择一个图谱库 ID
       cache_action:
         type: string
         enum:
@@ -264,11 +310,22 @@ tools:
 - name: graph_maintenance
   description: 图谱维护：summarize/organize_graph/cleanup_recycle，或副作用操作 refresh/scan。
   entrypoint: tool.py:graph_maintenance
-  annotations: *id001
+  annotations:
+    read_only: false
+    independent: false
+    destructive: true
+    dedup_policy: block
   input_schema:
     type: object
     properties:
-      library_ids: *id003
+      library_ids:
+        type: array
+        items:
+          type: string
+          minLength: 1
+        minItems: 1
+        maxItems: 1
+        description: 必须且只能选择一个图谱库 ID
       maintenance_action:
         type: string
         enum:
@@ -309,7 +366,14 @@ tools:
   input_schema:
     type: object
     properties:
-      library_ids: *id003
+      library_ids:
+        type: array
+        items:
+          type: string
+          minLength: 1
+        minItems: 1
+        maxItems: 1
+        description: 必须且只能选择一个图谱库 ID
       project_action:
         type: string
         enum:
@@ -332,11 +396,22 @@ tools:
 - name: graph_entity_write
   description: 删除图谱节点或关系（高级写操作，需用户明确确认）。
   entrypoint: tool.py:graph_entity_write
-  annotations: *id001
+  annotations:
+    read_only: false
+    independent: false
+    destructive: true
+    dedup_policy: block
   input_schema:
     type: object
     properties:
-      library_ids: *id003
+      library_ids:
+        type: array
+        items:
+          type: string
+          minLength: 1
+        minItems: 1
+        maxItems: 1
+        description: 必须且只能选择一个图谱库 ID
       entity_kind:
         type: string
         enum:

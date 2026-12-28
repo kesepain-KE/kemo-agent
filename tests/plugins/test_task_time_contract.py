@@ -31,21 +31,30 @@ def test_schedule_schemas_split_and_mutual_exclusions():
     assert create["required"] == ["title", "prompt"]
     assert "retry" in create["properties"]
     assert "clear_timeout" not in create["properties"]
+    assert create["properties"]["timeout"]["type"] == "object"
+    assert update["properties"]["timeout"]["type"] == "object"
+    assert "no_timeout" not in update["properties"] and "clear_timeout" not in update["properties"]
     assert tools["schedule_create"].annotations.time_plan_write == "create"
     assert tools["schedule_update"].annotations.time_plan_write == "update"
     assert tools["schedule_delete"].annotations.time_plan_write == "delete"
     with pytest.raises(ToolValidationError):
-        validate_arguments(create, {"title": "x", "prompt": "y", "timeout": 10, "no_timeout": True})
+        validate_arguments(create, {
+            "title": "x", "prompt": "y",
+            "timeout": {"seconds": 10, "no_timeout": True},
+        })
     with pytest.raises(ToolValidationError):
         validate_arguments(
             update,
-            {"task_id": "cron_12345678", "timeout": 10, "clear_timeout": True},
+            {"task_id": "cron_12345678", "timeout": {"seconds": 10, "clear_timeout": True}},
         )
     with pytest.raises(ToolValidationError):
         validate_arguments(
             update,
             {"task_id": "cron_12345678", "max_runs": 2, "clear_max_runs": True},
         )
+    validate_arguments(create, {"title": "x", "prompt": "y", "timeout": {"seconds": 60}})
+    validate_arguments(create, {"title": "x", "prompt": "y", "timeout": {"no_timeout": True}})
+    validate_arguments(update, {"task_id": "cron_12345678", "timeout": {"clear_timeout": True}})
 
 
 def test_schedule_tools_real_lifecycle(tmp_path):
@@ -59,6 +68,10 @@ def test_schedule_tools_real_lifecycle(tmp_path):
     assert listed["ok"] is True and listed["total"] == 1
     got = time_tool.schedule_get(task_id, context=context)
     assert got["ok"] is True and got["task"]["task_id"] == task_id
+    assert got["next_run_at"] == got["task"]["next_run_at"]
+    assert got["status"] == got["task"]["status"] == "enabled"
+    assert got["last_run"] == got["task"]["last_run"] == ""
+    assert "last_error" in got and "last_error" in got["task"]
     history = time_tool.schedule_history(task_id, context=context)
     assert history["ok"] is True and history["operation"] == "schedule_history"
     updated = time_tool.schedule_update(

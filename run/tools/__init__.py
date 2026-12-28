@@ -153,7 +153,7 @@ def _execute_tool_impl(
     # 工具审批接口预留：暂时不做审批，只留调用点，返回值不使用，不阻碍现有执行。
     from run.tools import approval
     approval.check_tool_approval(tool.name, arguments, context, definition=tool)
-    if tool.name == "shell":
+    if tool.name == "shell" or getattr(tool, "plugin", "") == "shell":
         context = {**context, "_shell_default_timeout": timeout}
     effective_timeout = resolve_tool_timeout(
         tool,

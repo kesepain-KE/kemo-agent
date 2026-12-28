@@ -8,8 +8,7 @@ execution_mode: process
 timeout_policy: argument_or_default
 tools:
 - name: exec
-  description: 执行本地系统命令。前台同步返回输出与退出码；background=true 返回稳定 process_id，再用 process_status/read/cancel 管理。interactive=true 需同时
-    background=true 启动 PTY。
+  description: 执行本地系统命令。前台同步返回输出与退出码；background=true 返回稳定 process_id，再用 process_status/read/cancel 管理。interactive=true 需同时 background=true 启动 PTY。
   entrypoint: tool.py:exec
   timeout_policy: argument_or_default
   annotations:
@@ -111,7 +110,7 @@ tools:
   description: 增量读取后台进程/PTY 输出；cursor 来自上次 next_cursor，wait=true 等待新输出或终态。
   entrypoint: tool.py:process_read
   timeout_policy: submission
-  annotations: &id001
+  annotations:
     read_only: true
     independent: false
     idempotent: true
@@ -156,7 +155,7 @@ tools:
   description: 向 PTY 后台进程写入按键文本（不自动回车，提交一行请以 \r 结尾）。
   entrypoint: tool.py:process_write
   timeout_policy: submission
-  annotations: &id002
+  annotations:
     read_only: false
     independent: false
     destructive: false
@@ -188,7 +187,16 @@ tools:
   description: 查询后台进程状态；wait=true 等待终态，返回 exit_code、terminal、timed_out、cancelled 等。
   entrypoint: tool.py:process_status
   timeout_policy: submission
-  annotations: *id001
+  annotations:
+    read_only: true
+    independent: false
+    idempotent: true
+    dedup_policy: reexecute
+    wait_query: true
+    wait_timeout_field: timeout_ms
+    wait_timeout_unit: ms
+    wait_default: 30000
+    wait_max: 60000
   input_schema:
     type: object
     properties:
@@ -240,7 +248,11 @@ tools:
   description: 调整 PTY 终端尺寸（cols=10..400，rows=2..150）。
   entrypoint: tool.py:process_resize
   timeout_policy: submission
-  annotations: *id002
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    dedup_policy: block
   input_schema:
     type: object
     properties:
@@ -354,8 +366,7 @@ legacy:
         type: integer
         minimum: 1
         maximum: 86400
-        description: run 省略时仍用 tools.timeout，最多 3600 秒；显式后台可申请到 86400 秒，超过一小时的托管作业必须等结果并发心跳。status/read 且 wait=true 时只控制本次查询等待（1..60
-          秒，默认 30）
+        description: run 省略时仍用 tools.timeout，最多 3600 秒；显式后台可申请到 86400 秒，超过一小时的托管作业必须等结果并发心跳。status/read 且 wait=true 时只控制本次查询等待（1..60 秒，默认 30）
       no_timeout:
         type: boolean
         default: false

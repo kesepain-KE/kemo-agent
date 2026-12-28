@@ -47,3 +47,4 @@
 - `plan_view` 与状态变更成功返回完整 `plan`；`plan_list` 返回 `plans`/`total`。
 - `plan_edit`/`plan_step_retry`/`plan_step_reset` 返回 `activated`/`reason`；`activated=true` 只表示计划恢复为 approved，仍由执行器原子领取为 running。
 - `plan_step_done`/`plan_step_fail`/`plan_step_retry`/`plan_step_reset`/`plan_step_skip` 返回进度字段（`completed_step`/`progress`/`next_step`/`remaining_steps`/`plan_status`）。
+- 统一返回 `current_step`、`completed`、`total`、`percent`、`blocked_reason`；版本冲突回执含 `current_revision` 与 `suggested_action=reload_plan_and_retry`。

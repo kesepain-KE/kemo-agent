@@ -135,8 +135,7 @@ tools:
   tier: default
 legacy:
   name: network
-  description: HTTP 网络请求与网页正文读取。get/post/put/delete/patch 收发 REST 请求，read 通过 direct 本地解析或 jina/markdown_new/defuddle reader
-    提取正文。
+  description: HTTP 网络请求与网页正文读取。get/post/put/delete/patch 收发 REST 请求，read 通过 direct 本地解析或 jina/markdown_new/defuddle reader 提取正文。
   input_schema:
     type: object
     properties:

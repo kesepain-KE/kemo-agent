@@ -10,7 +10,7 @@ tools:
 - name: read_file
   description: 读取文本文件；可指定行范围、尾部或最大读取字节。返回编码、换行风格、总行数与续读行号。
   entrypoint: tool.py:read_file
-  annotations: &id003
+  annotations:
     read_only: true
     independent: true
     idempotent: true
@@ -64,7 +64,7 @@ tools:
 - name: write_file
   description: 创建文件或显式覆盖已有文件；已有文件默认拒绝覆盖，需 overwrite=true。可带 expected_sha256 版本栅栏。
   entrypoint: tool.py:write_file
-  annotations: &id001
+  annotations:
     read_only: false
     independent: false
     idempotent: false
@@ -83,7 +83,7 @@ tools:
         type: boolean
         description: 覆盖已有文件；默认 false
         default: false
-      expected_sha256: &id002
+      expected_sha256:
         type: string
         description: 读取结果返回的整文件 SHA256，用于拒绝陈旧写入
         pattern: ^[0-9a-fA-F]{64}$
@@ -103,7 +103,11 @@ tools:
 - name: append_file
   description: 在文件末尾追加内容；可带 expected_sha256 版本栅栏。
   entrypoint: tool.py:append_file
-  annotations: *id001
+  annotations:
+    read_only: false
+    independent: false
+    idempotent: false
+    dedup_policy: block
   input_schema:
     type: object
     properties:
@@ -114,7 +118,10 @@ tools:
       content:
         type: string
         description: 追加内容
-      expected_sha256: *id002
+      expected_sha256:
+        type: string
+        description: 读取结果返回的整文件 SHA256，用于拒绝陈旧写入
+        pattern: ^[0-9a-fA-F]{64}$
       encoding:
         type: string
         description: 追加编码；默认沿用现有文件编码
@@ -130,7 +137,11 @@ tools:
 - name: edit_file
   description: 唯一文本替换：old_text 必须恰好匹配一次（或显式 replace_all=true）；返回改动前后哈希。
   entrypoint: tool.py:edit_file
-  annotations: *id001
+  annotations:
+    read_only: false
+    independent: false
+    idempotent: false
+    dedup_policy: block
   input_schema:
     type: object
     properties:
@@ -149,7 +160,10 @@ tools:
         type: boolean
         description: 替换全部匹配；默认 false
         default: false
-      expected_sha256: *id002
+      expected_sha256:
+        type: string
+        description: 读取结果返回的整文件 SHA256，用于拒绝陈旧写入
+        pattern: ^[0-9a-fA-F]{64}$
       encoding:
         type: string
         description: 文本编码；省略时自动识别
@@ -168,7 +182,11 @@ tools:
 - name: edit_lines
   description: 高级行级编辑：insert/replace_line/replace_range/delete_line/delete_range。需要行号与 expected_old_text 防误改。
   entrypoint: tool.py:edit_lines
-  annotations: *id001
+  annotations:
+    read_only: false
+    independent: false
+    idempotent: false
+    dedup_policy: block
   input_schema:
     type: object
     properties:
@@ -212,7 +230,10 @@ tools:
       expected_old_text:
         type: string
         description: 目标区域精确原文；行级替换/删除必填
-      expected_sha256: *id002
+      expected_sha256:
+        type: string
+        description: 读取结果返回的整文件 SHA256，用于拒绝陈旧写入
+        pattern: ^[0-9a-fA-F]{64}$
       encoding:
         type: string
         description: 文本编码
@@ -258,7 +279,11 @@ tools:
 - name: search_files
   description: 按内容搜索文件，支持正则、文件 glob、上下文行与结果上限。
   entrypoint: tool.py:search_files
-  annotations: *id003
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:
@@ -314,7 +339,11 @@ tools:
 - name: find_files
   description: 按文件名/路径搜索，支持通配符或正则（由 pattern 表达）。
   entrypoint: tool.py:find_files
-  annotations: *id003
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:
@@ -346,7 +375,11 @@ tools:
 - name: list_dir
   description: 列出目录当前页条目，支持分页与隐藏文件开关。
   entrypoint: tool.py:list_dir
-  annotations: *id003
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:
@@ -380,7 +413,11 @@ tools:
 - name: tree_dir
   description: 列出目录树当前页，支持深度、最大条目、分页与隐藏文件开关。
   entrypoint: tool.py:tree_dir
-  annotations: *id003
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:
@@ -421,7 +458,11 @@ tools:
 - name: file_info
   description: 合并查询路径存在性、类型、大小、时间与哈希（默认 sha256）。
   entrypoint: tool.py:file_info
-  annotations: *id003
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:
@@ -446,7 +487,7 @@ tools:
 - name: apply_patch
   description: 多文件补丁：解析 Add/Update/Delete/Move，先全量预检并生成 diff，再顺序写入；失败返回每文件状态，不假装事务原子。
   entrypoint: tool.py:apply_patch
-  annotations: &id004
+  annotations:
     read_only: false
     independent: false
     idempotent: false
@@ -477,7 +518,12 @@ tools:
 - name: move_path
   description: 移动文件或目录；目标已存在时默认拒绝，需显式 overwrite=true。
   entrypoint: tool.py:move_path
-  annotations: *id004
+  annotations:
+    read_only: false
+    independent: false
+    idempotent: false
+    dedup_policy: block
+    destructive: true
   input_schema:
     type: object
     properties:
@@ -503,7 +549,11 @@ tools:
 - name: copy_path
   description: 复制文件或目录；目录复制需 recursive=true。
   entrypoint: tool.py:copy_path
-  annotations: *id001
+  annotations:
+    read_only: false
+    independent: false
+    idempotent: false
+    dedup_policy: block
   input_schema:
     type: object
     properties:
@@ -533,7 +583,11 @@ tools:
 - name: make_dir
   description: 创建目录；recursive 默认 true（自动创建父目录），false 时要求父目录已存在。
   entrypoint: tool.py:make_dir
-  annotations: *id001
+  annotations:
+    read_only: false
+    independent: false
+    idempotent: false
+    dedup_policy: block
   input_schema:
     type: object
     properties:
@@ -554,7 +608,12 @@ tools:
 - name: delete_path
   description: 删除文件（不可删除目录）。
   entrypoint: tool.py:delete_path
-  annotations: *id004
+  annotations:
+    read_only: false
+    independent: false
+    idempotent: false
+    dedup_policy: block
+    destructive: true
   input_schema:
     type: object
     properties:

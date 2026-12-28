@@ -82,39 +82,99 @@ def loads(text: str) -> dict:
             raise DeployError(f"YAML line {number}: unsupported scalar {value!r}")
         return value
 
-    def block(index, indent, *, indentless=False):
-        is_list = lines[index][1].startswith('- ')
-        result = [] if is_list else {}
-        while index < len(lines) and lines[index][0] >= indent:
+    key_pattern = re.compile(
+        r'("(?:\\.|[^"\\])*"|\x27[^\x27]*\x27|[^:]+):(?:\s+(.*))?'
+    )
+
+    def key_line(value, number):
+        match = key_pattern.fullmatch(value)
+        if not match:
+            raise DeployError(f"YAML line {number}: expected key: value")
+        key = scalar(match[1].strip(), number)
+        if not isinstance(key, str):
+            raise DeployError(f"YAML line {number}: invalid key {key!r}")
+        return key, match[2]
+
+    def value_block(index, parent_indent, key, number, result):
+        """Read the nested value of a key whose inline value is absent."""
+        if index < len(lines) and lines[index][0] > parent_indent:
+            result[key], index = block(index, lines[index][0])
+        elif (
+            index < len(lines)
+            and lines[index][0] == parent_indent
+            and (lines[index][1].startswith('- ') or lines[index][1] == '-')
+        ):
+            result[key], index = sequence(index, parent_indent)
+        else:
+            raise DeployError(f"YAML line {number}: missing nested value")
+        return index
+
+    def mapping(index, indent, *, initial=None):
+        result = dict(initial or {})
+        while index < len(lines):
             depth, value, number = lines[index]
-            if depth != indent:
+            if depth < indent:
+                break
+            if depth > indent:
                 raise DeployError(f"YAML line {number}: unexpected indentation")
-            if is_list:
-                assert isinstance(result, list)
-                if not value.startswith('- '):
-                    if indentless:
-                        break
+            if value.startswith('- ') or value == '-':
+                if not result:
                     raise DeployError(f"YAML line {number}: mixed mapping/list")
-                result.append(scalar(value[2:].strip(), number))
-                index += 1
-                continue
-            assert isinstance(result, dict)
-            match = re.fullmatch(r'("(?:\\.|[^"\\])*"|\x27[^\x27]*\x27|[^:]+):(?:\s+(.*))?', value)
-            if not match:
-                raise DeployError(f"YAML line {number}: expected key: value")
-            key = scalar(match[1].strip(), number)
-            if not isinstance(key, str) or key in result:
+                break
+            key, rest = key_line(value, number)
+            if key in result:
                 raise DeployError(f"YAML line {number}: invalid/duplicate key {key!r}")
             index += 1
-            if match[2] is not None:
-                result[key] = scalar(match[2], number)
-            elif index < len(lines) and lines[index][0] == indent + 2:
-                result[key], index = block(index, indent + 2)
-            elif index < len(lines) and lines[index][0] == indent and lines[index][1].startswith('- '):
-                result[key], index = block(index, indent, indentless=True)
+            if rest is not None:
+                result[key] = scalar(rest, number)
             else:
-                raise DeployError(f"YAML line {number}: missing nested value")
+                index = value_block(index, indent, key, number, result)
         return result, index
+
+    def sequence(index, indent):
+        result = []
+        while index < len(lines):
+            depth, value, number = lines[index]
+            if depth < indent:
+                break
+            if depth > indent:
+                raise DeployError(f"YAML line {number}: unexpected indentation")
+            if not (value.startswith('- ') or value == '-'):
+                break
+            content = value[2:].strip() if value.startswith('- ') else ''
+            index += 1
+            if not content:
+                if index < len(lines) and lines[index][0] > indent:
+                    item, index = block(index, lines[index][0])
+                    result.append(item)
+                else:
+                    result.append(None)
+                continue
+            if content[0] in ('"', "'", '{', '['):
+                result.append(scalar(content, number))
+                continue
+            try:
+                key, rest = key_line(content, number)
+            except DeployError:
+                result.append(scalar(content, number))
+                continue
+            item: dict = {}
+            if rest is not None:
+                item[key] = scalar(rest, number)
+            else:
+                index = value_block(index, indent + 2, key, number, item)
+            if index < len(lines) and lines[index][0] == indent + 2 and not (
+                lines[index][1].startswith('- ') or lines[index][1] == '-'
+            ):
+                extra, index = mapping(index, indent + 2, initial=item)
+                item = extra
+            result.append(item)
+        return result, index
+
+    def block(index, indent):
+        if lines[index][1].startswith('- ') or lines[index][1] == '-':
+            return sequence(index, indent)
+        return mapping(index, indent)
 
     if not lines or lines[0][0] != 0:
         raise DeployError('YAML line 1: expected root mapping')
@@ -137,4 +197,3 @@ def dumps(value: dict) -> str:
                 lines.append(prefix + ' ' + json.dumps(item, ensure_ascii=False, allow_nan=False))
         return lines
     return '\n'.join(mapping(value, 0)) + '\n'
-

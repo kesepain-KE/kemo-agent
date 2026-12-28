@@ -10,7 +10,7 @@ tools:
 - name: skill_list
   description: 列出指定作用域技能。
   entrypoint: tool.py:skill_list
-  annotations: &id001
+  annotations:
     read_only: true
     independent: true
     idempotent: true
@@ -18,7 +18,7 @@ tools:
   input_schema:
     type: object
     properties:
-      scope: &id002
+      scope:
         type: string
         enum:
         - agent_create
@@ -35,12 +35,21 @@ tools:
 - name: skill_get
   description: 读取单个技能内容。
   entrypoint: tool.py:skill_get
-  annotations: *id001
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:
-      scope: *id002
-      name: &id003
+      scope:
+        type: string
+        enum:
+        - agent_create
+        - user_create
+        - shared
+      name:
         type: string
         description: 技能目录名
         minLength: 1
@@ -57,12 +66,24 @@ tools:
 - name: skill_validate
   description: 校验单个技能。
   entrypoint: tool.py:skill_validate
-  annotations: *id001
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:
-      scope: *id002
-      name: *id003
+      scope:
+        type: string
+        enum:
+        - agent_create
+        - user_create
+        - shared
+      name:
+        type: string
+        description: 技能目录名
+        minLength: 1
     additionalProperties: false
     required:
     - scope
@@ -76,7 +97,7 @@ tools:
 - name: skill_create
   description: 创建技能；全文 content 与结构化 title+description+instruction/tool_schema 二选一。
   entrypoint: tool.py:skill_create
-  annotations: &id004
+  annotations:
     read_only: false
     independent: false
     destructive: false
@@ -84,27 +105,35 @@ tools:
   input_schema:
     type: object
     properties:
-      scope: *id002
-      name: *id003
-      content: &id005
+      scope:
+        type: string
+        enum:
+        - agent_create
+        - user_create
+        - shared
+      name:
+        type: string
+        description: 技能目录名
+        minLength: 1
+      content:
         type: string
         description: 全文模式的完整 SKILL.md
-      title: &id006
+      title:
         type: string
         description: 结构化模式标题
         minLength: 1
-      description: &id007
+      description:
         type: string
         description: 结构化模式描述
         minLength: 1
-      instruction: &id008
+      instruction:
         type: string
         description: 结构化模式指令正文
         minLength: 1
-      tool_schema: &id009
+      tool_schema:
         type: object
         description: 结构化模式 Tool JSON 文档
-      source_memories: &id010
+      source_memories:
         type: array
         minItems: 1
         maxItems: 20
@@ -117,8 +146,7 @@ tools:
     - scope
     - name
     allOf:
-    - &id011
-      oneOf:
+    - oneOf:
       - required:
         - content
         not:
@@ -160,24 +188,88 @@ tools:
 - name: skill_update
   description: 更新技能；全文 content 与结构化 title+description+instruction/tool_schema 二选一。
   entrypoint: tool.py:skill_update
-  annotations: *id004
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    dedup_policy: block
   input_schema:
     type: object
     properties:
-      scope: *id002
-      name: *id003
-      content: *id005
-      title: *id006
-      description: *id007
-      instruction: *id008
-      tool_schema: *id009
-      source_memories: *id010
+      scope:
+        type: string
+        enum:
+        - agent_create
+        - user_create
+        - shared
+      name:
+        type: string
+        description: 技能目录名
+        minLength: 1
+      content:
+        type: string
+        description: 全文模式的完整 SKILL.md
+      title:
+        type: string
+        description: 结构化模式标题
+        minLength: 1
+      description:
+        type: string
+        description: 结构化模式描述
+        minLength: 1
+      instruction:
+        type: string
+        description: 结构化模式指令正文
+        minLength: 1
+      tool_schema:
+        type: object
+        description: 结构化模式 Tool JSON 文档
+      source_memories:
+        type: array
+        minItems: 1
+        maxItems: 20
+        items:
+          type: string
+          minLength: 1
+        description: 自动生成 agent_create 技能必填的来源记忆引用
     additionalProperties: false
     required:
     - scope
     - name
     allOf:
-    - *id011
+    - oneOf:
+      - required:
+        - content
+        not:
+          anyOf:
+          - required:
+            - title
+          - required:
+            - description
+          - required:
+            - instruction
+          - required:
+            - tool_schema
+      - required:
+        - title
+        - description
+        - instruction
+        not:
+          anyOf:
+          - required:
+            - content
+          - required:
+            - tool_schema
+      - required:
+        - title
+        - description
+        - tool_schema
+        not:
+          anyOf:
+          - required:
+            - content
+          - required:
+            - instruction
   error_codes:
   - invalid_arguments
   - permission_denied
@@ -195,8 +287,16 @@ tools:
   input_schema:
     type: object
     properties:
-      scope: *id002
-      name: *id003
+      scope:
+        type: string
+        enum:
+        - agent_create
+        - user_create
+        - shared
+      name:
+        type: string
+        description: 技能目录名
+        minLength: 1
     additionalProperties: false
     required:
     - scope

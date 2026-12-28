@@ -10,7 +10,7 @@ tools:
 - name: send_message
   description: 向已绑定的外部平台发送文本消息。
   entrypoint: tool.py:send_message
-  annotations: &id001
+  annotations:
     read_only: false
     independent: false
     destructive: false
@@ -50,7 +50,12 @@ tools:
 - name: send_file
   description: 向已绑定的外部平台发送文件；只允许当前用户 download/file_upload 或项目 tmp 内普通文件。
   entrypoint: tool.py:send_file
-  annotations: *id001
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    outbound: true
+    dedup_policy: block
   input_schema:
     type: object
     properties:

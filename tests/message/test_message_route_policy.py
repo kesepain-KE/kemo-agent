@@ -307,7 +307,8 @@ def test_history_search_only_entry_blocks_subagent_privilege_escalation(tmp_path
     )
     route_result = router.route(_envelope("entry-only-1", text="hi"))
     assert route_result.status == "completed", route_result.error
-    assert main_seen_tools == [["history_search"]]
+    history_tools = ["history_list", "history_read", "history_search"]
+    assert main_seen_tools == [history_tools]
 
     # 2. Derived subagent runner under the same TransportPolicy cannot acquire shell/file/network.
     subagent_seen_tools = []
@@ -336,14 +337,16 @@ def test_history_search_only_entry_blocks_subagent_privilege_escalation(tmp_path
         allowed_tools=policy.allowed_tools,
     )
     assert res.data == {"summary": "checked"}
-    assert subagent_seen_tools == [["history_search"]]
+    assert subagent_seen_tools == [history_tools]
 
     # 3. Manifest and user policy can only narrow, never widen.
     agents = discover_agents(root, "alice")
     general = agents.get("general_worker")
-    assert set(build_agent_tool_registry(root, "alice", general, config, allowed_tools=policy.allowed_tools).tools) == {
-        "history_search",
-    }
+    assert {
+        name for name in build_agent_tool_registry(
+            root, "alice", general, config, allowed_tools=policy.allowed_tools,
+        ).tools if not name.startswith("__legacy__")
+    } == set(history_tools)
     narrowed_cfg = {**config, "memory": {"history_read_enabled": False}}
     assert set(build_agent_tool_registry(root, "alice", general, narrowed_cfg, allowed_tools=policy.allowed_tools).tools) == set()
     assert set(build_agent_tool_registry(root, "alice", general, config, allowed_tools=frozenset()).tools) == set()
@@ -396,16 +399,16 @@ def test_message_router_subagent_dispatch_enforces_entry_transport_policy_end_to
                     status=ResponseStatus.REQUIRES_ACTION,
                     output=[
                         ToolCallItem(
-                            id="call_list", call_id="callid_list", name="subagent_dispatch",
-                            arguments={"action": "list"},
+                            id="call_list", call_id="callid_list", name="agent_list",
+                            arguments={},
                         ),
                         ToolCallItem(
-                            id="call_ext", call_id="callid_ext", name="subagent_dispatch",
-                            arguments={"action": "call", "agent": "external:user:demo_ext:remote_helper", "input": {}},
+                            id="call_ext", call_id="callid_ext", name="agent_spawn",
+                            arguments={"agent": "external:user:demo_ext:remote_helper", "input": {}},
                         ),
                         ToolCallItem(
-                            id="call_worker", call_id="callid_worker", name="subagent_dispatch",
-                            arguments={"action": "call", "agent": "general_worker", "input": {"task": "check history"}},
+                            id="call_worker", call_id="callid_worker", name="agent_spawn",
+                            arguments={"agent": "general_worker", "input": {"task": "check history"}},
                         ),
                     ],
                 )
@@ -442,9 +445,15 @@ def test_message_router_subagent_dispatch_enforces_entry_transport_policy_end_to
         )
         result = router.route(_envelope("dispatch-cap-1", text="delegate"))
         assert result.status == "completed", result.error
-        assert main_seen_tools and all(tools == ["history_search", "subagent_dispatch"] for tools in main_seen_tools)
-        assert subagent_seen_tools == [["history_search"]]
-        for forbidden in ("shell", "file", "network", "expand_call", "subagent_dispatch"):
+        expected_main = sorted({
+            "history_search", "history_list", "history_read",
+            "agent_spawn", "agent_define", "agent_list",
+            "agent_status", "agent_result", "agent_guide", "agent_resume",
+            "agent_cancel", "agent_split",
+        })
+        assert main_seen_tools and all(tools == expected_main for tools in main_seen_tools)
+        assert subagent_seen_tools == [["history_list", "history_read", "history_search"]]
+        for forbidden in ("shell", "file", "network", "expand_call", "subagent_dispatch", "agent_spawn"):
             assert forbidden not in subagent_seen_tools[0]
         tool_results = {
             event.tool_call_id: event.result
@@ -452,8 +461,8 @@ def test_message_router_subagent_dispatch_enforces_entry_transport_policy_end_to
             if event.type == "tool_call_result"
         }
         listed = {agent["name"]: agent for agent in tool_results["callid_list"]["result"]["agents"]}
-        assert listed["general_worker"]["authorized_plugins"] == ["history_search"]
-        assert listed["wide_worker"]["authorized_plugins"] == ["history_search"]
+        assert listed["general_worker"]["authorized_plugins"] == ["history_list", "history_read", "history_search"]
+        assert listed["wide_worker"]["authorized_plugins"] == ["history_list", "history_read", "history_search"]
         assert "external:user:demo_ext:remote_helper" not in listed
         assert "task_plan" not in listed
         assert "memory_temporary_important" not in listed
@@ -571,8 +580,9 @@ def test_restricted_subagent_cannot_escalate_on_resume_or_split(tmp_path):
         scheduler.wait(task_id, timeout=15, source="message:mock", session_id="s-resume-split")
         snapshot = scheduler.get(task_id, source="message:mock", session_id="s-resume-split")
         assert snapshot["status"] == "tool_limit" and snapshot["resumable"] is True
-        assert seen_tools_by_call and all(t in ([], ["history_search"]) for t in seen_tools_by_call)
-        assert ["history_search"] in seen_tools_by_call
+        history_tools = ["history_list", "history_read", "history_search"]
+        assert seen_tools_by_call and all(t in ([], history_tools) for t in seen_tools_by_call)
+        assert history_tools in seen_tools_by_call
 
         # Split from a caller WITHOUT allowed_tools (unrestricted) must still enforce stored _allowed_tools.
         before_split = len(seen_tools_by_call)
@@ -593,7 +603,7 @@ def test_restricted_subagent_cannot_escalate_on_resume_or_split(tmp_path):
         split_child_id = split_resp["task_ids"][0]
         scheduler.wait(split_child_id, timeout=15, source="message:mock", session_id="s-resume-split")
         split_seen = seen_tools_by_call[before_split:]
-        assert split_seen == [["history_search"]]
+        assert split_seen == [history_tools]
 
         # Resume from a caller WITHOUT allowed_tools must ALSO keep stored _allowed_tools.
         before_resume = len(seen_tools_by_call)
@@ -614,9 +624,9 @@ def test_restricted_subagent_cannot_escalate_on_resume_or_split(tmp_path):
         assert resumed["ok"] is True
         scheduler.wait(task_id, timeout=15, source="message:mock", session_id="s-resume-split")
         resume_seen = seen_tools_by_call[before_resume:]
-        assert resume_seen == [["history_search"]]
+        assert resume_seen == [history_tools]
         for tools in seen_tools_by_call:
-            for forbidden in ("shell", "file", "network", "expand_call", "subagent_dispatch"):
+            for forbidden in ("shell", "file", "network", "expand_call", "subagent_dispatch", "agent_spawn"):
                 assert forbidden not in tools
     finally:
         close_agent_schedulers(wait=True, cancel_pending=True)

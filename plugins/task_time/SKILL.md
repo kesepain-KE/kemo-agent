@@ -28,7 +28,7 @@
 
 - 类型：`daily`（`time` 北京时间 HH:MM）、`weekly`（`weekdays`+`time`/`times`）、`monthly`（`month_days`+`time`/`times`）、`once`（`next_run_at` 北京时间 ISO 8601）、`recurring`（`interval_seconds>=60`）。
 - `times` 可设置每日多个时刻；`start_date`/`end_date` 首尾包含；`max_runs` 限制成功次数；更新时 `clear_max_runs=true` 清除上限，与 `max_runs` 互斥。
-- 单次执行超时：`timeout`（1..86400 秒）、`no_timeout=true`（取消总时限）三者互斥；更新时 `clear_timeout=true` 恢复继承全局默认，且不能与 `timeout`/`no_timeout` 同传。新建不指定继承 `agent_runtime.default_timeout`；更新不指定保留原设置。
+- 单次执行超时收敛在嵌套 `timeout` 对象：`timeout: {"seconds": 1..86400}`、`timeout: {"no_timeout": true}`（取消总时限）、更新时 `timeout: {"clear_timeout": true}`（恢复继承全局默认）三选一；省略时新建继承 `agent_runtime.default_timeout`，更新保留原设置。
 - 失败重试用嵌套 `retry` 对象：`max_retries`（0..10，默认 0）、`initial_seconds`（1..3600，默认 60）、`max_seconds`（1..86400，默认 900 且不小于首次等待）、`on_timeout`（默认 false）。只有用户明确要求时开启；重试会在新会话重新执行原任务，可能重复发信/写入/产生费用。
 - 状态：`schedule_update` 可设置 `enabled`/`paused`/`cancelled`；取消须单独提交 `status=cancelled`，运行中返回 `cancellation_requested=true` 表示仍在等待实际退出。
 
@@ -37,6 +37,7 @@
 - 通用：`ok`、`operation`、`error`（含 `code`/`message`/`repair_action`）。
 - `schedule_list`：`tasks`、`total`、`active`。
 - `schedule_get`/`schedule_create`/`schedule_update`：`task`（含 `recent_runs` 时按 `history_limit`）。
+- 任务结果统一带 `next_run_at`、`status`、`last_run`、`last_error`；创建/更新回执只表示保存成功，不等于已经执行。
 - `schedule_history`：`task_id`、`runs`、`occurrences`。
 - `schedule_delete`：`task_id`、`deleted`。
 - 更新启用重试时返回 `warning`，提示重试可能重复产生副作用。

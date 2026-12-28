@@ -10,7 +10,7 @@ tools:
 - name: expand_list
   description: 列出指定作用域的拓展模块。
   entrypoint: tool.py:expand_list
-  annotations: &id002
+  annotations:
     read_only: true
     independent: true
     idempotent: true
@@ -18,7 +18,7 @@ tools:
   input_schema:
     type: object
     properties:
-      scope: &id001
+      scope:
         type: string
         enum:
         - user
@@ -42,7 +42,11 @@ tools:
   input_schema:
     type: object
     properties:
-      scope: *id001
+      scope:
+        type: string
+        enum:
+        - user
+        - shared
       name:
         type: string
         description: 模块目录名
@@ -90,11 +94,19 @@ tools:
 - name: expand_validate
   description: 校验指定作用域的拓展模块。
   entrypoint: tool.py:expand_validate
-  annotations: *id002
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:
-      scope: *id001
+      scope:
+        type: string
+        enum:
+        - user
+        - shared
       name:
         type: string
         description: 模块目录名

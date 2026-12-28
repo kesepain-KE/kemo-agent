@@ -321,7 +321,39 @@ def _new_call(
             "message": message,
             "repair_action": "inspect_schedule_state",
         }
+    task = value.get("task")
+    if isinstance(task, dict):
+        task = _enrich_task(task)
+        value["task"] = task
+        value.setdefault("next_run_at", task.get("next_run_at", ""))
+        value.setdefault("status", task.get("status", ""))
+        value.setdefault("last_run", task.get("last_run", ""))
+        value.setdefault("last_error", task.get("last_error", ""))
+    tasks = value.get("tasks")
+    if isinstance(tasks, list):
+        value["tasks"] = [_enrich_task(item) if isinstance(item, dict) else item for item in tasks]
     return value
+
+
+def _enrich_task(task: dict[str, Any]) -> dict[str, Any]:
+    result = dict(task)
+    result.setdefault("next_run_at", "")
+    result.setdefault("status", "")
+    result.setdefault("last_run", result.get("latest_run_at") or result.get("last_run_at") or "")
+    result.setdefault("last_error", result.get("_execution_error") or result.get("last_error") or "")
+    return result
+
+
+def _timeout_kwargs(timeout: dict[str, Any] | None) -> dict[str, Any]:
+    if not timeout:
+        return {"timeout": None, "no_timeout": False, "clear_timeout": False}
+    if "seconds" in timeout:
+        return {"timeout": timeout["seconds"], "no_timeout": False, "clear_timeout": False}
+    if timeout.get("no_timeout") is True:
+        return {"timeout": None, "no_timeout": True, "clear_timeout": False}
+    if timeout.get("clear_timeout") is True:
+        return {"timeout": None, "no_timeout": False, "clear_timeout": True}
+    return {"timeout": None, "no_timeout": False, "clear_timeout": False}
 
 
 def _retry_kwargs(retry: dict[str, Any] | None) -> dict[str, Any]:
@@ -382,8 +414,7 @@ def schedule_create(
     start_date: str | None = None,
     end_date: str | None = None,
     max_runs: int | None = None,
-    timeout: int | None = None,
-    no_timeout: bool = False,
+    timeout: dict[str, Any] | None = None,
     retry: dict[str, Any] | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
@@ -393,7 +424,7 @@ def schedule_create(
         weekdays=weekdays, month_days=month_days,
         interval_seconds=interval_seconds, next_run_at=next_run_at,
         start_date=start_date, end_date=end_date, max_runs=max_runs,
-        timeout=timeout, no_timeout=no_timeout, clear_timeout=False,
+        **_timeout_kwargs(timeout),
         **_retry_kwargs(retry),
     )
 
@@ -415,9 +446,7 @@ def schedule_update(
     end_date: str | None = None,
     max_runs: int | None = None,
     clear_max_runs: bool = False,
-    timeout: int | None = None,
-    no_timeout: bool = False,
-    clear_timeout: bool = False,
+    timeout: dict[str, Any] | None = None,
     retry: dict[str, Any] | None = None,
     status: str = "",
     **kwargs: Any,
@@ -428,8 +457,7 @@ def schedule_update(
         time=time, times=times, weekdays=weekdays, month_days=month_days,
         interval_seconds=interval_seconds, next_run_at=next_run_at,
         start_date=start_date, end_date=end_date, max_runs=max_runs,
-        clear_max_runs=clear_max_runs, timeout=timeout,
-        no_timeout=no_timeout, clear_timeout=clear_timeout,
+        clear_max_runs=clear_max_runs, **_timeout_kwargs(timeout),
         status=status, **_retry_kwargs(retry),
     )
 

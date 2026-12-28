@@ -1,6 +1,5 @@
 name: kemo_graph_read
-description: Kemo Graph 只读工具族：graph_status/query/documents/view/entity/cache/logs/projects，生成 global:kemo_graph 的受限只读操作参数。refresh/scan
-  等副作用操作已移至写入/维护面。
+description: Kemo Graph 只读工具族：graph_status/query/documents/view/entity/cache/logs/projects，生成 global:kemo_graph 的受限只读操作参数。refresh/scan 等副作用操作已移至写入/维护面。
 version: 1.0.0
 enabled: true
 origin: builtin
@@ -11,7 +10,7 @@ tools:
 - name: graph_status
   description: 读取图谱注册表/配置、库列表、总览、服务状态或作业状态。
   entrypoint: tool.py:graph_status
-  annotations: &id001
+  annotations:
     read_only: true
     independent: true
     idempotent: true
@@ -28,7 +27,7 @@ tools:
         - service_status
         - jobs
         default: configuration
-      library_ids: &id002
+      library_ids:
         type: array
         items:
           type: string
@@ -63,7 +62,11 @@ tools:
 - name: graph_query
   description: 生成图谱查询（graph/rag/hybrid/answer/global）的受限 expand_call 参数。
   entrypoint: tool.py:graph_query
-  annotations: *id001
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:
@@ -80,7 +83,13 @@ tools:
         - answer
         - global
         default: hybrid
-      library_ids: *id002
+      library_ids:
+        type: array
+        items:
+          type: string
+          minLength: 1
+        maxItems: 100
+        description: 图谱库 ID 列表
     additionalProperties: false
     required:
     - query
@@ -92,11 +101,15 @@ tools:
 - name: graph_documents
   description: 列出图谱文档或读取单个文档内容；list 只接受列表参数，content 必须带 source_id。
   entrypoint: tool.py:graph_documents
-  annotations: *id001
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:
-      library_ids: &id003
+      library_ids:
         type: array
         items:
           type: string
@@ -165,11 +178,22 @@ tools:
 - name: graph_view
   description: 读取图谱全量、可视化节点/边元数据或邻域视图。
   entrypoint: tool.py:graph_view
-  annotations: *id001
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:
-      library_ids: *id003
+      library_ids:
+        type: array
+        items:
+          type: string
+          minLength: 1
+        minItems: 1
+        maxItems: 1
+        description: 必须且只能选择一个图谱库 ID
       graph_action:
         type: string
         enum:
@@ -252,11 +276,22 @@ tools:
 - name: graph_entity
   description: 读取图谱节点或关系。
   entrypoint: tool.py:graph_entity
-  annotations: *id001
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:
-      library_ids: *id003
+      library_ids:
+        type: array
+        items:
+          type: string
+          minLength: 1
+        minItems: 1
+        maxItems: 1
+        description: 必须且只能选择一个图谱库 ID
       entity_kind:
         type: string
         enum:
@@ -306,11 +341,22 @@ tools:
 - name: graph_cache
   description: 列出或查看图谱检索缓存；show 必须带 cache_key。
   entrypoint: tool.py:graph_cache
-  annotations: *id001
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:
-      library_ids: *id003
+      library_ids:
+        type: array
+        items:
+          type: string
+          minLength: 1
+        minItems: 1
+        maxItems: 1
+        description: 必须且只能选择一个图谱库 ID
       cache_action:
         type: string
         enum:
@@ -352,7 +398,11 @@ tools:
 - name: graph_logs
   description: 读取图谱服务运行日志（仅管理员）。
   entrypoint: tool.py:graph_logs
-  annotations: *id001
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:
@@ -374,7 +424,13 @@ tools:
         maximum: 500
         default: 200
         x-kemo-coerce-from-string: true
-      library_ids: *id002
+      library_ids:
+        type: array
+        items:
+          type: string
+          minLength: 1
+        maxItems: 100
+        description: 图谱库 ID 列表
     additionalProperties: false
   error_codes:
   - invalid_arguments
@@ -384,11 +440,22 @@ tools:
 - name: graph_projects
   description: 列出图谱库项目。
   entrypoint: tool.py:graph_projects
-  annotations: *id001
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:
-      library_ids: *id003
+      library_ids:
+        type: array
+        items:
+          type: string
+          minLength: 1
+        minItems: 1
+        maxItems: 1
+        description: 必须且只能选择一个图谱库 ID
       project_action:
         type: string
         enum:

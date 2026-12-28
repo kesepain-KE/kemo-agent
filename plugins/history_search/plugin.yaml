@@ -10,7 +10,7 @@ tools:
 - name: history_search
   description: 按关键词/全文检索当前用户历史归档，返回匹配片段、分页与截断信息。
   entrypoint: tool.py:history_search
-  annotations: &id001
+  annotations:
     read_only: true
     independent: true
     idempotent: true
@@ -107,7 +107,11 @@ tools:
 - name: history_list
   description: 列出历史归档或按上海自然日汇总日期目录。
   entrypoint: tool.py:history_list
-  annotations: *id001
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:
@@ -177,7 +181,11 @@ tools:
 - name: history_read
   description: 读取归档：archive_id+cursor 分页续读，或 anchor_card_id 预览上下文（可含工具卡预览）。
   entrypoint: tool.py:history_read
-  annotations: *id001
+  annotations:
+    read_only: true
+    independent: true
+    idempotent: true
+    dedup_policy: reexecute
   input_schema:
     type: object
     properties:
@@ -280,8 +288,7 @@ tools:
   tier: default
 legacy:
   name: history_search
-  description: 查询当前用户历史归档：dates 查看日期目录，list 列出归档，read 通过 archive_id/cursor 分页或通过 anchor_card_id 预览上下文，search（默认）按关键词搜索；相关正文优先显式选
-    match_mode=fulltext，使用 simple 中文分词和 BM25。默认只读正文；仅锚点读取可显式开启工具卡预览，不含思考。
+  description: 查询当前用户历史归档：dates 查看日期目录，list 列出归档，read 通过 archive_id/cursor 分页或通过 anchor_card_id 预览上下文，search（默认）按关键词搜索；相关正文优先显式选 match_mode=fulltext，使用 simple 中文分词和 BM25。默认只读正文；仅锚点读取可显式开启工具卡预览，不含思考。
   input_schema:
     type: object
     properties:
