@@ -1,5 +1,6 @@
 name: user_decision
-description: 运行中向当前用户提问并显示交互卡片。ask 的 mode=wait 等待回答，mode=async 允许继续独立工作；用户可选预设项或自定义回复，30 分钟未答返回 expired，只能继续已获授权且不依赖回答的工作，沉默不代表批准。close 关闭已自行解决的问题，get 查看状态。仅用户启用交互式决策时可用。
+description: 运行中向当前用户提问并显示交互卡片。ask 的 mode=wait 等待回答，mode=async 允许继续独立工作；用户可选预设项或自定义回复，30 分钟未答返回 expired，只能继续已获授权且不依赖回答的工作，沉默不代表批准。close
+  关闭已自行解决的问题，get 查看状态。仅用户启用交互式决策时可用。
 input_schema:
   type: object
   properties:
@@ -34,6 +35,7 @@ input_schema:
             type: string
             minLength: 1
             maxLength: 80
+            description: 稳定选项 ID；答案通过 option_id 返回，不依赖数组下标
           label:
             type: string
             minLength: 1
@@ -64,9 +66,72 @@ input_schema:
   required:
   - action
   allOf:
-  - {"if": {"properties": {"action": {"const": "ask"}}}, "then": {"required": ["title", "question", "options"]}}
-  - {"if": {"properties": {"action": {"enum": ["get", "close"]}}}, "then": {"required": ["decision_id"]}}
-  - {"if": {"properties": {"action": {"const": "close"}}}, "then": {"required": ["resolution"]}}
+  - if:
+      properties:
+        action:
+          const: ask
+      required:
+      - action
+    then:
+      required:
+      - title
+      - question
+      - options
+      not:
+        anyOf:
+        - required:
+          - decision_id
+        - required:
+          - wait
+        - required:
+          - timeout
+        - required:
+          - resolution
+  - if:
+      properties:
+        action:
+          const: get
+      required:
+      - action
+    then:
+      required:
+      - decision_id
+      not:
+        anyOf:
+        - required:
+          - title
+        - required:
+          - question
+        - required:
+          - options
+        - required:
+          - mode
+        - required:
+          - resolution
+  - if:
+      properties:
+        action:
+          const: close
+      required:
+      - action
+    then:
+      required:
+      - decision_id
+      - resolution
+      not:
+        anyOf:
+        - required:
+          - title
+        - required:
+          - question
+        - required:
+          - options
+        - required:
+          - mode
+        - required:
+          - wait
+        - required:
+          - timeout
   additionalProperties: false
 version: 1.0.0
 enabled: true
@@ -74,3 +139,18 @@ entrypoint: tool.py:run
 execution_mode: thread
 permission: write
 origin: builtin
+contract_version: '1.0'
+annotations:
+  read_only: false
+  independent: false
+  destructive: false
+  batch_coupled: true
+  decision_tool: true
+  wait_query: true
+  wait_action_field: action
+  wait_action: get
+  wait_timeout_field: timeout
+  wait_timeout_unit: s
+  wait_default: 30
+  wait_max: 60
+  dedup_policy: block

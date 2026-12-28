@@ -409,7 +409,7 @@ def test_gateway_tool_field_repair_exhaustion_does_not_duplicate_persisted_reaso
     manifest = parse_plugin_manifest(project / "plugins/subagent_dispatch/SKILL.md", root=project)
     tool = definition(
         root, lambda **kwargs: executions.append(kwargs), name="subagent_dispatch",
-        schema=manifest.tool["input_schema"],
+        schema=manifest.raw["legacy"]["input_schema"],
     )
     marker = "provider-private-argument-value"
 

@@ -12,19 +12,73 @@ input_schema:
       - complete_setup
     setup_stage:
       type: string
-      enum: ["environment", "download", "verify", "extract", "build", "configure", "start", "healthcheck"]
+      enum:
+      - environment
+      - download
+      - verify
+      - extract
+      - build
+      - configure
+      - start
+      - healthcheck
     setup_status:
       type: string
-      enum: ["deployed", "failed", "unknown"]
+      enum:
+      - deployed
+      - failed
+      - unknown
     evidence_ref:
       type: string
       maxLength: 200
   required:
   - action
   additionalProperties: false
+  allOf:
+  - if:
+      properties:
+        action:
+          const: setup_progress
+      required:
+      - action
+    then:
+      required:
+      - setup_stage
+  - if:
+      properties:
+        action:
+          const: complete_setup
+      required:
+      - action
+    then:
+      required:
+      - setup_stage
+      - setup_status
+  - if:
+      properties:
+        action:
+          enum:
+          - inspect
+          - apply
+      required:
+      - action
+    then:
+      not:
+        anyOf:
+        - required:
+          - setup_stage
+        - required:
+          - setup_status
+        - required:
+          - evidence_ref
 version: 1.0.0
 enabled: true
 entrypoint: tool.py:run
 permission: write
 origin: builtin
 execution_mode: thread
+contract_version: '1.0'
+annotations:
+  read_only: false
+  independent: false
+  destructive: false
+  dedup_policy: block

@@ -47,11 +47,14 @@ def run(target_timezone: str = "", format: str = "iso") -> dict[str, Any]:
     beijing_now = utc_now.astimezone(BEIJING)
     result: dict[str, Any] = {
         "ok": True,
+        "operation": "get_current_time",
         "utc": _format_time(utc_now, format),
         "local": _format_time(beijing_now, format),
         "iana_timezone": BEIJING_TIMEZONE_NAME,
         "utc_offset": beijing_now.strftime("%z"),
         "format": format,
+        "timezone": BEIJING_TIMEZONE_NAME,
+        "value": _format_time(beijing_now, format),
     }
     if target_zone is not None:
         normalized_name, zone = target_zone
@@ -61,6 +64,8 @@ def run(target_timezone: str = "", format: str = "iso") -> dict[str, Any]:
                 "target": _format_time(target_now, format),
                 "target_timezone": normalized_name,
                 "target_offset": target_now.strftime("%z"),
+                "timezone": normalized_name,
+                "value": _format_time(target_now, format),
             }
         )
     return result

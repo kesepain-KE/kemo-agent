@@ -18,6 +18,9 @@
 | `iana_timezone` | 固定为 `Asia/Shanghai` |
 | `utc_offset` | 当前北京时间偏移，通常为 `+0800` |
 | `format` | 实际使用的输出格式 |
+| `timezone` | 本次主结果使用的 IANA 时区名（默认 `Asia/Shanghai`，传入目标时区时为该时区） |
+| `value` | 本次主结果在 `timezone` 下按 `format` 格式化的值 |
+| `operation` | 固定为 `get_current_time` |
 | `target` | 目标时区时间，仅传入 `target_timezone` 时返回 |
 | `target_timezone` | 规范化后的目标 IANA 时区名 |
 | `target_offset` | 目标时区当前偏移，会正确反映夏令时 |
@@ -34,7 +37,9 @@
   "local": "2026-07-21T15:30:00+08:00",
   "iana_timezone": "Asia/Shanghai",
   "utc_offset": "+0800",
-  "format": "iso"
+  "format": "iso",
+  "timezone": "Asia/Shanghai",
+  "value": "2026-07-21T15:30:00+08:00"
 }
 ```
 

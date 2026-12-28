@@ -1,11 +1,11 @@
 name: get_current_time
-description: 获取当前时间，默认返回北京时间。支持查询任意 IANA 时区以及 ISO、Unix、日期和时刻格式；涉及当前时间判断时应先调用本工具。
+description: 获取当前时间，默认返回北京时间（Asia/Shanghai），同时保留 UTC；支持任意 IANA 时区以及 ISO、Unix、日期和时刻格式。结果统一包含 timezone、format、value，涉及当前时间判断时应先调用本工具。
 input_schema:
   type: object
   properties:
     target_timezone:
       type: string
-      description: 额外查询的 IANA 时区名，如 Asia/Tokyo、America/New_York；空值表示仅返回 UTC 和北京时间
+      description: 额外查询的 IANA 时区名，如 Asia/Tokyo、America/New_York；省略或空值默认返回北京时间（同时保留 UTC）
     format:
       type: string
       enum:
@@ -21,3 +21,10 @@ enabled: true
 entrypoint: tool.py:run
 permission: read
 origin: builtin
+operation: get_current_time
+contract_version: '1.0'
+annotations:
+  read_only: true
+  independent: true
+  idempotent: true
+  dedup_policy: reexecute

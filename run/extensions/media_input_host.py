@@ -107,6 +107,16 @@ class MediaInputHost:
             for asset in receipt["assets"]:
                 if expires_at := expirations.get(asset["asset_id"]):
                     asset["reference_expires_at"] = expires_at
+            receipt["attachments"] = [
+                {
+                    "asset_id": asset.get("asset_id", ""),
+                    "mime_type": asset.get("mime_type", ""),
+                    "size": asset.get("size", 0),
+                    "checksum": asset.get("checksum_sha256", ""),
+                    "purpose": "native_main_input",
+                }
+                for asset in receipt.get("assets", [])
+            ]
             return receipt
         finally:
             self._sync()

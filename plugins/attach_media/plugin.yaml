@@ -1,5 +1,5 @@
 name: attach_media
-description: 将已取得的文件、图片、音频或视频装载到当前 Run，供下一次主模型请求原生接收；不调用专用模型。Chat 仅支持图片，Kemo 按主模型能力接收四类输入。
+description: 将已取得的文件、图片、音频或视频装载到当前 Run，供下一次主模型请求原生接收；不调用专用模型。支持图片、音频、视频与普通文件；Chat 仅支持图片，Kemo 按主模型能力接收四类输入。
 input_schema:
   type: object
   properties:
@@ -10,6 +10,7 @@ input_schema:
         pattern: ^asset_[A-Za-z0-9_.:-]+$
       maxItems: 8
       description: 当前 Run 已登记的稳定资产标识或当前 Kemo 网关账户已授权的 Asset 标识；与 paths 合计最多 8 项
+      minItems: 1
     paths:
       type: array
       items:
@@ -18,6 +19,7 @@ input_schema:
         maxLength: 4096
       maxItems: 8
       description: 当前任务所需的本机文件或媒体路径，支持绝对路径或相对项目根目录路径
+      minItems: 1
     note:
       type: string
       maxLength: 4000
@@ -29,8 +31,26 @@ input_schema:
       - high
       description: 图片输入细节等级，Chat 与 Kemo 均保留该值
   additionalProperties: false
+  description: 支持媒体类型：image、audio、video、file；Chat 仅支持图片，Kemo 按主模型能力接收。
+  oneOf:
+  - required:
+    - asset_ids
+  - required:
+    - paths
+  not:
+    required:
+    - asset_ids
+    - paths
 version: 1.0.0
 enabled: true
 entrypoint: tool.py:run
 permission: write
 origin: builtin
+operation: attach_media
+contract_version: '1.0'
+annotations:
+  read_only: false
+  independent: false
+  destructive: false
+  batch_coupled: true
+  dedup_policy: reexecute

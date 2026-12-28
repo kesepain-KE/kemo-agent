@@ -35,7 +35,10 @@ def test_get_wait_finishes_for_each_terminal_decision_and_plain_shape_is_unchang
     decisions = DecisionStore(store)
     decisions.settle("web", "s1", decision_id, status=status, **extra)
     query = {"decision_id": decision_id, "context": context_for(integration)}
-    original = {"ok": True, **decisions.get("web", "s1", decision_id)}
+    original = {
+        "ok": True, "operation": "user_decision", "outcome": status,
+        **decisions.get("web", "s1", decision_id),
+    }
     assert decision_plugin.run("get", **query) == original
     assert decision_plugin.run("get", **query, wait=False) == original
     assert "wait_outcome" not in original
@@ -53,7 +56,14 @@ def test_get_wait_through_watchdog_returns_completed_query_card_with_pending_sna
     snapshot = DecisionStore(store).get("web", "s1", decision_id)
     assert snapshot["status"] == "pending" and snapshot["answer"] is None
     assert event.metadata["status"] == "completed" and event.metadata["execution_live"] is False
-    assert event.result == {"ok": True, "result": {"ok": True, **snapshot, "wait_outcome": "timeout"}}
+    assert event.result == {
+        "ok": True,
+        "contract_version": "1.0",
+        "result": {
+            "ok": True, "operation": "user_decision", "outcome": "unanswered",
+            **snapshot, "wait_outcome": "timeout",
+        },
+    }
 
 
 def test_get_wait_observes_an_answer_committed_while_query_is_live(root, monkeypatch):

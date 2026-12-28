@@ -199,8 +199,13 @@ def run(
         if cancel_event.is_set():
             return {
                 "ok": False,
+                "operation": "wait_for_condition",
                 "status": "cancelled",
                 "condition": condition,
+                "matched": False,
+                "observed": last_observation,
+                "elapsed": round(time.monotonic() - started, 3),
+                "timeout": False,
                 "elapsed_seconds": round(time.monotonic() - started, 3),
                 "checks": checks,
             }
@@ -288,23 +293,35 @@ def run(
 
         elapsed = time.monotonic() - started
         if triggered:
+            rounded_elapsed = round(elapsed, 3)
             return {
                 "ok": True,
+                "operation": "wait_for_condition",
                 "status": "triggered",
                 "condition": condition,
                 "trigger": trigger,
-                "elapsed_seconds": round(elapsed, 3),
+                "matched": True,
+                "observed": last_observation,
+                "elapsed": rounded_elapsed,
+                "timeout": False,
+                "elapsed_seconds": rounded_elapsed,
                 "checks": checks,
                 "observation": last_observation,
             }
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            rounded_elapsed = round(time.monotonic() - started, 3)
             return {
                 "ok": True,
+                "operation": "wait_for_condition",
                 "status": "timeout",
                 "condition": condition,
                 "triggered": False,
-                "elapsed_seconds": round(time.monotonic() - started, 3),
+                "matched": False,
+                "observed": last_observation,
+                "elapsed": rounded_elapsed,
+                "timeout": True,
+                "elapsed_seconds": rounded_elapsed,
                 "checks": checks,
                 "observation": last_observation,
             }

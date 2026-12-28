@@ -13,6 +13,6 @@
 7. 隔离子进程不是权限沙箱；只能调用已获准的受信任拓展，不能把未知代码当作安全插件执行。
 
 在对话内成功发布的 `artifacts` 会附带 `reference_expires_at`。同一用户、来源和会话内，
-可将产物的 `asset_id` 交给 `attach_media` 或 `multimodal` 接续处理；默认有效期 120 秒，
+可将产物的 `asset_id` 交给 `attach_media` 或 `analyze_image`/`analyze_file` 等多模态工具接续处理；默认有效期 120 秒，
 由全局 `media_assets.ttl_seconds` 配置。引用到期不删除下载文件，仍可使用获准的 `paths`。
 登记引用不改变拓展产物原有大小限制，交给模型时仍须满足媒体输入上限。

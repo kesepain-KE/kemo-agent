@@ -290,8 +290,18 @@ class TodoStore:
         if action == "get":
             with self.integration.store.db() as db:
                 _, _, board = self._load(db)
-                return {"ok": True, "board": {**_public(board), **_counts(board["items"]),
-                                              "items": board["items"][offset:offset + _PAGE]}}
+                counts = _counts(board["items"])
+                return {
+                    "ok": True,
+                    "revision": board["revision"],
+                    **counts,
+                    "can_create": not board["items"] and not board.get("end_reason"),
+                    "needs_review": bool(board.get("needs_review")),
+                    "board": {
+                        **_public(board), **counts,
+                        "items": board["items"][offset:offset + _PAGE],
+                    },
+                }
         if action not in {"create", "apply", "end"}:
             raise TodoError("Todo 操作必须是 create、apply、get 或 end")
         if expected_revision is not None and (type(expected_revision) is not int or expected_revision < 0):
@@ -337,7 +347,8 @@ class TodoStore:
                              revision=board["revision"] + 1)
                 self._save(db, record, board)
                 return {"ok": True, "revision": board["revision"], "end_reason": board["end_reason"],
-                        **counts}
+                        **counts, "can_create": False,
+                        "needs_review": bool(board.get("needs_review"))}
             if not changes and goal is None:
                 raise TodoError("apply 需要目标或变更")
             items = {item["id"]: item for item in board["items"]}
@@ -439,9 +450,11 @@ class TodoStore:
                 self._save(db, record, board)
             elif rejected:
                 return {"ok": False, "revision": board["revision"], **outcome,
+                        "can_create": False, "needs_review": bool(board.get("needs_review")),
                         "error": {**next(iter(rejected.values())), "category": "todo_precondition",
                                   "current_revision": revision, "can_create": False, "suggested_action": "verify"}}
             return {"ok": True, "revision": board["revision"], **outcome,
+                    "can_create": False, "needs_review": bool(board.get("needs_review")),
                     **({"revision_adjusted": True} if mismatch else {})}
 
     def steer(self, seq, *, transaction):

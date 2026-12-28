@@ -53,9 +53,60 @@ input_schema:
   - condition
   - timeout
   additionalProperties: false
+  allOf:
+  - if:
+      properties:
+        condition:
+          const: process_exit
+      required:
+      - condition
+    then:
+      required:
+      - pid
+  - if:
+      properties:
+        condition:
+          const: job_exit
+      required:
+      - condition
+    then:
+      required:
+      - job_id
+  - if:
+      properties:
+        condition:
+          enum:
+          - path_exists
+          - path_missing
+          - path_changed
+      required:
+      - condition
+    then:
+      required:
+      - path
+  - if:
+      properties:
+        condition:
+          enum:
+          - tcp_open
+          - tcp_closed
+      required:
+      - condition
+    then:
+      required:
+      - host
+      - port
 version: 1.2.0
 enabled: true
 entrypoint: tool.py:run
 timeout_grace_seconds: 2
 permission: read
 origin: builtin
+operation: wait_for_condition
+contract_version: '1.0'
+annotations:
+  read_only: true
+  independent: false
+  destructive: false
+  batch_coupled: true
+  dedup_policy: reexecute
