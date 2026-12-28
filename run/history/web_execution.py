@@ -83,11 +83,13 @@ def _shell_view(entry):
     status = str(record.get("status") or "")
     requested = bool(record.get("cancel_requested") or record.get("run_stop_requested"))
     unverified = _shell_exit_unverified(record)
+    receipt_pending = required_shell_state(record) == "result_pending"
     confirmed = bool(
         binding == "bound"
         and status in JOB_TERMINAL_STATUSES
         and requested
         and not unverified
+        and not receipt_pending
     )
     error = record.get("error")
     code = str((error or {}).get("code") or record.get("stop_reason") or "")
@@ -100,7 +102,7 @@ def _shell_view(entry):
     elif status in JOB_ACTIVE_STATUSES:
         reason = "stopping" if requested else "required_shell"
     elif status in JOB_TERMINAL_STATUSES:
-        if required_shell_state(record) == "result_pending":
+        if receipt_pending:
             reason = "result_pending"
         elif confirmed:
             reason = "stopped"

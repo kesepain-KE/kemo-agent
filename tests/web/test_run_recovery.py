@@ -711,6 +711,138 @@ def test_session_execution_stop_requires_scoped_web_session_and_confirms_real_sh
             pass
 
 
+def test_session_execution_stop_commits_terminal_shell_receipt_before_confirming(root, monkeypatch):
+    import run.history.web_execution as web_execution
+    import run.tools.background_jobs as background_jobs
+
+    store = CardStore(root, "alice")
+    integration = IntegrationStore(store, "web", "s1", "stop-receipt-race")
+    integration.start()
+    record = _bound_web_shell(root, integration, ownership_extra={
+        "original_call": {
+            "name": "shell", "arguments": {"command": "test-only", "background": True},
+        },
+        "tool_call_id": "call-stop-receipt",
+    })
+    job_id = record["job_id"]
+    update_background_job(root, "alice", job_id, lambda current: {
+        **current, "status": "cancelling", "cancel_requested": True,
+        "run_stop_requested": True, "stop_reason": "user_cancel",
+    })
+    with store.db(write=True) as db:
+        db.execute(
+            "UPDATE card_integrations SET owner_pid=2147483647,owner_token='lost' "
+            "WHERE integration_id=?", (integration.id,),
+        )
+    reconciled = threading.Event()
+    terminal_written = threading.Event()
+    original_reconcile = web_execution.reconcile_web_execution
+
+    def paused_reconcile(root_arg, user_arg, sid_arg, *, now):
+        result = original_reconcile(root_arg, user_arg, sid_arg, now=now)
+        reconciled.set()
+        assert terminal_written.wait(5), "test must release terminal transition"
+        return result
+
+    monkeypatch.setattr(web_execution, "reconcile_web_execution", paused_reconcile)
+    original_publish = background_jobs.publish_background_result
+    app = create_app(service=WebRunService(root))
+
+    async def check():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://localhost",
+        ) as client:
+            stop = asyncio.create_task(client.post(
+                "/api/users/alice/sessions/s1/execution/stop?source=web",
+            ))
+            try:
+                assert await asyncio.to_thread(reconciled.wait, 5)
+
+                def commit_terminal_without_receipt():
+                    monkeypatch.setattr(
+                        background_jobs, "publish_background_result",
+                        lambda root_arg, user_arg, record_arg: record_arg,
+                    )
+                    try:
+                        update_background_job(root, "alice", job_id, lambda current: {
+                            **current, "status": "cancelled",
+                            "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                            "stop_reason": "user_cancel", "error": None,
+                        })
+                    finally:
+                        monkeypatch.setattr(
+                            background_jobs, "publish_background_result", original_publish,
+                        )
+
+                await asyncio.to_thread(commit_terminal_without_receipt)
+                terminal = read_background_job(root, "alice", job_id)
+                assert terminal["status"] == "cancelled"
+                assert not terminal.get("card_result_seq")
+                terminal_written.set()
+                response = await stop
+            finally:
+                terminal_written.set()
+                if not stop.done():
+                    stop.cancel()
+            assert response.status_code == 200, response.text
+            data = response.json()
+            assert data["status"] == "stopped" and data["confirmed"] is True
+            job = require_present(data["jobs"][0])
+            assert job["confirmed"] is True and job["reason"] == "stopped"
+            assert read_background_job(root, "alice", job_id)["card_result_seq"] > 0
+            settled = (await client.get("/api/users/alice/sessions/s1/run")).json()
+            assert settled["run"] is None
+            assert settled.get("execution") is None or settled["execution"]["status"] == "interrupted"
+            IntegrationStore(store, "web", "s1", "after-receipt-race").start()
+
+    asyncio.run(check())
+
+
+def test_session_execution_stop_does_not_confirm_uncommitted_shell_receipt(root, monkeypatch):
+    store = CardStore(root, "alice")
+    integration = IntegrationStore(store, "web", "s1", "stop-receipt-pending")
+    integration.start()
+    record = _bound_web_shell(root, integration, ownership_extra={
+        "original_call": {
+            "name": "shell", "arguments": {"command": "test-only", "background": True},
+        },
+        "tool_call_id": "call-stop-pending",
+    })
+    job_id = record["job_id"]
+    monkeypatch.setattr(
+        "run.tools.background_notifications.persist_shell_result",
+        lambda *args, **kwargs: (_ for _ in ()).throw(OSError("test-only receipt failure")),
+    )
+    update_background_job(root, "alice", job_id, lambda current: {
+        **current, "status": "cancelled", "cancel_requested": True,
+        "run_stop_requested": True, "stop_reason": "user_cancel",
+        "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "error": None,
+    })
+    terminal = read_background_job(root, "alice", job_id)
+    assert terminal["status"] == "cancelled" and not terminal.get("card_result_seq")
+    app = create_app(service=WebRunService(root))
+
+    async def check():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://localhost",
+        ) as client:
+            result = await client.post(
+                "/api/users/alice/sessions/s1/execution/stop?source=web",
+            )
+            assert result.status_code == 200, result.text
+            data = result.json()
+            assert data["requested"] is True and data["confirmed"] is False
+            assert data["status"] == "stopping"
+            job = require_present(data["jobs"][0])
+            assert job["job_id"] == job_id
+            assert job["confirmed"] is False and job["reason"] == "result_pending"
+            assert require_present(data["execution"])["status"] == "result_pending"
+            settled = (await client.get("/api/users/alice/sessions/s1/run")).json()
+            assert require_present(settled["execution"])["status"] == "result_pending"
+
+    asyncio.run(check())
+
+
 def test_session_execution_stop_rejects_missing_dependencies_and_active_runs(root):
     store = CardStore(root, "alice")
     IntegrationStore(store, "web", "s1", "no-shell-integration").start()

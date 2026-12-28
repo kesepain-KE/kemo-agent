@@ -255,8 +255,8 @@ class RunControlServiceMixin:
             web_execution_state, web_shell_dependencies,
         )
         from run.tools import (
-            JOB_ACTIVE_STATUSES, cancel_background_job, read_background_job,
-            reconcile_background_job,
+            JOB_ACTIVE_STATUSES, cancel_background_job, publish_background_result,
+            read_background_job, reconcile_background_job,
         )
 
         name = self.require_user(user)
@@ -309,10 +309,16 @@ class RunControlServiceMixin:
             except (FileNotFoundError, KeyError):
                 refreshed.append(job)
                 continue
-            refreshed.append(
-                shell_dependency_view({**entry, "record": current})
-                if entry is not None else job
-            )
+            if entry is None:
+                refreshed.append(job)
+                continue
+            view = shell_dependency_view({**entry, "record": current})
+            if entry["binding"] == "bound" and view["reason"] == "result_pending":
+                # The job can turn terminal after reconcile_web_execution's
+                # snapshot; commit its receipt before confirming the stop.
+                current = publish_background_result(self.root, name, current)
+                view = shell_dependency_view({**entry, "record": current})
+            refreshed.append(view)
         jobs = refreshed
         requested = any(job["requested"] for job in jobs)
         confirmed = bool(jobs) and all(job["confirmed"] for job in jobs)
