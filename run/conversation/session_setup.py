@@ -128,7 +128,12 @@ def prepare_session_runtime(request, *, root, user, source, session_id, integrat
     todo = (TodoStore(integration, run_id, todo_policy)
             if todo_enabled and todo_policy is not None and "todo" in registry.tools else None)
     if (todo_policy and todo_policy.enabled and todo_policy.mode == "strict"
-            and (todo is None or "shell" not in registry.tools)):
+            and (todo is None or not any(
+                tool.enabled and (tool.name in {"shell", "exec"}
+                or tool.plugin == "shell"
+                )
+                for tool in registry.tools.values()
+            ))):
         raise EngineError("严格 Todo 需要当前主对话获准使用 todo 和 shell 工具")
     return SimpleNamespace(
         run_id=run_id, compress_only=compress_only, content_blocks=content_blocks, session_state=session,

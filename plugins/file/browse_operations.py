@@ -105,6 +105,7 @@ def _run_list_dir(
     path: str,
     offset: int = 0,
     limit: int = _DEFAULT_DIR_PAGE_SIZE,
+    include_hidden: bool = True,
     **_kw: Any,
 ) -> dict[str, Any]:
     p = Path(path)
@@ -114,6 +115,8 @@ def _run_list_dir(
     for item in sorted(
         p.iterdir(), key=lambda value: (not value.is_dir(), str(value).casefold())
     ):
+        if not include_hidden and item.name.startswith("."):
+            continue
         entries.append(
             {
                 "name": item.name,

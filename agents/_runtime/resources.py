@@ -124,7 +124,10 @@ def build_agent_tool_registry(
     # barrier. Workers report questions to their caller rather than opening
     # unowned cards from their independent model loop.
     forbidden = set() if allow_forbidden else {"subagent_dispatch", "user_decision"}
-    unknown = sorted((allowed - forbidden - {"*"}) - set(discovered.tools))
+    known_plugins = {manifest.tool["name"] for manifest in discovered.plugin_manifests}
+    unknown = sorted(
+        (allowed - forbidden - {"*"}) - set(discovered.tools) - known_plugins
+    )
     if unknown:
         raise AgentCapabilityError(
             f"子代理 {definition.name} 工具白名单包含未知插件：{', '.join(unknown)}"
@@ -136,13 +139,15 @@ def build_agent_tool_registry(
     selected = {
         name: tool
         for name, tool in runtime_registry.tools.items()
-        if ("*" in allowed or name in allowed) and name not in forbidden
+        if (
+            "*" in allowed or name in allowed or tool.plugin in allowed
+        ) and name not in forbidden and tool.plugin not in forbidden
     }
     if allowed_tools is not None:
         upper_bound = frozenset(allowed_tools)
         selected = {
             name: tool
             for name, tool in selected.items()
-            if name in upper_bound
+            if name in upper_bound or tool.plugin in upper_bound
         }
     return runtime_registry.selected(set(selected))

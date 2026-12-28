@@ -103,7 +103,27 @@ class PluginManifestTests(unittest.TestCase):
             )
 
         registry = discover_tools(PROJECT_ROOT, "alice")
-        self.assertEqual(list(registry.tools), names)
+        new_tools = {
+            "file": [
+                "read_file", "write_file", "append_file", "edit_file", "edit_lines",
+                "search_files", "find_files", "list_dir", "tree_dir", "file_info",
+                "apply_patch", "move_path", "copy_path", "make_dir", "delete_path",
+            ],
+            "shell": [
+                "exec", "process_read", "process_write", "process_status",
+                "process_cancel", "process_resize",
+            ],
+            "network": ["http_request", "read_url"],
+        }
+        advertised = [tool.name for tool in registry.enabled_tools()]
+        expected = [
+            name for name in names if name not in new_tools
+        ] + [tool for tools in new_tools.values() for tool in tools]
+        self.assertEqual(set(advertised), set(expected))
+        self.assertEqual(len(advertised), len(expected))
+        for legacy in new_tools:
+            self.assertIn(legacy, registry.tools)
+            self.assertFalse(registry.tools[legacy].advertised)
         for definition in registry.tools.values():
             Draft202012Validator.check_schema(definition.input_schema)
         for name, default, modes in (

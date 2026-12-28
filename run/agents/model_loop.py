@@ -39,10 +39,12 @@ from run.retry import HOST_CONTROL_EXCEPTIONS, AttemptToolDedup, view_from_error
 from run.tools import (
     ConsecutiveIdenticalToolCallTracker, ConsecutiveToolFailureTracker, ShellInbox,
     ToolCancelledError, ToolExecutionCapacityError, ToolResultTooLargeError, execute_tool,
+    partition_tool_call_batch,
     response_invalid_tool_arguments_error,
     system_prompt_with_tool_argument_repair, tool_argument_repair_hint, tool_call_signature,
     tool_result_payload, validate_tool_call_batch,
 )
+from run.conversation.batch_policy import batch_can_admit_independently
 
 if TYPE_CHECKING:
     from run.agents.runner import AgentExecutionContext
@@ -205,6 +207,7 @@ class _ModelAttempt:
         self.shell_notices: list[tuple[tuple[str, ...], str]] = []
         self.provider_input_limit: int | None = None
         self.preventative_retry_at = 0.0
+        self._pending_invalid_receipts: dict[str, dict[str, Any]] = {}
 
     def take_shell_notice(self) -> bool:
         before = len(self.shell_inbox.delivered)
@@ -301,6 +304,9 @@ class _ModelAttempt:
         invalid_tool_arguments_retries = 0
         repair_error = None
         advertised_schemas = {tool.name: tool.parameters for tool in tool_definitions}
+        for tool_name, definition in self.context.tool_registry.tools.items():
+            if not getattr(definition, "advertised", True):
+                advertised_schemas.setdefault(definition.name, definition.input_schema)
         overflow_attempts = 0
         overflow_wire = None
 
@@ -422,16 +428,57 @@ class _ModelAttempt:
             if (self.context.json_output_guard is not None
                     and response.status in {ResponseStatus.COMPLETED, ResponseStatus.REQUIRES_ACTION}):
                 self.final_data = guard_json_output(response, self.context)
-            invalid_error = response_invalid_tool_arguments_error(response)
-            if invalid_error is None:
-                invalid_error = validate_tool_call_batch(
-                    [
-                        item
-                        for item in response.output
-                        if isinstance(item, ToolCallItem)
-                    ],
-                    validation_schemas(self.context.tool_registry.schemas(), tool_definitions),
+            calls = [
+                item for item in response.output
+                if isinstance(item, ToolCallItem)
+            ]
+            provider_error = response_invalid_tool_arguments_error(response)
+            valid_calls, invalid_calls, invalid = partition_tool_call_batch(
+                calls, advertised_schemas,
+                registry_tools=self.context.tool_registry.tools,
+            )
+            response_level_error = (
+                provider_error is not None
+                and response.status in {ResponseStatus.INCOMPLETE, ResponseStatus.FAILED}
+            )
+            has_invalid = bool(invalid_calls or provider_error)
+            partial_admission = (
+                bool(valid_calls)
+                and bool(invalid_calls)
+                and not response_level_error
+                and invalid_tool_arguments_retries < self.invalid_tool_arguments_retry_limit
+                and batch_can_admit_independently(
+                    calls, self.context.tool_registry.tools,
                 )
+            )
+            if partial_admission:
+                diagnostics = (invalid or {}).get("invalid_tool_calls") or []
+                receipts: dict[str, dict[str, Any]] = {}
+                for index, call in enumerate(invalid_calls):
+                    diag = diagnostics[index] if index < len(diagnostics) else None
+                    call_hint = tool_argument_repair_hint(
+                        {"incomplete_details": {"invalid_tool_calls": [diag]}}
+                        if diag else (invalid or {}),
+                        advertised_schemas,
+                    )
+                    message = (
+                        "该调用参数未通过校验，未执行；同批其他独立合法调用已照常执行。"
+                        "请按当前工具 Schema 修正该调用参数后重新提出。"
+                    )
+                    if call_hint:
+                        message = f"{message} {call_hint}"
+                    receipts[call.call_id] = {
+                        "ok": False,
+                        "execution": {"executed": False},
+                        "error": {
+                            "code": "invalid_tool_arguments",
+                            "message": message,
+                        },
+                    }
+                self._pending_invalid_receipts = receipts
+                self.tool_argument_retry_count += 1
+                break
+            invalid_error = provider_error or invalid if has_invalid else None
             if invalid_error is None:
                 break
             if self.continuation.wrap_injected:
@@ -545,11 +592,33 @@ class _ModelAttempt:
     def dispatch(self, calls: list[ToolCallItem], iteration: int) -> None:
         self.retry_state.progress = True
         retryable_tool_failure: AgentToolRetryError | None = None
+        pending_invalid = self._pending_invalid_receipts
+        self._pending_invalid_receipts = {}
         for call in calls:
             if self.context.cancel_event.is_set():
                 raise AgentCancelledError(f"子代理 {self.definition.name} 已取消")
             if self.continuation.wrap_up.is_set():
                 break
+            if call.call_id in pending_invalid:
+                payload = pending_invalid.pop(call.call_id)
+                self.tool_records.append({
+                    "id": call.call_id,
+                    "name": call.name,
+                    "arguments": call.arguments,
+                    "status": "invalid_arguments",
+                    "duplicate": False,
+                    "result": payload,
+                    "iteration": iteration,
+                    "consecutive_identical_calls": 0,
+                })
+                self.stream.result(call.call_id, payload, "invalid_arguments", duration_ms=0)
+                self.progress(
+                    "tool_finished", iteration=iteration, tool_name=call.name,
+                    tool_call_id=call.call_id, tool_status="invalid_arguments",
+                    arguments=call.arguments, result=payload, elapsed_ms=0,
+                    summary="参数校验失败",
+                )
+                continue
 
             tool_started = time.monotonic()
             if not self.context.budget.consume(self.context, call):
@@ -558,10 +627,14 @@ class _ModelAttempt:
                 self.continuation.capture(self.total_usage, self.response_ids)
                 break
             signature = tool_call_signature(call.name, call.arguments)
+            definition = self.context.tool_registry.get(call.name)
             duplicate = False
             identical_call_count = self.identical_calls.count if signature == self.identical_calls.signature else 0
             dedup_result = (None if self.failures.is_unavailable(call.name)
-                            else self.seen_calls.check(call.name, call.arguments, self.identical_calls))
+                            else self.seen_calls.check(
+                                call.name, call.arguments, self.identical_calls,
+                                definition=definition,
+                            ))
             if self.stream.unknown_legacy_call(call):
                 payload = {"ok": False, "error": {
                     "code": "legacy_execution_unknown",
@@ -585,7 +658,9 @@ class _ModelAttempt:
                 }
                 status = "temporarily_unavailable"
             else:
-                payload, status, identical_call_count = self.execute(call, iteration, tool_started, identical_call_count)
+                payload, status, identical_call_count = self.execute(
+                    call, iteration, tool_started, identical_call_count, definition=definition,
+                )
             self.tool_records.append(
                 {
                     "id": call.call_id,
@@ -604,7 +679,9 @@ class _ModelAttempt:
                           tool_call_id=call.call_id, tool_status=status,
                           arguments=call.arguments, result=payload, elapsed_ms=duration_ms,
                           summary="执行成功" if payload.get("ok") else "执行失败")
-            _record_agent_recovery(self.retry_state, call, payload, iteration=iteration)
+            _record_agent_recovery(
+                self.retry_state, call, payload, iteration=iteration, definition=definition,
+            )
             capture_budget(self.context)
             self.continuation.capture(self.total_usage, self.response_ids)
             if (
@@ -629,13 +706,14 @@ class _ModelAttempt:
         if retryable_tool_failure is not None:
             raise retryable_tool_failure
 
-    def execute(self, call: ToolCallItem, iteration: int, tool_started: float, identical_call_count: int):
+    def execute(self, call: ToolCallItem, iteration: int, tool_started: float, identical_call_count: int,
+                *, definition: Any = None):
         capacity_limited = execution_attempted = False
         exec_id = self.stream.execution_id(call.call_id)
         self.stream.start_tool(call)
         try:
             self.provider.tool_started(call, execution_id=exec_id)
-            tool = self.context.tool_registry.get(call.name)
+            tool = definition if definition is not None else self.context.tool_registry.get(call.name)
             self.progress("tool_running", iteration=iteration, tool_name=call.name,
                           tool_call_id=call.call_id, arguments=call.arguments,
                           tool_count=len(self.tool_records) + 1)
@@ -682,6 +760,7 @@ class _ModelAttempt:
             payload = tool_result_payload(
                 call.name, value, root=self.agent_runner.root,
                 user=self.agent_runner.user, session_id=self.context.session_id,
+                definition=tool,
             )
             status = "completed" if payload["ok"] is True else "failed"
         except ToolCancelledError as exc:

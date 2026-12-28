@@ -1,63 +1,201 @@
 name: network
-description: HTTP 网络请求与网页正文读取。get/post/put/delete/patch 收发 REST 请求，read 通过 direct 本地解析或 jina/markdown_new/defuddle reader 提取正文。
-input_schema:
-  type: object
-  properties:
-    action:
-      type: string
-      enum:
-      - get
-      - post
-      - put
-      - delete
-      - patch
-      - read
-      description: 操作：get=GET、post=POST、put=PUT 全量更新、delete=DELETE、patch=PATCH 局部更新、read=网页正文提取
-    url:
-      type: string
-      description: 请求 URL，仅支持 http/https
-    body:
-      type: string
-      description: POST/PUT/PATCH 请求体
-    headers:
-      type: object
-      description: 请求头对象，键和值均为字符串
-    timeout:
-      type: integer
-      minimum: 1
-      maximum: 3600
-      description: 请求超时秒数；默认来自 global_config.yaml → tools.timeout
-    strategy:
-      type: string
-      enum:
-      - auto
-      - direct
-      - reader
-      description: read 策略：auto=先 direct 后 reader、direct=仅本地解析、reader=仅第三方服务
-    reader_service:
-      type: string
-      enum:
-      - auto
-      - jina
-      - markdown_new
-      - defuddle
-      description: read 的第三方服务；auto 仅转发不含凭据、查询参数或片段的公网 URL，依次尝试 jina、markdown_new、defuddle；显式指定只使用所选服务
-    max_chars:
-      type: integer
-      minimum: 1000
-      maximum: 100000
-      description: read 返回正文最大字符数，默认 20000
-    max_bytes:
-      type: integer
-      minimum: 1000
-      maximum: 10000000
-      description: get/post/put/delete/patch 响应最大字节数，默认 2000000（2MB）
-  required:
-  - action
-  - url
-  additionalProperties: false
+description: 网络工具族：http_request 收发 REST 请求；read_url 提取网页正文并保留 reader 私密 URL 防外发边界。旧 network action 仅作为退役兼容入口保留。
 version: 1.1.0
 enabled: true
-entrypoint: tool.py:run
-permission: write
 origin: builtin
+permission: write
+execution_mode: process
+timeout_policy: argument_or_default
+tools:
+- name: http_request
+  description: 发送 HTTP 请求（GET/POST/PUT/PATCH/DELETE），返回 status/headers/body 或结构化错误；GET/DELETE 不接受 body。
+  entrypoint: tool.py:http_request
+  annotations:
+    read_only: false
+    independent: false
+    destructive: false
+    open_world: true
+    dedup_policy: block
+  input_schema:
+    type: object
+    properties:
+      method:
+        type: string
+        enum:
+        - GET
+        - POST
+        - PUT
+        - PATCH
+        - DELETE
+        description: HTTP 方法
+      url:
+        type: string
+        description: 请求 URL，仅支持 http/https
+        minLength: 1
+      headers:
+        type: object
+        description: 请求头，键值均为字符串
+        additionalProperties:
+          type: string
+      body:
+        type: string
+        description: 请求体（仅 POST/PUT/PATCH）
+      timeout_ms:
+        type: integer
+        description: 请求超时毫秒，默认来自 tools.timeout
+        minimum: 1000
+        maximum: 3600000
+        x-kemo-coerce-from-string: true
+      max_bytes:
+        type: integer
+        description: 响应最大字节数，默认 2000000
+        minimum: 1000
+        maximum: 10000000
+        default: 2000000
+        x-kemo-coerce-from-string: true
+    additionalProperties: false
+    required:
+    - method
+    - url
+    allOf:
+    - if:
+        properties:
+          method:
+            enum:
+            - GET
+            - DELETE
+        required:
+        - method
+      then:
+        not:
+          required:
+          - body
+  error_codes:
+  - network_error
+  - http_status
+  tier: default
+- name: read_url
+  description: 读取网页正文；direct 本地解析或 jina/markdown_new/defuddle reader 提取。自动 reader 只转发可确认的公网 URL，不携带凭据、查询参数或片段。
+  entrypoint: tool.py:read_url
+  annotations:
+    read_only: true
+    independent: false
+    idempotent: true
+    open_world: true
+    dedup_policy: reexecute
+  input_schema:
+    type: object
+    properties:
+      url:
+        type: string
+        description: 网页 URL，仅支持 http/https
+        minLength: 1
+      format:
+        type: string
+        enum:
+        - text
+        - markdown
+        default: text
+        description: 返回正文格式
+      strategy:
+        type: string
+        enum:
+        - auto
+        - direct
+        - reader
+        default: auto
+        description: 读取策略
+      reader_service:
+        type: string
+        enum:
+        - auto
+        - jina
+        - markdown_new
+        - defuddle
+        default: auto
+        description: 第三方 reader 服务
+      timeout_ms:
+        type: integer
+        description: 读取总超时毫秒，默认来自 tools.timeout
+        minimum: 1000
+        maximum: 3600000
+        x-kemo-coerce-from-string: true
+      max_chars:
+        type: integer
+        description: 返回正文最大字符数，默认 20000
+        minimum: 1000
+        maximum: 100000
+        default: 20000
+        x-kemo-coerce-from-string: true
+    additionalProperties: false
+    required:
+    - url
+  error_codes:
+  - read_url_failed
+  tier: default
+legacy:
+  name: network
+  description: HTTP 网络请求与网页正文读取。get/post/put/delete/patch 收发 REST 请求，read 通过 direct 本地解析或 jina/markdown_new/defuddle reader
+    提取正文。
+  input_schema:
+    type: object
+    properties:
+      action:
+        type: string
+        enum:
+        - get
+        - post
+        - put
+        - delete
+        - patch
+        - read
+        description: 操作：get=GET、post=POST、put=PUT 全量更新、delete=DELETE、patch=PATCH 局部更新、read=网页正文提取
+      url:
+        type: string
+        description: 请求 URL，仅支持 http/https
+      body:
+        type: string
+        description: POST/PUT/PATCH 请求体
+      headers:
+        type: object
+        description: 请求头对象，键和值均为字符串
+      timeout:
+        type: integer
+        minimum: 1
+        maximum: 3600
+        description: 请求超时秒数；默认来自 global_config.yaml → tools.timeout
+      strategy:
+        type: string
+        enum:
+        - auto
+        - direct
+        - reader
+        description: read 策略：auto=先 direct 后 reader、direct=仅本地解析、reader=仅第三方服务
+      reader_service:
+        type: string
+        enum:
+        - auto
+        - jina
+        - markdown_new
+        - defuddle
+        description: read 的第三方服务；auto 仅转发不含凭据、查询参数或片段的公网 URL，依次尝试 jina、markdown_new、defuddle；显式指定只使用所选服务
+      max_chars:
+        type: integer
+        minimum: 1000
+        maximum: 100000
+        description: read 返回正文最大字符数，默认 20000
+      max_bytes:
+        type: integer
+        minimum: 1000
+        maximum: 10000000
+        description: get/post/put/delete/patch 响应最大字节数，默认 2000000（2MB）
+    required:
+    - action
+    - url
+    additionalProperties: false
+  version: 1.1.0
+  enabled: true
+  entrypoint: tool.py:run
+  permission: write
+  origin: builtin
+timeout_grace_seconds: 5

@@ -68,6 +68,26 @@ class Check:
     def matches(self, arguments):
         # Do not count a status query, queued receipt, session env, input override
         # or a different interpreter as the configured foreground check.
+        legacy_shape = any(
+            key in arguments
+            for key in ("action", "working_dir", "lifetime", "completion_mode", "pty")
+        )
+        if not legacy_shape:
+            defaults = {"shell_type": "auto", "background": False, "interactive": False}
+            allowed = {
+                "command", "workdir", "shell_type", "timeout_ms",
+                "background", "interactive",
+            }
+            return (
+                set(arguments) <= allowed
+                and arguments.get("command") == self.command
+                and arguments.get("workdir", "") == self.working_dir
+                and all(
+                    arguments.get(key, defaults.get(key)) == value
+                    for key, value in defaults.items()
+                )
+                and arguments.get("shell_type", "auto") == self.shell_type
+            )
         defaults = {"shell_type": "auto", "action": "run", "background": False,
                     "lifetime": "managed", "completion_mode": "required"}
         return (set(arguments) <= {*self.arguments(), *defaults, "timeout"}
@@ -207,7 +227,7 @@ class TodoStore:
             "JOIN context_cards call ON call.session_key=c.session_key AND call.event_key=t.execution_id||':call' "
             "WHERE t.integration_id=? AND t.status IN ('completed','failed','timed_out','cancelled') "
             "AND t.execution_live=0 AND call.seq>? "
-            "AND json_extract(t.original_call,'$.name')='shell' "
+            "AND json_extract(t.original_call,'$.name') IN ('shell','exec') "
             "AND NOT coalesce(json_extract(c.raw_payload,'$.result.result.cached'),0) "
             "AND NOT coalesce(json_extract(c.raw_payload,'$.result.result.duplicate'),0) "
             + ("AND c.seq<=? " if through is not None else "") + "ORDER BY c.seq DESC",
@@ -216,14 +236,16 @@ class TodoStore:
         )
         proofs = {}
         for receipt in rows:
-            arguments = json.loads(receipt["original_call"])["arguments"]
+            original_call = json.loads(receipt["original_call"])
+            arguments = original_call["arguments"]
+            tool_name = str(original_call.get("name") or "shell")
             for key in list(wanted):
                 if wanted[key].matches(arguments):
                     if receipt["status"] == "completed" and receipt["passed"]:
                         proofs[key] = (receipt["call_seq"], {
                             "check": key, "call_id": receipt["tool_call_id"],
                             "execution_id": receipt["execution_id"], "seq": receipt["seq"],
-                            "tool": "shell", "exit_code": 0,
+                            "tool": tool_name, "exit_code": 0,
                         })
                     del wanted[key]
             if not wanted:
@@ -461,7 +483,7 @@ class TodoStore:
             calls = db.execute(
                 "SELECT t.original_call FROM card_tool_executions t JOIN context_cards c "
                 "ON c.session_key=? AND c.event_key=t.execution_id||':call' "
-                "WHERE t.integration_id=? AND c.seq>? AND json_extract(t.original_call,'$.name')='shell' "
+                "WHERE t.integration_id=? AND c.seq>? AND json_extract(t.original_call,'$.name') IN ('shell','exec') "
                 "AND (t.execution_live=1 OR t.status IN ('completed','failed','timed_out','cancelled'))",
                 (self.integration.key, self.integration.id, after),
             )

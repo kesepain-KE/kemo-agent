@@ -93,22 +93,22 @@ class ToolCancelledError(ToolError):
 
 
 def _oversized_result_instruction(tool_name: str, action: str) -> str:
-    if tool_name == "file" and action == "read":
+    if tool_name in {"file", "read_file"} and action in {"read", "read_file"}:
         return (
-            "请先使用 file.stat 查看文件大小，再使用 file.read_range，并通过 "
+            "请先使用 file_info 查看文件大小，再使用 read_file，并通过 "
             "start_line/end_line 或 tail 分段读取"
         )
-    if tool_name == "file" and action == "read_range":
+    if tool_name in {"file", "read_file"} and action in {"read_range", "read_file"}:
         return (
-            "请缩小 file.read_range 的 start_line/end_line、max_lines 或 tail 范围后重试"
+            "请缩小 read_file 的 start_line/end_line、max_lines 或 tail 范围后重试"
         )
-    if tool_name == "file":
+    if tool_name in {"file", "read_file", "search_files", "find_files", "list_dir", "tree_dir"}:
         return (
-            "请先使用 file.stat 检查目标，再使用 file.read_range 并缩小 "
+            "请先使用 file_info 检查目标，再使用 read_file 并缩小 "
             "start_line/end_line、max_lines 或 tail 范围"
         )
-    if tool_name == "shell":
-        return "请缩小命令输出范围，或将完整输出写入文件后使用 file.read_range 分段读取"
+    if tool_name in {"shell", "exec", "process_read"}:
+        return "请缩小命令输出范围，或将完整输出写入文件后使用 read_file 分段读取"
     return (
         "请缩小查询或读取范围、降低 limit/max_results，"
         "或将完整结果保存为文件后分段读取"

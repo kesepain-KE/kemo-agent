@@ -27,11 +27,8 @@ def reserve_tool_execution(tool, arguments, context):
     """Return a thread reservation, or None when this new call needs a process."""
     from run.tools import ToolExecutionCapacityError
 
-    force_process = tool.name in {"shell", "external_message"} or (
-        tool.name == "file" and str(arguments.get("action") or "") not in {
-            "read", "read_range", "list_dir", "tree_dir", "stat", "exists", "hash", "search",
-        }
-    )
+    annotations = getattr(tool, "annotations", None)
+    force_process = bool(annotations is not None and getattr(annotations, "force_process", False))
     requires_process = tool.execution_mode == "process" or force_process
     # An in-memory callable normally stays in the thread pool, but side-effect
     # tools are explicitly process-bound.  Their declared entrypoint can be
@@ -50,7 +47,7 @@ def reserve_tool_execution(tool, arguments, context):
     )
     payload_picklable = _context_can_cross_process(arguments, context)
     live_thread_dependency = not force_process and tool.execution_mode == "thread" and (
-        tool.name == "subagent_dispatch"
+        bool(annotations is not None and getattr(annotations, "live_thread_dependency", False))
         or any(context.get(key) is not None for key in (
             "event_callback",
             "task_ownership",

@@ -414,6 +414,9 @@ def test_every_builtin_action_has_an_explicit_classification():
     for name, definition in registry.tools.items():
         if name in whole_tools:
             continue
+        if getattr(definition, "operation", "") and not getattr(definition, "legacy", False):
+            assert definition.annotations.dedup_policy in {"reexecute", "block"}
+            continue
         actions = definition.input_schema["properties"]["action"]["enum"]
         classified = set().union(*(table.get(name, ()) for table in
                                    (REEXECUTE_ACTIONS, BLOCK_ACTIONS)))

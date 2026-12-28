@@ -82,6 +82,7 @@ from run.tools.registry import (
     apply_runtime_tool_policy as apply_runtime_tool_policy,
     discover_tools as discover_tools,
 )
+from run.tools.normalize import normalize_arguments as normalize_tool_arguments
 from run.tools.process import (
     _CancellationSignal as _CancellationSignal,
     _cancelled_message,
@@ -144,22 +145,8 @@ def _execute_tool_impl(
     preserve_result: bool = False,
     execution_owner: _ToolExecution | None = None,
 ) -> Any:
-    if tool.name == "file" and isinstance(arguments, dict):
-        mode = arguments.get("mode")
-        if mode is not None and mode not in {"name", "content"}:
-            raise ToolValidationError(
-                "mode 只接受 name / content；旧值 file、name 对应 name，"
-                "旧值 text、content、code 对应 content"
-            )
-    if tool.name == "web_search" and isinstance(arguments, dict):
-        if "include_answer" in arguments:
-            raise ToolValidationError(
-                "answer 只接受 none / basic / advanced（替代原 include_answer）"
-            )
-        if "include_raw_content" in arguments:
-            raise ToolValidationError(
-                "raw_content 只接受 none / markdown / text（替代原 include_raw_content）"
-            )
+    if isinstance(arguments, dict):
+        arguments = normalize_tool_arguments(tool, arguments)
     validate_arguments(tool.input_schema, arguments)
     if cancel_event is not None and cancel_event.is_set():
         raise ToolCancelledError(_cancelled_message(execution_owner))

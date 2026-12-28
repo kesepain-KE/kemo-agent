@@ -12,8 +12,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from run.tools.contracts import ToolAnnotations, ToolProposal
 
 if TYPE_CHECKING:
     from run.tools.registry import ToolDefinition
@@ -36,6 +38,30 @@ class ApprovalDecision:
 
     outcome: str
     reason: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalRequirement:
+    """Result of inspecting one ToolProposal.  The default hook always allows."""
+
+    outcome: str = "allow"
+    reason: str = ""
+
+
+@runtime_checkable
+class ApprovalHook(Protocol):
+    """Single inspection interface; rules/UI/sandbox are intentionally absent."""
+
+    def inspect(self, proposal: ToolProposal) -> ApprovalRequirement:
+        ...
+
+
+class NoopApprovalHook:
+    """Default hook: always allow and never read external state."""
+
+    def inspect(self, proposal: ToolProposal) -> ApprovalRequirement:
+        del proposal
+        return ApprovalRequirement("allow", "")
 
 
 def _sensitive_key(key: str) -> bool:
@@ -80,8 +106,12 @@ def _safe_value(value: Any, *, key: str = "") -> Any:
     return _truncate(str(value))
 
 
-def _action_and_target(tool_name: str, arguments: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    action = str(arguments.get("action") or "调用")
+def _action_and_target(
+    tool_name: str, arguments: dict[str, Any],
+    *, definition: ToolDefinition | None = None,
+) -> tuple[str, dict[str, Any]]:
+    operation = _definition_field(definition, "operation", "")
+    action = str(operation or arguments.get("action") or "调用")
     target: dict[str, Any] = {}
     if tool_name == "shell":
         for key in ("command", "working_dir", "job_id", "label"):
@@ -141,7 +171,7 @@ def describe_tool_call(
 ) -> str:
     """返回模型可直接阅读的一句话调用描述，不包含凭据类字段。"""
 
-    action, target = _action_and_target(tool_name, arguments)
+    action, target = _action_and_target(tool_name, arguments, definition=definition)
     target_text = ", ".join(f"{key}={value}" for key, value in target.items()) or "无明确目标"
     description = (
         f"工具 {tool_name} 将执行{action}；目标：{target_text}；参数摘要：{_argument_summary(arguments)}"
@@ -160,7 +190,7 @@ def approval_context(
 ) -> dict[str, Any]:
     """组装供模型判断审批所需的纯数据上下文；本函数不做 IO。"""
 
-    action, target = _action_and_target(tool_name, arguments)
+    action, target = _action_and_target(tool_name, arguments, definition=definition)
     source = str(context.get("source") or "")
     unattended = source.startswith("background:") or source in {"subagent", "store"}
     return {
@@ -182,6 +212,45 @@ def approval_context(
     }
 
 
+def build_tool_proposal(
+    tool_name: str,
+    arguments: dict[str, Any],
+    context: dict[str, Any] | None = None,
+    *,
+    definition: ToolDefinition | None = None,
+) -> ToolProposal:
+    """Build the sanitized proposal shared by the approval interface."""
+    action, target = _action_and_target(tool_name, arguments, definition=definition)
+    annotations = getattr(definition, "annotations", None)
+    if not isinstance(annotations, ToolAnnotations):
+        annotations = ToolAnnotations.from_mapping(annotations or {})
+    display = describe_tool_call(tool_name, arguments, definition=definition)
+    writes: list[str] = []
+    if not annotations.read_only:
+        for key in ("path", "dst_path"):
+            value = arguments.get(key)
+            if isinstance(value, str) and value.strip():
+                writes.append(value.strip())
+    return ToolProposal.build(
+        tool_name,
+        action,
+        arguments,
+        display=display,
+        annotations=annotations,
+        permission=_definition_field(definition, "permission", "unknown"),
+        target=target,
+        expected_writes=writes,
+        context={
+            key: value for key, value in (context or {}).items()
+            if key in {
+                "source", "session_id", "integration_id", "task_id",
+                "task_plan_id", "plan_id", "retry_recovery",
+                "is_retry_recovery",
+            }
+        },
+    )
+
+
 def check_tool_approval(
     tool_name: str,
     arguments: dict[str, Any],
@@ -191,5 +260,6 @@ def check_tool_approval(
 ) -> ApprovalDecision:
     """审批接口预留：暂时不做审批，恒定放行且不读取外部状态。"""
 
-    del tool_name, arguments, context, definition
-    return ApprovalDecision("allow")
+    proposal = build_tool_proposal(tool_name, arguments, context, definition=definition)
+    requirement = NoopApprovalHook().inspect(proposal)
+    return ApprovalDecision(requirement.outcome, requirement.reason)

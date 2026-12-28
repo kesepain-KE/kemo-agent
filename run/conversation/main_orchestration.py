@@ -541,10 +541,12 @@ class _Conversation:
             if invalid_receipts and call.call_id in invalid_receipts:
                 self.tool_runtime.record(call, invalid_receipts[call.call_id], status="invalid_arguments")
                 continue
+            definition = self.registry.get(call.name)
             todo_changed, rejection = batch_admission(
                 call.name, call.arguments.get("action"), batch_size=len(calls),
                 todo_changed=todo_changed, batch_time_writes=batch_time_writes,
                 time_plan_calls=self.time_plan_calls, ready_time_writes=self.ready_time_writes,
+                definition=definition,
             )
             if rejection is not None:
                 self.tool_runtime.record(call, {
@@ -556,7 +558,8 @@ class _Conversation:
             self.call_iterations[call.call_id] = iteration
             signature = tool_call_signature(call.name, call.arguments)
             repeat_check = (
-                call.name == "shell" and self.todo is not None and not retry_recovery
+                (call.name in {"shell", "exec"} or definition.plugin == "shell")
+                and self.todo is not None and not retry_recovery
                 and signature in self.seen.entries and self.todo.can_repeat_check(call.arguments)
             )
             if call.name == "todo" and todo_request is not None and not retry_recovery:
@@ -567,10 +570,9 @@ class _Conversation:
                 call, signature=signature, integration=self.integration, tool_runtime=self.tool_runtime,
                 batch_signatures=batch_signatures, live_signatures=self.live_signatures,
                 failures=self.failures, seen=self.seen, identical=self.identical, retry_recovery=retry_recovery,
-                repeat_check=repeat_check,
+                repeat_check=repeat_check, definition=definition,
             ):
                 continue
-            definition = self.registry.get(call.name)
             if (component := self.package_tools.get(definition.directory)) is not None:
                 from store.runtime.references import tool_still_allowed
                 if not tool_still_allowed(self.root, self.user, definition, component):
@@ -1132,6 +1134,9 @@ class _Conversation:
         calls = [] if plan_waiting else [item for item in response.output if isinstance(item, ToolCallItem)]
         provider_argument_error = None if plan_waiting else response_invalid_tool_arguments_error(response)
         schemas = {tool.name: tool.parameters for tool in request_tools}
+        for tool_name, definition in self.registry.tools.items():
+            if not getattr(definition, "advertised", True):
+                schemas.setdefault(definition.name, definition.input_schema)
         valid_calls, invalid_calls, invalid = partition_tool_call_batch(
             calls, schemas, registry_tools=self.registry.tools,
             native_replay=self.fidelity is not None,

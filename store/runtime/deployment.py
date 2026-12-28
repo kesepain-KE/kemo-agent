@@ -171,11 +171,22 @@ def evidence(state, task, records, ref):
     record = records[-1]
     args = record.get("arguments", {})
     result = record.get("result", {}).get("result") or {}
-    if ((ref is not None and ref != record["id"]) or record["name"] != "shell" or record["status"] != "completed"
+    name = record.get("name")
+    legacy_shell = name == "shell"
+    new_exec = name == "exec"
+    legacy_extra = (
+        args.get("action", "run") == "run" and not args.get("pty")
+        if legacy_shell else
+        not args.get("interactive") and not args.get("stdin")
+    )
+    if ((ref is not None and ref != record["id"])
+            or not (legacy_shell or new_exec)
+            or record["status"] != "completed"
             or record.get("duplicate") or args.get("command") != health_command(state, item)
-            or args.get("action", "run") != "run" or args.get("background") or args.get("pty")
+            or not legacy_extra
+            or args.get("background")
             or not isinstance(result, dict) or result.get("ok") is not True or result.get("exit_code") != 0
-            or args.get("env") or args.get("stdin") or result.get("shell_type") != HEALTH_SHELL
+            or args.get("env") or result.get("shell_type") != HEALTH_SHELL
             or result.get("timed_out") or result.get("cancelled") or result.get("truncated")):
         return None
     try:

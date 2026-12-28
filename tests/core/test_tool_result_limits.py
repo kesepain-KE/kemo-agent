@@ -19,7 +19,7 @@ from tests.type_assertions import require_present, require_type
 
 
 @pytest.mark.parametrize("legacy", [False, True], ids=["new-view", "remeter-v1"])
-def test_file_write_has_a_short_model_receipt_without_changing_raw(tmp_path, legacy):
+def test_file_write_view_omits_arguments_without_changing_raw(tmp_path, legacy):
     (tmp_path / "users/alice").mkdir(parents=True)
     store = (CardStore(tmp_path, "alice", meter=CardMeter(key=f"cardstream-{TOKENIZER_ID}-tool-result-v1"))
              if legacy else CardStore(tmp_path, "alice"))
@@ -47,11 +47,8 @@ def test_file_write_has_a_short_model_receipt_without_changing_raw(tmp_path, leg
     assert call.arguments == args and call.call_id == item.call_id and not item.is_error
     receipt = require_type(item.content[0], JsonContent).data
     assert receipt["original_call"] == {"name": "file", "arguments_omitted": True}
-    assert receipt["result"]["result"] == {
-        "ok": True, "action": "write", "path": str(tmp_path / "written.txt"),
-        "size": len(body.encode()), "sha256": hashlib.sha256(body.encode()).hexdigest(),
-        "sha256_complete": True, "encoding": "utf-8", "total_lines": len(lines),
-    }
+    assert receipt["result"]["result"] == raw_result
+    assert [line["text"] for line in receipt["result"]["result"]["lines"]] == lines
     assert (tmp_path / "written.txt").read_bytes() == body.encode()
     saved = store.raw_page("web", "s1")[-1]
     assert saved.raw_payload_json == card.raw_payload_json and saved.raw_tokens == card.raw_tokens
@@ -64,7 +61,9 @@ def test_file_write_has_a_short_model_receipt_without_changing_raw(tmp_path, leg
     assert require_type(child.content[0], JsonContent).data == receipt["result"]
     detached = require_type(protocol_items((saved,))[0], MessageItem)
     text = require_type(detached.content[0], TextContent).text
-    assert json.loads(text.split("\n", 1)[1]) == receipt
+    detached_payload = json.loads(text.split("\n", 1)[1])
+    assert detached_payload["result"] == receipt["result"]
+    assert detached_payload["original_call"]["arguments"] == args
     ranged = run_file("read_range", "written.txt", start_line=80, end_line=80, context=context)
     assert ranged["lines"] == [{"line": 80, "text": lines[79]}]
     assert store.remeter("web", "s1") == prepared.snapshot.history

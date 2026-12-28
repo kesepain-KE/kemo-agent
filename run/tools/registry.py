@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 from plugins.manifest import PluginManifest, PluginManifestError, discover_plugin_manifests
 from run.config import MainAgentSourcePolicy
+from run.tools.contracts import CONTRACT_VERSION, ToolAnnotations
 from run.tools.errors import ToolError
 
 
@@ -35,6 +36,17 @@ class ToolDefinition:
     overrides: list[str] = field(default_factory=list)
     _callable: Callable[..., Any] | None = field(default=None, repr=False)
     _loaded_from_entrypoint: bool = field(default=False, init=False, repr=False)
+    operation: str = ""
+    advertised: bool = True
+    legacy: bool = False
+    annotations: ToolAnnotations = field(default_factory=ToolAnnotations)
+    output_schema: dict[str, Any] | None = None
+    result_policy: dict[str, Any] = field(default_factory=dict)
+    error_codes: list[str] = field(default_factory=list)
+    deprecation: dict[str, Any] | None = None
+    tier: str = "default"
+    plugin: str = ""
+    contract_version: str = ""
 
     def openai_schema(self) -> dict[str, Any]:
         return {
@@ -79,13 +91,16 @@ class ToolRegistry:
     tools: dict[str, ToolDefinition]
     plugin_manifests: tuple[PluginManifest, ...] = ()
 
-    def enabled_tools(self, *, exclude: set[str] | None = None) -> list[ToolDefinition]:
+    def advertised_tools(self, *, exclude: set[str] | None = None) -> list[ToolDefinition]:
         blocked = exclude or set()
         return [
             tool
             for tool in self.tools.values()
-            if tool.enabled and tool.name not in blocked
+            if tool.enabled and tool.advertised and tool.name not in blocked
         ]
+
+    def enabled_tools(self, *, exclude: set[str] | None = None) -> list[ToolDefinition]:
+        return self.advertised_tools(exclude=exclude)
 
     def schemas(self, *, exclude: set[str] | None = None) -> list[dict[str, Any]]:
         return [tool.openai_schema() for tool in self.enabled_tools(exclude=exclude)]
@@ -98,20 +113,43 @@ class ToolRegistry:
         ) for tool in self.enabled_tools(exclude=exclude)]
 
     def selected(self, names: set[str]) -> "ToolRegistry":
-        selected = {
-            name: tool
-            for name, tool in self.tools.items()
-            if name in names and tool.enabled
-        }
+        selected: dict[str, ToolDefinition] = {}
+        for name, tool in self.tools.items():
+            if not tool.enabled:
+                continue
+            if name in names or (tool.plugin and tool.plugin in names):
+                selected[name] = tool
         manifests = tuple(
             manifest
             for manifest in self.plugin_manifests
-            if str(manifest.tool.get("name") or "") in selected
+            if (
+                str(manifest.tool.get("name") or "") in names
+                or any(str(item.get("name") or "") in selected for item in manifest.tools)
+                or any(str(item.get("name") or "") in selected for item in manifest.legacy_tools)
+            )
         )
         return ToolRegistry(selected, manifests)
 
     def get(self, name: str) -> ToolDefinition:
+        return self.resolve(name)
+
+    def resolve(
+        self, name: str, arguments: dict[str, Any] | None = None,
+    ) -> ToolDefinition:
         tool = self.tools.get(name)
+        legacy = self.tools.get(f"__legacy__{name}")
+        if legacy is None and tool is not None and not tool.advertised:
+            legacy = tool
+        if (
+            legacy is not None
+            and isinstance(arguments, dict)
+            and "action" in arguments
+            and isinstance(legacy.input_schema.get("properties"), dict)
+            and "action" in legacy.input_schema["properties"]
+        ):
+            tool = legacy
+        if tool is None:
+            tool = legacy
         if tool is None:
             raise ToolError(f"未知工具：{name}")
         if not tool.enabled:
@@ -119,12 +157,26 @@ class ToolRegistry:
         return tool
 
 
-def _definition(manifest: PluginManifest) -> ToolDefinition:
-    raw = manifest.tool
+def _definition_from_tool(
+    manifest: PluginManifest, raw: dict[str, Any], *, legacy: bool, multi: bool,
+) -> ToolDefinition:
+    name = str(raw["name"])
+    annotations = ToolAnnotations.from_mapping(raw.get("annotations") or {})
+    if legacy:
+        from run.tools.legacy import enrich_legacy_schema, legacy_annotations
+
+        annotations = legacy_annotations(name, raw)
+        input_schema = enrich_legacy_schema(name, raw["input_schema"])
+        operation = ""
+        contract_version = ""
+    else:
+        input_schema = raw["input_schema"]
+        operation = str(raw.get("operation") or "")
+        contract_version = str(raw.get("contract_version") or (CONTRACT_VERSION if multi else ""))
     return ToolDefinition(
-        name=str(raw["name"]),
+        name=name,
         description=str(raw["description"]),
-        input_schema=raw["input_schema"],
+        input_schema=input_schema,
         version=str(raw["version"]),
         enabled=bool(raw["enabled"]),
         entrypoint=str(raw["entrypoint"]),
@@ -135,7 +187,36 @@ def _definition(manifest: PluginManifest) -> ToolDefinition:
         timeout_grace_seconds=float(raw.get("timeout_grace_seconds") or 0),
         execution_mode=str(raw.get("execution_mode") or "process"),
         permission=str(raw.get("permission") or "write"),
+        operation=operation,
+        advertised=not legacy,
+        legacy=legacy,
+        annotations=annotations,
+        output_schema=raw.get("output_schema"),
+        result_policy=dict(raw.get("result_policy") or {}),
+        error_codes=[str(item) for item in (raw.get("error_codes") or [])],
+        deprecation=raw.get("deprecation"),
+        tier=str(raw.get("tier") or "default"),
+        plugin=manifest.descriptor.title,
+        contract_version=contract_version,
     )
+
+
+def _definition(manifest: PluginManifest) -> ToolDefinition:
+    raw = manifest.tool
+    return _definition_from_tool(manifest, raw, legacy=False, multi=False)
+
+
+def _definitions(manifest: PluginManifest) -> list[ToolDefinition]:
+    multi = "tools" in manifest.raw
+    result = [
+        _definition_from_tool(manifest, raw, legacy=False, multi=multi)
+        for raw in manifest.tools
+    ]
+    result.extend(
+        _definition_from_tool(manifest, raw, legacy=True, multi=multi)
+        for raw in manifest.legacy_tools
+    )
+    return result
 
 
 def discover_tools(root: Path, user: str) -> ToolRegistry:
@@ -146,7 +227,15 @@ def discover_tools(root: Path, user: str) -> ToolRegistry:
         manifests = discover_plugin_manifests(root)
     except PluginManifestError as exc:
         raise ToolError(str(exc)) from exc
-    tools = {manifest.tool["name"]: _definition(manifest) for manifest in manifests}
+    tools: dict[str, ToolDefinition] = {}
+    for manifest in manifests:
+        for definition in _definitions(manifest):
+            key = definition.name
+            if definition.legacy and key in tools:
+                key = f"__legacy__{definition.name}"
+            if key in tools:
+                raise ToolError(f"工具名重复：{definition.name}")
+            tools[key] = definition
     return ToolRegistry(tools, manifests)
 
 
@@ -166,29 +255,39 @@ def apply_runtime_tool_policy(
     history_read_enabled = memory.get("history_read_enabled", True)
     if not isinstance(history_read_enabled, bool):
         raise ToolError("memory.history_read_enabled 必须是布尔值")
-    names = set(registry.tools)
-    if not source_policy.plugins.unrestricted:
-        names &= set(source_policy.plugins.names)
-    if not history_read_enabled:
-        names.discard("history_search")
     from run.config import interactive_decisions_enabled
-    if not interactive_decisions_enabled(config):
-        names.discard("user_decision")
-    if not allow_run_todo:
-        names.discard("todo")
+    decisions_enabled = interactive_decisions_enabled(config)
+    policy_names = (
+        None if source_policy.plugins.unrestricted
+        else set(source_policy.plugins.names)
+    )
     configured_permissions = set(source_policy.plugin_permissions)
     if allowed_permissions is None:
-        allowed_permissions = configured_permissions
+        permissions = configured_permissions
     else:
-        allowed_permissions &= configured_permissions
-    if allowed_permissions is not None:
-        unknown_permissions = allowed_permissions - _TOOL_PERMISSIONS
+        permissions = allowed_permissions & configured_permissions
+    if permissions is not None:
+        unknown_permissions = permissions - _TOOL_PERMISSIONS
         if unknown_permissions:
             raise ToolError(
                 f"未知工具权限级别：{', '.join(sorted(unknown_permissions))}"
             )
-        names = {
-            name for name in names
-            if registry.tools[name].permission in allowed_permissions
-        }
+    names: set[str] = set()
+    for name, tool in registry.tools.items():
+        if policy_names is not None and name not in policy_names and tool.plugin not in policy_names:
+            continue
+        if not history_read_enabled and (
+            name in {"history_search", "history_list", "history_read"}
+            or tool.plugin == "history_search"
+        ):
+            continue
+        if not decisions_enabled and (
+            name == "user_decision" or tool.plugin == "user_decision"
+        ):
+            continue
+        if not allow_run_todo and (name == "todo" or tool.plugin == "todo"):
+            continue
+        if permissions is not None and tool.permission not in permissions:
+            continue
+        names.add(name)
     return registry.selected(names)

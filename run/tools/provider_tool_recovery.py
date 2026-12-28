@@ -81,9 +81,22 @@ def _validate_one_tool_call(
     if isinstance(parse_error, dict):
         diagnostic["parse_error"] = safe_parse_error(parse_error, raw_arguments=raw_arguments)
     schema = tool_schemas.get(name)
+    definition = registry_tools.get(name) if registry_tools is not None else None
+    if registry_tools is not None and isinstance(arguments, dict) and "action" in arguments:
+        legacy_definition = registry_tools.get(f"__legacy__{name}")
+        legacy_properties = (
+            legacy_definition.input_schema.get("properties")
+            if legacy_definition is not None
+            and isinstance(legacy_definition.input_schema, dict) else None
+        )
+        if legacy_definition is not None and isinstance(legacy_properties, dict) and "action" in legacy_properties:
+            definition = legacy_definition
+            schema = legacy_definition.input_schema
+    if schema is None and definition is not None and not getattr(definition, "advertised", True):
+        schema = getattr(definition, "input_schema", None)
     if "parse_error" in diagnostic:
         pass
-    elif registry_tools is not None and name not in registry_tools:
+    elif schema is None and registry_tools is not None and name not in registry_tools:
         diagnostic["validation_error"] = {"kind": "unknown_tool"}
     elif schema is None and tool_schemas:
         diagnostic["validation_error"] = {"kind": "unknown_tool"}
@@ -96,7 +109,7 @@ def _validate_one_tool_call(
         diagnostic["validation_error"] = {"kind": "arguments_not_object"}
     else:
         if not native_replay:
-            normalize_tool_arguments(call, schema)
+            normalize_tool_arguments(call, schema, definition)
         arguments = call.arguments
         try:
             validate_arguments(schema, arguments)
@@ -319,7 +332,7 @@ def response_invalid_tool_arguments_error(
     }
     invalid_calls = safe_details.get("invalid_tool_calls", [])
     if (details.get("subagent_status_only") is True and len(invalid_calls) == 1
-            and invalid_calls[0].get("name") == "subagent_dispatch"):
+            and invalid_calls[0].get("name") in {"subagent_dispatch", "agent_status"}):
         error["subagent_status_only"] = True
     name = invalid_tool_name(error)
     if name:

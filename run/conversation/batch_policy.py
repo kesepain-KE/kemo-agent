@@ -4,14 +4,13 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence, Set
 from typing import Any
 
-from run.retry import attempt_dedup_policy
 
-
-_BATCH_COUPLED_TOOLS = frozenset({
-    "todo", "task_time", "subagent_dispatch", "user_decision", "attach_media",
-    "wait_for_condition",
-})
-_READ_ONLY_ACTION_TOOLS = frozenset({"file", "memory_manage"})
+def _annotation(definition: Any, name: str, default: Any = None) -> Any:
+    annotations = getattr(definition, "annotations", None)
+    if annotations is None:
+        return default
+    value = annotations.get(name, default) if hasattr(annotations, "get") else getattr(annotations, name, default)
+    return value if isinstance(value, type(default)) or default is None else default
 
 
 def is_independent_read_only_call(
@@ -20,26 +19,27 @@ def is_independent_read_only_call(
 ) -> bool:
     """Return True only when this call is provably side-effect-free and uncoupled."""
     name = str(getattr(call, "name", "") or "").strip()
-    if name in _BATCH_COUPLED_TOOLS:
-        return False
     definition = registry_tools.get(name)
     if definition is None or not getattr(definition, "enabled", True):
         return False
-    if getattr(definition, "permission", None) == "read":
-        return True
+    if getattr(definition, "legacy", False) or not getattr(definition, "operation", ""):
+        from run.tools.legacy import legacy_is_independent_read_only_call
+
+        return legacy_is_independent_read_only_call(call, definition)
     if getattr(call, "parse_error", None) is not None:
         return False
-    arguments = getattr(call, "arguments", None)
-    if not isinstance(arguments, Mapping):
-        return False
-    action = arguments.get("action")
-    if name in _READ_ONLY_ACTION_TOOLS:
-        return (
-            isinstance(action, str)
-            and action == action.strip().lower()
-            and attempt_dedup_policy(name, {"action": action}) == "reexecute"
-        )
-    return False
+    annotations = getattr(definition, "annotations", None)
+    if annotations is None:
+        return getattr(definition, "permission", None) == "read"
+    read_only = bool(getattr(annotations, "read_only", False))
+    independent = bool(getattr(annotations, "independent", False))
+    coupled = bool(getattr(annotations, "batch_coupled", False))
+    if getattr(definition, "operation", ""):
+        return read_only and independent and not coupled
+    # Dynamically installed single-tool plugins keep their permission-based rule.
+    return (getattr(definition, "permission", None) == "read") or (
+        read_only and independent and not coupled
+    )
 
 
 def batch_can_admit_independently(
@@ -56,6 +56,7 @@ def batch_admission(
     name: str,
     action: Any,
     *,
+    definition: Any = None,
     batch_size: int,
     todo_changed: bool,
     batch_time_writes: Set[str],
@@ -63,15 +64,30 @@ def batch_admission(
     ready_time_writes: Set[str],
 ) -> tuple[bool, dict[str, str] | None]:
     """Return the next Todo slot state and an optional not-executed error."""
-    if name == "todo" and action in {"create", "apply", "end"}:
+    new_contract = bool(
+        definition is not None
+        and getattr(definition, "operation", "")
+        and not getattr(definition, "legacy", False)
+    )
+    family = _annotation(definition, "todo_batch_family", "") if new_contract else (
+        "todo" if name == "todo" else ""
+    )
+    if family == "todo" and action in {"create", "apply", "end"}:
         if todo_changed or (action == "end" and batch_size != 1):
             return todo_changed, {
                 "code": "todo_batch_limit",
                 "message": "每次响应最多执行一次 Todo 写入（create、apply 或 end）；Todo end 必须单独调用",
             }
         return True, None
-    if name == "task_time" and isinstance(action, str) and (
-        action in batch_time_writes or (action in time_plan_calls and action not in ready_time_writes)
+    write = _annotation(definition, "time_plan_write", "") if new_contract else (
+        action if name == "task_time" and isinstance(action, str) else ""
+    )
+    if not isinstance(write, str) or not write:
+        if name == "task_time" and isinstance(action, str):
+            write = action
+    if write and (
+        write in batch_time_writes
+        or (write in time_plan_calls and write not in ready_time_writes)
     ):
         return todo_changed, {
             "code": "time_plan_required",
