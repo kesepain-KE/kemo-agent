@@ -5352,7 +5352,7 @@ class WebBackendTests(unittest.TestCase):
             exec_mode="system",
             action="expand_update",
         ))
-        store = LogStore(root)
+        store = LogStore(root, retention_days=0)
         store.append_cron({
             "executed_at": "2026-10-01T08:00:00+08:00",
             "user": "alice",

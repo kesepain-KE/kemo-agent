@@ -105,7 +105,7 @@ class LogStoreTests(unittest.TestCase):
 
     def test_task_specific_cron_query_filters_before_limit(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            store = LogStore(Path(directory))
+            store = LogStore(Path(directory), retention_days=0)
             records = [
                 {
                     "executed_at": "2026-10-01T08:00:00+08:00",

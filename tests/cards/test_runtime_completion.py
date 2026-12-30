@@ -237,6 +237,7 @@ def test_required_shell_waits_for_receipt_then_resumes_without_reexecution(root,
     config["agent_runtime"] = {"default_timeout": .1}
     config_path.write_text(json.dumps(config), "utf-8")
     job_ids, requests = [], []
+    job_by_label = {}
 
     def fake_execute(tool, arguments, *, context, **kwargs):
         record, _ = prepare_background_job(
@@ -244,6 +245,7 @@ def test_required_shell_waits_for_receipt_then_resumes_without_reexecution(root,
             shell_type="auto", command_digest="test-only", ownership=context["shell_ownership"],
         )
         job_ids.append(record["job_id"])
+        job_by_label[arguments.get("label")] = record["job_id"]
         return {"ok": True, "status": "running", "job_id": record["job_id"]}
 
     monkeypatch.setattr("run.tools.runtime.execute_tool", fake_execute)
@@ -278,11 +280,11 @@ def test_required_shell_waits_for_receipt_then_resumes_without_reexecution(root,
             with pytest.raises(FutureTimeoutError):
                 future.result(timeout=1.25)
             assert len(requests) == 2
-            _finish(root, "alice", job_ids[0], exit_code=0, output_tail=["[stdout] first complete"])
+            _finish(root, "alice", job_by_label["first"], exit_code=0, output_tail=["[stdout] first complete"])
             eventually(lambda: len(requests) == 3, EVENT_WAIT)
             state = json.loads(text_from_content(requests[-1].input[-1].content).split("\n", 1)[1])["async_tasks"]
             assert state["pending_count"] == 1 and state["completion_blocked"]
-            assert state["pending_tasks"][0]["id"] == job_ids[1]
+            assert state["pending_tasks"][0]["id"] == job_by_label["second"]
             assert not future.done()
         except BaseException:
             failed = True
