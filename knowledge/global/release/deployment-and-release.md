@@ -3,12 +3,12 @@
 ## 范围与发布状态
 
 本文是 `deploy/` 独立部署系统的知识合同；源码业务更新器另见 `knowledge/global/release/version-and-update-modules.md`。
-当前源码定档版本为 **3.1.0**，配套 `kemo-adapter-api 2.3.0`，并与 `kemo-graph 1.6.0` 使用已核对的 Kemo 2.0 协议。
+当前源码定档版本为 **3.2.0**，配套 `kemo-adapter-api 2.3.0`，并与 `kemo-graph 1.6.0` 使用已核对的 Kemo 2.0 协议。
 版本唯一真值是根目录 `version.json.version`。Windows、Linux、npm、Docker 不另设部署版本。
 
 **安装入口实现不等于线上已发布。** 原生远程安装须先推送安装脚本，并上传对应 Release 资产；
 npm 与 Docker 须分别发布分发包和镜像。Git push 不会自动完成这些发布。
-旧版的本地验收包不能重命名为 3.1.0；必须按新版本重新构建和打包。
+旧版的本地验收包不能重命名为 3.2.0；必须按新版本重新构建和打包。
 已完成的验收范围与未完成的远程/容器验收见 `deploy/VALIDATION.md`，不要声称全部渠道已经上线。
 
 ## 选择渠道与安装根
@@ -61,7 +61,7 @@ CardStream schema 7 → 8 为历史标签新增表和索引，旧版程序拒绝
 $file = New-TemporaryFile
 Invoke-WebRequest 'https://raw.githubusercontent.com/kesepain-KE/kemo-agent/19a24261f3faedeead1b4a39082c1244289b1c79/deploy/bootstrap.py' -OutFile $file.FullName
 if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne 'a31851ae3693dab3df99d234a247529e58012f5aa5e3a00ac53c3cde92631c2d') { throw 'Bootstrap SHA256 mismatch' }
-python $file.FullName --platform windows --version 3.1.0
+python $file.FullName --platform windows --version 3.2.0
 if ($LASTEXITCODE) { throw 'Install failed' }
 python "$env:USERPROFILE\.kemo-agent\deploy\deploy.py" start
 ```
@@ -74,7 +74,7 @@ python "$env:USERPROFILE\.kemo-agent\deploy\deploy.py" start
 ```sh
 file=$(mktemp) && curl -fsSL 'https://raw.githubusercontent.com/kesepain-KE/kemo-agent/19a24261f3faedeead1b4a39082c1244289b1c79/deploy/bootstrap.py' -o "$file" &&
 python3 -c 'import hashlib, pathlib, sys; sys.exit(0 if hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest() == "a31851ae3693dab3df99d234a247529e58012f5aa5e3a00ac53c3cde92631c2d" else "Bootstrap SHA256 mismatch")' "$file" &&
-python3 "$file" --platform linux --version 3.1.0 --yes
+python3 "$file" --platform linux --version 3.2.0 --yes
 python3 "$HOME/.kemo-agent/deploy/deploy.py" start
 ```
 

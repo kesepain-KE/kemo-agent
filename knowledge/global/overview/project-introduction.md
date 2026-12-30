@@ -6,7 +6,7 @@ kemo-agent 是面向个人智能基础设施的本地优先、多用户 Agent Ru
 上下文的聊天壳，而是把对话历史、长期记忆、知识、工具、子代理、任务计划、定时调度、感知、
 拓展和多入口交互组织成持续存在的用户工作空间。
 
-当前稳定版本为 `3.1.0`（源码定档），兼容基线保持 `kemo-adapter-api 2.3.0`、
+当前稳定版本为 `3.2.0`（源码定档），兼容基线保持 `kemo-adapter-api 2.3.0`、
 `kemo-graph 1.6.0` 和 Kemo 2.0。版本号、各组件版本和兼容网关基线以根目录 `version.json`
 为准。本文只保留最新版更新说明；长期有效的实现合同请阅读对应专题文档。
 
@@ -19,9 +19,13 @@ kemo-agent 是面向个人智能基础设施的本地优先、多用户 Agent Ru
 
 ## 最新版更新说明
 
-### 3.1.0（源码定档）
+### 3.2.0（源码定档）
 
-CardStream v11 新增请求级 Token 计量，按对话空间、子代理和工具查看消耗。旧历史按已有整合记录回填，不推算缺失的逐请求明细。历史对话支持分层读取，热画像巡检可单独补做记忆分类。
+工具层完成一轮契约收敛：file、shell、network 与全部内置插件统一到新的模型工具契约，模型可见 Schema 描述精简，契约结果字段与嵌套超时设置补齐。工具审批退为预留接口，执行路径不再按返回值拦截，也不捕获异常转成错误码。
+
+执行归因贯通根执行标识，工具执行与用量建立双向关联，并补齐重放决策表与回归测试。隐藏会话保留用量归因，只有在清除换代时才解绑。CardStream 升到 v13：`usage_events` 新增归因列，`usage_detach` 触发器的清理范围收窄到换代。
+
+Web 与 Shell 的运行控制继续收紧：强制停止会话时保留持久后台 Shell，停止确认与结果回执的竞态已消除。能力市场安装代理获得完整权限并注入问卷答案。
 
 沿用 3.0.0 的记忆 schema v6 和首次建档的陪伴或工作模式选择。升级前应停写并备份，记忆控制水位须与库一起核验。源码定档不代表已发布。
 
@@ -203,7 +207,7 @@ Release 带预构建前端。完整渠道选择、日常操作和发布合同见
 
 ### 一键部署
 
-当前定档源码版本为 3.1.0；下列一键命令只有在对应远程产物实际发布后才可直接使用。原生安装依赖 Release 的
+当前定档源码版本为 3.2.0；下列一键命令只有在对应远程产物实际发布后才可直接使用。原生安装依赖 Release 的
 `kemo-agent-release-<version>.zip` 与校验文件；npm/Docker 各自需要发布包/镜像，推送代码本身不等于发布。
 
 Windows PowerShell：
@@ -212,7 +216,7 @@ Windows PowerShell：
 $file = New-TemporaryFile
 Invoke-WebRequest 'https://raw.githubusercontent.com/kesepain-KE/kemo-agent/19a24261f3faedeead1b4a39082c1244289b1c79/deploy/bootstrap.py' -OutFile $file.FullName
 if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne 'a31851ae3693dab3df99d234a247529e58012f5aa5e3a00ac53c3cde92631c2d') { throw 'Bootstrap SHA256 mismatch' }
-python $file.FullName --platform windows --version 3.1.0
+python $file.FullName --platform windows --version 3.2.0
 if ($LASTEXITCODE) { throw 'Install failed' }
 python "$env:USERPROFILE\.kemo-agent\deploy\deploy.py" start
 ```
@@ -222,7 +226,7 @@ Linux：
 ```sh
 file=$(mktemp) && curl -fsSL 'https://raw.githubusercontent.com/kesepain-KE/kemo-agent/19a24261f3faedeead1b4a39082c1244289b1c79/deploy/bootstrap.py' -o "$file" &&
 python3 -c 'import hashlib, pathlib, sys; sys.exit(0 if hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest() == "a31851ae3693dab3df99d234a247529e58012f5aa5e3a00ac53c3cde92631c2d" else "Bootstrap SHA256 mismatch")' "$file" &&
-python3 "$file" --platform linux --version 3.1.0 --yes
+python3 "$file" --platform linux --version 3.2.0 --yes
 python3 "$HOME/.kemo-agent/deploy/deploy.py" start
 ```
 

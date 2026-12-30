@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kesepain-KE/kemo-agent"><img src="https://img.shields.io/badge/version-3.1.0-blue" alt="version"></a>
+  <a href="https://github.com/kesepain-KE/kemo-agent"><img src="https://img.shields.io/badge/version-3.2.0-blue" alt="version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-green.svg" alt="license"></a>
   <a href="https://kesepain-ke.github.io/kemo-agent-doc/"><img src="https://img.shields.io/badge/docs-online-5966d9?logo=readthedocs&logoColor=white" alt="在线文档"></a>
 </p>
@@ -29,14 +29,14 @@
 
 ## 快速开始
 
-以下命令在 **3.1.0 Release 发布后**使用。支持 Python 3.10+；Windows 保存市场密钥需 Python 3.13+。引导程序固定到已审核提交，校验通过后才执行。
+以下命令在 **3.2.0 Release 发布后**使用。支持 Python 3.10+；Windows 保存市场密钥需 Python 3.13+。引导程序固定到已审核提交，校验通过后才执行。
 
 ```powershell
 # Windows（需 Python 3.10+）
 $file = New-TemporaryFile
 Invoke-WebRequest 'https://raw.githubusercontent.com/kesepain-KE/kemo-agent/19a24261f3faedeead1b4a39082c1244289b1c79/deploy/bootstrap.py' -OutFile $file.FullName
 if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne 'a31851ae3693dab3df99d234a247529e58012f5aa5e3a00ac53c3cde92631c2d') { throw 'Bootstrap SHA256 mismatch' }
-python $file.FullName --platform windows --version 3.1.0
+python $file.FullName --platform windows --version 3.2.0
 if ($LASTEXITCODE) { throw 'Install failed' }
 & "$env:USERPROFILE\.kemo-agent\deploy\deploy.cmd" start
 ```
@@ -189,11 +189,11 @@ kemo-agent 并不试图成为一个无所不能、替用户做出所有决定的
 
 只有 `main` 及其对应的版本标签用于正式发布。开发分支可以同版本，判断来源请核对构建清单中的渠道、分支及提交 SHA。
 
-当前版本 `3.1.0`，兼容 Kemo 网关 `2.3.0`。
+当前版本 `3.2.0`，兼容 Kemo 网关 `2.3.0`。
 
 首次建档选择陪伴或工作模式；非交互初始化使用 `--yes --profile companion` 或 `--yes --profile work`，Docker 首次建档设置 `KEMO_MEMORY_PROFILE`。升级前请停写、备份档案并阅读[记忆恢复限制](run/memory/lifecycle.md)。
 
-3.1.0 将 CardStream 升级至 v11，新增请求级 Token 计量。旧版历史仅按已有整合记录回填。
+3.2.0 将 CardStream 升级至 v13：`usage_events` 新增归因列，`usage_detach` 只在会话清除换代时解绑用量。工具层统一到新的模型工具契约，工具审批退为预留接口。升级前请停写并备份，旧版程序不能直接打开升级后的历史库。
 
 2.0.0 是破坏性更新：CardStream、YAML 配置与模块热加载、真实路径知识库。3.0.0 继续升级存储与初始化合同：CardStream v10、记忆 schema v6，以及首次建档必须选择陪伴或工作模式。旧版程序不能直接打开新数据库，升级前须停写备份，并一起保留记忆控制水位。
 完整变更与功能清单见 [Releases](https://github.com/kesepain-KE/kemo-agent/releases)

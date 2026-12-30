@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kesepain-KE/kemo-agent"><img src="https://img.shields.io/badge/version-3.1.0-blue" alt="version"></a>
+  <a href="https://github.com/kesepain-KE/kemo-agent"><img src="https://img.shields.io/badge/version-3.2.0-blue" alt="version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-green.svg" alt="license"></a>
   <a href="https://kesepain-ke.github.io/kemo-agent-doc/"><img src="https://img.shields.io/badge/docs-online-5966d9?logo=readthedocs&logoColor=white" alt="online documentation"></a>
 </p>
@@ -29,14 +29,14 @@
 
 ## Quick start
 
-Run these commands **after the 3.1.0 Release is published**. Python 3.10+ is supported; saving market credentials on Windows requires Python 3.13+. The installer is pinned to a reviewed commit and verified before execution.
+Run these commands **after the 3.2.0 Release is published**. Python 3.10+ is supported; saving market credentials on Windows requires Python 3.13+. The installer is pinned to a reviewed commit and verified before execution.
 
 ```powershell
 # Windows (requires Python 3.10+)
 $file = New-TemporaryFile
 Invoke-WebRequest 'https://raw.githubusercontent.com/kesepain-KE/kemo-agent/19a24261f3faedeead1b4a39082c1244289b1c79/deploy/bootstrap.py' -OutFile $file.FullName
 if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne 'a31851ae3693dab3df99d234a247529e58012f5aa5e3a00ac53c3cde92631c2d') { throw 'Bootstrap SHA256 mismatch' }
-python $file.FullName --platform windows --version 3.1.0
+python $file.FullName --platform windows --version 3.2.0
 if ($LASTEXITCODE) { throw 'Install failed' }
 & "$env:USERPROFILE\.kemo-agent\deploy\deploy.cmd" start
 ```
@@ -184,11 +184,11 @@ A genuinely long-term intelligent relationship should not depend on one impressi
 
 Official releases come only from `main` or its matching version tag. Development builds may share the version number; check the channel, branch and commit SHA in the build manifest.
 
-Current version: `3.1.0`, compatible with Kemo gateway `2.3.0`.
+Current version: `3.2.0`, compatible with Kemo gateway `2.3.0`.
 
 Choose companion or work at first use. For unattended initialization supply `--yes --profile companion` or `--yes --profile work` (Docker: set `KEMO_MEMORY_PROFILE`). Stop writers and back up profiles before upgrading. Do not downgrade a v6 database or restore it separately from its control marker.
 
-3.1.0 upgrades CardStream to v11 for request-level token accounting. Older histories are backfilled from existing integration records only.
+3.2.0 upgrades CardStream to v13: `usage_events` gains attribution columns and the `usage_detach` trigger unbinds usage only when a session is purged and replaced. The tool layer is unified on the new model tool contract, and tool approval is now a reserved interface. Stop writers and back up before upgrading; older builds cannot open the upgraded history database.
 
 2.0.0 is a breaking update: CardStream, YAML configuration and module hot loading, and path-based knowledge libraries. 3.0.0 also changes storage and initialization contracts with CardStream v10, memory schema v6, and mandatory companion/work selection on first use. Older builds cannot open the new databases directly; stop writers, back up first, and keep the memory control marker with its database.
 See [Releases](https://github.com/kesepain-KE/kemo-agent/releases)
